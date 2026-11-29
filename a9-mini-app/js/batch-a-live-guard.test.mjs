@@ -2746,9 +2746,9 @@ test('Steps 2-4 regression: monotone race chart, Hero finish meter guard, chest 
 });
 
 test('Bottom tabbar layout, viewport gap, first-paint sync & dark contrast polish guard', () => {
-  const questCss = fs.readFileSync(new URL('../css/quest.css', import.meta.url), 'utf8');
-  const indexHtml = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  const appJs = fs.readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const questCss = readFileSync(new URL('../css/quest.css', import.meta.url), 'utf8');
+  const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const appJs = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
 
   // 1) Floating tabbar must reset components.css top/transform, align to 440px shell (max-width: 416px) & respect TMA half-sheet gap
   const tabbarBlock = questCss.match(/\.quest-shell-active\s+\.app-tabbar\s*\{[\s\S]*?\}/);
@@ -2776,6 +2776,6 @@ test('Bottom tabbar layout, viewport gap, first-paint sync & dark contrast polis
   assert.ok(navBlock[0].includes('class="tab-ico"'), 'index.html static tabbar must reserve .tab-ico slot');
 
   // 4) renderTabBar maps by data-tab-key and cleans aria-current / aria-hidden cleanly
-  assert.ok(appJs.includes("btn.removeAttribute('aria-current')"), 'renderTabBar should remove aria-current on inactive tabs');
-  assert.ok(appJs.includes("tabbarEl.setAttribute('aria-hidden', 'true')"), 'renderTabBar should mark hidden stack tabbar aria-hidden');
+  assert.ok(appJs.includes("btn.removeAttribute?.('aria-current')"), 'renderTabBar should remove aria-current on inactive tabs');
+  assert.ok(appJs.includes("tabbarEl.setAttribute?.('aria-hidden', 'true')"), 'renderTabBar should mark hidden stack tabbar aria-hidden');
 });

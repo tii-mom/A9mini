@@ -360,14 +360,14 @@ function renderTicker(show) {
 function renderTabBar(route) {
   if (route.shell === 'stack') {
     tabbarEl.classList.add('hidden');
-    tabbarEl.setAttribute('aria-hidden', 'true');
+    tabbarEl.setAttribute?.('aria-hidden', 'true');
     mainEl.classList.add('no-tabbar');
     return;
   }
   tabbarEl.classList.remove('hidden');
-  tabbarEl.removeAttribute('aria-hidden');
+  tabbarEl.removeAttribute?.('aria-hidden');
   mainEl.classList.remove('no-tabbar');
-  tabbarEl.setAttribute('aria-label', L('主导航', 'Primary navigation'));
+  tabbarEl.setAttribute?.('aria-label', L('主导航', 'Primary navigation'));
 
   if (tabbarEl.hasAttribute?.('data-static-shell') || !tabbarEl.querySelector('[data-tab-key]')) {
     tabbarEl.removeAttribute?.('data-static-shell');
@@ -392,16 +392,16 @@ function renderTabBar(route) {
     if (!item) return;
     const isActive = item.key === route.tab;
     btn.classList.toggle('active', isActive);
-    if (isActive) btn.setAttribute('aria-current', 'page');
-    else btn.removeAttribute('aria-current');
+    if (isActive) btn.setAttribute?.('aria-current', 'page');
+    else btn.removeAttribute?.('aria-current');
     const labelText = t(item.labelKey);
     const lbl = btn.querySelector('.tab-lbl');
     if (lbl && lbl.textContent !== labelText) lbl.textContent = labelText;
     if (item.key === 'rewards') {
       if (hasPendingClaim) {
-        btn.setAttribute('aria-label', L(`${labelText}，有待领取奖励`, `${labelText}, pending rewards`));
+        btn.setAttribute?.('aria-label', L(`${labelText}，有待领取奖励`, `${labelText}, pending rewards`));
       } else {
-        btn.removeAttribute('aria-label');
+        btn.removeAttribute?.('aria-label');
       }
     }
   });
