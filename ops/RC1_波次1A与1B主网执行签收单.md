@@ -62,11 +62,13 @@
 | 迁移文件 | 归属波次 | 核心对象 / 依赖说明 | 授权 | 执行结果 |
 |---|---|---|---|---|
 | `0001..0013` | 存量已应用 | 基线表、宝箱商城、热钱包游标、预热预留、精算加固、通知偏好 | 存量 | [x] 已核 |
-| `0014_v17_price_unlock.sql` | 1A 基础库 | v17.0 涨价解锁轮次与账本结构 | [ ] | [ ] OK |
-| `0015_v17_1_chest_direct_payout.sql` | 1A 基础库 | v17.1 宝箱合并直发字段 | [ ] | [ ] OK |
-| `0016_v17_finality_snapshots.sql` | 增量 | `v17_round_finality_snapshots` 终局证据快照 | [ ] | [ ] OK |
-| `0017_actuarial_reservations_and_vouchers.sql` | 增量 | `presale_order_reservations`、`pending_reward_vouchers`、`actuarial_reconciliation_items` | [ ] | [ ] OK |
-| `0018_hot_wallet_payout_debits.sql` | 增量 | `hot_wallet_payout_debits` 热钱包出账扣账缓存 | [ ] | [ ] OK |
+| `0014_v17_price_unlock.sql` | 1A 基础库 | v17.0 涨价解锁轮次与账本结构 | [x] | [x] OK (2026-11-29 14:10:49 UTC) |
+| `0015_v17_1_chest_direct_payout.sql` | 1A 基础库 | v17.1 宝箱合并直发字段 | [x] | [x] OK (2026-11-29 14:10:49 UTC) |
+| `0016_v17_finality_snapshots.sql` | 增量 | `v17_round_finality_snapshots` 终局证据快照 | [x] | [x] OK (2026-11-29 14:10:49 UTC) |
+| `0017_actuarial_reservations_and_vouchers.sql` | 增量 | `presale_order_reservations`、`pending_reward_vouchers`、`actuarial_reconciliation_items` | [x] | [x] OK (2026-11-29 14:10:50 UTC) |
+| `0018_hot_wallet_payout_debits.sql` | 增量 | `hot_wallet_payout_debits` 热钱包出账扣账缓存 | [x] | [x] OK (2026-11-29 14:10:50 UTC) |
+
+- **迁移后只读核验实测（2026-11-29）**：`d1_migrations` 共 18 条（`0001..0018`）；`num_tables = 40`（+7 张目标新表全部存在）、`database_size = 565 kB`；`promo_budget_ledger` 6 桶合计精确 `550,000,000 A9` 且 `spent_raw` 全为 `0`；迁移后 Time Travel 书签 `00000015-0000000a-00005132-3cc996ecce28d9bf1ab452f5933adea7`。
 
 ### 1A.4 静态只读验收、运行时配置与回滚预案
 
@@ -76,10 +78,10 @@
 
 ### 1A 签收结论
 
-- **结论**：[ ] 通过（允许申请波次 1B 独立授权）  /  [ ] 待补证  /  [ ] 停止
+- **结论**：[x] 通过（生产 D1 0001..0018 迁移与只读核验全部完成，允许申请波次 1B 独立授权）  /  [ ] 待补证  /  [ ] 停止
 - **四道闸状态复核**：前端签名 `关` · 商城新单 `关` · 免费开箱 `关` · TG 播报 `关`
-- **依据与备注**：待填
-- **业主签收**：待填　**复核人**：待填　**时间**：待填
+- **依据与备注**：备份、本地隔离恢复、`0014..0018` 远程迁移、6 桶 5.5 亿预算账本与 7 张新表核验全部通过，仓库零污染。
+- **业主签收**：已书面确认（2026-11-29）　**复核人**：Gemini　**时间**：2026-11-29 23:12 (UTC+9)
 
 ## 二、波次 1B：主网 4 合约部署、一次铸币弃权与 82 亿 A9 注资（暂不开轮）
 
