@@ -360,10 +360,12 @@ function renderTicker(show) {
 function renderTabBar(route) {
   if (route.shell === 'stack') {
     tabbarEl.classList.add('hidden');
+    tabbarEl.setAttribute('aria-hidden', 'true');
     mainEl.classList.add('no-tabbar');
     return;
   }
   tabbarEl.classList.remove('hidden');
+  tabbarEl.removeAttribute('aria-hidden');
   mainEl.classList.remove('no-tabbar');
   tabbarEl.setAttribute('aria-label', L('主导航', 'Primary navigation'));
 
@@ -371,24 +373,37 @@ function renderTabBar(route) {
     tabbarEl.removeAttribute?.('data-static-shell');
     tabbarEl.innerHTML = TABS.map(item => `
       <a class="tab-item" data-tab-key="${item.key}" href="#${item.path}">
-        ${icon(item.ic, 22)}
+        <span class="tab-ico" aria-hidden="true">${icon(item.ic, 22)}</span>
         <span class="tab-lbl">${t(item.labelKey)}</span>
-        ${item.key === 'rewards' ? '<span class="tab-badge hidden" id="vault-tab-badge"></span>' : ''}
+        ${item.key === 'rewards' ? '<span class="tab-badge hidden" id="vault-tab-badge" aria-hidden="true"></span>' : ''}
       </a>
     `).join('');
   }
 
   const { user, prediction } = store.state;
-  const hasPendingClaim = (Number(user.a9Claimable) || 0) > 0 || (Number(prediction?.pendingActivationRaw) || 0) > 0;
+  const hasPendingClaim = (Number(user?.a9Claimable) || 0) > 0 || (Number(prediction?.pendingActivationRaw) || 0) > 0;
   const vaultBadge = tabbarEl.querySelector('#vault-tab-badge');
   if (vaultBadge) vaultBadge.classList.toggle('hidden', !hasPendingClaim);
 
+  const tabMap = new Map(TABS.map((item) => [item.key, item]));
   tabbarEl.querySelectorAll('.tab-item').forEach((btn, idx) => {
-    const item = TABS[idx];
-    btn.classList.toggle('active', item.key === route.tab);
-    btn.setAttribute('aria-current', item.key === route.tab ? 'page' : 'false');
+    const key = btn.dataset?.tabKey || btn.getAttribute?.('data-tab-key');
+    const item = (key && tabMap.get(key)) || TABS[idx];
+    if (!item) return;
+    const isActive = item.key === route.tab;
+    btn.classList.toggle('active', isActive);
+    if (isActive) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+    const labelText = t(item.labelKey);
     const lbl = btn.querySelector('.tab-lbl');
-    if (lbl) lbl.textContent = t(item.labelKey);
+    if (lbl && lbl.textContent !== labelText) lbl.textContent = labelText;
+    if (item.key === 'rewards') {
+      if (hasPendingClaim) {
+        btn.setAttribute('aria-label', L(`${labelText}，有待领取奖励`, `${labelText}, pending rewards`));
+      } else {
+        btn.removeAttribute('aria-label');
+      }
+    }
   });
 }
 

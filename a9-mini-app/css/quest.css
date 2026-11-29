@@ -1917,35 +1917,64 @@ button.q-race-point { cursor: pointer; }
 
 /* ---------------- 实体玩具四色悬浮底栏（冲关红 / 宝箱黄 / 金库蓝 / 战队绿） ---------------- */
 .quest-shell-active .app-main:not(.no-tabbar) {
-  padding-bottom: calc(96px + var(--wv-safe-bottom, 0px));
+  padding-bottom: calc(96px + var(--wv-safe-bottom, 0px) + var(--app-dock-viewport-gap, 0px));
 }
 .quest-shell-active .app-tabbar {
   position: fixed;
+  top: auto;
   left: max(12px, var(--wv-safe-left, 0px));
   right: max(12px, var(--wv-safe-right, 0px));
-  bottom: calc(10px + var(--wv-safe-bottom, 0px));
+  bottom: calc(10px + var(--wv-safe-bottom, 0px) + var(--app-dock-viewport-gap, 0px));
   width: auto;
-  max-width: 520px;
+  max-width: 416px;
   margin-inline: auto;
-  border: 2.5px solid var(--q-stroke);
+  box-sizing: border-box;
+  border: 2px solid var(--q-stroke);
   border-radius: 24px;
+  background: var(--q-surface);
   background: color-mix(in srgb, var(--q-surface) 96%, transparent);
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   box-shadow: 0 5px 0 var(--q-stroke), 0 10px 24px rgba(26, 29, 38, 0.16);
   padding: 6px;
   gap: 6px;
+  transform: translate3d(0, 0, 0);
+  opacity: 1;
+  visibility: visible;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease, visibility 0s linear 0s;
 }
 .quest-shell-active .app-tabbar .tab-item {
+  box-sizing: border-box;
+  padding: 3px 2px;
   border: 2px solid transparent;
-  border-radius: 17px;
+  border-radius: 16px;
   font-weight: 900;
+  line-height: 1.15;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
   transition: transform 0.14s var(--ease-spring), background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.quest-shell-active .app-tabbar .tab-item .tab-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 21px;
+  height: 21px;
+  flex-shrink: 0;
+}
+.quest-shell-active .app-tabbar .tab-item .tab-lbl {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .quest-shell-active .app-tabbar .tab-item.active {
   border-color: var(--q-stroke);
   box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.35), 0 3px 0 var(--q-stroke);
-  transform: translateY(-3px) scale(1.02);
+  transform: translateY(-2px);
 }
 .quest-shell-active .app-tabbar .tab-item[data-tab-key="round"].active {
   background: var(--q-red);
@@ -2148,7 +2177,7 @@ button.q-race-point { cursor: pointer; }
 .q-tier-pill:focus-visible { outline: 2px solid var(--q-blue); outline-offset: 2px; }
 .q-tier-pill.is-active {
   background: var(--q-blue);
-  color: #FFFFFF;
+  color: var(--on-nt-blue, #FFFFFF);
   border-color: var(--q-stroke);
   box-shadow: 0 2px 0 var(--q-stroke);
 }
@@ -2461,7 +2490,7 @@ body.quest-shell-active .seg-tab {
 }
 body.quest-shell-active .seg-tabs:not(.has-slider) .seg-tab.active {
   background: var(--q-blue);
-  color: #FFFFFF;
+  color: var(--on-nt-blue, #FFFFFF);
   border: 1.5px solid var(--q-stroke);
   box-shadow: 0 2px 0 var(--q-stroke);
 }
@@ -2694,10 +2723,10 @@ body.quest-shell-active .a9-switch.on {
 }
 .q-price-live-tag.is-above {
   background: var(--q-green);
-  color: #FFFFFF;
+  color: var(--on-nt-green, #FFFFFF);
 }
 [data-theme="dark"] .q-price-live-tag.is-above {
-  color: #062112;
+  color: var(--on-nt-green, #072214);
 }
 
 .q-race-line-label.is-base.is-staggered {
@@ -2709,9 +2738,6 @@ body.quest-shell-active .a9-switch.on {
   right: 78px;
 }
 
-.quest-shell-active .app-tabbar {
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
-}
 html[data-kb-open="true"] .modal-sheet,
 html[data-kb-open="true"] .modal-sheet--quest {
   max-height: calc(var(--wv-vv-height, 100vh) - 20px);
@@ -2720,10 +2746,11 @@ html[data-kb-open="true"] .modal-sheet--quest {
   padding-bottom: 12px;
 }
 html[data-kb-open="true"] .app-tabbar {
-  transform: translateY(calc(100% + 28px));
+  transform: translate3d(0, calc(100% + 24px + var(--wv-safe-bottom, 0px)), 0);
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease, visibility 0s linear 0.2s;
 }
 
 @media (prefers-reduced-motion: reduce) {

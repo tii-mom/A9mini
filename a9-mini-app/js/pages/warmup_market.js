@@ -16,7 +16,6 @@ import {
   rawToA9,
   loadSnapshot,
   mapRoundView,
-  PROTOCOL_SPECS,
 } from '../data.js';
 /**
  * Warm-up v2 & Chest Mall Pages
@@ -33,8 +32,7 @@ import { config } from '../config.js';
 import { tonConnect, canonicalWalletKey } from '../tonconnect.js';
 import { pendingTxManager } from '../tx-ux.js';
 import { A9Haptic, A9TMA } from '../tma.js';
-import { A9Audio } from '../audio.js';
-import { escapeHtml, formatNum, formatTimer, showToast, copyText, openModal, closeModal, openChoiceSheet } from '../components.js';
+import { escapeHtml, formatNum, showToast, copyText, openChoiceSheet } from '../components.js';
 import { burstParticles } from '../components-heavy.js';
 import { icon } from '../icons.js';
 import { L } from '../i18n.js';

@@ -3,7 +3,7 @@ import { store } from '../store.js';
 import { config } from '../config.js';
 import { uiMemory } from '../app.js';
 import { escapeHtml, formatNum, formatTimer } from '../components.js';
-import { renderCorridorRadar, renderViralStrip, renderLiveSparkline } from '../components-heavy.js';
+import { renderViralStrip } from '../components-heavy.js';
 import { A9Haptic } from '../tma.js';
 import { A9Audio } from '../audio.js';
 import { icon } from '../icons.js';

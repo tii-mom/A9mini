@@ -23,15 +23,14 @@ function formatExactA9FromRaw(raw) {
 import { A9Haptic, A9TMA, isReducedMotion } from '../tma.js';
 import { A9Audio } from '../audio.js';
 import { escapeHtml, formatNum, showToast, copyText, openChoiceSheet, openModal, closeModal } from '../components.js';
-import { mountSlider, burstParticles, bindCorridorRadarEvents } from '../components-heavy.js';
+import { mountSlider, burstParticles } from '../components-heavy.js';
 import { icon } from '../icons.js';
 import { L } from '../i18n.js';
 import { tonConnect } from '../tonconnect.js';
 import { deriveRoundUiState } from '../round-state.js';
 import { pendingTxManager } from '../tx-ux.js';
-import { openXShareSheet, buildOgShareUrl, buildTmaDeepLink, getShareRef } from '../share.js';
+import { openXShareSheet, buildTmaDeepLink, getShareRef } from '../share.js';
 import {
-  renderWarmupStage,
   renderParticipation,
   renderLowBalanceChestCtaHtml,
   renderObservation,
@@ -41,10 +40,7 @@ import {
   renderSettlementFailed,
   renderTechnicalHalt,
   renderSettlementBreakdownRows,
-  renderEarlyBirdBanner,
-  renderSafetyCushionCard,
   renderMyRoundPositionCard,
-  renderRoundRallyCard,
   buildBattleRallyCopy
 } from './round_stages.js';
 

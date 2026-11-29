@@ -2744,3 +2744,38 @@ test('Steps 2-4 regression: monotone race chart, Hero finish meter guard, chest 
   assert.equal(out.noPrematurePass, true);
   assert.equal(out.hasReturnBanner, true);
 });
+
+test('Bottom tabbar layout, viewport gap, first-paint sync & dark contrast polish guard', () => {
+  const questCss = fs.readFileSync(new URL('../css/quest.css', import.meta.url), 'utf8');
+  const indexHtml = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const appJs = fs.readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+
+  // 1) Floating tabbar must reset components.css top/transform, align to 440px shell (max-width: 416px) & respect TMA half-sheet gap
+  const tabbarBlock = questCss.match(/\.quest-shell-active\s+\.app-tabbar\s*\{[\s\S]*?\}/);
+  assert.ok(tabbarBlock, '.quest-shell-active .app-tabbar block must exist');
+  assert.ok(/top:\s*auto\s*;/.test(tabbarBlock[0]), '.app-tabbar must reset top: auto to prevent fixed-height collapse');
+  assert.ok(/transform:\s*translate3d\(0,\s*0,\s*0\)\s*;/.test(tabbarBlock[0]), '.app-tabbar must reset components.css translateY(-100%)');
+  assert.ok(/max-width:\s*416px\s*;/.test(tabbarBlock[0]), '.app-tabbar max-width must align inside 440px .tma-shell');
+  assert.ok(tabbarBlock[0].includes('--app-dock-viewport-gap'), '.app-tabbar bottom must account for TMA compact sheet viewport gap');
+  assert.ok(
+    /\.quest-shell-active\s+\.app-main:not\(\.no-tabbar\)\s*\{[^}]*--app-dock-viewport-gap/.test(questCss),
+    '.app-main bottom clearance must account for --app-dock-viewport-gap',
+  );
+
+  // 2) Dark mode contrast: .q-tier-pill.is-active, .seg-tab.active & .q-price-live-tag.is-above must use semantic --on-nt-* tokens
+  assert.ok(/\.q-tier-pill\.is-active\s*\{[^}]*color:\s*var\(--on-nt-blue/.test(questCss), '.q-tier-pill.is-active must use var(--on-nt-blue)');
+  assert.ok(/\.seg-tab\.active\s*\{[^}]*color:\s*var\(--on-nt-blue/.test(questCss), '.seg-tab.active must use var(--on-nt-blue)');
+  assert.ok(/\.q-price-live-tag\.is-above\s*\{[^}]*color:\s*var\(--on-nt-green/.test(questCss), '.q-price-live-tag.is-above must use var(--on-nt-green)');
+
+  // 3) Static first-paint #app-tabbar includes data-tab-key & .tab-ico placeholder to prevent flash/jump
+  const navBlock = indexHtml.match(/<nav[^>]*id="app-tabbar"[\s\S]*?<\/nav>/);
+  assert.ok(navBlock, '#app-tabbar must exist in index.html');
+  for (const key of ['round', 'market', 'rewards', 'team']) {
+    assert.ok(navBlock[0].includes(`data-tab-key="${key}"`), `index.html static tabbar must carry data-tab-key="${key}"`);
+  }
+  assert.ok(navBlock[0].includes('class="tab-ico"'), 'index.html static tabbar must reserve .tab-ico slot');
+
+  // 4) renderTabBar maps by data-tab-key and cleans aria-current / aria-hidden cleanly
+  assert.ok(appJs.includes("btn.removeAttribute('aria-current')"), 'renderTabBar should remove aria-current on inactive tabs');
+  assert.ok(appJs.includes("tabbarEl.setAttribute('aria-hidden', 'true')"), 'renderTabBar should mark hidden stack tabbar aria-hidden');
+});

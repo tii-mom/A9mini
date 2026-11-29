@@ -14,7 +14,6 @@ import { loadDemoModule, peekDemoModule } from '../demo-loader.js';
 import { store } from '../store.js';
 import { config } from '../config.js';
 import { A9Haptic } from '../tma.js';
-import { A9Audio } from '../audio.js';
 import { escapeHtml, formatNum, showToast, closeModal } from '../components.js';
 import { L } from '../i18n.js';
 import { tonConnect, canonicalWalletKey, LIVE_READONLY_REASON } from '../tonconnect.js';

@@ -1,4 +1,4 @@
-import { fetchUserPortfolio, fetchProgressionUser, claimProgressionTask, getEffectiveUserId, rawToA9, PROTOCOL_SPECS, serverNowMs } from '../data.js';
+import { fetchUserPortfolio, fetchProgressionUser, claimProgressionTask, getEffectiveUserId, serverNowMs } from '../data.js';
 
 import { L } from '../i18n.js';
 import { config } from '../config.js';
@@ -9,8 +9,7 @@ import { A9Audio } from '../audio.js';
 import { escapeHtml, formatNum, showToast } from '../components.js';
 import { burstParticles } from '../components-heavy.js';
 
-import { tonConnect, canonicalWalletKey } from '../tonconnect.js';
-import { renderNintendoGateIcon } from '../paper-art.js';
+import { canonicalWalletKey } from '../tonconnect.js';
 import { deriveRoundUiState } from '../round-state.js';
 import { renderMyRewardsPage } from './rewards.js';
 

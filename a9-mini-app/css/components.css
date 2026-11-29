@@ -1683,7 +1683,7 @@ img {
 .toast.error { background: var(--nt-rose); color: #FFFFFF; }
 .toast.amber { background: var(--nt-gold-soft); color: var(--nt-gold-ink); border: 1px solid var(--gold-border); }
 
-/* 统一任天堂多色矢量大图标托盘（奖金金库 / 闯关指南 / 荣誉榜 / 空态） */
+/* 统一任天堂多色矢量大图标托盘（金库 / 闯关指南 / 荣誉榜 / 空态） */
 .nt-art-badge {
   display: inline-flex;
   align-items: center;
