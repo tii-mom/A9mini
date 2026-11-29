@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { parseBoc } from '../../worker/src/ton-cell.mjs';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const dir = mkdtempSync(join(tmpdir(), 'a9-multisig-'));
+const project = join(dir, 'project');
+const queryId = '18446744073709551615';
+const rcRaw = '0:' + '12'.repeat(32);
+let rc;
+after(() => rmSync(dir, { recursive: true, force: true }));
+
+before(() => {
+  // Run the real Tolk entrypoint against a deterministic local controller. The
+  // adapter accepts only fork reads and never passes a network flag to Acton.
+  for (const path of ['Acton.toml', '.acton', 'contracts', 'gen', 'tests']) {
+    cpSync(join(root, 'v17', path), join(project, path), { recursive: true });
+  }
+  const source = readFileSync(join(root, 'ops/tolk/round_ops_v16.tolk'), 'utf8');
+  writeFileSync(join(project, 'fixture.tolk'), 'import "@tests/helpers"\nimport "@acton/emulation/testing"\n' +
+    source.replace('fun main() {', `fun main() {
+      val fixture = setup();
+      if (env<bool>("TEST_ACTIVE") ?? false) {
+          openRound(fixture, 116000, 174000);
+          if (!(env<bool>("TEST_EARLY") ?? false)) {
+              testing.setNow(T0 + STAKE_WINDOW + OBS_WINDOW);
+          }
+      }`));
+  writeFileSync(join(project, 'address.tolk'), `import "@tests/helpers"
+import "@acton/io"
+fun main() { println("FIXTURE_RC={}", setup().rc); }`);
+  const address = spawnSync('acton', ['script', 'address.tolk'], { cwd: project, encoding: 'utf8' });
+  assert.equal(address.status, 0, address.stdout + address.stderr);
+  rc = address.stdout.match(/^FIXTURE_RC=(\S+)/m)[1];
+  writeFileSync(join(dir, 'acton'), `#!/bin/sh
+set -eu
+[ "$#" -eq 4 ] && [ "$1" = script ] && [ "$2" = --fork-net ] && [ "$3" = testnet ] && [ "$4" = ../ops/tolk/round_ops_v16.tolk ] || exit 91
+[ "$OPS_EXECUTE" = false ] && [ -z "\${A9_SIGNER_WALLET+x}" ] || exit 92
+cd "$TEST_PROJECT"
+PATH="$TEST_ORIGINAL_PATH" exec acton script fixture.tolk
+`, { mode: 0o755 });
+});
+
+function run(args, extra = {}) {
+  return spawnSync(process.execPath, [resolve(root, 'ops/scripts/round-ops.mjs'), '--protocol', 'v17',
+    '--profile', 'testnet', '--export-multisig', '--query-id', queryId, ...args], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: dir + delimiter + process.env.PATH,
+      TEST_ORIGINAL_PATH: process.env.PATH, TEST_PROJECT: project,
+      A9_ROUND_CONTROLLER_ADDRESS: rc, OPS_EXECUTE: '1', OPS_CONFIRM: 'YES',
+      OPS_CONFIRM_MAINNET: 'YES', ...extra },
+  });
+}
+const open = ['--action', 'open-round', '--round', '1', '--twap', '116000', '--target', '174000'];
+const settle = ['--action', 'settle-round', '--round', '1', '--qualified', '8', '--candle-hash', '0x1234',
+  '--target', '174000', '--stake-close-at', '1086400'];
+
+function decoded(result, amount, bits) {
+  assert.equal(result.status, 0, result.stderr);
+  const { message, summary } = JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(message).sort(), ['address', 'amount', 'bounce', 'payloadBoc']);
+  assert.equal(message.address, rc);
+  assert.equal(message.amount, amount);
+  assert.equal(message.bounce, true);
+  const roots = parseBoc(message.payloadBoc);
+  assert.equal(roots.length, 1);
+  const [body] = roots;
+  assert.equal(body.bits, bits);
+  assert.equal(body.refs.length, 0);
+  assert.equal(body.readBits(32, 64), BigInt(queryId));
+  assert.equal(summary.queryId, queryId);
+  assert.equal(summary.round, 1);
+  assert.equal(summary.network, 'testnet');
+  return { body, summary };
+}
+
+test('OpenRound exports one unsigned 0.10 GRAM transfer with the approved prices', () => {
+  const { body, summary } = decoded(run(open), '100000000', 352);
+  assert.equal(summary.action, 'open-round');
+  assert.equal(body.readBits(0, 32), 0x52540001n);
+  assert.equal(body.readBits(96, 128), BigInt(summary.twap24hUsdE8));
+  assert.equal(body.readBits(224, 128), BigInt(summary.targetPriceUsdE8));
+  assert.equal(summary.targetPriceUsdE8, '174000');
+});
+
+test('SettleRound exports the exact round, slots and evidence hash with 0.40 GRAM', () => {
+  const { body, summary } = decoded(run(settle, { TEST_ACTIVE: 'true' }), '400000000', 392);
+  assert.equal(summary.action, 'settle-round');
+  assert.equal(body.readBits(0, 32), 0x52540002n);
+  assert.equal(body.readBits(96, 32), 1n);
+  assert.equal(body.readBits(128, 8), 8n);
+  assert.equal(body.readBits(136, 256), 0x1234n);
+  assert.equal(summary.candleHash, '4660');
+});
+
+test('incompatible modes, out-of-corridor price and unverified mainnet evidence produce no proposal', () => {
+  writeFileSync(join(dir, 'raw.json'), '[]');
+  for (const [args, reason] of [
+    [[...open, '--execute'], /incompatible/],
+    [[...open, '--offline'], /incompatible/],
+    [[...open, '--target', '300000'], /corridor/],
+    [[...open, '--query-id', (1n << 64n).toString()], /uint64/],
+    [[...settle, '--profile', 'mainnet'], /manual.*forbidden/],
+    [[...settle, '--profile', 'mainnet', '--candles-file', join(dir, 'raw.json')], /verified market settlement input bundle/],
+  ]) {
+    const r = run(args, { A9_ROUND_CONTROLLER_ADDRESS: rcRaw });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, reason);
+    assert.equal(r.stdout, '');
+  }
+});
+
+test('current controller state is required before export', () => {
+  for (const [args, env, reason] of [
+    [[...open, '--round', '2'], {}, /open-round mismatch/],
+    [[...open, '--round', '2'], { TEST_ACTIVE: 'true' }, /previous round is still ACTIVE/],
+    [settle, {}, /settle-round mismatch/],
+    [settle, { TEST_ACTIVE: 'true', TEST_EARLY: 'true' }, /observation window/],
+    [[...settle, '--target', '175000'], { TEST_ACTIVE: 'true' }, /target mismatch/],
+    [[...settle, '--stake-close-at', '1'], { TEST_ACTIVE: 'true' }, /stakeCloseAt mismatch/],
+  ]) {
+    const r = run(args, env);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, reason);
+    assert.equal(r.stdout, '');
+  }
+});

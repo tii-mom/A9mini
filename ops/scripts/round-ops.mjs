@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // A9 Protocol v15 — Minimalist round operations CLI (default dry-run).
 // Actions: open-round | settle-round | abort-round | retry-payouts
+// --export-multisig emits unsigned JSON on stdout. Amount is in nanoGRAM, payloadBoc is base64.
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import {
@@ -22,6 +23,7 @@ function parseArgs(argv) {
     execute: false,
     offline: false,
     strict: false,
+    exportMultisig: false,
     protocol: process.env.A9_PROTOCOL_VERSION || 'v17',
     profile: process.env.A9_PROFILE || process.env.A9_NETWORK || 'testnet',
     queryId: String(Date.now()),
@@ -42,6 +44,7 @@ function parseArgs(argv) {
     else if (a === '--signer') out.signer = argv[++i];
     else if (a === '--query-id') out.queryId = argv[++i];
     else if (a === '--execute') out.execute = true;
+    else if (a === '--export-multisig') out.exportMultisig = true;
     else if (a === '--offline') out.offline = true;
     else if (a === '--strict') out.strict = true;
     else if (a === '--dry-run') out.execute = false;
@@ -55,6 +58,16 @@ if (!args.action) {
   process.exit(1);
 }
 
+if (args.exportMultisig) {
+  if (args.offline || process.argv.includes('--execute') || args.signer !== undefined) {
+    throw new Error('--export-multisig requires a read-only chain check; incompatible with --offline, --execute and --signer');
+  }
+  if (args.protocol !== 'v17' || !['open-round', 'settle-round'].includes(args.action)) {
+    throw new Error('--export-multisig supports v17 open-round and settle-round');
+  }
+  if (!/^\d+$/.test(args.queryId) || BigInt(args.queryId) >= (1n << 64n)) throw new Error('expected uint64 --query-id');
+}
+const log = args.exportMultisig ? console.error : console.log;
 const protocolRoot = resolveProtocolRoot(args.protocol);
 const maxRoundId = 0xffffffff;
 if (args.round !== undefined && (!Number.isInteger(args.round) || args.round < 1 || args.round > maxRoundId)) {
@@ -66,6 +79,7 @@ const env = {
   A9_NETWORK: p.network,
   A9_OP_ACTION: args.action,
   A9_QUERY_ID: args.queryId,
+  A9_EXPORT_MULTISIG: String(args.exportMultisig),
 };
 
 if (args.action === 'open-round') {
@@ -77,7 +91,7 @@ if (args.action === 'open-round') {
   const target = args.target;
   if (!target) throw new Error('--target <usd_e8> is required');
   const check = assertTargetInCorridor(roundId, twap, target, p.econ.p0UsdE8);
-  console.log(`[round-ops] OpenRound #${roundId} corridor OK: base=${check.base}, target=${check.target} in [${check.minTarget}, ${check.maxTarget}]`);
+  log(`[round-ops] OpenRound #${roundId} corridor OK: base=${check.base}, target=${check.target} in [${check.minTarget}, ${check.maxTarget}]`);
   env.A9_EXPECTED_ROUND_ID = String(roundId);
   env.A9_TWAP_24H_USD_E8 = String(twap);
   env.A9_TARGET_PRICE_USD_E8 = String(target);
@@ -132,7 +146,7 @@ if (args.action === 'open-round') {
         throw new Error(`settlement bundle stakeCloseAt (${parsedCandlesFile.stakeCloseAt}) != --stake-close-at (${args.stakeCloseAt})`);
       }
       candles = parsedCandlesFile.candles;
-      console.log(`[round-ops] Verified mainnet market settlement bundle against trusted config: provider=${verified.binding.provider}, pool=${verified.binding.poolAddress}, outputSha256=${verified.outputSha256}`);
+      log(`[round-ops] Verified mainnet market settlement bundle against trusted config: provider=${verified.binding.provider}, pool=${verified.binding.poolAddress}, outputSha256=${verified.outputSha256}`);
     } else {
       // 测试网兼容路径单独隔离：支持验真后的行情输入包，也兼容历史测试网原始 candles 数组
       if (parsedCandlesFile && !Array.isArray(parsedCandlesFile) && parsedCandlesFile.version === ORACLE_BUNDLE_VERSION) {
@@ -152,7 +166,7 @@ if (args.action === 'open-round') {
     });
     qualified = agg.qualifiedCandles;
     candleHashDec = agg.candleHashDec;
-    console.log(`[round-ops] Aggregated ${p.timing.candleCount} candles: qualified=${qualified}/${p.timing.candleCount}, window=[${agg.windowStart}..${agg.windowEnd}], hash=${agg.candleHashHex}`);
+    log(`[round-ops] Aggregated ${p.timing.candleCount} candles: qualified=${qualified}/${p.timing.candleCount}, window=[${agg.windowStart}..${agg.windowEnd}], hash=${agg.candleHashHex}`);
   } else {
     if (p.network === 'mainnet') {
       throw new Error('mainnet settle-round requires --candles-file <json> --target <usd_e8>; manual --qualified/--candle-hash bypass is forbidden on mainnet');
@@ -195,6 +209,37 @@ if (rcAddr) {
   if (p.network === 'mainnet' && parsedRc.testOnly === true) {
     throw new Error('A9_ROUND_CONTROLLER_ADDRESS cannot be a testnet address on mainnet');
   }
+}
+
+if (args.exportMultisig) {
+  if (!rcAddr) throw new Error('A9_ROUND_CONTROLLER_ADDRESS is required for proposal export');
+  env.OPS_EXECUTE = 'false';
+  delete env.A9_SIGNER_WALLET;
+  env.A9_OBS_SECONDS = String(p.timing.observationSeconds);
+  // Forked emulation resolves the current contract state without a broadcasting backend.
+  const result = spawnSync('acton', ['script', '--fork-net', p.network, '../ops/tolk/round_ops_v16.tolk'], {
+    cwd: protocolRoot, env, timeout: 60000, encoding: 'utf8',
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(result.stderr || result.stdout || 'Acton proposal check failed');
+  const records = [...result.stdout.matchAll(/^A9_MULTISIG (\d+) ((?:[0-9a-f]{2})+)$/gmi)];
+  if (records.length !== 1) throw new Error('Expected exactly one Acton proposal');
+  const [, amount, hex] = records[0];
+  const summary = { network: p.network, action: args.action, round: args.round, queryId: args.queryId };
+  if (args.action === 'open-round') {
+    summary.twap24hUsdE8 = env.A9_TWAP_24H_USD_E8;
+    summary.targetPriceUsdE8 = env.A9_TARGET_PRICE_USD_E8;
+  } else {
+    summary.targetPriceUsdE8 = args.target;
+    summary.stakeCloseAt = args.stakeCloseAt;
+    summary.qualifiedCandles = Number(env.A9_QUALIFIED_CANDLES);
+    summary.candleHash = env.A9_CANDLE_HASH;
+  }
+  console.log(JSON.stringify({
+    message: { address: rcAddr, amount, bounce: true, payloadBoc: Buffer.from(hex, 'hex').toString('base64') },
+    summary,
+  }, null, 2));
+  process.exit(0);
 }
 
 if (!args.execute) {

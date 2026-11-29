@@ -70,6 +70,26 @@ fun assertTraceOk(trace: SendResultList) {
     }
 }
 
+// Both the exported proposal and the signed message use the same ABI cells.
+fun roundPayment(action: string, qid: uint64): (coins, cell) {
+    if (action.equalTo("open-round")) {
+        return (ton("0.1"), OpenRound {
+            queryId: qid,
+            twap24hUsdE8: reqInt("A9_TWAP_24H_USD_E8") as uint128,
+            targetPriceUsdE8: reqInt("A9_TARGET_PRICE_USD_E8") as uint128,
+        }.toCell());
+    }
+    if (!action.equalTo("settle-round")) {
+        Assert.fail("only open-round and settle-round have multisig proposal bodies");
+    }
+    return (ton("0.4"), SettleRound {
+        queryId: qid,
+        roundId: reqInt("A9_ROUND_ID") as uint32,
+        qualifiedCandles: reqInt("A9_QUALIFIED_CANDLES") as uint8,
+        candleHash: reqInt("A9_CANDLE_HASH") as uint256,
+    }.toCell());
+}
+
 fun main() {
     val network = env<string>("A9_NETWORK") ?? "testnet";
     if (!network.equalTo("testnet") && !network.equalTo("mainnet")) {
@@ -77,9 +97,8 @@ fun main() {
     }
     val action = reqStr("A9_OP_ACTION");
     val rc = reqAddr("A9_ROUND_CONTROLLER_ADDRESS");
-    val signer = scripts.wallet(reqStr("A9_SIGNER_WALLET"));
+    val exporting = env<bool>("A9_EXPORT_MULTISIG") ?? false;
     val qid = (env<int>("A9_QUERY_ID") ?? 1) as uint64;
-    val signerBal = scripts.fetchAccountBalance(signer.address);
 
     val stBefore = net.runGetMethod<ProtocolStateView>(rc, "get_protocol_state");
     val expectedRoundOpt = env<int>("A9_EXPECTED_ROUND_ID");
@@ -90,6 +109,12 @@ fun main() {
     if (action.equalTo("open-round")) {
         if (stBefore.endAt != 0) {
             Assert.fail("cannot open-round: protocol reward pool already ended");
+        }
+        if (exporting && stBefore.currentRoundId > 0) {
+            val previous = net.runGetMethod<RoundView>(rc, "get_round", [stBefore.currentRoundId]);
+            if (previous.status == STATUS_ACTIVE) {
+                Assert.fail("open-round blocked: previous round is still ACTIVE");
+            }
         }
         if (expectedRoundOpt != null) {
             val expR = expectedRoundOpt! as uint32;
@@ -115,6 +140,9 @@ fun main() {
         if (expectedCloseAtOpt != null && rdBefore.stakeCloseAt != (expectedCloseAtOpt! as uint64)) {
             Assert.fail(format("settle-round stakeCloseAt mismatch: on-chain={} != expected={}", rdBefore.stakeCloseAt, expectedCloseAtOpt!));
         }
+        if (exporting && blockchain.now() < rdBefore.stakeCloseAt + reqInt("A9_OBS_SECONDS")) {
+            Assert.fail("settle-round observation window is still open");
+        }
         targetRoundForCheck = reqRound;
     } else if (action.equalTo("abort-round")) {
         if (stBefore.currentRoundId == 0) {
@@ -127,6 +155,14 @@ fun main() {
         targetRoundForCheck = stBefore.currentRoundId;
     }
 
+    if (exporting) {
+        val (amount, body) = roundPayment(action, qid);
+        println("A9_MULTISIG {} {}", amount, body);
+        return;
+    }
+
+    val signer = scripts.wallet(reqStr("A9_SIGNER_WALLET"));
+    val signerBal = scripts.fetchAccountBalance(signer.address);
     println("=== A9 v16 Round Op: {} ({}) ===", action, network);
     println("RC      = {}", rc);
     println("Signer  = {} (balance={})", signer.address, signerBal);
@@ -145,31 +181,10 @@ fun main() {
 
     var msg: OutMessage? = null;
     var requiredValue: coins = ton("0.1");
-    if (action.equalTo("open-round")) {
-        requiredValue = ton("0.1");
-        msg = createMessage({
-            bounce: true,
-            value: requiredValue,
-            dest: rc,
-            body: OpenRound {
-                queryId: qid,
-                twap24hUsdE8: reqInt("A9_TWAP_24H_USD_E8") as uint128,
-                targetPriceUsdE8: reqInt("A9_TARGET_PRICE_USD_E8") as uint128,
-            },
-        });
-    } else if (action.equalTo("settle-round")) {
-        requiredValue = ton("0.4");
-        msg = createMessage({
-            bounce: true,
-            value: requiredValue,
-            dest: rc,
-            body: SettleRound {
-                queryId: qid,
-                roundId: reqInt("A9_ROUND_ID") as uint32,
-                qualifiedCandles: reqInt("A9_QUALIFIED_CANDLES") as uint8,
-                candleHash: reqInt("A9_CANDLE_HASH") as uint256,
-            },
-        });
+    if (action.equalTo("open-round") || action.equalTo("settle-round")) {
+        val (amount, body) = roundPayment(action, qid);
+        requiredValue = amount;
+        msg = createMessage({ bounce: true, value: amount, dest: rc, body });
     } else if (action.equalTo("abort-round")) {
         requiredValue = ton("0.1");
         msg = createMessage({
