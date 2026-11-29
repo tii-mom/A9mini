@@ -70,6 +70,50 @@ const asPositive = (value) => positive(value) ? Number(value) : null;
 const toSeconds = (value) => positive(value) ? Number(value) / (Number(value) >= 1e12 ? 1000 : 1) : null;
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
+/**
+ * Fritsch-Carlson 单调三次样条路径（零过冲）：
+ * 在 12 个小时均价点之间呈现顺滑曲线，同时严格保证不会在两低点之间虚构越过目标价的假波峰。
+ */
+function buildMonotoneSplinePath(rawCoords) {
+  const coords = rawCoords.filter((pt) => Number.isFinite(pt.x) && Number.isFinite(pt.y));
+  const n = coords.length;
+  if (n === 0) return '';
+  if (n === 1) return `M${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)}`;
+  if (n === 2) {
+    return `M${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)}L${coords[1].x.toFixed(2)} ${coords[1].y.toFixed(2)}`;
+  }
+  const dx = new Array(n - 1);
+  const slope = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    dx[i] = coords[i + 1].x - coords[i].x;
+    slope[i] = dx[i] > 0 ? (coords[i + 1].y - coords[i].y) / dx[i] : 0;
+  }
+  const m = new Array(n);
+  m[0] = slope[0];
+  m[n - 1] = slope[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (slope[i - 1] * slope[i] <= 0) {
+      m[i] = 0;
+    } else {
+      const w1 = 2 * dx[i] + dx[i - 1];
+      const w2 = dx[i] + 2 * dx[i - 1];
+      m[i] = (w1 + w2) / (w1 / slope[i - 1] + w2 / slope[i]);
+    }
+  }
+  let d = `M${coords[0].x.toFixed(2)} ${coords[0].y.toFixed(2)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h = dx[i] / 3;
+    const loY = Math.min(coords[i].y, coords[i + 1].y);
+    const hiY = Math.max(coords[i].y, coords[i + 1].y);
+    const cx1 = coords[i].x + h;
+    const cy1 = clamp(coords[i].y + m[i] * h, loY, hiY);
+    const cx2 = coords[i + 1].x - h;
+    const cy2 = clamp(coords[i + 1].y - m[i + 1] * h, loY, hiY);
+    d += `C${cx1.toFixed(2)} ${cy1.toFixed(2)} ${cx2.toFixed(2)} ${cy2.toFixed(2)} ${coords[i + 1].x.toFixed(2)} ${coords[i + 1].y.toFixed(2)}`;
+  }
+  return d;
+}
+
 export function racePriceChart(round, demo, selectedSlot = null) {
   const accepting = canShowProvisionalPrice(round);
   const { protocolConfig } = round;
@@ -171,10 +215,12 @@ export function racePriceChart(round, demo, selectedSlot = null) {
     if (adjacent) runs.at(-1).push(point);
     else runs.push([point]);
   }
-  // 专业行情图三层叠加：发光描边（视觉强调）→ 填充区域 → 清晰主线，网格线作价格刻度参考。
-  const lineSegments = runs.filter(run => run.length > 1).map(run => 'M' + run.map(point => `${x(point.time)} ${y(point.price)}`).join('L'));
+  // 专业行情图三层叠加：通关绿区 + 发光描边 → 单调三次样条渐变面积 → 清晰主线，网格线作价格刻度参考。
   const runList = runs.filter(run => run.length > 1);
-  const areaPaths = runList.map((run, i) => `<path class="q-race-chart-area" d="${lineSegments[i]}L${x(run.at(-1).time)} 100H${x(run[0].time)}Z"/>`).join('');
+  const lineSegments = runList.map((run) =>
+    buildMonotoneSplinePath(run.map((point) => ({ x: Number(x(point.time)), y: Number(y(point.price)) })))
+  );
+  const areaPaths = runList.map((run, i) => `<path class="q-race-chart-area" d="${lineSegments[i]}L${x(run[run.length - 1].time)} 100H${x(run[0].time)}Z"/>`).join('');
   const glowPaths = lineSegments.map(d => `<path class="q-ch-line-glow" d="${d}"/>`).join('');
   const linePaths = lineSegments.map(d => `<path class="q-ch-line" d="${d}"/>`).join('');
   const gridLines = [0.22, 0.5, 0.78].map((frac) => {
@@ -191,13 +237,13 @@ export function racePriceChart(round, demo, selectedSlot = null) {
 
   const validTime = resolveLastValidTime(round, last, accepting);
   const syncTime = formatSampleTime(round.syncedAt ?? round.updatedAt ?? round.fetchedAt);
-  // 交易所行情图标志性特征：当前价延伸到画布右边缘的虚线 + 悬浮价签。
-  // 仅在存在真实小时数据时渲染（与 has-hourly-data 同一判据），预览态沿用原有脈冲标记点，不重复展示。
+  // 交易所行情图标志性特征：当前价延伸到画布右边缘的虚线 + 悬浮价签；高于目标价时切翡翠绿强调通关势能。
   const hasHourly = !preview && Boolean(last);
   const liveY = hasHourly ? y(last.price) : null;
   const isTrulyLive = Boolean(last?.active && accepting);
-  const liveEdge = liveY !== null ? `<line class="q-ch-live-edge${isTrulyLive ? '' : ' is-muted'}" x1="${x(last.time)}" x2="100" y1="${liveY}" y2="${liveY}"/>` : '';
-  const liveTag = liveY !== null ? `<span class="q-price-live-tag ${isTrulyLive ? 'is-live' : 'is-closed'}" style="--line-y:${liveY}%">${fmtUsdOrDash(last.price)}</span>` : '';
+  const isAboveTarget = Boolean(hasHourly && Number.isFinite(target) && Number.isFinite(last?.price) && last.price >= target);
+  const liveEdge = liveY !== null ? `<line class="q-ch-live-edge${isTrulyLive ? '' : ' is-muted'}${isAboveTarget ? ' is-above' : ''}" x1="${x(last.time)}" x2="100" y1="${liveY}" y2="${liveY}"/>` : '';
+  const liveTag = liveY !== null ? `<span class="q-price-live-tag ${isTrulyLive ? 'is-live' : 'is-closed'}${isAboveTarget ? ' is-above' : ''}" style="--line-y:${liveY}%">${fmtUsdOrDash(last.price)}</span>` : '';
   const pickedGuides = picked ? `<path class="q-race-selected-guide" d="M${x(picked.time)} 9V91"/><line class="q-race-selected-hguide" x1="0" x2="100" y1="${y(picked.price)}" y2="${y(picked.price)}"/>` : '';
   const meta = demo ? '' : `<div class="q-chart-meta">
     <span>${L('采样周期', 'Cadence')}: ${formatCadenceLabel(seconds, count)}</span>
@@ -206,6 +252,10 @@ export function racePriceChart(round, demo, selectedSlot = null) {
   </div>`;
   const baseY = base === null ? null : y(base);
   const targetY = target === null ? null : y(target);
+  const clampedTargetY = targetY === null ? NaN : clamp(Number(targetY), 0, 100);
+  const passZone = Number.isFinite(clampedTargetY) && clampedTargetY > 0 ? `<rect class="q-ch-pass-zone" x="0" y="0" width="100" height="${clampedTargetY.toFixed(2)}"/>` : '';
+  const pushStartNum = Number(pushStart);
+  const pushDivider = Number.isFinite(pushStartNum) && pushStartNum > 0 && pushStartNum < 100 ? `<line class="q-ch-push-divider" x1="${pushStart}" x2="${pushStart}" y1="0" y2="100"/>` : '';
   const chartLabel = L(`${label} ${fmtUsdOrDash(value)}。基准价 ${fmtUsdOrDash(base)}。目标价 ${fmtUsdOrDash(target)}。`, `${label}: ${fmtUsdOrDash(value)}. Baseline: ${fmtUsdOrDash(base)}. Target: ${fmtUsdOrDash(target)}.`);
   return header + `
     <div class="q-race-chart-canvas${!preview && last ? ' has-hourly-data' : ''}" style="--early-end:${firstWidth}%;--push-start:${pushStart}%">
@@ -213,7 +263,9 @@ export function racePriceChart(round, demo, selectedSlot = null) {
       <span class="q-race-band q-race-band-push" aria-hidden="true">${L(`封盘 · 冲价 ${pushHours}H`, `Sealed · ${pushHours}H`)}</span>
       <svg class="q-race-chart-plot" role="img" aria-label="${escapeHtml(chartLabel)}" viewBox="0 0 100 100" preserveAspectRatio="none">
         <defs><linearGradient id="q-race-area" x2="0" y2="1"><stop stop-color="var(--q-red)" stop-opacity=".22"/><stop offset="1" stop-color="var(--q-red)" stop-opacity="0"/></linearGradient></defs>
+        ${passZone}
         ${gridLines}
+        ${pushDivider}
         ${areaPaths}
         ${glowPaths}
         ${baseY === null ? '' : `<line class="q-ch-base" x2="100" y1="${baseY}" y2="${baseY}"/>`}

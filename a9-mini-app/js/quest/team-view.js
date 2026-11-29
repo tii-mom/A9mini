@@ -127,6 +127,8 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     inviteError: '',
     inlineJoining: false,
     inlineJoinError: '',
+    selectedTierIdx: null,
+    lastWallet: store.state.user.connected ? store.state.user.address : null,
   };
 
   const openBindTgSheet = () => {
@@ -143,11 +145,13 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             : L('当前环境未配置 Bot，暂无法核验。', 'Group verification requires a configured Bot.')}</span>
         </div>
         ${botConfigured ? `
-          <div class="q-btn-row" style="margin-bottom:10px;">
+          <div class="q-sec-t" style="margin:0 0 6px;">${L('第 1 步 · 拉 Bot 进群并设为管理员', 'Step 1 · Add Bot as Group Admin')}</div>
+          <div class="q-btn-row" style="margin-bottom:12px;">
             <button class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-tg-copy-bot" type="button">${L(`复制 @${botHandle}`, `Copy @${botHandle}`)}</button>
             <button class="q-btn q-btn-blue q-btn-sm q-grow" id="q-tg-add-bot" type="button">${L('一键拉 Bot 进群', 'Add Bot to Group')}</button>
           </div>
         ` : ''}
+        <div class="q-sec-t" style="margin:0 0 6px;">${L('第 2 步 · 填写群名并完成核验', 'Step 2 · Submit Handle & Verify')}</div>
         <div class="q-amt-box" style="margin-bottom:10px;">
           <input id="q-tg-handle-input" type="text" aria-label="${L('电报群用户名', 'Telegram group handle')}" placeholder="@YourSquadGroup" style="font-size:16px;font-weight:700;" ${botConfigured ? '' : 'disabled'} />
         </div>
@@ -324,23 +328,21 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           ${!inviteLink ? `<p class="q-team-invite-note">${(botConfigured ? L('当前战队和推荐信息无法生成完整邀请链接。', 'A complete squad referral link could not be generated.') : L('当前环境暂不可生成邀请链接。', 'Invite links are unavailable here.'))}</p>` : ''}
         </section>
 
-        <section class="q-card" id="q-team-round-report-card" data-current-round="${escapeHtml(String(finiteOrNull(store.state.round?.currentRound) ?? ''))}">
-          <div class="q-card-h">
-            <h3><span class="q-badge red">${qIcon('flag', 16)}</span> ${L('本轮公开战报', 'Current Round Report')}</h3>
-            ${(() => {
-              const curId = finiteOrNull(store.state.round?.currentRound);
-              const qCount = finiteOrNull(store.state.round?.qualifiedCandles);
-              if (curId === null) return `<span class="q-chip" id="q-team-round-status">${L('待确认', 'Pending')}</span>`;
-              return `<span class="q-chip q-chip-blue q-num" id="q-team-round-status">${L(`第 ${curId} 关`, `Stage ${curId}`)}${qCount !== null ? ` · ${qCount}/12` : ''}</span>`;
-            })()}
+        <section class="q-card q-report-slim" id="q-team-round-report-card" data-current-round="${escapeHtml(String(finiteOrNull(store.state.round?.currentRound) ?? ''))}">
+          <div class="q-row q-grow" style="min-width:0;">
+            <span class="q-badge red">${qIcon('flag', 15)}</span>
+            <div style="min-width:0;">
+              <b style="display:block;font-size:13px;">${L('本轮公开战报', 'Current Stage Report')}</b>
+              ${(() => {
+                const curId = finiteOrNull(store.state.round?.currentRound);
+                const qCount = finiteOrNull(store.state.round?.qualifiedCandles);
+                if (curId === null) return `<span class="q-small q-muted" id="q-team-round-status">${L('待确认', 'Pending')}</span>`;
+                return `<span class="q-small q-muted q-num" id="q-team-round-status">${L(`第 ${curId} 关`, `Stage ${curId}`)}${qCount !== null ? ` · ${qCount}/12` : ''}</span>`;
+              })()}
+            </div>
           </div>
-          <p class="q-small q-muted" style="margin:0 0 10px;line-height:1.5;">
-            ${finiteOrNull(store.state.round?.currentRound) !== null
-              ? L('无需持币或连接钱包，直接查看本轮 12 格判定依据与结果。', 'No A9 or wallet required—inspect all 12 hourly slots and results directly.')
-              : L('当前轮次待确认，进入战报页可查看规则或重试同步。', 'Current stage is pending confirmation. Open the report page to check rules or retry.')}
-          </p>
-          <a class="q-btn q-btn-red q-btn-sm q-btn-block" id="q-team-open-round-report" href="${finiteOrNull(store.state.round?.currentRound) !== null ? `#/round?dl=round&round=${encodeURIComponent(String(store.state.round.currentRound))}` : '#/round'}">
-            ${qIcon('flag', 15)} ${finiteOrNull(store.state.round?.currentRound) !== null ? L(`免持币查看第 ${store.state.round.currentRound} 关战报`, `View Stage ${store.state.round.currentRound} Report (No A9 Needed)`) : L('查看本轮战报（当前轮待确认）', 'View Round Report (Stage Pending)')}
+          <a class="q-btn q-btn-ghost q-btn-sm" id="q-team-open-round-report" href="${finiteOrNull(store.state.round?.currentRound) !== null ? `#/round?dl=round&round=${encodeURIComponent(String(store.state.round.currentRound))}` : '#/round'}">
+            ${L('查看战报 ›', 'Report ›')}
           </a>
         </section>
 
@@ -401,6 +403,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           </div>
         </section>
 
+        <div class="q-sec-t">${L('任务宝箱与透明公示', 'Task Chests & Transparency')}</div>
         <section class="q-card" id="q-free-ladder-card">
           <div class="q-card-h">
             <h3>${qIcon('chest', 18)} ${L('战队任务宝箱', 'Squad task chests')}</h3>
@@ -408,47 +411,66 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           </div>
           ${displayTiers.length === 0 ? `
             <div class="q-small q-muted">${state.loading ? L('任务同步中…', 'Syncing tasks…') : L('在 Telegram 小程序内查看任务。', 'Open the Telegram Mini App to view tasks.')}</div>
-          ` : `
-            <div class="q-ladder">
-              ${displayTiers.map((ch) => {
-                const tier = String(ch.tier || 'bronze').toLowerCase();
-                const status = String(ch.status || 'LOCKED').toUpperCase();
-                const isDone = status === 'OPENED' || status === 'CLAIMED';
-                const chestId = ch.chestId || ch.id || '';
-                const isReady = Boolean(chestId && (status === 'READY' || ch.canOpen === true));
-                const rewardRaw = ch.baseA9Raw ?? ch.rewardA9Raw;
-                const rewardText = rewardRaw == null ? fmtExactA9(ch.rewardA9) : formatRoundA9(rewardRaw);
-                const curA = finiteOrNull(ch.currentAssists);
-                const reqA = finiteOrNull(ch.requiredAssists);
-                const minVolGram = rawToA9(ch.minVolumeNano) ?? finiteOrNull(ch.minVolumeGram);
-                const curVolGram = rawToA9(ch.currentVolumeNano) ?? finiteOrNull(ch.currentVolumeGram);
-                const minTg = finiteOrNull(ch.minTgMembers);
-                const curTg = finiteOrNull(ch.currentTgMembers);
-                const requirements = [
-                  renderRequirement(L('助力', 'Assists'), L('助力门槛', 'Assists required'), curA, reqA, fmtIntOrDash(curA), fmtIntOrDash(reqA)),
-                  renderRequirement(L('战队流水', 'Squad volume'), L('战队流水门槛', 'Volume required'), curVolGram, minVolGram, formatVolume(ch.currentVolumeNano, curVolGram), formatVolume(ch.minVolumeNano, minVolGram), 'GRAM'),
-                  renderRequirement(L('认证电报群人数', 'Verified group size'), L('认证电报群门槛', 'Verified group required'), curTg, minTg, fmtIntOrDash(curTg), fmtIntOrDash(minTg), L('人', 'members')),
-                ].join('');
-                return `
-                  <div class="q-rung ${isDone ? 'done' : isReady ? 'ready' : ''}">
-                    <div class="q-team-rung-header">
-                      ${chestArtSvg(tier, 46)}
-                      <div>
-                        <b>${escapeHtml(L(ch.labelZh || ch.zh || ch.name || tier, ch.labelEn || ch.en || ch.name || tier))}</b>
-                        <span class="q-rw q-num">${escapeHtml(rewardText)}</span>
-                      </div>
-                      ${isDone
-                        ? `<span class="q-chip q-chip-green">${L('已领', 'Claimed')}</span>`
-                        : isReady
-                          ? `<button type="button" class="q-btn q-btn-red q-btn-sm" data-q-open-free="${escapeHtml(chestId)}" ${openEnabled ? '' : 'disabled'}>${L('开启', 'Open')}</button>`
-                          : `<span class="q-chip">${chestId && status !== 'LOCKED' ? L('进行中', 'In progress') : L('未解锁', 'Locked')}</span>`}
+          ` : (() => {
+            const defaultIdx = Math.max(0, displayTiers.findIndex((ch) => {
+              const st = String(ch.status || 'LOCKED').toUpperCase();
+              return st === 'READY' || ch.canOpen === true;
+            }));
+            const fallbackIdx = defaultIdx > 0 || String(displayTiers[0]?.status || '').toUpperCase() === 'READY'
+              ? defaultIdx
+              : Math.max(0, displayTiers.findIndex((ch) => !['OPENED', 'CLAIMED'].includes(String(ch.status || '').toUpperCase())));
+            const activeIdx = (state.selectedTierIdx !== null && state.selectedTierIdx >= 0 && state.selectedTierIdx < displayTiers.length)
+              ? state.selectedTierIdx
+              : fallbackIdx;
+            const ch = displayTiers[activeIdx] || displayTiers[0];
+            const tier = String(ch.tier || 'bronze').toLowerCase();
+            const status = String(ch.status || 'LOCKED').toUpperCase();
+            const isDone = status === 'OPENED' || status === 'CLAIMED';
+            const chestId = ch.chestId || ch.id || '';
+            const isReady = Boolean(chestId && (status === 'READY' || ch.canOpen === true));
+            const rewardRaw = ch.baseA9Raw ?? ch.rewardA9Raw;
+            const rewardText = rewardRaw == null ? fmtExactA9(ch.rewardA9) : formatRoundA9(rewardRaw);
+            const curA = finiteOrNull(ch.currentAssists);
+            const reqA = finiteOrNull(ch.requiredAssists);
+            const minVolGram = rawToA9(ch.minVolumeNano) ?? finiteOrNull(ch.minVolumeGram);
+            const curVolGram = rawToA9(ch.currentVolumeNano) ?? finiteOrNull(ch.currentVolumeGram);
+            const minTg = finiteOrNull(ch.minTgMembers);
+            const curTg = finiteOrNull(ch.currentTgMembers);
+            const requirements = [
+              renderRequirement(L('助力', 'Assists'), L('助力门槛', 'Assists required'), curA, reqA, fmtIntOrDash(curA), fmtIntOrDash(reqA)),
+              renderRequirement(L('战队流水', 'Squad volume'), L('战队流水门槛', 'Volume required'), curVolGram, minVolGram, formatVolume(ch.currentVolumeNano, curVolGram), formatVolume(ch.minVolumeNano, minVolGram), 'GRAM'),
+              renderRequirement(L('认证电报群人数', 'Verified group size'), L('认证电报群门槛', 'Verified group required'), curTg, minTg, fmtIntOrDash(curTg), fmtIntOrDash(minTg), L('人', 'members')),
+            ].join('');
+            return `
+              ${displayTiers.length > 1 ? `
+                <div class="q-tier-pills" role="tablist" aria-label="${L('切换任务宝箱阶位', 'Switch task chest tier')}">
+                  ${displayTiers.map((item, idx) => {
+                    const st = String(item.status || 'LOCKED').toUpperCase();
+                    const done = st === 'OPENED' || st === 'CLAIMED';
+                    const ready = Boolean((item.chestId || item.id) && (st === 'READY' || item.canOpen === true));
+                    return `<button type="button" role="tab" class="q-tier-pill${idx === activeIdx ? ' is-active' : ''}${ready ? ' is-ready' : done ? ' is-done' : ''}" data-q-tier-tab="${idx}" aria-selected="${idx === activeIdx ? 'true' : 'false'}">Lv.${idx + 1}</button>`;
+                  }).join('')}
+                </div>
+              ` : ''}
+              <div class="q-ladder">
+                <div class="q-rung ${isDone ? 'done' : isReady ? 'ready' : ''}">
+                  <div class="q-team-rung-header">
+                    ${chestArtSvg(tier, 46)}
+                    <div>
+                      <b>${escapeHtml(L(ch.labelZh || ch.zh || ch.name || tier, ch.labelEn || ch.en || ch.name || tier))}</b>
+                      <span class="q-rw q-num">${escapeHtml(rewardText)}</span>
                     </div>
-                    ${requirements ? `<div class="q-team-requirements">${requirements}</div>` : reqA === 0 ? `<p class="q-team-rung-note q-small q-muted">${L('免助力', 'No assists required')}</p>` : ''}
+                    ${isDone
+                      ? `<span class="q-chip q-chip-green">${L('已领', 'Claimed')}</span>`
+                      : isReady
+                        ? `<button type="button" class="q-btn q-btn-red q-btn-sm" data-q-open-free="${escapeHtml(chestId)}" ${openEnabled ? '' : 'disabled'}>${L('开启', 'Open')}</button>`
+                        : `<span class="q-chip">${chestId && status !== 'LOCKED' ? L('进行中', 'In progress') : L('未解锁', 'Locked')}</span>`}
                   </div>
-                `;
-              }).join('')}
-            </div>
-          `}
+                  ${requirements ? `<div class="q-team-requirements">${requirements}</div>` : reqA === 0 ? `<p class="q-team-rung-note q-small q-muted">${L('免助力', 'No assists required')}</p>` : ''}
+                </div>
+              </div>
+            `;
+          })()}
         </section>
 
         <details class="q-card q-history" id="q-airdrop-draws-card" ${root.querySelector('#q-airdrop-draws-card')?.open ? 'open' : ''}>
@@ -615,6 +637,26 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
       };
     }
 
+    const tierTabs = [...root.querySelectorAll('[data-q-tier-tab]')];
+    tierTabs.forEach((btn, i) => {
+      btn.onclick = () => {
+        A9Haptic.light();
+        const nextIdx = Number(btn.dataset.qTierTab);
+        state.selectedTierIdx = nextIdx;
+        paint();
+        root.querySelector(`[data-q-tier-tab="${nextIdx}"]`)?.focus?.({ preventScroll: true });
+      };
+      btn.onkeydown = (ev) => {
+        if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+        ev.preventDefault();
+        const delta = ev.key === 'ArrowRight' ? 1 : -1;
+        const nextIdx = (i + delta + tierTabs.length) % tierTabs.length;
+        state.selectedTierIdx = nextIdx;
+        paint();
+        root.querySelector(`[data-q-tier-tab="${nextIdx}"]`)?.focus?.({ preventScroll: true });
+      };
+    });
+
     const bindTgBtn = root.querySelector('#q-open-bind-tg');
     if (bindTgBtn) bindTgBtn.onclick = () => {
       if (isLive && (!state.team?.teamId || state.team.role !== 'captain')) _navigate('/team/bind-tg');
@@ -648,6 +690,10 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
   const loadAll = async () => {
     const reqLoadSeq = ++loadSeq;
     const addr = store.state.user.connected ? store.state.user.address : null;
+    if (addr !== state.lastWallet) {
+      state.lastWallet = addr;
+      state.selectedTierIdx = null;
+    }
     const [chRes, prRes, srRes, adRes, teamRes] = await Promise.allSettled([
       fetchMyChests(),
       (isLive && addr) ? fetchPromoBalance(addr) : Promise.resolve(null),

@@ -17,6 +17,7 @@ import { escapeHtml, formatNum, showToast, closeModal, copyText } from '../compo
 import { L } from '../i18n.js';
 import { tonConnect, canonicalWalletKey, LIVE_READONLY_REASON } from '../tonconnect.js';
 import { pendingTxManager } from '../tx-ux.js';
+import { deriveRoundUiState } from '../round-state.js';
 import {
   PROTOCOL_SPECS,
   serverNowMs,
@@ -310,7 +311,7 @@ function fmtOrdersSyncClock(tsMs) {
 let activeTheaterDismiss = null;
 
 /** 打开全屏开箱剧场（仅在 Demo 模拟完成或 Live 服务端 COMPLETED 拿到真实结算后调用）。 */
-export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, bonusA9 = 0, settlement = null, label = '', note = '', remainingCount = 0, onClose = null, onDismissAll = null } = {}) {
+export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, bonusA9 = 0, settlement = null, label = '', note = '', remainingCount = 0, secondaryAction = null, onClose = null, onDismissAll = null } = {}) {
   if (typeof document === 'undefined') return;
   if (typeof activeTheaterDismiss === 'function') {
     activeTheaterDismiss({ silent: true });
@@ -349,6 +350,7 @@ export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, b
         : L('固定奖励', 'Fixed reward')}</div>
       <div class="q-th-note">${escapeHtml(note || L('保底与随机加赠已合并为一笔直发你的钱包。', 'Base + bonus settled straight to your wallet.'))}</div>
       <button class="q-btn q-btn-white q-btn-block" id="q-theater-close" type="button">${qIcon('check', 18, 3)} ${rem > 0 ? L(`收下 · 还有 ${rem} 个`, `Collect · ${rem} more`) : L('收下', 'Collect')}</button>
+      ${secondaryAction?.label ? `<button class="q-btn q-btn-glass q-btn-block" id="q-theater-secondary" type="button" style="margin-top:8px;">${escapeHtml(secondaryAction.label)}</button>` : ''}
     </div>
   `;
   document.body.appendChild(el);
@@ -382,10 +384,13 @@ export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, b
       return;
     }
     if (e.key === 'Tab') {
-      const btn = el.querySelector('#q-theater-close');
-      if (btn) {
+      const btns = [el.querySelector('#q-theater-close'), el.querySelector('#q-theater-secondary')].filter(Boolean);
+      if (btns.length) {
         e.preventDefault();
-        btn.focus?.({ preventScroll: true });
+        const cur = typeof document !== 'undefined' ? document.activeElement : null;
+        const idx = btns.indexOf(cur);
+        const nextIdx = e.shiftKey ? (idx <= 0 ? btns.length - 1 : idx - 1) : (idx === -1 || idx >= btns.length - 1 ? 0 : idx + 1);
+        btns[nextIdx].focus?.({ preventScroll: true });
       }
     }
   };
@@ -404,6 +409,13 @@ export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, b
   else revealTimer = setTimeout(reveal, 700);
   const closeBtn = el.querySelector('#q-theater-close');
   if (closeBtn) closeBtn.onclick = () => closeTheater();
+  const secBtn = el.querySelector('#q-theater-secondary');
+  if (secBtn && typeof secondaryAction?.onClick === 'function') {
+    secBtn.onclick = () => {
+      closeTheater({ silent: true });
+      secondaryAction.onClick();
+    };
+  }
 }
 
 export function showFreeChestReward(receipt) {
@@ -446,10 +458,29 @@ export function resolveChestMallGates(roundState, fundsEnabled) {
 }
 
 /** 渲染 Tab 3 · 宝箱主视图（同时导出为 renderInternalMarket 兼容 router.js 与安全回归测试） */
-export function renderChestView(root, _navigate, _param = null, _query = {}) {
+export function renderChestView(root, navigate, _param = null, query = {}) {
   const seq = ++chestViewSeq;
   if (typeof activeTheaterDismiss === 'function') activeTheaterDismiss({ routeLeave: true });
   const isLive = !config.isDemo;
+  const fromStake = String(query?.from || '').trim().toLowerCase() === 'stake';
+  const goBackToStake = () => {
+    A9Haptic.light();
+    if (typeof navigate === 'function') navigate('/round?action=stake');
+    else if (typeof window !== 'undefined') window.location.hash = '#/round?action=stake';
+  };
+  const buildReturnToStakeAction = () => {
+    const stageUi = deriveRoundUiState({ detail: store.state.round, user: store.state.user, serverNowMs: serverNowMs() });
+    if (!fromStake && stageUi.stage !== 'stake') return null;
+    const rid = finiteOrNull(store.state.round?.currentRound);
+    return {
+      label: rid !== null ? L(`去第 ${rid} 关锁仓参赛 ›`, `Lock for Stage ${rid} ›`) : L('去冲关锁仓参赛 ›', 'Lock for Stage ›'),
+      onClick: () => {
+        revealQueue.length = 0;
+        theaterOpen = false;
+        goBackToStake();
+      },
+    };
+  };
 
   const getWalletSnapshot = () => {
     const connected = Boolean(store.state.user.connected && (!isLive || store.state.user.address));
@@ -561,6 +592,7 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
         settlement,
         label: BigInt(settlement.bonusA9Raw) > 0n ? L('已到账 · 随机加赠生效', 'Settled · Bonus Credited') : L('已到账 · 保底直发', 'Settled · Base Payout'),
         note: L(`订单 ${oid} 已确认直发至你的钱包。`, `Order ${oid} settled straight to your wallet.`),
+        secondaryAction: buildReturnToStakeAction(),
       },
     });
     if (!deferFlush) flushRevealQueue();
@@ -841,6 +873,7 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
               bonusA9: receipt.bonusA9,
               label: L('演示开箱', 'Demo Chest'),
               note: L('演示模式：已模拟保底 + 加赠直发到账。', 'Demo mode: simulated direct wallet payout.'),
+              secondaryAction: buildReturnToStakeAction(),
             });
             return;
           }
@@ -1233,7 +1266,7 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
           const featured = tier === 'legendary';
           const skuEv = baseW !== null ? computeSkuExpectedStats(sku, state.critTiers) : null;
           return `
-            <button type="button" class="q-chest-card${featured ? ' featured' : ''}" data-pick-sku="${escapeHtml(sku.skuId)}" style="--tcol:${featured ? pal.trim : pal.body};--tsoft:${pal.soft};">
+            <button type="button" class="q-chest-card tier-${escapeHtml(tier)}${featured ? ' featured' : ''}" data-pick-sku="${escapeHtml(sku.skuId)}" style="--tcol:${featured ? pal.trim : pal.body};--tsoft:${pal.soft};">
               <span class="q-art">${chestArtSvg(tier, 48)}</span>
               <span class="q-nm">${escapeHtml(title)}</span>
               <span class="q-pr q-num">${totalGram ? `${L('合计', 'Total')} ${totalGram} <small>GRAM</small>` : (priceGram ? `${priceGram} <small>GRAM</small>` : '—')}</span>
@@ -1330,17 +1363,29 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
 
     root.innerHTML = `
       <div class="q-view" id="quest-chest-view">
-        <section class="q-card" id="q-mall-head-card">
-          <div class="q-card-h">
-            <h3><span class="q-badge gold lg">${qIcon('chest', 22)}</span> ${L('宝箱商城', 'Chest Mall')}</h3>
+        <section class="q-mall-hero" id="q-mall-head-card">
+          <div class="q-mall-hero-top">
+            <span class="q-chip q-chip-ink">${L('6 档直发', '6 TIERS')}</span>
             <a class="q-chip" href="#/rules#audit" style="text-decoration:none;">${qIcon('info', 13)} ${L('链上核验', 'On-chain audit')}</a>
           </div>
-          <p class="q-small q-muted" style="margin:0;">${L('直发钱包 · 另付 0.06 GRAM 配送费', 'Delivered to wallet · plus 0.06 GRAM delivery')}</p>
+          <h2>${L('宝箱商城', 'Chest Mall')}</h2>
+          <p>${L('保底 + 纯区间随机加赠，合并一笔直发钱包（另付 0.06 GRAM 配送费）', 'Guaranteed base + random bonus delivered straight to wallet (+0.06 GRAM delivery)')}</p>
+          <span class="q-art">${chestArtSvg('gold', 78)}</span>
           ${freeBannerHtml}
         </section>
 
+        ${fromStake ? (() => {
+          const rid = finiteOrNull(store.state.round?.currentRound);
+          return `
+            <div class="q-return-stake-bar" id="q-chest-return-stake-banner">
+              <span>${qIcon('bolt', 15)} ${rid !== null ? L(`补齐 100+ A9 后，一键回第 ${rid} 关锁仓`, `Top up 100+ A9, then jump back to Stage ${rid}`) : L('补齐 100+ A9 后，一键回冲关锁仓', 'Top up 100+ A9, then jump back to lock')}</span>
+              <button type="button" class="q-btn q-btn-red q-btn-sm" id="q-chest-back-to-stake">${L('回冲关锁仓 ›', 'Back to Lock ›')}</button>
+            </div>
+          `;
+        })() : ''}
+
         ${state.waitingOrderId ? `
-          <div class="q-notice blue" id="q-chest-waiting-banner" data-waiting-status="${escapeHtml(waitingDesc?.status || 'SUBMITTED')}" data-waiting-count="${state.waitingOrders.length || 1}">
+          <div class="q-notice blue q-sticky-order-bar" id="q-chest-waiting-banner" data-waiting-status="${escapeHtml(waitingDesc?.status || 'SUBMITTED')}" data-waiting-count="${state.waitingOrders.length || 1}">
             ${qIcon('clock', 17)}
             <span class="q-grow">${state.waitingOrders.length > 1
               ? L(`${state.waitingOrders.length} 笔订单处理中（${waitingDesc?.zh || '发币确认中'}），每笔到账后自动开箱。`, `${state.waitingOrders.length} orders in progress (${waitingDesc?.en || 'Confirming'}); each opens on settlement.`)
@@ -1427,6 +1472,9 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
       </div>
     `;
 
+    const backToStakeBtn = root.querySelector('#q-chest-back-to-stake');
+    if (backToStakeBtn) backToStakeBtn.onclick = goBackToStake;
+
     const openUnpaidBtn = root.querySelector('#q-chest-open-unpaid');
     if (openUnpaidBtn && unpaidOrder) {
       openUnpaidBtn.onclick = () => openOrderDetailSheet(unpaidOrder);
@@ -1480,6 +1528,7 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
 
     root.querySelectorAll('[data-pick-sku]').forEach((btn) => {
       btn.onclick = () => {
+        A9Haptic.light();
         const hit = skus.find((s) => s.skuId === btn.dataset.pickSku);
         if (hit) openBuySheet(hit);
       };
