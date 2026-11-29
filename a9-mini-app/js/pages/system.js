@@ -565,8 +565,8 @@ export function renderRiskMatrix(root) {
             </div>
             <div class="row-start" style="font-size:16px;font-weight:700;">${icon('shieldAlert', 18, 'text-red')} ${title}</div>
             <div class="text-sec" style="font-size:12px;">${desc}</div>
-            <button class="btn btn-primary" id="modal-resolve-btn">${icon('bolt', 15)} ${action}</button>
-            <button class="btn btn-secondary" id="modal-close-btn">${L('关闭模拟弹窗', 'Close Simulation')}</button>
+            <button class="btn btn-primary" id="modal-resolve-btn" type="button">${icon('bolt', 15)} ${action}</button>
+            <button class="btn btn-secondary" id="modal-close-btn" type="button">${L('关闭模拟弹窗', 'Close Simulation')}</button>
           `);
           document.getElementById('modal-resolve-btn').onclick = () => {
             closeModal();
@@ -762,7 +762,7 @@ export function renderNotFoundPage(root) {
         <div class="icon-badge red" style="width:46px;height:46px;border-radius:13px;">${icon('shieldAlert', 22)}</div>
         <div class="num-xl" style="margin-top:4px;">404</div>
         <div class="text-sec" style="font-size:12px;">${L('该页面不存在或路由链接已失效', 'This page was not found or the link has expired')}</div>
-        <button class="btn btn-primary btn-sm" style="margin-top:8px;" data-nav="/round">${icon('arrowLeft', 14)} ${L('返回冲关', 'Back to Quest')}</button>
+        <button class="btn btn-primary btn-sm" style="margin-top:8px;" data-nav="/round" type="button">${icon('arrowLeft', 14)} ${L('返回冲关', 'Back to Quest')}</button>
       </div>
       <div class="sw-menu-group">
         <a class="sw-menu-row" href="#/round">

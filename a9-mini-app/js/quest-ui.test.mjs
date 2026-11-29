@@ -54,6 +54,13 @@ function makeRoot() {
   };
 }
 
+async function waitFor(predicate, timeoutMs = 800, intervalMs = 10) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
 test('quest-ui: stage-view covers all 9 canonical stages, blocks premature 通关 at 8/12 charge, and guards null/zero countdown', async () => {
   setupBrowserStubs('live', false);
   const { store } = await import('./store.js');
@@ -1552,16 +1559,20 @@ test('audit fix #1: Newly purchased chest completion keeps polling existing in-f
     const skuBtn = makeEl('sku-bronze', { dataset: { pickSku: 'chest_bronze' } });
     const confirmBuyBtn = makeEl('q-confirm-buy-chest');
     const root = { isConnected: true, innerHTML: '', querySelector: () => null, querySelectorAll: (s) => (s === '[data-pick-sku]' ? [skuBtn] : []) };
+    const waitCond = async (fn, ms = 800) => {
+      const dl = Date.now() + ms;
+      while (!fn() && Date.now() < dl) await new Promise((r) => setTimeout(r, 10));
+    };
     renderInternalMarket(root, () => {});
-    await new Promise((r) => setTimeout(r, 25));
+    await waitCond(() => typeof skuBtn.onclick === 'function');
     skuBtn.onclick();
     await confirmBuyBtn.onclick();
-    await new Promise((r) => setTimeout(r, 45));
+    await waitCond(() => theaterLog.length >= 1);
     assert.equal(theaterLog.length, 1, 'ord_NEW must reveal first');
     assert.match(theaterLog[0].html, /ord_NEW/);
     assert.match(theaterLog[0].html, /1,600 A9/);
     theaterLog[0].closeBtn.onclick();
-    await new Promise((r) => setTimeout(r, 60));
+    await waitCond(() => theaterLog.length >= 2);
     assert.equal(theaterLog.length, 2, 'ord_OLD must keep polling after ord_NEW completes and reveal once');
     assert.match(theaterLog[1].html, /ord_OLD/);
     assert.match(theaterLog[1].html, /3,250 A9/);
@@ -1621,10 +1632,7 @@ test('audit fix #6: Leaving page via hashchange dismisses chest theater overlay 
 
   const root = makeRoot();
   renderInternalMarket(root, () => {});
-  const deadline = Date.now() + 800;
-  while (theaterLog.length < 1 && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 10));
-  }
+  await waitFor(() => theaterLog.length >= 1);
 
   // ord_L1 theater is open and ord_L2 is queued behind it
   assert.equal(theaterLog.length, 1);

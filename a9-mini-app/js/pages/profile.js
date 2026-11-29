@@ -491,9 +491,9 @@ export function renderProofDetail(root, navigate, certId) {
           <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 34)}</span>
           <div style="font-weight:900;font-size:16px;margin-top:4px;">${L('暂无闯关凭证', 'No Quest Pass Yet')}</div>
           <div class="num-xs text-muted" style="max-width:250px;">${L('完成任意一轮 A9 锁仓入场后，将自动铸造链上 SBT 锁仓凭证。', 'Complete any round A9 lock entry to mint your on-chain SBT pass.')}</div>
-          <button class="btn btn-primary btn-sm" style="margin-top:10px;" data-nav="/challenge/confirm">${icon('bolt', 14)} ${L('立即入场获取凭证', 'Enter to Mint')}</button>
+          <button class="btn btn-primary btn-sm" style="margin-top:10px;" data-nav="/challenge/confirm" type="button">${icon('bolt', 14)} ${L('立即入场获取凭证', 'Enter to Mint')}</button>
         </div>
-        <button class="btn btn-secondary" data-nav="/profile">${icon('arrowLeft', 15)} ${L('返回我的', 'Back to Me')}</button>
+        <button class="btn btn-secondary" data-nav="/profile" type="button">${icon('arrowLeft', 15)} ${L('返回我的', 'Back to Me')}</button>
       </div>
     `;
     return;
@@ -584,8 +584,8 @@ export function renderProofDetail(root, navigate, certId) {
       </div>
 
       <div class="grid-2">
-        <button class="btn btn-nt-green" id="btn-flex-cert" style="min-height:46px;font-size:14px;">${icon('qr', 15)} ${L('生成凭证海报', 'Proof Poster')}</button>
-        <button class="btn btn-secondary" id="btn-x-proof" style="min-height:46px;font-size:14px;">${icon('xBrand', 14)} ${L('发 X 炫耀凭证', 'Share on X')}</button>
+        <button class="btn btn-nt-green" id="btn-flex-cert" style="min-height:46px;font-size:14px;" type="button">${icon('qr', 15)} ${L('生成凭证海报', 'Proof Poster')}</button>
+        <button class="btn btn-secondary" id="btn-x-proof" style="min-height:46px;font-size:14px;" type="button">${icon('xBrand', 14)} ${L('发 X 炫耀凭证', 'Share on X')}</button>
       </div>
 
       <div class="sw-menu-group">
@@ -652,7 +652,7 @@ export function renderProofDetail(root, navigate, certId) {
         <div class="sheet-handle"></div>
         <div class="row-between">
           <div class="card-title">${icon('qr', 15, 'text-gold')} ${L('链上凭证炫耀海报', 'Proof Poster')}</div>
-          <button class="icon-btn" id="flex-close" aria-label="Close">${icon('x', 15)}</button>
+          <button class="icon-btn" id="flex-close" aria-label="Close" type="button">${icon('x', 15)}</button>
         </div>
         <div class="seg-tabs">
           <button class="seg-tab ${posterMode === 'flex' ? 'active' : ''}" data-pmode="flex" type="button">${L('凭证战报卡', 'Proof Card')}</button>
@@ -660,8 +660,8 @@ export function renderProofDetail(root, navigate, certId) {
         </div>
         <canvas id="flex-modal-canvas" class="poster-canvas ${posterMode === 'story' ? 'story-aspect' : ''}"></canvas>
         <div class="grid-2">
-          <button class="btn btn-nt-green" id="flex-dl-btn" style="min-height:46px;font-size:14px;">${icon('download', 15)} ${L('保存高清 PNG', 'Save PNG')}</button>
-          <button class="btn btn-secondary" id="flex-story-btn" style="min-height:46px;font-size:14px;">${icon('story', 15)} ${L('一键发 TG Story', 'Post TG Story')}</button>
+          <button class="btn btn-nt-green" id="flex-dl-btn" style="min-height:46px;font-size:14px;" type="button">${icon('download', 15)} ${L('保存高清 PNG', 'Save PNG')}</button>
+          <button class="btn btn-secondary" id="flex-story-btn" style="min-height:46px;font-size:14px;" type="button">${icon('story', 15)} ${L('一键发 TG Story', 'Post TG Story')}</button>
         </div>
       `);
       const cv = document.getElementById('flex-modal-canvas');

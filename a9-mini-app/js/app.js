@@ -979,7 +979,7 @@ function openSimDrawer() {
         <div class="sheet-handle"></div>
         <div class="row-between">
           <div class="card-title">${icon('sliders', 16, failed ? 'text-red' : 'text-gold')} ${L('演示控制台暂不可用', 'Demo Console Unavailable')}</div>
-          <button class="icon-btn" id="sim-close" aria-label="Close">${icon('x', 15)}</button>
+          <button class="icon-btn" id="sim-close" aria-label="Close" type="button">${icon('x', 15)}</button>
         </div>
         <div class="text-sec" style="font-size:12px;line-height:1.6;">
           ${failed
@@ -1007,49 +1007,49 @@ function openSimDrawer() {
       <div class="sheet-handle"></div>
       <div class="row-between">
         <div class="card-title">${icon('sliders', 16, 'text-green')} ${L('演示场景切换', 'Demo Scene Switch')}</div>
-        <button class="icon-btn" id="sim-close" aria-label="Close">${icon('x', 15)}</button>
+        <button class="icon-btn" id="sim-close" aria-label="Close" type="button">${icon('x', 15)}</button>
       </div>
       <div class="caps text-muted">${L('仅演示模式生效 · 数据不会进入真实模式', 'DEMO ONLY · never persisted in live mode')}</div>
 
       <div class="caps text-muted">${L('轮次阶段', 'Round Stage')}</div>
       <div class="grid-2">
-        <button class="quick-btn ${round.stage === 'warmup' ? 'active' : ''}" data-sim-stage="warmup">${L('1. 开局倒计时', '1. Pre-Round')}</button>
-        <button class="quick-btn ${round.stage === 'participation' ? 'active' : ''}" data-sim-stage="participation">${L('2. 24H 锁仓开放', '2. 24H Lock')}</button>
-        <button class="quick-btn ${round.stage === 'observation' ? 'active' : ''}" data-sim-stage="observation">${L('3. 12H 冲价中', '3. 12H Push')}</button>
-        <button class="quick-btn ${round.stage === 'settlement_success' ? 'active' : ''}" data-sim-stage="settlement_success">${L('4. 通关派奖', '4. Passed')}</button>
-        <button class="quick-btn ${round.stage === 'settlement_burn' ? 'active' : ''}" data-sim-stage="settlement_burn">${L('5. 未通关 · 自动止损', '5. Auto Stop-Loss')}</button>
-        <button class="quick-btn ${round.stage === 'halted' ? 'active' : ''}" data-sim-stage="halted">${L('6. 异常中止 · 退回本金', '6. Aborted · Refund')}</button>
+        <button class="quick-btn ${round.stage === 'warmup' ? 'active' : ''}" data-sim-stage="warmup" type="button">${L('1. 开局倒计时', '1. Pre-Round')}</button>
+        <button class="quick-btn ${round.stage === 'participation' ? 'active' : ''}" data-sim-stage="participation" type="button">${L('2. 24H 锁仓开放', '2. 24H Lock')}</button>
+        <button class="quick-btn ${round.stage === 'observation' ? 'active' : ''}" data-sim-stage="observation" type="button">${L('3. 12H 冲价中', '3. 12H Push')}</button>
+        <button class="quick-btn ${round.stage === 'settlement_success' ? 'active' : ''}" data-sim-stage="settlement_success" type="button">${L('4. 通关派奖', '4. Passed')}</button>
+        <button class="quick-btn ${round.stage === 'settlement_burn' ? 'active' : ''}" data-sim-stage="settlement_burn" type="button">${L('5. 未通关 · 自动止损', '5. Auto Stop-Loss')}</button>
+        <button class="quick-btn ${round.stage === 'halted' ? 'active' : ''}" data-sim-stage="halted" type="button">${L('6. 异常中止 · 退回本金', '6. Aborted · Refund')}</button>
       </div>
 
       <div class="caps text-muted">${L('12H 冲价时段状态演练', '12H Push Slot Simulation')}</div>
       <div class="grid-2">
-        <button class="quick-btn" data-sim-radar="pass">${L('当前段确认 · 达标', 'Confirm Slot · Met')}</button>
-        <button class="quick-btn" data-sim-radar="miss">${L('当前段确认 · 未达标', 'Confirm Slot · Miss')}</button>
-        <button class="quick-btn" data-sim-radar="duplicate">${L('重复推送相同数据', 'Duplicate Payload')}</button>
-        <button class="quick-btn" data-sim-radar="batch">${L('批量补齐历史时段', 'Batch Backfill')}</button>
+        <button class="quick-btn" data-sim-radar="pass" type="button">${L('当前段确认 · 达标', 'Confirm Slot · Met')}</button>
+        <button class="quick-btn" data-sim-radar="miss" type="button">${L('当前段确认 · 未达标', 'Confirm Slot · Miss')}</button>
+        <button class="quick-btn" data-sim-radar="duplicate" type="button">${L('重复推送相同数据', 'Duplicate Payload')}</button>
+        <button class="quick-btn" data-sim-radar="batch" type="button">${L('批量补齐历史时段', 'Batch Backfill')}</button>
       </div>
 
       <div class="caps text-muted">${L('我的视图', 'Me View')}</div>
       <div class="grid-2">
-        <button class="quick-btn ${user.profileMode !== 'empty' ? 'active' : ''}" data-sim-profile-mode="active">${L('持仓', 'Active Vault')}</button>
-        <button class="quick-btn ${user.profileMode === 'empty' ? 'active' : ''}" data-sim-profile-mode="empty">${L('空态', 'Empty State')}</button>
+        <button class="quick-btn ${user.profileMode !== 'empty' ? 'active' : ''}" data-sim-profile-mode="active" type="button">${L('持仓', 'Active Vault')}</button>
+        <button class="quick-btn ${user.profileMode === 'empty' ? 'active' : ''}" data-sim-profile-mode="empty" type="button">${L('空态', 'Empty State')}</button>
       </div>
 
       <div class="caps text-muted">${L('战队角色', 'Squad Role')}</div>
       <div class="grid-3">
-        <button class="quick-btn ${team.role === 'captain' ? 'active' : ''}" data-sim-role="captain">${L('队长', 'Captain')}</button>
-        <button class="quick-btn ${team.role === 'member' ? 'active' : ''}" data-sim-role="member">${L('成员', 'Member')}</button>
-        <button class="quick-btn ${team.role === 'none' ? 'active' : ''}" data-sim-role="none">${L('大厅', 'Lobby')}</button>
+        <button class="quick-btn ${team.role === 'captain' ? 'active' : ''}" data-sim-role="captain" type="button">${L('队长', 'Captain')}</button>
+        <button class="quick-btn ${team.role === 'member' ? 'active' : ''}" data-sim-role="member" type="button">${L('成员', 'Member')}</button>
+        <button class="quick-btn ${team.role === 'none' ? 'active' : ''}" data-sim-role="none" type="button">${L('大厅', 'Lobby')}</button>
       </div>
 
       <div class="caps text-muted">${L('快捷直达', 'Jump To')}</div>
       <div class="grid-2">
-        <button class="quick-btn" data-sim-nav="/round?stage=warmup">${icon('flame', 13)} ${L('开局预热', 'Pre-Round')}</button>
-        <button class="quick-btn" data-sim-nav="/market">${icon('swap', 13)} ${L('宝箱商城', 'Chest Mall')}</button>
-        <button class="quick-btn" data-sim-nav="/team/invite">${icon('qr', 13)} ${L('邀友赢奖', 'Invite & Earn')}</button>
-        <button class="quick-btn" data-sim-nav="/rewards">${icon('bolt', 13)} ${L('我的奖励', 'My Rewards')}</button>
-        <button class="quick-btn" data-sim-nav="/settings">${icon('settings', 13)} ${L('设置', 'Settings')}</button>
-        <button class="quick-btn" data-sim-nav="/rules">${icon('book', 13)} ${L('规则与透明', 'Rules & Transparency')}</button>
+        <button class="quick-btn" data-sim-nav="/round?stage=warmup" type="button">${icon('flame', 13)} ${L('开局预热', 'Pre-Round')}</button>
+        <button class="quick-btn" data-sim-nav="/market" type="button">${icon('swap', 13)} ${L('宝箱商城', 'Chest Mall')}</button>
+        <button class="quick-btn" data-sim-nav="/team/invite" type="button">${icon('qr', 13)} ${L('邀友赢奖', 'Invite & Earn')}</button>
+        <button class="quick-btn" data-sim-nav="/rewards" type="button">${icon('bolt', 13)} ${L('我的奖励', 'My Rewards')}</button>
+        <button class="quick-btn" data-sim-nav="/settings" type="button">${icon('settings', 13)} ${L('设置', 'Settings')}</button>
+        <button class="quick-btn" data-sim-nav="/rules" type="button">${icon('book', 13)} ${L('规则与透明', 'Rules & Transparency')}</button>
       </div>
     </div>
   `;
@@ -1412,7 +1412,7 @@ async function openChestAssistModal(chestId) {
     <div class="sheet-handle"></div>
     <div class="row-between" style="margin-bottom:8px;">
       <div class="card-title">${icon('bolt', 15, 'text-gold')} ${isBoost ? L('A9 付费随机宝箱', 'A9 Paid Random Chest') : L('双人同行礼 · 开启 A9 宝箱', 'Co-Op Chest Gift · A9')}</div>
-      <button class="icon-btn" id="chest-assist-close" aria-label="Close">${icon('x', 15)}</button>
+      <button class="icon-btn" id="chest-assist-close" aria-label="Close" type="button">${icon('x', 15)}</button>
     </div>
     <div class="sub-tile" style="margin-bottom:12px;">
       <div class="row-between">
