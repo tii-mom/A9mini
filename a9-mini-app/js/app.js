@@ -8,7 +8,7 @@ import { peekDemoModule } from './demo-loader.js';
 
 import { store } from './store.js';
 import { config } from './config.js';
-import { loadSnapshot, mapRoundView, sanitizeUserErrorMessage, submitStartAppAttribution, fetchChestById, assistChestById, rawToA9, fetchMe, serverNowMs } from './data.js';
+import { loadSnapshot, mapRoundView, sanitizeUserErrorMessage, submitStartAppAttribution, fetchChestById, assistChestById, rawToA9, fetchMe, fetchUserPortfolio, fetchPromoBalance, serverNowMs } from './data.js';
 import { A9TMA, A9Haptic, isReducedMotion } from './tma.js';
 import { A9Audio, bindKineticSurfaces, cleanupKineticSurfaces } from './audio.js';
 import { matchRoute, resolveRouteAlias, getCachedRouteHandler, loadRouteHandler } from './router.js';
@@ -708,15 +708,20 @@ export async function renderCurrentRoute() {
   }
   try {
     const cachedRender = getCachedRouteHandler(route);
-    const stylesReady = areStylesheetsLoaded(route.styles);
+    const isQuestTab = route.shell === 'tab';
+    const stylesReady = isQuestTab || areStylesheetsLoaded(route.styles);
+    if (isQuestTab && !areStylesheetsLoaded(route.styles)) {
+      // Quest 主 Tab 已由首屏同步加载的 tokens/components/quest.css 完整驱动，后台静默预热旧样式，零阻塞渲染
+      ensureStylesheets(route.styles).catch(() => {});
+    }
     if (cachedRender && stylesReady) {
       cachedRender(renderTarget, navigate, param, query);
     } else {
       renderTarget.setAttribute?.('aria-busy', 'true');
-      renderTarget.innerHTML = route.shell === 'tab'
+      renderTarget.innerHTML = isQuestTab
         ? `<div class="nt-boot-skeleton" role="status" aria-label="${L('正在加载页面', 'Loading page')}"><div class="nt-skel-card nt-skel-hero"></div><div class="nt-skel-grid"><i></i><i></i><i></i><i></i></div><div class="nt-skel-card"></div></div>`
         : `<div class="nt-boot-skeleton" role="status" aria-label="${L('正在加载页面', 'Loading page')}"><div class="nt-skel-card nt-skel-hero"></div><div class="nt-skel-card"></div></div>`;
-      const stylesPromise = ensureStylesheets(route.styles);
+      const stylesPromise = isQuestTab ? Promise.resolve() : ensureStylesheets(route.styles);
       // 防止路由脚本先失败时样式 Promise 产生未处理的 rejection
       stylesPromise.catch(() => {});
       const render = await loadRouteHandler(route);
@@ -759,6 +764,17 @@ export async function renderCurrentRoute() {
       if (!window.__A9_APP_READY_TS && seq === routeRenderSeq && renderTarget.isConnected && !mainEl.querySelector('.nt-boot-skeleton')) {
         window.__A9_APP_READY_TS = performance.now() + performance.timeOrigin;
         window.dispatchEvent(new Event('a9:app-ready'));
+        // 首屏就绪后利用浏览器空闲时间静默预加载其余 3 个主 Tab 模块，实现零延迟切 Tab
+        const warmTabs = () => {
+          for (const tab of TABS) {
+            const target = matchRoute(`#${tab.path}`).route;
+            if (target && !getCachedRouteHandler(target)) {
+              loadRouteHandler(target).catch(() => {});
+            }
+          }
+        };
+        if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(warmTabs, { timeout: 2500 });
+        else setTimeout(warmTabs, 1200);
       }
     });
   }
@@ -1373,18 +1389,23 @@ if (!config.isDemo && startParsed?.raw && (startParsed.isAttribution || startPar
     })
     .catch(() => {});
 }
-// Live + Telegram 环境启动同步 /api/me，恢复 tgBound、username、服务端已绑定钱包与 72h 换绑状态
+// Live + Telegram 环境启动同步 /api/me，恢复 tgBound、username、服务端已绑定钱包与 72h 换绑状态，并提前预热钱包余额与金库缓存
 if (!config.isDemo && A9TMA.getRawInitData()) {
   fetchMe()
     .then((me) => {
       if (!me) return;
+      const boundAddr = me.wallet?.address || null;
       store.update((s) => {
         s.user.tgBound = Boolean(me.telegramUserId || me.user?.id || me.telegram?.id);
         const uname = me.user?.username || me.telegram?.username || '';
         if (uname) s.user.username = uname.startsWith('@') ? uname : `@${uname}`;
         s.user.pendingSwitch = me.wallet?.pendingSwitch || null;
-        s.user.serverBoundWallet = me.wallet?.address || null;
+        s.user.serverBoundWallet = boundAddr;
       });
+      if (boundAddr) {
+        fetchUserPortfolio(boundAddr).catch(() => {});
+        fetchPromoBalance(boundAddr).catch(() => {});
+      }
     })
     .catch(() => {});
 }

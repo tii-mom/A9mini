@@ -60,10 +60,11 @@ export const ENDPOINTS = Object.freeze({
   predictionActivate: '/api/prediction/activate',
   progressionMe: (roundId) => `/api/progression/me${roundId !== undefined && roundId !== null ? `?roundId=${encodeURIComponent(roundId)}` : ''}`,
   progressionClaim: '/api/progression/claim',
-  userProfile: (wallet, { fromRound = null, toRound = null } = {}) => {
+  userProfile: (wallet, { fromRound = null, toRound = null, fresh = false } = {}) => {
     const qs = new URLSearchParams();
     if (fromRound !== null && fromRound !== undefined) qs.set('fromRound', String(fromRound));
     if (toRound !== null && toRound !== undefined) qs.set('toRound', String(toRound));
+    if (fresh) qs.set('fresh', '1');
     const q = qs.toString();
     return `/api/user/${encodeURIComponent(wallet)}${q ? `?${q}` : ''}`;
   },
@@ -161,6 +162,17 @@ export function serverNowMs() {
 
 /** 飞行中请求去重（仅限只读请求） */
 const inflightRequests = new Map();
+/** 内存短缓存（仅限显式启用 cacheTtlMs 的只读接口，绝不写入 localStorage/sessionStorage） */
+const SHORT_READ_CACHE_TTL_MS = 8_000;
+const SHORT_READ_CACHE_MAX = 64;
+const shortReadCache = new Map();
+
+function invalidateShortReadCache(pathFragment) {
+  if (!pathFragment || shortReadCache.size === 0) return;
+  for (const key of shortReadCache.keys()) {
+    if (key.includes(pathFragment)) shortReadCache.delete(key);
+  }
+}
 
 /** 生成请求去重键：纳入路径、方法、认证身份、有效头与超时 */
 function makeRequestKey(path, method, initData, extraHeaders, timeoutMs) {
@@ -170,11 +182,19 @@ function makeRequestKey(path, method, initData, extraHeaders, timeoutMs) {
 }
 
 /** BAM ApiResponse<T> 信封：{ ok, data, ts } | { ok:false, error:{code,message} } */
-async function request(path, { timeoutMs = config.timeoutMs, method = 'GET', body: payload, headers: extraHeaders = null, fresh = false } = {}) {
+async function request(path, { timeoutMs = config.timeoutMs, method = 'GET', body: payload, headers: extraHeaders = null, fresh = false, cacheTtlMs = 0 } = {}) {
   // 只读请求去重：同一路径、方法、身份、头、超时在途时复用 Promise
   const initData = config.isDemo ? '' : A9TMA.getRawInitData();
   const isReadOnly = payload === undefined && (method === 'GET' || method === 'HEAD');
   const requestKey = isReadOnly && !fresh ? makeRequestKey(path, method, initData, extraHeaders, timeoutMs) : null;
+
+  if (isReadOnly && requestKey && cacheTtlMs > 0) {
+    const cached = shortReadCache.get(requestKey);
+    if (cached) {
+      if (Date.now() < cached.expiresAt) return cached.data;
+      shortReadCache.delete(requestKey);
+    }
+  }
 
   if (isReadOnly && requestKey && inflightRequests.has(requestKey)) {
     return inflightRequests.get(requestKey);
@@ -230,8 +250,15 @@ async function request(path, { timeoutMs = config.timeoutMs, method = 'GET', bod
   // 只读请求缓存飞行中 Promise，捕获 rejection 避免未处理错误
   if (isReadOnly && requestKey) {
     inflightRequests.set(requestKey, promise);
-    promise.then(() => {
+    promise.then((data) => {
       if (inflightRequests.get(requestKey) === promise) inflightRequests.delete(requestKey);
+      if (cacheTtlMs > 0) {
+        if (shortReadCache.size >= SHORT_READ_CACHE_MAX) {
+          const oldestKey = shortReadCache.keys().next().value;
+          if (oldestKey !== undefined) shortReadCache.delete(oldestKey);
+        }
+        shortReadCache.set(requestKey, { data, expiresAt: Date.now() + cacheTtlMs });
+      }
     }, () => {
       // 失败或完成后清理，允许重试
       inflightRequests.delete(requestKey);
@@ -814,10 +841,12 @@ export async function requestPromoClaimIntent(walletAddress) {
   });
 }
 
-/** 查询当前钱包的推广可领余额（真实只读接口）。 */
-export async function fetchPromoBalance(walletAddress) {
+/** 查询当前钱包的推广可领余额（真实只读接口；支持 8 秒内存短缓存与 fresh 强制刷新）。 */
+export async function fetchPromoBalance(walletAddress, { fresh = false } = {}) {
   if (!walletAddress) return null;
-  return request(ENDPOINTS.promoBalance(walletAddress));
+  const path = ENDPOINTS.promoBalance(walletAddress);
+  if (fresh) invalidateShortReadCache(path);
+  return request(path, { fresh, cacheTtlMs: fresh ? 0 : SHORT_READ_CACHE_TTL_MS });
 }
 
 /** 查询单笔推广领奖单状态（轮询热钱包自动出账进度）。 */
@@ -1106,9 +1135,13 @@ export async function submitStartAppAttribution({ startParam, referrerId = null 
   });
 }
 
-/** 读取用户统一持仓与额度（A9 JettonWallet / 质押凭证 / 推广 / 商城 / 战队），支持可选历史轮次分页。 */
+/** 读取用户统一持仓与额度（A9 JettonWallet / 质押凭证 / 推广 / 商城 / 战队），支持可选历史轮次分页与 8 秒内存短缓存。 */
 export async function fetchUserPortfolio(walletAddress, { fromRound = null, toRound = null, fresh = false } = {}) {
-  return request(ENDPOINTS.userProfile(walletAddress, { fromRound, toRound }), { fresh });
+  if (fresh && walletAddress) invalidateShortReadCache(`/api/user/${encodeURIComponent(walletAddress)}`);
+  return request(ENDPOINTS.userProfile(walletAddress, { fromRound, toRound, fresh }), {
+    fresh,
+    cacheTtlMs: fresh ? 0 : SHORT_READ_CACHE_TTL_MS,
+  });
 }
 
 /**

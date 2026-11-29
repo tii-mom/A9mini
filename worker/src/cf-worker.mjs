@@ -280,6 +280,11 @@ const memIdentityStore = new MemoryIdentityStore();
 const memBroadcastLog = new MemoryBroadcastLog();
 // 按 `${apiBase}:${rcAddr}` 分桶存储链上缓存，防止同 isolate 多环境配置串数据
 const memChainCacheByTarget = new Map();
+// 钱包链上持仓 10 秒短缓存 + 并发去重（显式 ?fresh=1 或 no-store 时绕过，保障签名前永远读最新链上状态）
+const USER_PORTFOLIO_CACHE_TTL_SEC = 10;
+const USER_PORTFOLIO_CACHE_MAX = 500;
+const memUserPortfolioCache = new Map();
+const memUserPortfolioInflight = new Map();
 
 function buildBroadcaster(env, { socialStore, identityStore, hasD1 }) {
   return new TelegramBroadcaster({
@@ -752,6 +757,7 @@ export default {
       };
     };
 
+    const bypassUserCache = query.fresh === '1' || /no-store|no-cache/i.test(String(headers['cache-control'] || ''));
     const userReader = (tc && (jmAddr || rcAddr))
       ? (wallet, rangeOpts = {}) => {
           let roundIds = Array.isArray(rangeOpts?.roundIds) && rangeOpts.roundIds.length
@@ -767,11 +773,33 @@ export default {
               roundIds = rounds.map((r) => r.roundId);
             }
           }
-          return tc.fetchUserPortfolio(wallet, {
+          const cacheKey = `${env.TONCENTER_API_BASE || ''}:${jmAddr || ''}:${rcAddr || ''}:${wallet}:${roundIds.join(',')}`;
+          if (!bypassUserCache) {
+            const cached = memUserPortfolioCache.get(cacheKey);
+            if (cached && (nowSec - cached.fetchedAt) <= USER_PORTFOLIO_CACHE_TTL_SEC) {
+              return Promise.resolve(cached.data);
+            }
+            const inflight = memUserPortfolioInflight.get(cacheKey);
+            if (inflight) return inflight;
+          }
+          const p = tc.fetchUserPortfolio(wallet, {
             jettonMasterAddress: jmAddr,
             roundControllerAddress: rcAddr,
             roundIds,
+          }).then((res) => {
+            if (res && res.onchainAvailable) {
+              if (memUserPortfolioCache.size >= USER_PORTFOLIO_CACHE_MAX) {
+                const oldest = memUserPortfolioCache.keys().next().value;
+                if (oldest !== undefined) memUserPortfolioCache.delete(oldest);
+              }
+              memUserPortfolioCache.set(cacheKey, { fetchedAt: nowSec, data: res });
+            }
+            return res;
+          }).finally(() => {
+            if (memUserPortfolioInflight.get(cacheKey) === p) memUserPortfolioInflight.delete(cacheKey);
           });
+          if (!bypassUserCache) memUserPortfolioInflight.set(cacheKey, p);
+          return p;
         }
       : null;
 
@@ -825,7 +853,17 @@ export default {
       }
       return resp;
     }
-    return new Response(JSON.stringify(out.body), { status: out.status, headers: corsHeaders('application/json; charset=utf-8', {}, corsOrigin) });
+    const isPublicReadRoute = request.method === 'GET' && out.status === 200 && query.fresh !== '1' && (
+      url.pathname === '/api/config' ||
+      url.pathname === '/api/rounds' ||
+      /^\/api\/rounds\/\d+$/.test(url.pathname) ||
+      url.pathname === '/api/chests/crit-feed' ||
+      url.pathname === '/api/v17/airdrop/draws'
+    );
+    const jsonExtraHeaders = isPublicReadRoute
+      ? { 'cache-control': 'public, max-age=5, s-maxage=5, stale-while-revalidate=15' }
+      : { 'cache-control': 'no-store' };
+    return new Response(JSON.stringify(out.body), { status: out.status, headers: corsHeaders('application/json; charset=utf-8', jsonExtraHeaders, corsOrigin) });
   },
 
   /** Cloudflare Cron 定时巡检：同步链上最新轮次写入 D1 缓存、自动结算预言池并幂等推送战队 TG 群战报。 */

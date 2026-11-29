@@ -549,7 +549,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         if (wallet !== store.state.user.address || !ticket || !quote?.valid) {
           if (quote?.reason === 'MATURED_USE_NORMAL_CLAIM') {
             showToast(L('该票据已满期解锁，请直接使用普通领取，无需急提销毁', 'Ticket is fully vested; use normal Claim with zero burn'), 'amber');
-            void loadAll();
+            void loadAll({ fresh: true });
             return;
           }
           throw new Error(L('急提报价字段缺失或票据状态已更新，已中止并请刷新重试', 'Cashout quote incomplete or ticket changed. Refresh and retry.'));
@@ -590,7 +590,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
             ? L('该票据已满期解锁，请直接普通领取', 'Ticket matured. Use normal Claim.')
             : L('票据状态或急提报价已失效，请刷新后确认', 'Ticket or cashout quote changed. Refresh and confirm.');
           showToast(msg, 'amber');
-          void loadAll();
+          void loadAll({ fresh: true });
           return;
         }
         if (isLive) ticket = latestTicket;
@@ -619,7 +619,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
           return (!ticket.principalDone && next.principalDone) || (!ticket.immediateClaimed && next.immediateClaimed) ||
             BigInt(next.lockedClaimedRaw ?? 0) > BigInt(ticket.lockedClaimedRaw ?? 0);
         },
-        onConfirmed: () => { if (root.isConnected) void loadAll(); },
+        onConfirmed: () => { if (root.isConnected) void loadAll({ fresh: true }); },
       });
       showToast(L('交易已提交，等待链上确认', 'Transaction submitted. Awaiting confirmation.'));
     } catch (error) {
@@ -679,7 +679,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     }
     if (!quote.valid) {
       showToast(L('急提报价字段不完整或票据状态已变更，请刷新后重试', 'Cashout quote unavailable or ticket updated; please refresh'), 'error');
-      void loadAll();
+      void loadAll({ fresh: true });
       return;
     }
 
@@ -1175,13 +1175,13 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     if (connBtn) connBtn.onclick = () => tonConnect.openConnectModal(() => renderVaultView(root, _navigate, _param, query));
 
     const retryBtn = root.querySelector('#q-vault-retry');
-    if (retryBtn) retryBtn.onclick = () => loadAll();
+    if (retryBtn) retryBtn.onclick = () => loadAll({ fresh: true });
     const loadEarlierBtn = root.querySelector('#q-load-earlier-tickets');
     if (loadEarlierBtn) loadEarlierBtn.onclick = () => void loadEarlierTickets();
     const promoRetryBtn = root.querySelector('#q-promo-retry');
-    if (promoRetryBtn) promoRetryBtn.onclick = () => loadAll();
+    if (promoRetryBtn) promoRetryBtn.onclick = () => loadAll({ fresh: true });
     const promoVerifyBtn = root.querySelector('#q-promo-verify');
-    if (promoVerifyBtn) promoVerifyBtn.onclick = () => tonConnect.openConnectModal(() => loadAll());
+    if (promoVerifyBtn) promoVerifyBtn.onclick = () => tonConnect.openConnectModal(() => loadAll({ fresh: true }));
 
     const heroClaimBtn = root.querySelector('#q-vault-claim-hero');
     if (heroClaimBtn) {
@@ -1250,7 +1250,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       if (!store.fundsEnabled || state.activationBusy || !hasPendingReward ||
           reward.wallet !== (store.state.user.connected ? store.state.user.address : null) || reward.uid !== getEffectiveUserId(store.state.user)) return;
       if (!reward.wallet) {
-        tonConnect.openConnectModal(() => loadAll());
+        tonConnect.openConnectModal(() => loadAll({ fresh: true }));
         return;
       }
       state.activationBusy = true;
@@ -1260,7 +1260,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         state.pendingReward = null;
         if (seq === vaultViewSeq && root.isConnected && reward.wallet === store.state.user.address) {
           showToast(L('奖励已计入推广余额', 'Rewards added to your promo balance'));
-          await loadAll();
+          await loadAll({ fresh: true });
         }
       } catch (err) {
         showToast(err?.message || L('激活失败，请重试', 'Activation failed. Try again.'), 'error');
@@ -1332,7 +1332,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
             },
             onConfirmed: () => {
               showToast(L('推广奖励已到账钱包！', 'Promo rewards credited!'));
-              void loadAll();
+              void loadAll({ fresh: true });
             },
           });
           showToast(L('已发起 0.06 GRAM 领币转账，正在核验自动发币…', 'Fee sent, awaiting automatic A9 payout…'));
@@ -1393,7 +1393,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     }
   };
 
-  const loadAll = async () => {
+  const loadAll = async ({ fresh = false } = {}) => {
     const reqLoadSeq = ++loadSeq;
     const addr = store.state.user.connected ? store.state.user.address : null;
     if (addr !== state.lastWallet) {
@@ -1424,8 +1424,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       try { await loadDemoModule(); } catch (_) {}
     }
     const [pfRes, prRes, rewardRes] = await Promise.allSettled([
-      isLive && addr ? fetchUserPortfolio(addr) : null,
-      isLive && addr ? fetchPromoBalance(addr) : null,
+      isLive && addr ? fetchUserPortfolio(addr, { fresh }) : null,
+      isLive && addr ? fetchPromoBalance(addr, { fresh }) : null,
       loadReward ? fetchPredictionUser(uid, store.state.round.currentRound) : null,
     ]);
     if (seq !== vaultViewSeq || reqLoadSeq !== loadSeq || !root.isConnected || addr !== (store.state.user.connected ? store.state.user.address : null) || uid !== getEffectiveUserId(store.state.user)) return;

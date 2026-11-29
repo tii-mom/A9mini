@@ -21,8 +21,12 @@
   <script src="./js/theme-init.js"></script>
   <!-- Telegram WebApp SDK（defer：不阻塞首屏解析，严格按文档顺序早于 module app.js 执行） -->
   <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
-  <!-- 首屏关键 ES 模块预加载 -->
+  <!-- 首屏关键 ES 模块并行预加载（拍平模块瀑布流） -->
   <link rel="modulepreload" href="./js/app.js" />
+  <link rel="modulepreload" href="./js/config.js" />
+  <link rel="modulepreload" href="./js/store.js" />
+  <link rel="modulepreload" href="./js/router.js" />
+  <link rel="modulepreload" href="./js/tma.js" />
   <link rel="modulepreload" href="./js/data.js" />
   <link rel="modulepreload" href="./js/quest/stage-view.js" />
   <!-- 双端统一设计变量 + 底层弹窗兼容样式 + Quest 视图层样式 -->
