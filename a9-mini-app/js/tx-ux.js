@@ -66,7 +66,10 @@ export function buildTonviewerUrl(address, network = 'mainnet') {
 }
 
 /**
- * 统一签名前透明化风控确认弹窗。
+ * 统一签名前透明化风控确认层（方案 B：零弹窗嵌套）。
+ * - 若当前已有打开的 Quest 抽屉（#q-sheet-track / #q-sheet-pane-2），直接在抽屉内横向滑入第 2 步确认，
+ *   点击「返回修改」或「取消」平滑滑回第 1 步且保留输入，彻底消除弹窗套弹窗；
+ * - 若当前无打开的抽屉（单步直达动作如直接领取 / 推广领币），则以单层弹层呈现。
  * 用户点击遮罩、关闭或按 Esc 时均保证 resolve(false)，避免调用方锁定状态悬挂。
  */
 export function openTxRiskConfirmModal({
@@ -84,15 +87,37 @@ export function openTxRiskConfirmModal({
   onDismiss = null,
 } = {}) {
   return new Promise((resolve) => {
+    const doc = typeof document !== 'undefined' ? document : null;
+    const modalRoot = doc?.getElementById?.('modal-root') || null;
+    const sheetTrack = doc?.getElementById?.('q-sheet-track') || null;
+    const sheetPane1 = doc?.getElementById?.('q-sheet-pane-1') || null;
+    const sheetPane2 = doc?.getElementById?.('q-sheet-pane-2') || null;
+    const inDrawerMode = Boolean(
+      sheetTrack && sheetPane2 &&
+      modalRoot && modalRoot.classList && !modalRoot.classList.contains('hidden')
+    );
+
     let settled = false;
-    const finish = (accepted, { close = true, reason = accepted ? 'confirm' : 'dismissed' } = {}) => {
+    const finish = (accepted, { close = true, slideBack = false, reason = accepted ? 'confirm' : 'dismissed' } = {}) => {
       if (settled) return;
       settled = true;
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener(INTERACTION_IDLE_EVENT, onModalClosed);
       }
       A9TMA.hideMainButton();
-      if (close) closeModal();
+      if (inDrawerMode && slideBack && !close) {
+        sheetTrack.classList?.remove?.('is-step2');
+        if (sheetTrack.dataset) sheetTrack.dataset.step = '1';
+        sheetPane1?.setAttribute?.('aria-hidden', 'false');
+        sheetPane2?.setAttribute?.('aria-hidden', 'true');
+        if (sheetPane1) sheetPane1.inert = false;
+        if (sheetPane2) {
+          sheetPane2.inert = true;
+          sheetPane2.innerHTML = '';
+        }
+      } else if (close) {
+        closeModal();
+      }
       try { if (typeof onDismiss === 'function') onDismiss(reason); } catch (_) {}
       resolve(Boolean(accepted));
     };
@@ -104,13 +129,7 @@ export function openTxRiskConfirmModal({
     const isNetTest = String(network || '').trim().toLowerCase() === 'testnet';
     const netLabel = isNetTest ? 'TON TESTNET' : 'TON MAINNET';
 
-    openModal(`
-      <div class="sheet-handle"></div>
-      <div class="row-between" style="margin-bottom:10px;">
-        <div class="card-title">${icon('shieldCheck', 17, 'text-green')} ${escapeHtml(title || L('交易签名前确认', 'Pre-Sign Security Check'))}</div>
-        <button class="icon-btn" id="tx-confirm-close" type="button" aria-label="${L('关闭', 'Close')}">${icon('x', 15)}</button>
-      </div>
-
+    const confirmBodyHtml = `
       <div class="sub-tile" style="margin-bottom:10px;">
         <div class="row-between" style="margin-bottom:6px;">
           <span class="num-xs text-muted">${escapeHtml(contractLabel || L('目标链上地址', 'Target Address'))}</span>
@@ -141,20 +160,52 @@ export function openTxRiskConfirmModal({
           <div class="row-start num-xs text-red" style="font-weight:700;gap:6px;">${icon('shieldAlert', 14, 'text-red')} <span>${escapeHtml(blockedReason)}</span></div>
         </div>
       ` : ''}
+    `;
 
+    const confirmActionsHtml = `
       <div class="col-gap">
         <button class="btn ${blockedReason ? 'btn-secondary' : 'btn-primary'}" id="tx-confirm-ok" type="button" ${blockedReason ? 'disabled' : ''}>
-          ${icon(blockedReason ? 'lock' : 'bolt', 16)} ${escapeHtml(blockedReason ? L('无法继续 · 请先满足前置条件', 'Blocked · Check Requirements') : (confirmText || L('确认参数并前往钱包签名', 'Confirm & Sign in Wallet')))}
+          ${icon(blockedReason ? 'lock' : 'bolt', 16)} ${escapeHtml(blockedReason ? L('无法继续 · 请先满足前置条件', 'Blocked · Check Requirements') : (confirmText || L('确认并前往钱包签名', 'Confirm & Sign in Wallet')))}
         </button>
-        <button class="btn btn-secondary" id="tx-confirm-cancel" type="button">${L('取消', 'Cancel')}</button>
+        <button class="btn btn-secondary" id="tx-confirm-cancel" type="button">${inDrawerMode ? L('返回修改', 'Back to Edit') : L('取消', 'Cancel')}</button>
       </div>
-    `);
+    `;
+
+    if (inDrawerMode) {
+      sheetPane2.innerHTML = `
+        <div class="q-step2-head">
+          <button class="q-step2-back" id="tx-confirm-back" type="button">${icon('arrowLeft', 14)} ${L('返回', 'Back')}</button>
+          <div class="card-title" style="flex:1;min-width:0;text-align:center;font-size:15px;">${escapeHtml(title || L('确认链上签名', 'Confirm Signature'))}</div>
+          <button class="icon-btn" id="tx-confirm-close" type="button" aria-label="${L('关闭', 'Close')}">${icon('x', 15)}</button>
+        </div>
+        <div class="q-sheet-body">${confirmBodyHtml}</div>
+        <div class="q-sheet-foot">${confirmActionsHtml}</div>
+      `;
+      sheetTrack.classList?.add?.('is-step2');
+      if (sheetTrack.dataset) sheetTrack.dataset.step = '2';
+      sheetPane1?.setAttribute?.('aria-hidden', 'true');
+      sheetPane2?.setAttribute?.('aria-hidden', 'false');
+      if (sheetPane1) sheetPane1.inert = true;
+      if (sheetPane2) {
+        sheetPane2.inert = false;
+        sheetPane2.querySelector?.('.q-sheet-body')?.scrollTo?.(0, 0);
+      }
+    } else {
+      openModal(`
+        <div class="sheet-handle"></div>
+        <div class="row-between" style="margin-bottom:10px;">
+          <div class="card-title">${icon('shieldCheck', 17, 'text-green')} ${escapeHtml(title || L('交易签名前确认', 'Pre-Sign Security Check'))}</div>
+          <button class="icon-btn" id="tx-confirm-close" type="button" aria-label="${L('关闭', 'Close')}">${icon('x', 15)}</button>
+        </div>
+        ${confirmBodyHtml}
+        ${confirmActionsHtml}
+      `);
+    }
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener(INTERACTION_IDLE_EVENT, onModalClosed);
     }
 
-    const doc = typeof document !== 'undefined' ? document : null;
     if (!doc) {
       finish(false, { close: false });
       return;
@@ -164,24 +215,28 @@ export function openTxRiskConfirmModal({
     if (copyBtn && addrStr) {
       copyBtn.onclick = () => copyText(addrStr, L('已复制合约/钱包地址', 'Address copied'));
     }
+    const backBtn = doc.getElementById('tx-confirm-back');
+    if (backBtn) backBtn.onclick = () => { A9Haptic.light(); finish(false, { close: false, slideBack: true, reason: 'user_cancel' }); };
     const closeBtn = doc.getElementById('tx-confirm-close');
-    if (closeBtn) closeBtn.onclick = () => { A9Haptic.light(); finish(false, { reason: 'user_cancel' }); };
+    if (closeBtn) closeBtn.onclick = () => { A9Haptic.light(); finish(false, { close: true, reason: 'dismissed' }); };
     const cancelBtn = doc.getElementById('tx-confirm-cancel');
-    if (cancelBtn) cancelBtn.onclick = () => { A9Haptic.light(); finish(false, { reason: 'user_cancel' }); };
+    if (cancelBtn) {
+      cancelBtn.onclick = () => {
+        A9Haptic.light();
+        finish(false, { close: !inDrawerMode, slideBack: inDrawerMode, reason: 'user_cancel' });
+      };
+    }
     const okBtn = doc.getElementById('tx-confirm-ok');
     if (okBtn && !blockedReason) {
       okBtn.onclick = () => {
         A9Haptic.medium();
-        finish(true, { reason: 'confirm' });
+        finish(true, { close: true, reason: 'confirm' });
       };
     }
-    // 阶段 B2：MainButton 镜像弹层内的 #tx-confirm-ok 按钮（同文案、同可用状态、同回调），
-    // 作为 Telegram 原生确认入口；非 Telegram 浏览器环境下 bindMainButton 安全空操作，
-    // 弹层内按钮始终保留为回退路径。所有退出路径统一经由上方 finish() 调用 hideMainButton 清理。
     A9TMA.bindMainButton({
-      text: blockedReason ? L('无法继续 · 请先满足前置条件', 'Blocked · Check Requirements') : (confirmText || L('确认参数并前往钱包签名', 'Confirm & Sign in Wallet')),
+      text: blockedReason ? L('无法继续 · 请先满足前置条件', 'Blocked · Check Requirements') : (confirmText || L('确认并前往钱包签名', 'Confirm & Sign in Wallet')),
       enabled: !blockedReason,
-      onClick: () => { if (!blockedReason) { A9Haptic.medium(); finish(true, { reason: 'confirm' }); } },
+      onClick: () => { if (!blockedReason) { A9Haptic.medium(); finish(true, { close: true, reason: 'confirm' }); } },
     });
   });
 }

@@ -43,38 +43,38 @@ function stepMeta(idx, { isLive = false, fundsEnabled = false } = {}) {
   const isReadOnly = Boolean(isLive && !fundsEnabled);
   if (idx === 0) {
     return {
-      headline: L('第一步：按 A9 数量锁仓（100 A9 起）', 'Step 1: Lock A9 (from 100 A9)'),
+      headline: L('第 1 步：锁仓 A9（100 A9 起）', 'Step 1: Lock A9 (from 100 A9)'),
       body: L(
-        '以 100 A9 为例：头矿前 6 小时锁仓，未通关退 95 A9（销毁 5 A9）；普通时段锁仓，未通关退 90 A9（销毁 10 A9）；24 小时锁仓期内提前解押退 85 A9（销毁 15 A9）。所有比例均按 A9 代币数量计算，另需网络 GRAM Gas，不代表法币保值。',
-        '100 A9 example: First-6H lock refunds 95 A9 if missed (5 A9 burned); Standard lock refunds 90 A9 (10 A9 burned); early exit during the 24H lock window refunds 85 A9 (15 A9 burned). All rates are in A9 token units, excluding GRAM gas and A9 market price changes.'
+        '以 100 A9 为例：头矿 6 小时内锁仓，未通关退 95 A9（烧 5 A9）；普通时段退 90 A9（烧 10 A9）；24 小时锁仓期内提前解押退 85 A9（烧 15 A9）。比例均按 A9 数量计，另需网络 GRAM Gas，不代表法币保值。',
+        '100 A9 example: First-6H lock refunds 95 A9 on miss (5 burned); Standard refunds 90 A9 (10 burned); early exit during 24H lock refunds 85 A9 (15 burned). Rates are in A9 units, excluding GRAM gas and price changes.'
       ),
       stepLabel: L('锁 A9', 'Lock A9'),
     };
   }
   if (idx === 1) {
     return {
-      headline: L('第二步：12 小时冲价判定（8/12 通关）', 'Step 2: 12-Hour Price Push (8/12 to Pass)'),
+      headline: L('第 2 步：12 小时冲价（8/12 通关）', 'Step 2: 12H Push (8/12 to Pass)'),
       body: L(
-        '24 小时锁仓封盘后禁进禁出，进入 12 小时冲价。每 1 小时均价达目标价记 1 面旗，拿够 8/12 面即通关分奖；结果由链上合约结算。',
-        'After the 24H lock closes, entries and exits stop for the 12H push. Each hourly average at or above target earns one flag — 8 of 12 passes to share the pool, settled on-chain.'
+        '24 小时封盘后禁进禁出，进入 12 小时冲价。每小时均价达目标价记 1 面旗，集满 8/12 面即通关分奖，链上合约自动结算。',
+        'After 24H lock closes, entries and exits pause for 12H. Each hourly average at or above target earns 1 flag — 8 of 12 passes to share the pool on-chain.'
       ),
-      stepLabel: L('等判定', '12H Push'),
+      stepLabel: L('冲 12H', '12H Push'),
     };
   }
   return {
     headline: isReadOnly
-      ? L('第三步：只读模式 · 先看规则与账单示例', 'Step 3: Read-Only · Rules & Bill Example')
-      : L('第三步：按结果结算 A9（分奖或按档退回）', 'Step 3: Settlement in A9 (Rewards or Refund)'),
+      ? L('第 3 步：只读预览 · 先看规则与账单', 'Step 3: Read-Only · Rules & Example')
+      : L('第 3 步：达标分奖或自动止损退本', 'Step 3: Rewards or Auto Stop-Loss'),
     body: isReadOnly
       ? L(
-          '当前真实模式仅开放只读查看，暂未开启链上签名与资金操作。你可以先看规则或 100 A9 账单示例；连接钱包仅用于查看你的只读持仓与记录，不会开启交易权限。',
-          'Live mode is currently read-only with signing disabled. Review the rules or a 100 A9 bill example first; connecting a wallet only unlocks read-only viewing of your balances and records.'
+          '当前实盘为只读模式，暂未开放链上签名与资金操作。可先看规则或 100 A9 账单示例；连接钱包仅用于查看你的只读持仓与记录。',
+          'Live mode is read-only with signing disabled. Review rules or the 100 A9 example; connecting a wallet only unlocks read-only portfolio viewing.'
         )
       : L(
-          '通关：退回全部 A9 本金，奖金 20% 秒提、80% 在 14 天内逐秒解锁（单轮封顶本金 5×）。未通关：按 A9 数量自动退回（头矿退 95%、普通退 90%），锁仓期提前解押退 85%（扣 15% 销毁）。',
-          'If passed: 100% A9 principal back; rewards unlock 20% instantly + 80% over 14 days (5× cap). If missed: A9 refunds by tier (95% First 6H, 90% Standard); early exit during lock refunds 85% (15% burned).'
+          '通关退 100% 本金，奖金 20% 秒提、80% 分 14 天逐秒解锁（封顶 5×）。未通关自动退本（头矿退 95%、普通退 90%），锁仓期提前解押退 85%。',
+          'Pass: 100% A9 principal back; rewards vest 20% instant + 80% over 14 days (5× cap). Miss: auto refund by tier (95% First 6H, 90% Standard); early exit refunds 85%.'
         ),
-    stepLabel: isReadOnly ? L('只读权限', 'Read-Only') : L('按结果退/分', 'Outcome'),
+    stepLabel: isReadOnly ? L('只读权限', 'Read-Only') : L('领奖/退本', 'Outcome'),
   };
 }
 

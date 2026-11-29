@@ -43,9 +43,62 @@ export const A9TMA = {
     } catch (_) {}
   },
 
+  _kbBlurTimer: null,
+  _baseViewportHeight: 0,
+
+  syncKeyboardInset() {
+    if (typeof document === 'undefined' || typeof window === 'undefined' || !document.documentElement?.style) return 0;
+    try {
+      const vv = window.visualViewport;
+      const winH = Number(window.innerHeight) || 0;
+      const stableH = Number(getTg()?.viewportStableHeight) || 0;
+      if (winH > this._baseViewportHeight) this._baseViewportHeight = winH;
+      if (stableH > this._baseViewportHeight) this._baseViewportHeight = stableH;
+
+      const active = document.activeElement;
+      const tag = String(active?.tagName || '').toUpperCase();
+      const inputFocused = Boolean(active && (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active.isContentEditable === true));
+
+      let kbInset = 0;
+      let kbOpen = false;
+      const zoomed = Boolean(vv && Number.isFinite(vv.scale) && Math.abs(vv.scale - 1) > 0.05);
+      if (!zoomed && vv && Number.isFinite(vv.height) && winH > 0) {
+        const kbHeight = Math.round(winH - vv.height);
+        const offsetTop = Number.isFinite(vv.offsetTop) ? vv.offsetTop : 0;
+        const insetRaw = Math.max(0, Math.round(winH - vv.height - offsetTop));
+        if (kbHeight >= 90) {
+          kbOpen = true;
+          kbInset = insetRaw;
+        }
+      }
+      if (!kbOpen && !zoomed && inputFocused && this._baseViewportHeight > 0) {
+        const curH = Math.min(winH || this._baseViewportHeight, Number(vv?.height) || this._baseViewportHeight);
+        if (this._baseViewportHeight - curH >= 90) {
+          kbOpen = true;
+        }
+      }
+
+      const root = document.documentElement;
+      if (kbInset > 0) {
+        root.style.setProperty('--wv-kb-inset', `${kbInset}px`);
+      } else {
+        root.style.removeProperty?.('--wv-kb-inset');
+      }
+      if (kbOpen) {
+        if (root.dataset) root.dataset.kbOpen = 'true';
+      } else {
+        if (root.dataset) delete root.dataset.kbOpen;
+      }
+      return kbInset;
+    } catch (_) {
+      return 0;
+    }
+  },
+
   ensureFocusedInputVisible() {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
     try {
+      this.syncKeyboardInset();
       const active = document.activeElement;
       if (!active) return;
       const tag = String(active.tagName || '').toUpperCase();
@@ -62,9 +115,36 @@ export const A9TMA = {
   init() {
     const tg = getTg();
     this.syncSafeArea();
-    if (!this._visualViewportBound && typeof window !== 'undefined' && typeof window.visualViewport?.addEventListener === 'function') {
+    this.syncKeyboardInset();
+    if (!this._visualViewportBound && typeof window !== 'undefined') {
       this._visualViewportBound = true;
-      window.visualViewport.addEventListener('resize', () => this.ensureFocusedInputVisible());
+      const onViewportChange = () => this.ensureFocusedInputVisible();
+      if (typeof window.visualViewport?.addEventListener === 'function') {
+        window.visualViewport.addEventListener('resize', onViewportChange);
+        window.visualViewport.addEventListener('scroll', onViewportChange);
+      }
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('focusin', () => {
+          if (this._kbBlurTimer) {
+            clearTimeout(this._kbBlurTimer);
+            this._kbBlurTimer = null;
+          }
+          onViewportChange();
+        });
+        document.addEventListener('focusout', () => {
+          if (this._kbBlurTimer) clearTimeout(this._kbBlurTimer);
+          this._kbBlurTimer = setTimeout(() => {
+            const el = document.activeElement;
+            const t = String(el?.tagName || '').toUpperCase();
+            if (el && (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT' || el.isContentEditable === true)) return;
+            this.syncKeyboardInset();
+            this._kbBlurTimer = setTimeout(() => {
+              this._kbBlurTimer = null;
+              this.syncKeyboardInset();
+            }, 260);
+          }, 80);
+        });
+      }
     }
     if (!tg) return;
     try {
@@ -91,8 +171,8 @@ export const A9TMA = {
 
   syncTheme(theme) {
     const isDark = theme === 'dark';
-    const bg = isDark ? '#121318' : '#F4F5F8';
-    const bottomBg = isDark ? '#1C1E26' : '#FFFFFF';
+    const bg = isDark ? '#111827' : '#CBEBFF';
+    const bottomBg = isDark ? '#1D2840' : '#FFFFFF';
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', bg);
     const tg = getTg();

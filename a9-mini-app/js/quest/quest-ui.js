@@ -38,17 +38,17 @@ const QUEST_SVG_PATHS = {
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
 };
 
-export function qIcon(name, size = 18, sw = 2) {
+export function qIcon(name, size = 18, sw = 2.35) {
   return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${QUEST_SVG_PATHS[name] || ''}</svg>`;
 }
 
 export const CHEST_TIER_PALETTE = Object.freeze({
-  bronze:    { body: '#D0813F', dark: '#8E4E1F', trim: '#F6C08A', soft: 'rgba(208,129,63,.22)', glow: '#3B1D0A' },
-  silver:    { body: '#B4BECB', dark: '#6C7889', trim: '#F2F5F9', soft: 'rgba(150,165,185,.25)', glow: '#1E2530' },
-  gold:      { body: '#FFC21A', dark: '#C08200', trim: '#FFF1B3', soft: 'rgba(255,194,26,.28)', glow: '#3D2A00' },
-  platinum:  { body: '#6FD0C4', dark: '#2F877D', trim: '#E2FFFB', soft: 'rgba(111,208,196,.26)', glow: '#0B2E2A' },
-  diamond:   { body: '#3AA6FF', dark: '#155EBA', trim: '#D3EDFF', soft: 'rgba(58,166,255,.25)', glow: '#0A2140' },
-  legendary: { body: '#E60012', dark: '#850009', trim: '#FFD44D', soft: 'rgba(230,0,18,.22)', glow: '#4A0B14' },
+  bronze:    { body: '#E58A3C', dark: '#9C4E14', trim: '#FFD099', soft: '#FFECDB', glow: '#3B1D0A' },
+  silver:    { body: '#B8C5D6', dark: '#65748A', trim: '#F4F8FC', soft: '#E8F0FA', glow: '#1E2530' },
+  gold:      { body: '#FFC400', dark: '#C48400', trim: '#FFF3B8', soft: '#FFF4CC', glow: '#3D2A00' },
+  platinum:  { body: '#36D1C4', dark: '#158278', trim: '#D6FFF9', soft: '#DCFBF7', glow: '#0B2E2A' },
+  diamond:   { body: '#2CA6FF', dark: '#0E5FC4', trim: '#D1EEFF', soft: '#DFF2FF', glow: '#0A2140' },
+  legendary: { body: '#E60012', dark: '#8A000B', trim: '#FFD83B', soft: '#FFE4E7', glow: '#4A0B14' },
 });
 
 let chestSvgSeq = 0;
@@ -57,23 +57,24 @@ export function chestArtSvg(tier = 'gold', w = 96) {
   const c = CHEST_TIER_PALETTE[key] || CHEST_TIER_PALETTE.gold;
   const clipId = `qcl_${++chestSvgSeq}`;
   const h = Math.round((w * 112) / 120);
+  const stroke = '#1A1D26';
   const gem = (key === 'legendary' || key === 'diamond')
-    ? `<path d="M60 44l4 4-4 5-4-5z" fill="${key === 'legendary' ? '#FFD44D' : '#FFFFFF'}"/>`
-    : `<circle cx="60" cy="51" r="3" fill="${c.dark}"/><rect x="58.5" y="52" width="3" height="6.5" rx="1.5" fill="${c.dark}"/>`;
+    ? `<path d="M60 44l4.5 4.5-4.5 5.5-4.5-5.5z" fill="${key === 'legendary' ? '#FFD83B' : '#FFFFFF'}" stroke="${stroke}" stroke-width="2" stroke-linejoin="round"/>`
+    : `<circle cx="60" cy="51" r="3.2" fill="${stroke}"/><rect x="58.4" y="52.5" width="3.2" height="6.2" rx="1.6" fill="${stroke}"/>`;
   return `<svg class="chest-svg" viewBox="0 0 120 112" width="${w}" height="${h}" aria-hidden="true">
     <defs><clipPath id="${clipId}"><path d="M14 52V38a46 26 0 0 1 92 0v14z"/></clipPath></defs>
-    <ellipse cx="60" cy="104" rx="44" ry="6" fill="rgba(0,0,0,.18)"/>
-    <rect x="14" y="52" width="92" height="48" rx="10" fill="${c.dark}"/>
-    <rect x="14" y="50" width="92" height="44" rx="10" fill="${c.body}"/>
-    <rect x="14" y="50" width="92" height="8" fill="${c.dark}" opacity=".35"/>
-    <rect x="26" y="50" width="10" height="44" fill="${c.trim}" opacity=".92"/>
-    <rect x="84" y="50" width="10" height="44" fill="${c.trim}" opacity=".92"/>
+    <ellipse cx="60" cy="104" rx="44" ry="6" fill="rgba(26,29,38,.22)"/>
+    <rect x="14" y="52" width="92" height="48" rx="13" fill="${c.dark}" stroke="${stroke}" stroke-width="4" stroke-linejoin="round"/>
+    <rect x="16" y="50" width="88" height="42" rx="11" fill="${c.body}"/>
+    <rect x="16" y="50" width="88" height="8" fill="${c.dark}" opacity=".32"/>
+    <rect x="26" y="50" width="11" height="44" fill="${c.trim}" stroke="${stroke}" stroke-width="2.6"/>
+    <rect x="83" y="50" width="11" height="44" fill="${c.trim}" stroke="${stroke}" stroke-width="2.6"/>
     <g class="lid">
-      <path d="M14 52V38a46 26 0 0 1 92 0v14z" fill="${c.body}"/>
-      <g clip-path="url(#${clipId})"><rect x="26" y="8" width="10" height="46" fill="${c.trim}" opacity=".92"/><rect x="84" y="8" width="10" height="46" fill="${c.trim}" opacity=".92"/><rect x="14" y="46" width="92" height="6" fill="${c.dark}" opacity=".45"/></g>
-      <path d="M24 32q16-14 36-15" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="4" stroke-linecap="round"/>
+      <path d="M14 52V38a46 26 0 0 1 92 0v14z" fill="${c.body}" stroke="${stroke}" stroke-width="4" stroke-linejoin="round"/>
+      <g clip-path="url(#${clipId})"><rect x="26" y="8" width="11" height="46" fill="${c.trim}" stroke="${stroke}" stroke-width="2.6"/><rect x="83" y="8" width="11" height="46" fill="${c.trim}" stroke="${stroke}" stroke-width="2.6"/><rect x="14" y="46" width="92" height="6" fill="${c.dark}" opacity=".38"/></g>
+      <path d="M25 32q16-13 35-14" fill="none" stroke="#fff" stroke-opacity=".75" stroke-width="4.5" stroke-linecap="round"/>
     </g>
-    <rect x="50" y="42" width="20" height="23" rx="5.5" fill="${c.trim}" stroke="${c.dark}" stroke-width="2.5"/>
+    <rect x="49" y="41" width="22" height="25" rx="7" fill="${c.trim}" stroke="${stroke}" stroke-width="3.4"/>
     ${gem}
   </svg>`;
 }
@@ -127,19 +128,26 @@ export function fmtStageCountdown(countdownMs, fallbackLabel = '') {
   return formatTimer(sec);
 }
 
-/** 打开 Quest 风格底部弹层（复用 #modal-root，自动触发 shouldDeferRouteRender）。 */
+/** 打开 Quest 风格底部弹层（内置 2 步横向滑入轨道，支持方案 B 零弹窗嵌套确认）。 */
 export function openQuestSheet(title, bodyHtml, { badgeHtml = '', footHtml = '' } = {}) {
   openModal(`
     <div class="sheet-handle"></div>
-    <div class="q-sheet-head">
-      <div class="card-title">${escapeHtml(title)}</div>
-      <div class="row-start">
-        ${badgeHtml}
-        <button class="icon-btn" id="q-sheet-close" type="button" aria-label="${L('关闭', 'Close')}">${qIcon('x', 16)}</button>
+    <div class="q-sheet-viewport" id="q-sheet-viewport">
+      <div class="q-sheet-track" id="q-sheet-track" data-step="1">
+        <div class="q-sheet-pane" id="q-sheet-pane-1" aria-hidden="false">
+          <div class="q-sheet-head">
+            <div class="card-title">${escapeHtml(title)}</div>
+            <div class="row-start">
+              ${badgeHtml}
+              <button class="icon-btn" id="q-sheet-close" type="button" aria-label="${L('关闭', 'Close')}">${qIcon('x', 16)}</button>
+            </div>
+          </div>
+          <div class="q-sheet-body">${bodyHtml}</div>
+          ${footHtml ? `<div class="q-sheet-foot">${footHtml}</div>` : ''}
+        </div>
+        <div class="q-sheet-pane" id="q-sheet-pane-2" aria-hidden="true"></div>
       </div>
     </div>
-    <div class="q-sheet-body">${bodyHtml}</div>
-    ${footHtml ? `<div class="q-sheet-foot">${footHtml}</div>` : ''}
   `, { quest: true });
   const closeBtn = typeof document !== 'undefined' ? document.getElementById('q-sheet-close') : null;
   if (closeBtn) closeBtn.onclick = () => closeModal();
