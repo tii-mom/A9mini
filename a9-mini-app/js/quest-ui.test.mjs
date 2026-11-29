@@ -3012,3 +3012,345 @@ test('rc1-09: Deep links preserve bet_/round_/burn_ type and roundId, historical
   assert.match(recRoot.innerHTML, /第 9 关/);
   recRoot.isConnected = false;
 });
+
+test('vault history pagination: Round 10 user holding only Round 1 ticket distinguishes unchecked vs checked-empty, loads earlier rounds, deduplicates, and updates hero totals', async () => {
+  const { makeEl } = setupInteractiveDomStubs('live', false);
+  const { store } = await import('./store.js');
+  const {
+    computeEarlierRoundRange,
+    mergeVaultTickets,
+    sumVaultTicketTotals,
+    renderVaultView,
+  } = await import('./quest/vault-view.js');
+  const A9 = 1_000_000_000n;
+
+  // 1. Pure pagination & deduplication helpers
+  assert.deepEqual(computeEarlierRoundRange(10), { fromRound: 2, toRound: 9 });
+  assert.deepEqual(computeEarlierRoundRange(3), { fromRound: 1, toRound: 2 });
+  assert.equal(computeEarlierRoundRange(1), null);
+  assert.equal(computeEarlierRoundRange(null), null);
+
+  const round1Ticket = {
+    ticketAddress: 'EQ_TK_ROUND_1',
+    roundId: 1,
+    roundState: 'SUCCEEDED',
+    amountRaw: String(1000n * A9),
+    claimablePrincipalRaw: String(1000n * A9),
+    claimableRewardRaw: String(200n * A9),
+    claimableTotalRaw: String(1200n * A9),
+    lockedRemainingRaw: '0',
+    canClaim: true,
+    canInstantCashout: false,
+    forfeited: false,
+    pending: false,
+  };
+  const round10Ticket = {
+    ticketAddress: 'EQ_TK_ROUND_10',
+    roundId: 10,
+    roundState: 'STAKING_OPEN',
+    amountRaw: String(500n * A9),
+    claimablePrincipalRaw: '0',
+    claimableRewardRaw: '0',
+    claimableTotalRaw: '0',
+    lockedRemainingRaw: '0',
+    canClaim: false,
+    canInstantCashout: false,
+    forfeited: false,
+    pending: false,
+  };
+
+  const merged = mergeVaultTickets([round10Ticket, round1Ticket], [{ ...round1Ticket, claimableTotalRaw: String(1500n * A9) }]);
+  assert.equal(merged.length, 2, 'duplicate ticketAddress must be deduplicated');
+  assert.equal(merged[0].roundId, 10, 'tickets sorted descending by roundId');
+  assert.equal(merged[1].roundId, 1);
+  assert.equal(merged[1].claimableTotalRaw, String(1500n * A9), 'incoming snapshot overrides stale entry');
+  assert.deepEqual(sumVaultTicketTotals(merged), { claimableRaw: String(1500n * A9), lockedRaw: '0' });
+
+  // 2. Acceptance scenario: Current Round 10, user holds ONLY a Round 1 ticket
+  store.update((s) => {
+    s.settings.language = 'zh-CN';
+    s.user.connected = true;
+    s.user.address = 'EQ_R10_HOLDING_R1';
+  });
+  const requestedUrls = [];
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    requestedUrls.push(u);
+    if (u.includes('/api/user/')) {
+      if (u.includes('fromRound=1&toRound=2')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              ok: true,
+              data: {
+                ticketsAvailable: true,
+                claimableRaw: round1Ticket.claimableTotalRaw,
+                lockedRaw: '0',
+                tickets: [round1Ticket],
+                ticketRange: { fromRound: 1, toRound: 2, currentRoundId: 10 },
+              },
+              ts: Date.now(),
+            };
+          },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: true,
+            data: {
+              ticketsAvailable: true,
+              claimableRaw: '0',
+              lockedRaw: '0',
+              tickets: [],
+              ticketRange: { fromRound: 3, toRound: 10, currentRoundId: 10 },
+            },
+            ts: Date.now(),
+          };
+        },
+      };
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, data: { claimableRaw: '0' }, ts: Date.now() }; } };
+  };
+
+  const loadEarlierBtn = makeEl('q-load-earlier-tickets');
+  const root = makeRoot();
+  root.querySelector = (sel) => (sel === '#q-load-earlier-tickets' ? loadEarlierBtn : null);
+  renderVaultView(root, () => {});
+  await new Promise((r) => setTimeout(r, 25));
+
+  // Before loading earlier rounds: clearly distinguishes unchecked rounds 1-2 from checked-empty
+  assert.match(root.innerHTML, /id="q-tickets-empty-unchecked"/);
+  assert.doesNotMatch(root.innerHTML, /id="q-tickets-empty-checked"/);
+  assert.match(root.innerHTML, /data-scanned-from="3" data-scanned-to="10" data-has-more="1"/);
+  assert.match(root.innerHTML, /加载更早凭证（第 1–2 关）/);
+  assert.equal(typeof loadEarlierBtn.onclick, 'function');
+
+  // Click Load earlier passes -> fetches fromRound=1&toRound=2 and surfaces Round 1 ticket + updates hero totals
+  await loadEarlierBtn.onclick();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(requestedUrls.some((u) => u.includes('fromRound=1&toRound=2')), 'must request earlier round range 1..2');
+  assert.match(root.innerHTML, /data-ticket-addr="EQ_TK_ROUND_1"/);
+  assert.match(root.innerHTML, /第 1 关/);
+  assert.match(root.innerHTML, /id="q-vault-strip-claimable">1,200 A9</);
+  assert.match(root.innerHTML, /data-scanned-from="1" data-scanned-to="10" data-has-more="0"/);
+  assert.match(root.innerHTML, /已扫描全部历史轮次（第 1–10 关）/);
+  assert.doesNotMatch(root.innerHTML, /id="q-load-earlier-tickets"/);
+  root.isConnected = false;
+
+  // 3. Checked-and-truly-empty scenario: Round 10 user with 0 tickets in 3..10 AND 0 tickets in 1..2
+  store.update((s) => { s.user.address = 'EQ_R10_TRULY_EMPTY'; });
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/api/user/')) {
+      const isEarlier = u.includes('fromRound=1&toRound=2');
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: true,
+            data: {
+              ticketsAvailable: true,
+              claimableRaw: '0',
+              lockedRaw: '0',
+              tickets: [],
+              ticketRange: isEarlier
+                ? { fromRound: 1, toRound: 2, currentRoundId: 10 }
+                : { fromRound: 3, toRound: 10, currentRoundId: 10 },
+            },
+            ts: Date.now(),
+          };
+        },
+      };
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, data: { claimableRaw: '0' }, ts: Date.now() }; } };
+  };
+
+  const loadEarlierEmptyBtn = makeEl('q-load-earlier-tickets');
+  const rootEmpty = makeRoot();
+  rootEmpty.querySelector = (sel) => (sel === '#q-load-earlier-tickets' ? loadEarlierEmptyBtn : null);
+  renderVaultView(rootEmpty, () => {});
+  await new Promise((r) => setTimeout(r, 25));
+  assert.match(rootEmpty.innerHTML, /id="q-tickets-empty-unchecked"/);
+
+  await loadEarlierEmptyBtn.onclick();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.match(rootEmpty.innerHTML, /id="q-tickets-empty-checked"/);
+  assert.match(rootEmpty.innerHTML, /已扫描全部历史轮次（第 1–10 关），暂无票据/);
+  assert.doesNotMatch(rootEmpty.innerHTML, /id="q-load-earlier-tickets"/);
+  rootEmpty.isConnected = false;
+
+  // 4. Malformed or mismatched earlier-page responses must NEVER advance scannedFromRound or claim all rounds scanned
+  store.update((s) => { s.user.address = 'EQ_R10_MALFORMED_RETRY'; });
+  let malformedStep = 0;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/api/user/')) {
+      if (!u.includes('fromRound=')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              ok: true,
+              data: {
+                ticketsAvailable: true,
+                claimableRaw: '0',
+                lockedRaw: '0',
+                tickets: [],
+                ticketRange: { fromRound: 3, toRound: 10, currentRoundId: 10 },
+              },
+              ts: Date.now(),
+            };
+          },
+        };
+      }
+      malformedStep += 1;
+      if (malformedStep === 1) {
+        // Missing ticketRange
+        return { ok: true, status: 200, async json() { return { ok: true, data: { ticketsAvailable: true, tickets: [] }, ts: Date.now() }; } };
+      }
+      if (malformedStep === 2) {
+        // Non-array tickets
+        return { ok: true, status: 200, async json() { return { ok: true, data: { ticketsAvailable: true, tickets: null, ticketRange: { fromRound: 1, toRound: 2 } }, ts: Date.now() }; } };
+      }
+      if (malformedStep === 3) {
+        // Mismatched ticketRange (returned 3..10 instead of requested 1..2)
+        return { ok: true, status: 200, async json() { return { ok: true, data: { ticketsAvailable: true, tickets: [], ticketRange: { fromRound: 3, toRound: 10 } }, ts: Date.now() }; } };
+      }
+      // 4th attempt succeeds with valid 1..2 range and Round 1 ticket
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: true,
+            data: {
+              ticketsAvailable: true,
+              claimableRaw: round1Ticket.claimableTotalRaw,
+              lockedRaw: '0',
+              tickets: [round1Ticket],
+              ticketRange: { fromRound: 1, toRound: 2, currentRoundId: 10 },
+            },
+            ts: Date.now(),
+          };
+        },
+      };
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, data: { claimableRaw: '0' }, ts: Date.now() }; } };
+  };
+
+  const retryEarlierBtn = makeEl('q-load-earlier-tickets');
+  const rootBad = makeRoot();
+  rootBad.querySelector = (sel) => (sel === '#q-load-earlier-tickets' ? retryEarlierBtn : null);
+  renderVaultView(rootBad, () => {});
+  await new Promise((r) => setTimeout(r, 25));
+
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await retryEarlierBtn.onclick();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.match(rootBad.innerHTML, /更早轮次票据回包异常，请重试/, `attempt ${attempt} must surface error`);
+    assert.match(rootBad.innerHTML, /data-scanned-from="3" data-scanned-to="10" data-has-more="1"/, `attempt ${attempt} must NOT advance scannedFromRound`);
+    assert.doesNotMatch(rootBad.innerHTML, /id="q-tickets-empty-checked"/, `attempt ${attempt} must NOT claim all rounds scanned`);
+    assert.match(rootBad.innerHTML, /id="q-load-earlier-tickets"/, `attempt ${attempt} must keep retry button`);
+  }
+
+  await retryEarlierBtn.onclick();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(rootBad.innerHTML, /data-ticket-addr="EQ_TK_ROUND_1"/);
+  assert.match(rootBad.innerHTML, /data-scanned-from="1" data-scanned-to="10" data-has-more="0"/);
+  rootBad.isConnected = false;
+
+  // 5. Empty filter state must preserve scan range and Load earlier passes button, and newly loaded matching ticket appears under active filter
+  const cleared9 = {
+    ticketAddress: 'EQ_TK_CLEARED_9',
+    roundId: 9,
+    roundState: 'SUCCEEDED',
+    amountRaw: String(1000n * A9),
+    principalDone: true,
+    immediateClaimed: true,
+    lockedClaimedRaw: String(800n * A9),
+    claimableTotalRaw: '0',
+    lockedRemainingRaw: '0',
+    canClaim: false,
+    canInstantCashout: false,
+    forfeited: false,
+    pending: false,
+  };
+  const cleared10 = { ...cleared9, ticketAddress: 'EQ_TK_CLEARED_10', roundId: 10 };
+
+  store.update((s) => { s.user.address = 'EQ_R10_FILTER_EMPTY'; });
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/api/user/')) {
+      if (u.includes('fromRound=1&toRound=2')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              ok: true,
+              data: {
+                ticketsAvailable: true,
+                claimableRaw: round1Ticket.claimableTotalRaw,
+                lockedRaw: '0',
+                tickets: [round1Ticket],
+                ticketRange: { fromRound: 1, toRound: 2, currentRoundId: 10 },
+              },
+              ts: Date.now(),
+            };
+          },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            ok: true,
+            data: {
+              ticketsAvailable: true,
+              claimableRaw: '0',
+              lockedRaw: '0',
+              tickets: [cleared10, cleared9],
+              ticketRange: { fromRound: 3, toRound: 10, currentRoundId: 10 },
+            },
+            ts: Date.now(),
+          };
+        },
+      };
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, data: { claimableRaw: '0' }, ts: Date.now() }; } };
+  };
+
+  const filterBtns = [
+    { dataset: { qTkFilter: 'all' } },
+    { dataset: { qTkFilter: 'actionable' } },
+    { dataset: { qTkFilter: 'cleared' } },
+  ];
+  const filterLoadEarlierBtn = makeEl('q-load-earlier-tickets');
+  const rootFilter = makeRoot();
+  rootFilter.querySelector = (sel) => (sel === '#q-load-earlier-tickets' ? filterLoadEarlierBtn : null);
+  rootFilter.querySelectorAll = (sel) => (sel === '[data-q-tk-filter]' ? filterBtns : []);
+  renderVaultView(rootFilter, () => {});
+  await new Promise((r) => setTimeout(r, 25));
+
+  // Switch to Actionable filter -> 0 matches in 3..10, but Load earlier passes button stays visible
+  filterBtns[1].onclick();
+  assert.match(rootFilter.innerHTML, /当前筛选下暂无票据。/);
+  assert.match(rootFilter.innerHTML, /data-scanned-from="3" data-scanned-to="10" data-has-more="1"/);
+  assert.match(rootFilter.innerHTML, /id="q-load-earlier-tickets"/);
+
+  // Load earlier passes -> Round 1 actionable ticket surfaces directly under Actionable filter
+  await filterLoadEarlierBtn.onclick();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.match(rootFilter.innerHTML, /data-ticket-addr="EQ_TK_ROUND_1"/);
+  assert.doesNotMatch(rootFilter.innerHTML, /当前筛选下暂无票据。/);
+  assert.match(rootFilter.innerHTML, /data-scanned-from="1" data-scanned-to="10" data-has-more="0"/);
+  rootFilter.isConnected = false;
+});

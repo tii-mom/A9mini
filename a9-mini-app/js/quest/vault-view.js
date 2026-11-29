@@ -44,6 +44,43 @@ import {
 
 let vaultViewSeq = 0;
 
+export const VAULT_HISTORY_PAGE_SIZE = 8;
+
+/** 计算下一批待查询的更早轮次区间（每次最多 8 轮，严格不超过后端 10 轮/次限制） */
+export function computeEarlierRoundRange(scannedFromRound, pageSize = VAULT_HISTORY_PAGE_SIZE) {
+  if (!Number.isInteger(scannedFromRound) || scannedFromRound <= 1) return null;
+  const size = Number.isInteger(pageSize) && pageSize > 0 ? Math.min(pageSize, 10) : VAULT_HISTORY_PAGE_SIZE;
+  const toRound = scannedFromRound - 1;
+  const fromRound = Math.max(1, toRound - size + 1);
+  return { fromRound, toRound };
+}
+
+/** 按票据地址/轮次合并去重并按轮次降序排列（新查回数据覆盖旧快照） */
+export function mergeVaultTickets(existingTickets = [], incomingTickets = []) {
+  const byKey = new Map();
+  const keyOf = (t) => (t?.ticketAddress ? `addr:${t.ticketAddress}` : `round:${t?.roundId ?? ''}`);
+  for (const t of Array.isArray(existingTickets) ? existingTickets : []) {
+    if (!t || typeof t !== 'object') continue;
+    byKey.set(keyOf(t), t);
+  }
+  for (const t of Array.isArray(incomingTickets) ? incomingTickets : []) {
+    if (!t || typeof t !== 'object') continue;
+    byKey.set(keyOf(t), t);
+  }
+  return [...byKey.values()].sort((a, b) => Number(b?.roundId || 0) - Number(a?.roundId || 0));
+}
+
+/** 基于已加载且去重后的票据重算精确 BigInt 可领与待解锁总额 */
+export function sumVaultTicketTotals(tickets = []) {
+  let claimableBi = 0n;
+  let lockedBi = 0n;
+  for (const t of Array.isArray(tickets) ? tickets : []) {
+    if (/^\d+$/.test(String(t?.claimableTotalRaw ?? ''))) claimableBi += BigInt(String(t.claimableTotalRaw));
+    if (/^\d+$/.test(String(t?.lockedRemainingRaw ?? ''))) lockedBi += BigInt(String(t.lockedRemainingRaw));
+  }
+  return { claimableRaw: claimableBi.toString(), lockedRaw: lockedBi.toString() };
+}
+
 function vaultTickerParts(raw) {
   const amount = formatRoundA9(raw);
   if (amount === '—') return null;
@@ -369,6 +406,12 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     loading: isLive && Boolean(store.state.user.connected && store.state.user.address),
     portfolio: null,
     portfolioError: null,
+    scannedFromRound: null,
+    scannedToRound: null,
+    currentRoundId: null,
+    loadingEarlier: false,
+    earlierError: null,
+    earlierMerged: false,
     promo: null,
     promoError: null,
     promoNeedsVerification: false,
@@ -822,6 +865,31 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
             ${d.hasWallet && !state.loading && !state.portfolioError ? `<span class="q-chip">${d.tickets.length} ${L('张', 'Tickets')}</span>` : ''}
           </div>
           ${(() => {
+            const hasValidRange = isLive && d.hasWallet && !state.loading && !state.portfolioError && Number.isInteger(state.scannedFromRound) && Number.isInteger(state.scannedToRound);
+            const nextEarlier = hasValidRange ? computeEarlierRoundRange(state.scannedFromRound) : null;
+            const hasMoreEarlier = Boolean(nextEarlier);
+            const allRoundsScanned = hasValidRange && state.scannedFromRound === 1;
+            const rangeLabel = hasValidRange
+              ? (state.scannedFromRound === state.scannedToRound
+                  ? L(`第 ${state.scannedFromRound} 关`, `Stage ${state.scannedFromRound}`)
+                  : L(`第 ${state.scannedFromRound}–${state.scannedToRound} 关`, `Stages ${state.scannedFromRound}–${state.scannedToRound}`))
+              : null;
+            const historyFooterHtml = hasMoreEarlier
+              ? `
+                <div id="q-tickets-history-bar" data-scanned-from="${state.scannedFromRound}" data-scanned-to="${state.scannedToRound}" data-has-more="1" style="margin-top:10px;">
+                  <div class="q-small q-muted" style="margin-bottom:6px;">${L(`已扫描 ${rangeLabel}，第 1–${state.scannedFromRound - 1} 关尚未查询。`, `Scanned ${rangeLabel}; Stages 1–${state.scannedFromRound - 1} not checked yet.`)}</div>
+                  ${state.earlierError ? `<div class="q-small" style="color:var(--nt-red-ink);margin-bottom:6px;">${escapeHtml(state.earlierError)}</div>` : ''}
+                  <button type="button" class="q-btn q-btn-ghost q-btn-sm q-btn-block" id="q-load-earlier-tickets" ${state.loadingEarlier ? 'disabled' : ''}>
+                    ${state.loadingEarlier
+                      ? L('加载更早凭证中…', 'Loading earlier passes…')
+                      : L(`加载更早凭证（第 ${nextEarlier.fromRound}–${nextEarlier.toRound} 关）`, `Load earlier passes (Stages ${nextEarlier.fromRound}–${nextEarlier.toRound})`)}
+                  </button>
+                </div>
+              `
+              : (allRoundsScanned && (d.tickets.length > 0 || state.earlierMerged)
+                  ? `<div id="q-tickets-history-bar" class="q-small q-muted" data-scanned-from="1" data-scanned-to="${state.scannedToRound}" data-has-more="0" style="margin-top:10px;">${L(`已扫描全部历史轮次（${rangeLabel}）`, `All historical rounds scanned (${rangeLabel})`)}</div>`
+                  : '');
+
             if (!d.hasWallet) {
               return `<div class="q-small q-muted">${L('连接钱包后查看票据。', 'Connect your wallet to view tickets.')}</div>`;
             }
@@ -831,6 +899,12 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                 : L('票据状态暂不可用，重试后查看。', 'Ticket status is unavailable. Retry to view tickets.')}</div>`;
             }
             if (d.tickets.length === 0) {
+              if (hasMoreEarlier) {
+                return `<div class="q-small q-muted" id="q-tickets-empty-unchecked">${L(`已扫描 ${rangeLabel}，暂未发现票据。更早轮次尚未查询，可点击下方加载。`, `No tickets found in ${rangeLabel}. Earlier rounds have not been checked yet.`)}</div>${historyFooterHtml}`;
+              }
+              if (allRoundsScanned) {
+                return `<div class="q-small q-muted" id="q-tickets-empty-checked">${L(`已扫描全部历史轮次（${rangeLabel}），暂无票据。参与锁仓后可查看。`, `Scanned all historical rounds (${rangeLabel}); no tickets found. Tickets appear after locking A9.`)}</div>`;
+              }
               return `<div class="q-small q-muted">${L('暂无票据。参与锁仓后可查看。', 'Tickets appear after locking A9.')}</div>`;
             }
             const enriched = d.tickets.map((t) => {
@@ -857,7 +931,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
               </div>
             ` : '';
             if (visible.length === 0) {
-              return `${filterHtml}<div class="q-small q-muted">${L('当前筛选下暂无票据。', 'No tickets match this filter.')}</div>`;
+              return `${filterHtml}<div class="q-small q-muted">${L('当前筛选下暂无票据。', 'No tickets match this filter.')}</div>${historyFooterHtml}`;
             }
             return `${filterHtml}${visible.map(({ t, st, acc, canClaim, canInstant, isCleared }) => {
               const isBusy = state.busyTicket === t.ticketAddress;
@@ -923,7 +997,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                   </div>
                 </div>
               `;
-            }).join('')}`;
+            }).join('')}${historyFooterHtml}`;
           })()}
         </section>
 
@@ -1081,6 +1155,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
 
     const retryBtn = root.querySelector('#q-vault-retry');
     if (retryBtn) retryBtn.onclick = () => loadAll();
+    const loadEarlierBtn = root.querySelector('#q-load-earlier-tickets');
+    if (loadEarlierBtn) loadEarlierBtn.onclick = () => void loadEarlierTickets();
     const promoRetryBtn = root.querySelector('#q-promo-retry');
     if (promoRetryBtn) promoRetryBtn.onclick = () => loadAll();
     const promoVerifyBtn = root.querySelector('#q-promo-verify');
@@ -1254,6 +1330,52 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     }
   };
 
+  const loadEarlierTickets = async () => {
+    if (!isLive || state.loading || state.loadingEarlier || state.portfolioError) return;
+    const addr = store.state.user.connected ? store.state.user.address : null;
+    const nextRange = computeEarlierRoundRange(state.scannedFromRound);
+    if (!addr || !nextRange) return;
+    const reqLoadSeq = loadSeq;
+    state.loadingEarlier = true;
+    state.earlierError = null;
+    paint();
+    try {
+      const pf = await fetchUserPortfolio(addr, { fromRound: nextRange.fromRound, toRound: nextRange.toRound });
+      if (seq !== vaultViewSeq || reqLoadSeq !== loadSeq || !root.isConnected || addr !== (store.state.user.connected ? store.state.user.address : null)) return;
+      const rangeMatch = Boolean(
+        pf?.ticketRange &&
+        Number.isInteger(pf.ticketRange.fromRound) &&
+        Number.isInteger(pf.ticketRange.toRound) &&
+        pf.ticketRange.fromRound === nextRange.fromRound &&
+        pf.ticketRange.toRound === nextRange.toRound
+      );
+      if (pf?.ticketsAvailable !== true || !Array.isArray(pf.tickets) || !rangeMatch) {
+        state.earlierError = L('更早轮次票据回包异常，请重试', 'Earlier tickets response was incomplete or mismatched. Please retry.');
+        return;
+      }
+      const mergedTickets = mergeVaultTickets(state.portfolio?.tickets || [], pf.tickets);
+      const totals = sumVaultTicketTotals(mergedTickets);
+      state.portfolio = {
+        ...(state.portfolio || pf),
+        ticketsAvailable: true,
+        tickets: mergedTickets,
+        claimableRaw: totals.claimableRaw,
+        lockedRaw: totals.lockedRaw,
+      };
+      state.scannedFromRound = Math.min(state.scannedFromRound, pf.ticketRange.fromRound);
+      state.earlierMerged = true;
+      state.earlierError = null;
+    } catch (_) {
+      if (seq !== vaultViewSeq || reqLoadSeq !== loadSeq || !root.isConnected) return;
+      state.earlierError = L('更早轮次票据读取失败，请重试', 'Failed to load earlier tickets. Please retry.');
+    } finally {
+      if (seq === vaultViewSeq && reqLoadSeq === loadSeq && root.isConnected) {
+        state.loadingEarlier = false;
+        paint();
+      }
+    }
+  };
+
   const loadAll = async () => {
     const reqLoadSeq = ++loadSeq;
     const addr = store.state.user.connected ? store.state.user.address : null;
@@ -1267,6 +1389,12 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       state.selectedTicketAddr = selectedTicket;
       state.curveExpanded = false;
     }
+    state.scannedFromRound = null;
+    state.scannedToRound = null;
+    state.currentRoundId = null;
+    state.loadingEarlier = false;
+    state.earlierError = null;
+    state.earlierMerged = false;
     const uid = getEffectiveUserId(store.state.user);
     const loadReward = uid && (isLive || (addr && store.state.user.profileMode !== 'empty'));
     state.loading = isLive && Boolean(addr);
@@ -1291,6 +1419,13 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       state.portfolio = pfRes.value;
       if (isLive && addr && pfRes.value?.ticketsAvailable !== true) {
         state.portfolioError = L('链上票据数据暂不可用，请重试', 'On-chain ticket data unavailable');
+      } else if (isLive && addr && pfRes.value?.ticketsAvailable === true) {
+        const tr = pfRes.value.ticketRange;
+        if (tr && Number.isInteger(tr.fromRound) && tr.fromRound >= 1 && Number.isInteger(tr.toRound) && tr.toRound >= tr.fromRound) {
+          state.scannedFromRound = tr.fromRound;
+          state.scannedToRound = tr.toRound;
+          state.currentRoundId = Number.isInteger(tr.currentRoundId) && tr.currentRoundId >= 1 ? tr.currentRoundId : tr.toRound;
+        }
       }
     } else {
       state.portfolioError = L('票据读取失败，请重试', 'Failed to load tickets. Please retry.');
