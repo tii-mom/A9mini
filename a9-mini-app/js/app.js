@@ -1202,8 +1202,33 @@ function syncLivePriceDomInPlace(r) {
   }
 }
 
+const _loopTimers = { display: null, demo: null, poll: null };
+let _loopLifecycleBound = false;
+let _syncInFlight = false;
+
+function setManagedInterval(key, fn, ms) {
+  if (_loopTimers[key] != null) clearInterval(_loopTimers[key]);
+  _loopTimers[key] = setInterval(fn, ms);
+}
+
+function clearAllLoops() {
+  for (const key of Object.keys(_loopTimers)) {
+    if (_loopTimers[key] != null) {
+      clearInterval(_loopTimers[key]);
+      _loopTimers[key] = null;
+    }
+  }
+}
+
+function bindLoopLifecycle() {
+  if (_loopLifecycleBound) return;
+  _loopLifecycleBound = true;
+  globalThis.window?.addEventListener?.('pagehide', clearAllLoops);
+}
+
 function startDisplayLoop() {
-  setInterval(() => {
+  bindLoopLifecycle();
+  setManagedInterval('display', () => {
     if (document.hidden) return;
     const r = store.state.round;
     if (typeof r.countdownSec === 'number' && r.countdownSec > 0) r.countdownSec -= 1;
@@ -1276,7 +1301,7 @@ function startDisplayLoop() {
 
   if (!config.isDemo) return;
 
-  setInterval(() => {
+  setManagedInterval('demo', () => {
     if (document.hidden) return;
     const demoMod = peekDemoModule();
     if (!demoMod) return;
@@ -1509,10 +1534,15 @@ async function bootApp() {
 
 bootApp();
 if (!config.isDemo) {
-  setInterval(() => {
-    if (!document.hidden) syncData();
+  bindLoopLifecycle();
+  setManagedInterval('poll', () => {
+    if (document.hidden || _syncInFlight) return;
+    _syncInFlight = true;
+    Promise.resolve(syncData()).finally(() => {
+      _syncInFlight = false;
+    });
   }, config.pollMs);
-  document.addEventListener('visibilitychange', () => {
+  document.addEventListener?.('visibilitychange', () => {
     if (!document.hidden) syncData();
   });
 }

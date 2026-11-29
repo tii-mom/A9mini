@@ -2778,4 +2778,10 @@ test('Bottom tabbar layout, viewport gap, first-paint sync & dark contrast polis
   // 4) renderTabBar maps by data-tab-key and cleans aria-current / aria-hidden cleanly
   assert.ok(appJs.includes("btn.removeAttribute?.('aria-current')"), 'renderTabBar should remove aria-current on inactive tabs');
   assert.ok(appJs.includes("tabbarEl.setAttribute?.('aria-hidden', 'true')"), 'renderTabBar should mark hidden stack tabbar aria-hidden');
+
+  // 5) Flush mobile bottom-sheet modal, minmax(0, 1fr) grids & managed single-flight poll timers
+  assert.ok(/body\.quest-shell-active\s+\.modal-root/.test(questCss), 'quest.css must align .modal-root flush to bottom on mobile');
+  assert.ok(!/grid-template-columns:\s*[^;]*(?<!minmax\(0,\s*)1fr/.test(questCss), 'quest.css grids should use minmax(0, 1fr) to prevent 320px overflow');
+  assert.ok(appJs.includes('function setManagedInterval('), 'app.js must manage global interval handles');
+  assert.ok(appJs.includes('_syncInFlight'), 'app.js live poll must guard against overlapping syncData calls');
 });

@@ -683,7 +683,7 @@ body.quest-shell-active {
 /* ---------------- 三步规则条（玩具按键胶囊条） ---------------- */
 .q-steps3 {
   display: grid;
-  grid-template-columns: 1fr auto 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 4px;
   width: 100%;
@@ -964,7 +964,7 @@ body.quest-shell-active {
 
 .q-flags {
   display: grid;
-  grid-template-columns: repeat(12, 1fr);
+  grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 4px;
   margin-top: 10px;
 }
@@ -1085,7 +1085,7 @@ body.quest-shell-active {
 
 .q-foot-note { margin-top: 10px; font-size: 12px; font-weight: 600; color: var(--q-ink-3); line-height: 1.5; }
 
-.q-ocs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.q-ocs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .q-oc { border-radius: var(--q-r-md); border: 2px solid var(--q-stroke); padding: 11px 12px; min-width: 0; }
 .q-oc small { font-size: 12px; font-weight: 900; display: flex; gap: 4px; align-items: center; }
 .q-oc b { display: block; font: 900 17px var(--font-sans); margin: 5px 0 3px; word-break: break-word; }
@@ -1185,7 +1185,7 @@ body.quest-shell-active {
 .q-v-progress { height: 6px; margin-top: 5px; border-radius: 999px; background: rgba(0, 0, 0, 0.25); overflow: hidden; }
 .q-v-progress i { display: block; height: 100%; border-radius: inherit; background: #FFD83B; }
 
-.q-ring-wrap { display: grid; grid-template-columns: 112px 1fr; gap: 14px; align-items: center; }
+.q-ring-wrap { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 14px; align-items: center; }
 .q-ring { position: relative; width: 112px; height: 112px; }
 .q-ring svg { transform: rotate(-90deg); width: 112px; height: 112px; }
 .q-ring .q-rt { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
@@ -1212,7 +1212,7 @@ body.quest-shell-active {
 .q-tk:last-child { margin-bottom: 0; }
 .q-tk-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
 .q-tk-h b { font-size: 14.5px; font-weight: 900; color: var(--q-ink); }
-.q-tk-g { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; font-size: 11px; color: var(--q-ink-2); font-weight: 700; }
+.q-tk-g { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; font-size: 11px; color: var(--q-ink-2); font-weight: 700; }
 .q-tk-g b { display: block; font: 900 12.5px var(--font-sans); color: var(--q-ink); margin-top: 2px; word-break: break-word; }
 .q-tk-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 
@@ -1365,7 +1365,7 @@ body.quest-shell-active {
 .q-feed { display: flex; flex-direction: column; gap: 8px; }
 .q-feed-i {
   display: grid;
-  grid-template-columns: 38px 1fr auto;
+  grid-template-columns: 38px minmax(0, 1fr) minmax(0, auto);
   gap: 10px;
   align-items: center;
   padding: 9px 11px;
@@ -1638,7 +1638,7 @@ body.quest-shell-active {
 
 @media (max-width: 374px) {
   .q-hero-count { font-size: 36px; }
-  .q-ring-wrap { grid-template-columns: 96px 1fr; gap: 10px; }
+  .q-ring-wrap { grid-template-columns: 96px minmax(0, 1fr); gap: 10px; }
   .q-ring, .q-ring svg { width: 96px; height: 96px; }
   .q-chest-card { padding: 10px; }
   .q-btn { font-size: 14px; padding: 0 14px; }
@@ -2404,12 +2404,43 @@ body.quest-shell-active .guide-tile-icon {
   border: 2px solid var(--q-stroke);
   box-shadow: 0 2px 0 var(--q-stroke);
 }
+.q-steps3 > *,
+.q-ocs > *,
+.q-ring-wrap > *,
+.q-tk-g > *,
+.q-feed-i > * {
+  min-width: 0;
+}
+body.quest-shell-active .modal-root,
+body.quest-shell-active .sim-drawer {
+  padding: max(12px, var(--wv-safe-top, 0px)) 0 0 0;
+  align-items: flex-end;
+}
 body.quest-shell-active .modal-sheet {
+  width: 100%;
+  max-width: 480px;
+  max-height: calc(100dvh - max(12px, var(--wv-safe-top, 0px)));
   background: var(--q-surface);
-  border: 2.5px solid var(--q-stroke);
+  border: 3px solid var(--q-stroke);
   border-bottom: 0;
   border-radius: 24px 24px 0 0;
   box-shadow: 0 -6px 24px rgba(26, 29, 38, 0.22);
+  padding: 14px calc(16px + var(--wv-safe-right, 0px)) calc(18px + var(--wv-safe-bottom, 0px)) calc(16px + var(--wv-safe-left, 0px));
+}
+@media (min-width: 480px) {
+  body.quest-shell-active .modal-root,
+  body.quest-shell-active .sim-drawer {
+    align-items: center;
+    padding: 24px;
+  }
+  body.quest-shell-active .modal-sheet {
+    max-width: 416px;
+    max-height: 82dvh;
+    border-bottom: 3px solid var(--q-stroke);
+    border-radius: 24px;
+    box-shadow: 0 6px 0 var(--q-stroke), 0 20px 42px rgba(10, 16, 28, 0.32);
+    padding: 16px 18px 20px;
+  }
 }
 body.quest-shell-active .sheet-handle {
   background: var(--q-line);
@@ -2738,12 +2769,16 @@ body.quest-shell-active .a9-switch.on {
   right: 78px;
 }
 
+html[data-kb-open="true"] body.quest-shell-active .modal-root,
+html[data-kb-open="true"] body.quest-shell-active .sim-drawer {
+  padding-bottom: var(--wv-kb-inset, 0px);
+}
 html[data-kb-open="true"] .modal-sheet,
 html[data-kb-open="true"] .modal-sheet--quest {
-  max-height: calc(var(--wv-vv-height, 100vh) - 20px);
-  max-height: calc(var(--wv-vv-height, 100dvh) - 20px);
-  margin-bottom: var(--wv-kb-inset, 0px);
-  padding-bottom: 12px;
+  max-height: calc(var(--wv-vv-height, 100vh) - max(12px, var(--wv-safe-top, 0px)) - 8px);
+  max-height: calc(var(--wv-vv-height, 100dvh) - max(12px, var(--wv-safe-top, 0px)) - 8px);
+  margin-bottom: 0;
+  padding-bottom: 14px;
 }
 html[data-kb-open="true"] .app-tabbar {
   transform: translate3d(0, calc(100% + 24px + var(--wv-safe-bottom, 0px)), 0);

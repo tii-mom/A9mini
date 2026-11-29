@@ -1660,7 +1660,7 @@ img {
   max-width: 100%;
   padding: 9px 15px;
   border-radius: var(--radius-pill, 999px);
-  border: 2.5px solid var(--toy-stroke, var(--card-border));
+  border: 2px solid var(--toy-stroke, var(--card-border));
   background: var(--ink);
   color: var(--card-bg);
   font-size: 12px;
@@ -1681,7 +1681,7 @@ img {
 }
 
 .toast.error { background: var(--nt-rose); color: #FFFFFF; }
-.toast.amber { background: var(--nt-gold-soft); color: var(--nt-gold-ink); border: 1px solid var(--gold-border); }
+.toast.amber { background: var(--nt-gold-soft); color: var(--nt-gold-ink); border-color: var(--gold-border); }
 
 /* 统一任天堂多色矢量大图标托盘（金库 / 闯关指南 / 荣誉榜 / 空态） */
 .nt-art-badge {

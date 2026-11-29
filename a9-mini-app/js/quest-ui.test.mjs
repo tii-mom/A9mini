@@ -1621,7 +1621,10 @@ test('audit fix #6: Leaving page via hashchange dismisses chest theater overlay 
 
   const root = makeRoot();
   renderInternalMarket(root, () => {});
-  await new Promise((r) => setTimeout(r, 40));
+  const deadline = Date.now() + 800;
+  while (theaterLog.length < 1 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
 
   // ord_L1 theater is open and ord_L2 is queued behind it
   assert.equal(theaterLog.length, 1);
