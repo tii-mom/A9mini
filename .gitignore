@@ -25,6 +25,8 @@ worker/.wrangler/
 v16/.acton/
 v16/build/
 v16/gen/
+v17/.acton/
+v17/gen/
 *.log
 *.sqlite
 *.sqlite3

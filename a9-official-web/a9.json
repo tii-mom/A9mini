@@ -2,7 +2,7 @@
   "name": "A9",
   "symbol": "A9",
   "decimals": "9",
-  "description": "A9 · Wealth Quest — 10,000,000,000 fixed supply TON Jetton powering the immutable Price-Unlock protocol (v17.0: First 6H 5% Stop-Loss, 12H Push >=8/12, 5x cap, 20% instant + 14D unlock or 44% instant cashout / 56% burn).",
+  "description": "A9 — 10,000,000,000 fixed supply TON Jetton powering the immutable Price-Unlock protocol (v17.0: First 6H 5% Stop-Loss, 12H Push >=8/12, 5x cap, 20% instant + 14D linear unlock, optional 30% instant cashout on unvested / 70% burn).",
   "image": "https://a9.lat/assets/token/a9-token-2048.png",
   "websites": [
     "https://a9.lat",
