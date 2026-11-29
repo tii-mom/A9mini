@@ -4,7 +4,8 @@ const storage=()=>({getItem:()=>null,setItem(){},removeItem(){}});
 globalThis.localStorage=storage();globalThis.sessionStorage=storage();
 globalThis.window={location:new URL('http://localhost/?mode=live&timeout=200'),__A9_CONFIG__:{network:'testnet'},Telegram:{WebApp:{initData:'x'.repeat(40)+'A'}},matchMedia:()=>({matches:false})};
 globalThis.document={documentElement:{dataset:{}},querySelector:()=>null,getElementById:()=>null,addEventListener(){}};
-const {fetchMe,requestTonProofPayload,formatEstimatedA9,formatRoundA9,mapRoundView}=await import('./data.js');
+import { readFileSync } from 'node:fs';
+const {ENDPOINTS,fetchMe,fetchUserPortfolio,fetchPromoBalance,requestTonProofPayload,formatEstimatedA9,formatRoundA9,mapRoundView}=await import('./data.js');
 const {fmtRawGramOrDash,fmtUsdOrDash}=await import('./quest/quest-ui.js');
 const reply=()=>({status:200,json:async()=>({ok:true,data:{valid:true}})});
 
@@ -69,4 +70,84 @@ test('timeout and server rejection release the real in-flight entry', async () =
  await assert.rejects(fetchMe(),{code:'UNAVAILABLE'});
  globalThis.fetch=async()=>{calls++;return reply()};
  await fetchMe();assert.equal(calls,3);
+});
+
+test('fetchUserPortfolio and fetchPromoBalance use 8s in-memory short cache, never touch storage, and fresh:true invalidates + forwards fresh=1', async () => {
+  const origLocalSet = globalThis.localStorage.setItem;
+  const origSessionSet = globalThis.sessionStorage.setItem;
+  globalThis.localStorage.setItem = () => { throw new Error('localStorage write forbidden'); };
+  globalThis.sessionStorage.setItem = () => { throw new Error('sessionStorage write forbidden'); };
+  try {
+    const wallet = 'EQ_CACHE_TEST_WALLET_001';
+    window.Telegram.WebApp.initData = 'cache-user-A';
+    const calls = [];
+    let pfSeq = 0;
+    let prSeq = 0;
+    globalThis.fetch = async (url, options = {}) => {
+      calls.push({ url: String(url), options });
+      if (String(url).includes('/api/user/')) {
+        pfSeq += 1;
+        return { status: 200, json: async () => ({ ok: true, data: { a9BalanceRaw: String(pfSeq * 1000) } }) };
+      }
+      if (String(url).includes('/api/promo/balance/')) {
+        prSeq += 1;
+        return { status: 200, json: async () => ({ ok: true, data: { claimableRaw: String(prSeq * 500) } }) };
+      }
+      return reply();
+    };
+
+    const pf1 = await fetchUserPortfolio(wallet);
+    const pf2 = await fetchUserPortfolio(wallet);
+    assert.equal(pf1.a9BalanceRaw, '1000');
+    assert.equal(pf2.a9BalanceRaw, '1000');
+    assert.equal(pfSeq, 1);
+
+    const pr1 = await fetchPromoBalance(wallet);
+    const pr2 = await fetchPromoBalance(wallet);
+    assert.equal(pr1.claimableRaw, '500');
+    assert.equal(pr2.claimableRaw, '500');
+    assert.equal(prSeq, 1);
+
+    const pfFresh = await fetchUserPortfolio(wallet, { fresh: true });
+    assert.equal(pfFresh.a9BalanceRaw, '2000');
+    assert.equal(pfSeq, 2);
+    assert.ok(calls[calls.length - 1].url.includes('fresh=1'));
+    assert.equal(calls[calls.length - 1].options.cache, 'no-store');
+
+    const pfAfterFresh = await fetchUserPortfolio(wallet);
+    assert.equal(pfAfterFresh.a9BalanceRaw, '3000');
+    assert.equal(pfSeq, 3);
+
+    const prFresh = await fetchPromoBalance(wallet, { fresh: true });
+    assert.equal(prFresh.claimableRaw, '1000');
+    assert.equal(prSeq, 2);
+    assert.equal(calls[calls.length - 1].options.cache, 'no-store');
+
+    const prAfterFresh = await fetchPromoBalance(wallet);
+    assert.equal(prAfterFresh.claimableRaw, '1500');
+    assert.equal(prSeq, 3);
+
+    window.Telegram.WebApp.initData = 'cache-user-B';
+    const pfOther = await fetchUserPortfolio(wallet);
+    assert.equal(pfOther.a9BalanceRaw, '4000');
+    assert.equal(pfSeq, 4);
+  } finally {
+    globalThis.localStorage.setItem = origLocalSet;
+    globalThis.sessionStorage.setItem = origSessionSet;
+  }
+});
+
+test('ENDPOINTS.userProfile builds fresh=1 query and vault-view retries/confirmations enforce fresh:true', () => {
+  assert.equal(ENDPOINTS.userProfile('EQ_W'), '/api/user/EQ_W');
+  assert.equal(
+    ENDPOINTS.userProfile('EQ_W', { fromRound: 1, toRound: 3, fresh: true }),
+    '/api/user/EQ_W?fromRound=1&toRound=3&fresh=1',
+  );
+  const vaultSrc = readFileSync(new URL('./quest/vault-view.js', import.meta.url), 'utf8');
+  assert.ok(vaultSrc.includes('const loadAll = async ({ fresh = false } = {}) =>'));
+  assert.ok(vaultSrc.includes('fetchUserPortfolio(addr, { fresh })'));
+  assert.ok(vaultSrc.includes('fetchPromoBalance(addr, { fresh })'));
+  assert.ok(vaultSrc.includes('if (retryBtn) retryBtn.onclick = () => loadAll({ fresh: true });'));
+  assert.ok(vaultSrc.includes('if (promoRetryBtn) promoRetryBtn.onclick = () => loadAll({ fresh: true });'));
+  assert.ok(vaultSrc.includes('onConfirmed: () => { if (root.isConnected) void loadAll({ fresh: true }); }'));
 });

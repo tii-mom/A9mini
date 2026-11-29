@@ -3160,4 +3160,103 @@ await test('W2-11: deterministic broadcast failure degrades daemon heartbeat, an
   assert.equal(okBronze.status, 200);
 });
 
+await test('Perf-2: cf-worker sets short public Cache-Control only on allowlisted public GET routes and no-store on fresh=1 or private routes', async () => {
+  const { default: cfWorker } = await import('../src/cf-worker.mjs');
+  const db = createSqliteD1(MIGRATIONS);
+  const env = { DB: db, A9_NETWORK: 'testnet' };
+  const WALLET = '0:' + '33'.repeat(32);
+  const PUBLIC_CC = 'public, max-age=5, s-maxage=5, stale-while-revalidate=15';
+
+  for (const path of ['/api/config', '/api/rounds', '/api/chests/crit-feed', '/api/v17/airdrop/draws']) {
+    const res = await cfWorker.fetch(new Request(`https://a9.example${path}`), env);
+    assert.equal(res.status, 200, `${path} should return 200`);
+    assert.equal(res.headers.get('cache-control'), PUBLIC_CC, `${path} should carry public short edge cache`);
+  }
+
+  const freshCfg = await cfWorker.fetch(new Request('https://a9.example/api/config?fresh=1'), env);
+  assert.equal(freshCfg.status, 200);
+  assert.equal(freshCfg.headers.get('cache-control'), 'no-store');
+
+  for (const path of ['/api/health', '/api/me', `/api/promo/balance/${encodeURIComponent(WALLET)}`]) {
+    const res = await cfWorker.fetch(new Request(`https://a9.example${path}`), env);
+    assert.equal(res.headers.get('cache-control'), 'no-store', `${path} must return Cache-Control: no-store`);
+  }
+});
+
+await test('Perf-1: cf-worker userReader caches portfolio for 10s, deduplicates concurrent reads, and bypasses on ?fresh=1 or Cache-Control: no-store', async () => {
+  const { default: cfWorker } = await import('../src/cf-worker.mjs');
+  const { encodeAddressSliceBoc } = await import('../src/toncenter.mjs');
+  const db = createSqliteD1(MIGRATIONS);
+  const MASTER = '0:' + '11'.repeat(32);
+  const RC = '0:' + '22'.repeat(32);
+  const WALLET = '0:' + '33'.repeat(32);
+  const JW_BOC = encodeAddressSliceBoc('0:' + '44'.repeat(32));
+  const origFetch = globalThis.fetch;
+  let walletDataCalls = 0;
+  let releaseFirst = null;
+  let firstPending = true;
+
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.endsWith('/runGetMethod')) {
+      const req = JSON.parse(opts.body || '{}');
+      const okStack = (stack) => ({ ok: true, json: async () => ({ ok: true, result: { exit_code: 0, stack } }) });
+      if (req.method === 'get_jetton_data') return okStack([['num', '0x1000'], ['num', '0x0'], ['cell', { bytes: JW_BOC }]]);
+      if (req.method === 'get_protocol_state') return okStack(Array.from({ length: 10 }, () => ['num', '0x0']));
+      if (req.method === 'get_wallet_address') return okStack([['cell', { bytes: JW_BOC }]]);
+      if (req.method === 'get_wallet_data') {
+        walletDataCalls += 1;
+        const seq = walletDataCalls;
+        if (firstPending) {
+          firstPending = false;
+          await new Promise((r) => { releaseFirst = r; });
+        }
+        return okStack([['num', `0x${(seq * 1000).toString(16)}`]]);
+      }
+    }
+    throw new Error(`unexpected fetch url: ${u}`);
+  };
+
+  const env = {
+    DB: db,
+    A9_NETWORK: 'testnet',
+    TONCENTER_API_BASE: 'http://mock-perf-cache.local/api/v2',
+    A9_JETTON_MASTER_ADDRESS: MASTER,
+    A9_ROUND_CONTROLLER_ADDRESS: RC,
+  };
+
+  try {
+    const warmCfg = await cfWorker.fetch(new Request('https://a9.example/api/config'), env);
+    assert.equal(warmCfg.status, 200);
+    const u = `https://a9.example/api/user/${encodeURIComponent(WALLET)}`;
+    const p1 = cfWorker.fetch(new Request(u), env);
+    const p2 = cfWorker.fetch(new Request(u), env);
+    for (let i = 0; i < 60 && !releaseFirst; i += 1) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(releaseFirst, 'first get_wallet_data should be in flight');
+    releaseFirst();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(r1.headers.get('cache-control'), 'no-store');
+    assert.equal((await r1.json()).data.a9BalanceRaw, '1000');
+    assert.equal((await r2.json()).data.a9BalanceRaw, '1000');
+    assert.equal(walletDataCalls, 1);
+
+    const r3 = await cfWorker.fetch(new Request(u), env);
+    assert.equal((await r3.json()).data.a9BalanceRaw, '1000');
+    assert.equal(walletDataCalls, 1);
+
+    const rFresh = await cfWorker.fetch(new Request(`${u}?fresh=1`), env);
+    assert.equal(rFresh.headers.get('cache-control'), 'no-store');
+    assert.equal((await rFresh.json()).data.a9BalanceRaw, '2000');
+    assert.equal(walletDataCalls, 2);
+
+    const rNoStore = await cfWorker.fetch(new Request(u, { headers: { 'cache-control': 'no-store' } }), env);
+    assert.equal((await rNoStore.json()).data.a9BalanceRaw, '3000');
+    assert.equal(walletDataCalls, 3);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 console.log(`All ${passed} A9 v15 worker tests passed.`);
