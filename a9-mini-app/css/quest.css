@@ -434,6 +434,7 @@ body.quest-shell-active {
 }
 .q-hero .q-corner-badge svg { width: 22px; height: 22px; opacity: 0.96; }
 .q-corner-badge + .q-hero-top {
+  min-height: 44px;
   padding-right: 54px;
 }
 
@@ -2823,6 +2824,7 @@ html[data-kb-open="true"] .app-tabbar {
 
 @media (max-width: 374px) {
   .q-hero { padding: 14px 14px 15px; }
+  .q-hero .q-corner-badge { top: 14px; right: 14px; }
   .q-hero-divider { margin: 10px 0; }
   .q-hero-ctas { margin-top: 11px; gap: 8px; }
   .q-hero-dcell small { white-space: normal; line-height: 1.25; }
@@ -2840,6 +2842,7 @@ html[data-kb-open="true"] .app-tabbar {
 }
 @media (max-width: 339px) {
   .q-hero { padding: 12px 12px 13px; }
+  .q-hero .q-corner-badge { top: 12px; right: 12px; }
   .q-hero-label { margin-top: 8px; font-size: 12px; }
   .q-hero-count { font-size: 32px; }
   .q-track { margin: 10px 0 5px; }
