@@ -148,8 +148,8 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
 
 .paper-stamps {
   display: grid;
-  grid-template-columns: repeat(24, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .paper-stamps i {
@@ -217,7 +217,7 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
 .paper-details-content { padding-top: 8px; }
 
 @media (max-width: 640px) {
-  .paper-stamps { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .paper-stamps { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 
 .paper-opening {
@@ -413,25 +413,28 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
   box-shadow: 0 1.5px 0 var(--nt-green-edge);
 }
 
-.paper-stamps i:nth-child(16) {
+.paper-stamps i:nth-child(8),
+.paper-stamps i.is-threshold {
   position: relative;
   border-color: var(--nt-gold);
   box-shadow: 0 0 0 2px var(--nt-gold-soft);
 }
 
-.paper-stamps i:nth-child(16)::after {
+.paper-stamps i:nth-child(8)::after,
+.paper-stamps i.is-threshold::after {
   content: '★';
   position: absolute;
   top: -6px;
   right: -5px;
-  width: 14px;
-  height: 14px;
+  width: 17px;
+  height: 17px;
   border-radius: 50%;
   background: var(--nt-gold);
-  color: #FFFFFF;
-  font-size: 9px;
+  color: #1A1400;
+  font-size: 11px;
+  font-weight: 800;
   font-style: normal;
-  line-height: 14px;
+  line-height: 17px;
   text-align: center;
   box-shadow: 0 1.5px 0 var(--nt-gold-edge);
   z-index: 2;

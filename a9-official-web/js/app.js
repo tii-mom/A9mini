@@ -275,13 +275,20 @@ function renderObservatoryDetail() {
   round.candles.forEach((c, idx) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `stamp-tile ${c.status}${state.selectedCandleIdx === c.index ? ' is-active' : ''}${c.index === PROTOCOL_META.minQualified ? ' is-threshold' : ''}`;
+    const isActive = state.selectedCandleIdx === c.index;
+    btn.dataset.slot = String(c.index);
+    btn.className = `stamp-tile ${c.status}${isActive ? ' is-active' : ''}${c.index === PROTOCOL_META.minQualified ? ' is-threshold' : ''}`;
+    btn.setAttribute('aria-pressed', String(isActive));
     btn.style.setProperty('--idx', String(idx));
     const mark = c.status === 'hit' ? '✓' : c.status === 'miss' ? '×' : '·';
     btn.innerHTML = `<span>H${String(c.index).padStart(2, '0')}</span><span>${mark}</span>`;
     btn.addEventListener('click', () => {
       state.selectedCandleIdx = c.index;
-      renderObservatoryDetail();
+      stampGrid.querySelectorAll('button[data-slot]').forEach((tile) => {
+        const active = Number(tile.dataset.slot) === c.index;
+        tile.classList.toggle('is-active', active);
+        tile.setAttribute('aria-pressed', String(active));
+      });
       const statusTxt = c.status === 'hit'
         ? t('stampLegendHit')
         : c.status === 'miss'
@@ -470,25 +477,30 @@ function renderEvolution() {
 function updateSimulator() {
   const stakeInput = $('#sim-stake');
   const assumedInput = $('#sim-assumed-reward');
-  const principal = Math.max(PROTOCOL_META.minStake, Number(stakeInput.value) || PROTOCOL_META.minStake);
-  const tierRaw = String($('#sim-tier').value || '0.2');
+  const tierEl = $('#sim-tier');
+  if (!stakeInput || !tierEl) return;
+  const minStake = PROTOCOL_META.minStake || 100;
+  const principal = Math.max(minStake, Math.floor(Number(stakeInput.value) || minStake));
+  const tierRaw = String(tierEl.value || '0.2');
   const isCashout = tierRaw === 'cashout';
   const instantRate = isCashout ? 0.44 : (Number(tierRaw) || 0.2);
-  const refundRatio = Number(state.simWeight) > 0 && Number(state.simWeight) <= 1 ? Number(state.simWeight) : 0.95;
+  const refundRatio = Number(state.simWeight) === 0.9 ? 0.9 : 0.95;
   const failRefund = Math.floor(principal * refundRatio);
   const failBurn = principal - failRefund;
   const maxCapReward = principal * (PROTOCOL_META.maxRewardMultiplier || 5);
-  const rawAssumed = Math.max(0, Number(assumedInput?.value) || 0);
-  const effectiveReward = Math.min(maxCapReward, Math.round(rawAssumed));
-  const instantClaim = Math.round(principal + effectiveReward * instantRate);
-  const lockedOrBurn = Math.round(effectiveReward * (1 - instantRate));
+  const rawAssumed = Math.max(0, Math.floor(Number(assumedInput?.value) || 0));
+  const effectiveReward = Math.min(maxCapReward, rawAssumed);
+  const instantReward = Math.floor(effectiveReward * instantRate);
+  const instantClaim = principal + instantReward;
+  const lockedOrBurn = effectiveReward - instantReward;
 
   const fmt = new Intl.NumberFormat('en-US');
+  const burnSuffix = state.lang === 'zh' ? '（销毁）' : ' (Burn)';
   $('#sim-out-weight').textContent = `${fmt.format(failRefund)} A9 (-${fmt.format(failBurn)})`;
   $('#sim-out-cap').textContent = `${fmt.format(maxCapReward)} A9`;
   $('#sim-out-instant').textContent = `${fmt.format(instantClaim)} A9`;
   $('#sim-out-locked').textContent = isCashout
-    ? `${fmt.format(lockedOrBurn)} A9 (BURN)`
+    ? `${fmt.format(lockedOrBurn)} A9${burnSuffix}`
     : `${fmt.format(lockedOrBurn)} A9`;
 }
 
