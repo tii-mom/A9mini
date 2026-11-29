@@ -231,6 +231,10 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     const role = rawRole === 'captain' ? 'captain' : rawRole === 'member' ? 'member' : 'none';
     const roleLabel = role === 'captain' ? L('队长', 'Captain') : role === 'member' ? L('成员', 'Member') : '';
     const groupBound = isLive ? t.bindStatus === 'bound' : Boolean(t.tgGroupBound);
+    // demo 模式下 store.state.team 字段名为 membersActive/tgGroupMembers（与 live 模式 Worker API 的
+    // memberCount/tgMemberCount 命名不同但语义一致），此处按来源分别取值，避免演示模式下误显示为空「—」。
+    const squadMemberCount = isLive ? t.memberCount : t.membersActive;
+    const squadTgMemberCount = isLive ? t.tgMemberCount : t.tgGroupMembers;
     const activeTeamId = isLive ? String(t.teamId || '').trim() : (role !== 'none' ? String(t.id || '').trim() : '');
     const teamName = (role !== 'none' && (t.name || activeTeamId)) || (state.loading
       ? L('战队同步中…', 'Syncing squad…')
@@ -301,7 +305,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
         ` : ''}
 
         <section class="q-hero q-hero--blue q-team-hero">
-          <span class="q-wm" style="font-size:96px;">${qIcon('team', 108, 1.3)}</span>
+          <span class="q-corner-badge">${qIcon('team', 21)}</span>
           ${roleLabel || captainPaid ? `<div class="q-hero-top">
             ${roleLabel ? `<span class="q-cart-tag">${roleLabel}</span>` : ''}
             ${captainPaid ? `<span class="q-phase-pill">${L('创世金库已发 5,000 A9', 'Founding Vault paid 5,000 A9')}</span>` : ''}
@@ -318,6 +322,26 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <button class="q-btn q-btn-glass q-btn-sm q-grow" id="q-copy-invite" type="button" ${inviteLink ? '' : 'disabled'}>${qIcon('copy', 15)} ${L('复制链接', 'Copy link')}</button>
           </div>
           ${!inviteLink ? `<p class="q-team-invite-note">${(botConfigured ? L('当前战队和推荐信息无法生成完整邀请链接。', 'A complete squad referral link could not be generated.') : L('当前环境暂不可生成邀请链接。', 'Invite links are unavailable here.'))}</p>` : ''}
+        </section>
+
+        <section class="q-card" id="q-team-round-report-card" data-current-round="${escapeHtml(String(finiteOrNull(store.state.round?.currentRound) ?? ''))}">
+          <div class="q-card-h">
+            <h3><span class="q-badge red">${qIcon('flag', 16)}</span> ${L('本轮公开战报', 'Current Round Report')}</h3>
+            ${(() => {
+              const curId = finiteOrNull(store.state.round?.currentRound);
+              const qCount = finiteOrNull(store.state.round?.qualifiedCandles);
+              if (curId === null) return `<span class="q-chip" id="q-team-round-status">${L('待确认', 'Pending')}</span>`;
+              return `<span class="q-chip q-chip-blue q-num" id="q-team-round-status">${L(`第 ${curId} 关`, `Stage ${curId}`)}${qCount !== null ? ` · ${qCount}/12` : ''}</span>`;
+            })()}
+          </div>
+          <p class="q-small q-muted" style="margin:0 0 10px;line-height:1.5;">
+            ${finiteOrNull(store.state.round?.currentRound) !== null
+              ? L('无需持币或连接钱包，直接查看本轮 12 格判定依据与结果。', 'No A9 or wallet required—inspect all 12 hourly slots and results directly.')
+              : L('当前轮次待确认，进入战报页可查看规则或重试同步。', 'Current stage is pending confirmation. Open the report page to check rules or retry.')}
+          </p>
+          <a class="q-btn q-btn-red q-btn-sm q-btn-block" id="q-team-open-round-report" href="${finiteOrNull(store.state.round?.currentRound) !== null ? `#/round?dl=round&round=${encodeURIComponent(String(store.state.round.currentRound))}` : '#/round'}">
+            ${qIcon('flag', 15)} ${finiteOrNull(store.state.round?.currentRound) !== null ? L(`免持币查看第 ${store.state.round.currentRound} 关战报`, `View Stage ${store.state.round.currentRound} Report (No A9 Needed)`) : L('查看本轮战报（当前轮待确认）', 'View Round Report (Stage Pending)')}
+          </a>
         </section>
 
         <section class="q-card" id="team-commission-summary">
@@ -340,13 +364,21 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
 
         <section class="q-card" id="q-captain-tg-card">
           <div class="q-card-h">
-            <h3>${qIcon('team', 18)} ${role === 'none' ? L('加入或创建战队', 'Join or create a squad') : L('战队与电报群', 'Squad & Telegram group')}</h3>
+            <h3><span class="q-badge blue">${qIcon('team', 16)}</span> ${role === 'none' ? L('加入或创建战队', 'Join or create a squad') : L('战队与电报群', 'Squad & Telegram group')}</h3>
             ${role === 'none' ? '' : `<span class="q-chip ${groupBound ? 'q-chip-green' : ''}">${groupBound ? L('群已核验', 'Group verified') : isLive && !t.bindStatus ? L('待同步', 'Pending sync') : t.bindStatus === 'verifying' ? L('核验中', 'Verifying') : L('待绑定', 'Unbound')}</span>`}
           </div>
           ${role === 'none' ? '' : `
-            <div class="q-grid2 q-team-group-stats">
-              <div class="q-stat"><small>${L('战队成员', 'Squad members')}</small><b class="q-num">${fmtIntOrDash(t.memberCount)}</b></div>
-              <div class="q-stat"><small>${L('认证群人数', 'Verified group size')}</small><b class="q-num">${groupBound ? fmtIntOrDash(t.tgMemberCount) : '—'}</b></div>
+            <div class="q-team-group-stats">
+              <div class="q-ledger-row">
+                <span class="q-badge ink">${qIcon('team', 16)}</span>
+                <div class="q-ledger-main"><b>${L('战队成员', 'Squad members')}</b><small>${L('当前加入人数', 'Currently joined')}</small></div>
+                <div class="q-ledger-val"><b>${fmtIntOrDash(squadMemberCount)}</b></div>
+              </div>
+              <div class="q-ledger-row">
+                <span class="q-badge ${groupBound ? 'green' : 'ink'}">${qIcon(groupBound ? 'check' : 'clock', 16)}</span>
+                <div class="q-ledger-main"><b>${L('认证群人数', 'Verified group size')}</b><small>${groupBound ? L('已核验电报群', 'Verified Telegram group') : L('尚未核验', 'Not yet verified')}</small></div>
+                <div class="q-ledger-val ${groupBound ? 'pos' : ''}"><b>${groupBound ? fmtIntOrDash(squadTgMemberCount) : '—'}</b></div>
+              </div>
             </div>
           `}
           ${role === 'captain' && !captainPaid ? `<p class="q-team-group-note q-small q-muted">${L('群核验达 50 人且战队满 3 人，可获 5,000 A9 创世金库资格。', 'A verified group of 50 and a squad of 3 qualify for the 5,000 A9 Founding Vault.')}</p>` : ''}

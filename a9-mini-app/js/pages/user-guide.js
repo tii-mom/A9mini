@@ -36,6 +36,21 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
     `<div class="guide-fee-row"><dt>${label}</dt><dd>${prefix}${amount.toFixed(2)} GRAM</dd></div>`
   ).join('');
 
+  const roundState = store.state.round || {};
+  const isUnopened = !config.isDemo && Boolean(roundState.confirmedUnopened) && !roundState.stale && roundState.currentRound == null;
+  const isUnavailable = !config.isDemo && !isUnopened && (roundState.source !== 'api' || roundState.roundAvailability === 'unavailable' || Boolean(roundState.stale));
+  const statusNoticeHtml = isUnopened
+    ? `<div class="q-notice" id="guide-status-notice" data-round-notice="unopened" role="status">
+        <span class="q-grow">${L('尚未开轮 · 服务端已确认首轮未开启。已加载的小程序可离线阅读完整规则。', 'Not open yet · Confirmed by server. Rules remain readable offline once loaded.')}</span>
+        <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="guide-retry-sync">${L('刷新', 'Refresh')}</button>
+      </div>`
+    : isUnavailable
+      ? `<div class="q-notice" id="guide-status-notice" data-round-notice="unavailable" role="status">
+          <span class="q-grow">${L('轮次暂不可用 · 已加载的小程序仍可离线阅读完整规则。', 'Round temporarily unavailable · Rules remain readable offline once loaded.')}</span>
+          <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="guide-retry-sync">${L('重试', 'Retry')}</button>
+        </div>`
+      : '';
+
   root.innerHTML = `<article class="user-guide anim-page-enter">
     <header class="guide-hero">
       <h1>${L('规则与透明', 'Rules & Transparency')}</h1>
@@ -43,6 +58,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
         ? L('演示模式 · 使用模拟数据', 'Demo mode · simulated data')
         : L('实盘只读 · 资金操作暂未开放', 'Live read-only · fund actions unavailable')}</small>` : ''}
     </header>
+    ${statusNoticeHtml}
 
     <nav class="guide-destinations" aria-label="${L('常用入口', 'Quick links')}">
       ${destinations.map(([route, glyph, tone, title, caption]) => `
@@ -148,5 +164,9 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
       ensureMatrix();
       matrixDetails.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
     }
+  }
+  const retryBtn = root.querySelector('#guide-retry-sync');
+  if (retryBtn) {
+    retryBtn.onclick = () => window.dispatchEvent(new Event('a9:force-sync'));
   }
 }

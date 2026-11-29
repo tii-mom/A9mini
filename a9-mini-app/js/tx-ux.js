@@ -91,6 +91,7 @@ export function openTxRiskConfirmModal({
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener(INTERACTION_IDLE_EVENT, onModalClosed);
       }
+      A9TMA.hideMainButton();
       if (close) closeModal();
       try { if (typeof onDismiss === 'function') onDismiss(reason); } catch (_) {}
       resolve(Boolean(accepted));
@@ -174,6 +175,14 @@ export function openTxRiskConfirmModal({
         finish(true, { reason: 'confirm' });
       };
     }
+    // 阶段 B2：MainButton 镜像弹层内的 #tx-confirm-ok 按钮（同文案、同可用状态、同回调），
+    // 作为 Telegram 原生确认入口；非 Telegram 浏览器环境下 bindMainButton 安全空操作，
+    // 弹层内按钮始终保留为回退路径。所有退出路径统一经由上方 finish() 调用 hideMainButton 清理。
+    A9TMA.bindMainButton({
+      text: blockedReason ? L('无法继续 · 请先满足前置条件', 'Blocked · Check Requirements') : (confirmText || L('确认参数并前往钱包签名', 'Confirm & Sign in Wallet')),
+      enabled: !blockedReason,
+      onClick: () => { if (!blockedReason) { A9Haptic.medium(); finish(true, { reason: 'confirm' }); } },
+    });
   });
 }
 

@@ -384,3 +384,180 @@ export function triggerStoryShare({ canvas, type = 'round', id = '1', text = '',
     copyText(widgetLink, L('已保存 9:16 战报并复制专属链接，可在 Telegram Story 中直接添加链接贴纸发布', 'Saved 9:16 poster & copied link for Telegram Story sticker'));
   }
 }
+
+/** 将时间戳格式化为公开分享卡可读的截止时刻（缺失返回 null，UI 显示“待确认”）。 */
+export function formatShareSnapshotTime(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const ms = n < 1e12 ? n * 1000 : n;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = (v) => String(v).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * 构造固定轮次战报的纯公开分享载荷：
+ * - 固定绑定传入 roundView 的轮号、时段、结果与数据截至时刻（绝不拿当前轮替身）；
+ * - 演示模式明确标注“演示” / “Demo”；
+ * - 绝不夹带个人余额、票据、订单、钱包地址或私密身份数据。
+ */
+export function buildRoundReportSharePayload(roundView, { origin = null, pathname = null, mode = null } = {}) {
+  const rid = Number(roundView?.currentRound ?? roundView?.returnedRoundId ?? roundView?.requestedRoundId);
+  if (!roundView || !Number.isInteger(rid) || rid < 1 || roundView.roundAvailability === 'unavailable') {
+    return {
+      available: false,
+      reason: 'REPORT_UNAVAILABLE',
+      roundId: Number.isInteger(rid) && rid > 0 ? rid : null,
+      isDemoCard: Boolean(config.isDemo || roundView?.source === 'fixture'),
+      message: L('该轮战报数据暂不可用，暂不支持生成分享链接。', 'Round report data is unavailable; sharing is disabled.'),
+    };
+  }
+  const isDemoCard = Boolean(config.isDemo || roundView.source === 'fixture');
+  const ui = deriveRoundUiState({ detail: roundView, user: null, serverNowMs: serverNowMs() });
+  const total = Number(roundView.protocolConfig?.candleCount) || 12;
+  const minQ = Number(roundView.minQualifiedCandles) || 8;
+  const qualified = Number.isInteger(roundView.qualifiedCandles) ? roundView.qualifiedCandles : null;
+  const targetStr = fmtUsdOrDash(roundView.targetPrice);
+  const dataAsOfMs = roundView.settledAt ?? roundView.lastConfirmedCandleAt ?? roundView.lastValidPriceAt ?? roundView.syncedAt ?? null;
+  const dataAsOfText = formatShareSnapshotTime(dataAsOfMs) || L('待确认', 'Pending');
+
+  let statusText;
+  if (ui.stage === 'passed') {
+    statusText = L('已结算通关', 'Passed & Settled');
+  } else if (ui.stage === 'failed') {
+    statusText = L('已结算未通关（自动止损退本）', 'Missed & Settled (Auto Stop-Loss)');
+  } else if (ui.stage === 'aborted') {
+    statusText = L('异常中止（可退回 100% 本金）', 'Aborted (100% Principal Refundable)');
+  } else if (ui.stage === 'settling' || (ui.stage === 'charge' && qualified !== null && qualified >= minQ)) {
+    statusText = L(`已达 ${minQ}/${total} 门槛 · 待链上结算`, `${minQ}/${total} Threshold Met · Awaiting Settlement`);
+  } else if (String(roundView.rawState || '').toUpperCase() === 'ORACLE_PAUSED') {
+    statusText = L('判定暂停（预言机保护）', 'Paused (Oracle Protection)');
+  } else if (ui.stage === 'charge') {
+    statusText = L('12H 冲价进行中', '12H Push Live');
+  } else {
+    statusText = ui.badgeLabel || L('待确认', 'Pending');
+  }
+
+  const scoreText = qualified !== null
+    ? L(`已确认 ${qualified}/${total} 格达标（门槛 ${minQ} 格）`, `${qualified}/${total} slots confirmed (threshold ${minQ})`)
+    : L('达标格数待确认', 'Confirmed slots pending');
+
+  const startParam = `round_${rid}`;
+  const tmaLink = buildTmaDeepLink(startParam);
+  const resolvedOrigin = origin || (typeof window !== 'undefined' ? window.location.origin : '');
+  const resolvedPath = pathname || (typeof window !== 'undefined' ? window.location.pathname : '/');
+  const qs = new URLSearchParams();
+  qs.set('mode', mode || (isDemoCard ? 'demo' : 'live'));
+  qs.set('startapp', startParam);
+  const webLink = resolvedOrigin ? `${resolvedOrigin}${resolvedPath}?${qs.toString()}` : `?${qs.toString()}`;
+  const shareUrl = (A9TMA.isTelegram() && tmaLink) ? tmaLink : webLink;
+  const demoBadge = isDemoCard ? L('【演示战报】', '[DEMO REPORT] ') : '';
+
+  const text = L(
+    `${demoBadge}A9 第 ${rid} 关战报 · ${statusText} | ${scoreText} | 目标价 ${targetStr} | 数据截至 ${dataAsOfText}。免钱包直接核对 12 格判定依据：`,
+    `${demoBadge}A9 Stage ${rid} Report · ${statusText} | ${scoreText} | Target ${targetStr} | Data as of ${dataAsOfText}. Inspect all 12 slots without a wallet:`
+  );
+
+  return {
+    available: true,
+    roundId: rid,
+    startParam,
+    shareUrl,
+    tmaLink,
+    webLink,
+    isDemoCard,
+    statusText,
+    scoreText,
+    targetStr,
+    dataAsOfText,
+    text,
+  };
+}
+
+/**
+ * 固定轮次战报公开分享弹层：
+ * - 支持原生 Telegram 分享、旧客户端降级复制链接、取消分享（不触发外发）与历史数据不可用态；
+ * - 明确展示数据截至时间与演示标注；绝不附带任何个人资产或钱包信息。
+ */
+export function openRoundReportShareSheet(roundView, opts = {}) {
+  A9Haptic.light();
+  const payload = buildRoundReportSharePayload(roundView, opts);
+
+  if (!payload.available) {
+    openModal(`
+      <div class="sheet-handle"></div>
+      <div class="row-between">
+        <div class="card-title">${icon('share', 15, 'text-red')} ${L('分享战报', 'Share Report')}</div>
+        <button class="icon-btn" id="q-report-share-close" type="button" aria-label="${L('关闭', 'Close')}">${icon('x', 15)}</button>
+      </div>
+      <div class="q-notice yellow" id="q-report-share-unavailable" style="margin:12px 0;">
+        <span>${escapeHtml(payload.message)}</span>
+      </div>
+      <button class="btn btn-secondary" id="q-report-share-cancel" type="button">${L('取消', 'Cancel')}</button>
+    `);
+    const closeBtn = document.getElementById('q-report-share-close');
+    const cancelBtn = document.getElementById('q-report-share-cancel');
+    if (closeBtn) closeBtn.onclick = closeModal;
+    if (cancelBtn) cancelBtn.onclick = closeModal;
+    return { available: false, payload };
+  }
+
+  const nativeSupported = Boolean(A9TMA.isTelegram() && typeof window !== 'undefined' && typeof window.Telegram?.WebApp?.openTelegramLink === 'function');
+
+  openModal(`
+    <div class="sheet-handle"></div>
+    <div class="row-between">
+      <div class="card-title">${icon('share', 15, 'text-red')} ${L(`分享第 ${payload.roundId} 关战报`, `Share Stage ${payload.roundId} Report`)}</div>
+      <button class="icon-btn" id="q-report-share-close" type="button" aria-label="${L('关闭', 'Close')}">${icon('x', 15)}</button>
+    </div>
+    ${payload.isDemoCard ? `
+      <div class="q-notice yellow" id="q-report-share-demo-badge" style="margin:8px 0;">
+        <span>${L('演示战报卡：当前内容来自本地演示样例，非链上真实数据。', 'Demo report card: local demo fixture, not live on-chain data.')}</span>
+      </div>
+    ` : ''}
+    <div class="sub-tile" id="q-report-share-preview" data-share-round="${payload.roundId}" data-share-demo="${payload.isDemoCard ? '1' : '0'}" style="margin:10px 0;">
+      <div class="row-between" style="margin-bottom:4px;">
+        <strong>${L(`第 ${payload.roundId} 关战报`, `Stage ${payload.roundId} Report`)}</strong>
+        <span class="chip">${escapeHtml(payload.statusText)}</span>
+      </div>
+      <div class="num-xs text-sec" style="line-height:1.55;">${escapeHtml(payload.scoreText)} · ${L('目标价', 'Target')} ${escapeHtml(payload.targetStr)}</div>
+      <div class="num-xs text-muted" id="q-report-share-asof" style="margin-top:4px;">${L('数据截至', 'Data as of')}: <b class="q-num">${escapeHtml(payload.dataAsOfText)}</b></div>
+      <div class="num-xs mono" id="q-report-share-url" style="margin-top:6px;word-break:break-all;color:var(--text-primary);">${escapeHtml(payload.shareUrl)}</div>
+    </div>
+    <div class="num-xs text-muted" style="margin-bottom:10px;">
+      ${L('公开战报仅包含该轮公开判定信息，不包含个人余额、票据、订单或钱包身份。', 'Public report contains only round verification data—never personal balances, tickets, orders, or wallet identity.')}
+    </div>
+    <div class="col-gap" style="gap:8px;">
+      ${nativeSupported ? `<button class="btn btn-primary" id="q-report-share-native" type="button">${icon('share', 15)} ${L('转发到 Telegram', 'Share in Telegram')}</button>` : ''}
+      <button class="btn ${nativeSupported ? 'btn-secondary' : 'btn-primary'}" id="q-report-share-copy" type="button">${icon('copy', 15)} ${nativeSupported ? L('复制第 ' + payload.roundId + ' 关链接', 'Copy Stage ' + payload.roundId + ' Link') : L('复制战报链接（兼容旧客户端）', 'Copy Report Link')}</button>
+      <button class="btn btn-secondary" id="q-report-share-cancel" type="button">${L('取消分享', 'Cancel')}</button>
+    </div>
+  `);
+
+  const onClose = () => {
+    closeModal();
+    if (typeof opts.onCancel === 'function') opts.onCancel();
+  };
+  const closeBtn = document.getElementById('q-report-share-close');
+  const cancelBtn = document.getElementById('q-report-share-cancel');
+  if (closeBtn) closeBtn.onclick = onClose;
+  if (cancelBtn) cancelBtn.onclick = onClose;
+
+  const nativeBtn = document.getElementById('q-report-share-native');
+  if (nativeBtn) {
+    nativeBtn.onclick = () => {
+      A9Haptic.success();
+      A9TMA.shareInvite(payload.shareUrl, payload.text);
+      closeModal();
+    };
+  }
+
+  const copyBtn = document.getElementById('q-report-share-copy');
+  if (copyBtn) {
+    copyBtn.onclick = () => {
+      copyText(`${payload.text}\n${payload.shareUrl}`, L(`已复制第 ${payload.roundId} 关战报链接`, `Copied Stage ${payload.roundId} report link`));
+    };
+  }
+  return { available: true, payload };
+}

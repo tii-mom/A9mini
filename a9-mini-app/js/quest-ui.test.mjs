@@ -2425,7 +2425,7 @@ test('p2 fix: Demo Vault hero card, ticket claimable, and confirm sheet use unif
       assert.match(confirmSpec.note, /可领本金 0 A9，奖金 3,000 A9/);
       rootFixed.isConnected = false;
 
-      // --- Part B: Dynamic-vesting Demo ticket (vestingStartAt set -> after 3s, summaries are rounded and confirmation stays exact at T+3s) ---
+      // --- Part B: Dynamic-vesting Demo ticket (vestingStartAt set -> after 3s, summaries and confirmation stay exact at T+3s) ---
       const startSec = Math.floor(fakeNowMs / 1000);
       store.state.certificates[0].vestingStartAt = startSec;
       confirmSpec = null;
@@ -2446,8 +2446,8 @@ test('p2 fix: Demo Vault hero card, ticket claimable, and confirm sheet use unif
       scheduledTicks[0]();
 
       // Exact BigInt at +3s: 3000e9 + floor(12000e9 * 3 / 1209600) = 3000029761904 -> 3,000.029761904 A9
-      assert.equal(heroIntEl.textContent + heroDecEl.textContent, '3,000.03');
-      assert.equal(tkClaimEl.textContent, '3,000.03 A9');
+      assert.equal(heroIntEl.textContent + heroDecEl.textContent, '3,000.029761904');
+      assert.equal(tkClaimEl.textContent, '3,000.029761904 A9');
 
       await heroClaimBtn.onclick();
       await new Promise((r) => setTimeout(r, 20));
@@ -2969,7 +2969,7 @@ test('rc1-09: Deep links preserve bet_/round_/burn_ type and roundId, historical
   }
   delete globalThis.window.Telegram;
 
-  // 2. Historical round deep link shows #q-deeplink-banner[data-deeplink-historical="1"] without opening prediction betting
+  // 2. Historical round deep link renders fixed-round historical report mode without prediction betting or current-round stake button
   const nowSec = Math.floor(Date.now() / 1000);
   store.update((s) => {
     s.round.currentRound = 12;
@@ -2981,9 +2981,10 @@ test('rc1-09: Deep links preserve bet_/round_/burn_ type and roundId, historical
   });
   const stageRoot = makeRoot();
   renderStageView(stageRoot, () => {}, '5', { dl: 'bet', round: '5' });
-  assert.match(stageRoot.innerHTML, /id="q-deeplink-banner"/);
-  assert.match(stageRoot.innerHTML, /data-deeplink-historical="1"/);
-  assert.doesNotMatch(stageRoot.innerHTML, /q-toggle-prediction|q-prediction-panel|data-q-pred/);
+  assert.match(stageRoot.innerHTML, /data-report-mode="historical"/);
+  assert.match(stageRoot.innerHTML, /data-requested-round="5"/);
+  assert.match(stageRoot.innerHTML, /id="q-view-current-round"/);
+  assert.doesNotMatch(stageRoot.innerHTML, /q-toggle-prediction|q-prediction-panel|data-q-pred|id="q-open-stake"/);
   stageRoot.isConnected = false;
 
   // 3. Live #/records renders #live-records-ticket-list directly from fetchUserPortfolio

@@ -1,0 +1,535 @@
+{
+  "meta": {
+    "name": "A9 Batch 2 C-money-qa Isolated Fixtures",
+    "generatedAt": "2026-11-29",
+    "isolated": true,
+    "wallet": "EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c",
+    "protocolSpecSources": {
+      "contracts": [
+        "v17/contracts/types.tolk",
+        "v17/contracts/StakeTicket.tolk",
+        "v17/contracts/RoundController.tolk"
+      ],
+      "worker": [
+        "worker/src/v15-indexer.mjs",
+        "worker/src/chest-engine.mjs",
+        "worker/src/presale-hotwallet.mjs",
+        "worker/src/api.mjs"
+      ],
+      "frontend": [
+        "a9-mini-app/js/data.js",
+        "a9-mini-app/js/v15-tx.js",
+        "a9-mini-app/js/tx-ux.js",
+        "a9-mini-app/js/quest/vault-view.js",
+        "a9-mini-app/js/quest/chest-view.js",
+        "a9-mini-app/js/demo-data.js"
+      ]
+    },
+    "constants": {
+      "A9_DECIMALS": 9,
+      "A9_UNIT_RAW": "1000000000",
+      "GRAM_DECIMALS": 9,
+      "GRAM_UNIT_NANO": "1000000000",
+      "BPS": "10000",
+      "IMMEDIATE_BPS": "2000",
+      "VESTING_SECONDS": 1209600,
+      "INSTANT_DISCOUNT_BPS": "3000",
+      "MAX_REWARD_MULTIPLIER": "5",
+      "MIN_CLAIM_GAS_NANO": "220000000",
+      "MIN_DUAL_CLAIM_GAS_NANO": "340000000",
+      "CHEST_DELIVERY_GAS_NANO": "60000000",
+      "CHEST_REFUND_GAS_NANO": "30000000",
+      "USER_FAULT_FEE_OPTIONAL_NANO": "50000000"
+    },
+    "roundingRules": {
+      "contractMulDiv": "Tolk mulDiv(a, b, c) = floor((a * b) / c) in non-negative integer nano-units (truncation toward zero).",
+      "complementaryRemainder": "locked = totalReward - immediate; burnLocked = unvested - cashoutDiscountRaw (remainder stays in locked/burn bucket, preserving exact 1-nano conservation).",
+      "displayExact": "formatRoundA9 formats exact 9-decimal integer units without rounding.",
+      "displayEstimated": "formatEstimatedA9 rounds to 2 decimals (cent = 10_000_000 raw, half-up: ((raw + 5_000_000) / 10_000_000) * 10_000_000); strictly display-only."
+    }
+  },
+  "vaultCases": [
+    {
+      "id": "V1A_INITIAL_T0",
+      "group": "1_BONUS_1000_TIMELINE",
+      "title": "奖金 1,000 A9 · 初始时刻 (t = settledAt, elapsed = 0s)",
+      "inputSource": "人工隔离样例；协议参数取自 v17/contracts/types.tolk (IMMEDIATE_BPS=2000, vestingSeconds=1209600)",
+      "nowSec": 1795132800,
+      "round": {
+        "roundId": 101,
+        "status": 2,
+        "settledAt": 1795132800,
+        "totalStakeRaw": "500000000000",
+        "earlyStakeRaw": "200000000000",
+        "rewardBudgetRaw": "1000000000000",
+        "immediateBps": 2000,
+        "vestingSeconds": 1209600
+      },
+      "ticket": {
+        "ticketAddress": "EQB1111111111111111111111111111111111111111111111",
+        "roundId": 101,
+        "amountRaw": "500000000000",
+        "earlyAmountRaw": "200000000000",
+        "lateAmountRaw": "300000000000",
+        "principalDone": false,
+        "immediateClaimed": false,
+        "lockedClaimedRaw": "0",
+        "exited": false,
+        "forfeited": false,
+        "pending": false
+      },
+      "testInstantFlag": false
+    },
+    {
+      "id": "V1B_PARTIAL_DAY7",
+      "group": "1_BONUS_1000_TIMELINE",
+      "title": "奖金 1,000 A9 · 部分解锁第 7 天 (elapsed = 604,800s = 50%)",
+      "inputSource": "同 V1A 票据，推进时钟至 settledAt + 7*86400s",
+      "nowSec": 1795737600,
+      "round": {
+        "roundId": 101,
+        "status": 2,
+        "settledAt": 1795132800,
+        "totalStakeRaw": "500000000000",
+        "earlyStakeRaw": "200000000000",
+        "rewardBudgetRaw": "1000000000000",
+        "immediateBps": 2000,
+        "vestingSeconds": 1209600
+      },
+      "ticket": {
+        "ticketAddress": "EQB1111111111111111111111111111111111111111111111",
+        "roundId": 101,
+        "amountRaw": "500000000000",
+        "earlyAmountRaw": "200000000000",
+        "lateAmountRaw": "300000000000",
+        "principalDone": false,
+        "immediateClaimed": false,
+        "lockedClaimedRaw": "0",
+        "exited": false,
+        "forfeited": false,
+        "pending": false
+      },
+      "testInstantFlag": false
+    },
+    {
+      "id": "V1B2_PARTIAL_DAY5_NONDIV",
+      "group": "1_BONUS_1000_TIMELINE",
+      "title": "奖金 1,000 A9 · 部分解锁第 5 天非整除 (elapsed = 432,000s = 5/14)",
+      "inputSource": "同 V1A 票据，推进时钟至 settledAt + 5*86400s，检验 800*5/14 向下取整截断",
+      "nowSec": 1795564800,
+      "round": {
+        "roundId": 101,
+        "status": 2,
+        "settledAt": 1795132800,
+        "totalStakeRaw": "500000000000",
+        "earlyStakeRaw": "200000000000",
+        "rewardBudgetRaw": "1000000000000",
+        "immediateBps": 2000,
+        "vestingSeconds": 1209600
+      },
+      "ticket": {
+        "ticketAddress": "EQB1111111111111111111111111111111111111111111111",
+        "roundId": 101,
+        "amountRaw": "500000000000",
+        "earlyAmountRaw": "200000000000",
+        "lateAmountRaw": "300000000000",
+        "principalDone": false,
+        "immediateClaimed": false,
+        "lockedClaimedRaw": "0",
+        "exited": false,
+        "forfeited": false,
+        "pending": false
+      },
+      "testInstantFlag": false
+    },
+    {
+      "id": "V1C_MATURED_DAY14",
+      "group": "1_BONUS_1000_TIMELINE",
+      "title": "奖金 1,000 A9 · 满 14 天 (elapsed = 1,209,600s = 100%)",
+      "inputSource": "同 V1A 票据，推进时钟至 settledAt + 14*86400s",
+      "nowSec": 1796342400,
+      "round": {
+        "roundId": 101,
+        "status": 2,
+        "settledAt": 1795132800,
+        "totalStakeRaw": "500000000000",
+        "earlyStakeRaw": "200000000000",
+        "rewardBudgetRaw": "1000000000000",
+        "immediateBps": 2000,
+        "vestingSeconds": 1209600
+      },
+      "ticket": {
+        "ticketAddress": "EQB1111111111111111111111111111111111111111111111",
+        "roundId": 101,
+        "amountRaw": "500000000000",
+        "earlyAmountRaw": "200000000000",
+        "lateAmountRaw": "300000000000",
+        "principalDone": false,
+        "immediateClaimed": false,
+        "lockedClaimedRaw": "0",
+        "exited": false,
+        "forfeited": false,
+        "pending": false
+      },
+      "testInstantFlag": false
+    },
+    {
+      "id": "V2A_NORMAL_VS_INSTANT_DAY7",
+      "group": "2_NORMAL_VS_INSTANT",
+      "title": "同票据同时刻（第 7 天）对照：普通领取 vs 3 折急提",
+      "inputSource": "固定 V1A 票据与 settledAt + 604,800s，分别按 instantDiscount=false/true 独立复算",
+      "nowSec": 1795737600,
+      "round": {
+        "roundId": 101,
+        "status": 2,
+        "settledAt": 1795132800,
+        "totalStakeRaw": "500000000000",
+        "earlyStakeRaw": "200000000000",
+        "rewardBudgetRaw": "1000000000000",
+        "immediateBps": 2000,
+        "vestingSeconds": 1209600
+      },
+      "ticket": {
+        "ticketAddress": "EQB1111111111111111111111111111111111111111111111",
+        "roundId": 101,
+        "amountRaw": "500000000000",
+        "earlyAmountRaw": "200000000000",
+        "lateAmountRaw": "300000000000",
+        "principalDone": false,
+        "immediateClaimed": false,
+        "lockedClaimedRaw": "0",
+        "exited": false,
+        "forfeited": false,
+        "pending": false
+      },
+      "testInstantFlag": true
+    },
+    {
+      "id": "V2B_MATURED_ERRONEOUS_INSTANT",
+      "group": "2_NORMAL_VS_INSTANT",
+      "title": "满 14 天后误传 instantDiscount=true（零销毁、100% 实发、前端拦截改普通领取）",
+      "inputSource": "RoundController.tolk:490 (if msg.instantDiscount && locked > newLockedClaimed) + StakeTicket.tolk:60",
+      "nowSec": 1796346000,
+      "round": {
+        "roundId": 101,
+        "status": 2,
+        "settledAt": 1795132800,
+        "totalStakeRaw": "500000000000",
+        "earlyStakeRaw": "200000000000",
+        "rewardBudgetRaw": "1000000000000",
+        "immediateBps": 2000,
+        "vestingSeconds": 1209600
+      },
+      "ticket": {
+        "ticketAddress": "EQB1111111111111111111111111111111111111111111111",
+        "roundId": 101,
+        "amountRaw": "500000000000",
+        "earlyAmountRaw": "200000000000",
+        "lateAmountRaw": "300000000000",
+        "principalDone": false,
+        "immediateClaimed": false,
+        "lockedClaimedRaw": "0",
+        "exited": false,
+        "forfeited": false,
+        "pending": false
+      },
+      "testInstantFlag": true
+    },
+    {
+      "id": "V3A_PARTIALLY_CLAIMED",
+      "group": "3_PARTIAL_AND_9DEC",
+      "title": "已部分领取票据（第 3.5 天已领本金+20%秒提+200 A9 线性），第 7 天复算防重计",
+      "inputSource": "人工隔离样例：principalDone=true, immediateClaimed=true, lockedClaimedRaw=200 A9，检验不重复计入本金/秒提/已领线性",
+      "nowSec": 1795737600,
+      "round": {
+        "roundId": 102,
+        "status": 2,
+        "settledAt": 1795132800,
+        "totalStakeRaw": "500000000000",
+        "earlyStakeRaw": "500000000000",
+        "rewardBudgetRaw": "1000000000000",
+        "immediateBps": 2000,
+        "vestingSeconds": 1209600
+      },
+      "ticket": {
+        "ticketAddress": "EQB2222222222222222222222222222222222222222222222",
+        "roundId": 102,
+        "amountRaw": "500000000000",
+        "earlyAmountRaw": "500000000000",
+        "lateAmountRaw": "0",
+        "principalDone": true,
+        "immediateClaimed": true,
+        "lockedClaimedRaw": "200000000000",
+        "exited": false,
+        "forfeited": false,
+        "pending": false
+      },
+      "testInstantFlag": true
+    },
+    {
+      "id": "V3B_NINE_DECIMALS_CONSERVATION",
+      "group": "3_PARTIAL_AND_9DEC",
+      "title": "含 9 位小数票据（123.456789013 A9）+ 非整除奖池/时长，检验四步向下取整与 1 nano 守恒",
+      "inputSource": "人工隔离样例：stake=123.456789013 A9, totalStake=370.370367039 A9 (3x), budget=1000.000000001 A9, elapsed=432,000s (5/14), lockedClaimed=50.000000001 A9",
+      "nowSec": 1795564800,
+      "round": {
+        "roundId": 103,
+        "status": 2,
+        "settledAt": 1795132800,
+        "totalStakeRaw": "370370367039",
+        "earlyStakeRaw": "100000000007",
+        "rewardBudgetRaw": "1000000000001",
+        "immediateBps": 2000,
+        "vestingSeconds": 1209600
+      },
+      "ticket": {
+        "ticketAddress": "EQB3333333333333333333333333333333333333333333333",
+        "roundId": 103,
+        "amountRaw": "123456789013",
+        "earlyAmountRaw": "100000000007",
+        "lateAmountRaw": "23456789006",
+        "principalDone": true,
+        "immediateClaimed": true,
+        "lockedClaimedRaw": "50000000001",
+        "exited": false,
+        "forfeited": false,
+        "pending": false
+      },
+      "testInstantFlag": true
+    },
+    {
+      "id": "V4A_FORFEITED_RECEIPT_UNKNOWN",
+      "group": "4_RECEIPT_UNKNOWN_VS_CONFIRMED",
+      "title": "急提已提交/已置 forfeited 但链上回执事件未知（不得由 lockedClaimedRaw 推断已到账金额）",
+      "inputSource": "StakeTicket.tolk:118（链上仅存 forfeited=true 与 lockedClaimedRaw=locked，无 EvInstantCashout 回执字段）",
+      "nowSec": 1795737600,
+      "round": {
+        "roundId": 104,
+        "status": 2,
+        "settledAt": 1795132800,
+        "totalStakeRaw": "500000000000",
+        "earlyStakeRaw": "500000000000",
+        "rewardBudgetRaw": "1000000000000",
+        "immediateBps": 2000,
+        "vestingSeconds": 1209600
+      },
+      "ticket": {
+        "ticketAddress": "EQB4444444444444444444444444444444444444444444444",
+        "roundId": 104,
+        "amountRaw": "500000000000",
+        "earlyAmountRaw": "500000000000",
+        "lateAmountRaw": "0",
+        "principalDone": true,
+        "immediateClaimed": true,
+        "lockedClaimedRaw": "800000000000",
+        "exited": false,
+        "forfeited": true,
+        "pending": false
+      },
+      "testInstantFlag": false
+    },
+    {
+      "id": "V4B_FORFEITED_RECEIPT_CONFIRMED",
+      "group": "4_RECEIPT_UNKNOWN_VS_CONFIRMED",
+      "title": "急提真实回执已确认（含 EvInstantCashout 销毁 280 A9 与实发 720 A9）",
+      "inputSource": "RoundController.tolk:503-515 EvClaimed + EvInstantCashout 回执注入 cashoutBurnedRaw=280 A9, actualRewardReceivedRaw=720 A9",
+      "nowSec": 1795737600,
+      "round": {
+        "roundId": 105,
+        "status": 2,
+        "settledAt": 1795132800,
+        "totalStakeRaw": "500000000000",
+        "earlyStakeRaw": "500000000000",
+        "rewardBudgetRaw": "1000000000000",
+        "immediateBps": 2000,
+        "vestingSeconds": 1209600
+      },
+      "ticket": {
+        "ticketAddress": "EQB5555555555555555555555555555555555555555555555",
+        "roundId": 105,
+        "amountRaw": "500000000000",
+        "earlyAmountRaw": "500000000000",
+        "lateAmountRaw": "0",
+        "principalDone": true,
+        "immediateClaimed": true,
+        "lockedClaimedRaw": "800000000000",
+        "exited": false,
+        "forfeited": true,
+        "pending": false,
+        "cashoutBurnedRaw": "280000000000",
+        "actualRewardReceivedRaw": "720000000000"
+      },
+      "testInstantFlag": false
+    },
+    {
+      "id": "V4C_TICKET_PENDING_SUBMITTED",
+      "group": "4_RECEIPT_UNKNOWN_VS_CONFIRMED",
+      "title": "票据已提交签名（pending=true，链上回执未知，禁用重复领取且不推定已到账）",
+      "inputSource": "StakeTicket.tolk:64-66 (st.pending=true)",
+      "nowSec": 1795737600,
+      "round": {
+        "roundId": 106,
+        "status": 2,
+        "settledAt": 1795132800,
+        "totalStakeRaw": "500000000000",
+        "earlyStakeRaw": "500000000000",
+        "rewardBudgetRaw": "1000000000000",
+        "immediateBps": 2000,
+        "vestingSeconds": 1209600
+      },
+      "ticket": {
+        "ticketAddress": "EQB6666666666666666666666666666666666666666666666",
+        "roundId": 106,
+        "amountRaw": "500000000000",
+        "earlyAmountRaw": "500000000000",
+        "lateAmountRaw": "0",
+        "principalDone": false,
+        "immediateClaimed": false,
+        "lockedClaimedRaw": "0",
+        "exited": false,
+        "forfeited": false,
+        "pending": true
+      },
+      "testInstantFlag": true
+    }
+  ],
+  "chestOrderReceiptCases": [
+    {
+      "id": "O4D_SUBMITTED_PAYOUT_SENT",
+      "title": "商城订单已广播发币但回执未确认 (PAYOUT_SENT)",
+      "inputSource": "worker/src/presale-hotwallet.mjs PRESALE_STATUS.PAYOUT_SENT",
+      "order": {
+        "orderId": "ord_qa_sent_01",
+        "skuId": "chest_bronze",
+        "tonNano": "990000000",
+        "deliveryFeeNano": "60000000",
+        "payTonNano": "1050000000",
+        "baseA9Raw": "1500000000000",
+        "bonusA9Raw": "0",
+        "totalA9Raw": "1500000000000",
+        "status": "PAYOUT_SENT",
+        "payoutTxHash": "tx_sent_unconfirmed_001"
+      },
+      "expectedTrustedSettled": false
+    },
+    {
+      "id": "O4E_COMPLETED_UNVERIFIED_AMOUNTS",
+      "title": "商城订单标 COMPLETED 但分项守恒不成立（不得推断已到账）",
+      "inputSource": "a9-mini-app/js/quest/chest-view.js settledChestAmounts 守恒校验",
+      "order": {
+        "orderId": "ord_qa_bad_02",
+        "skuId": "chest_bronze",
+        "tonNano": "990000000",
+        "deliveryFeeNano": "60000000",
+        "payTonNano": "1050000000",
+        "baseA9Raw": "1500000000000",
+        "bonusA9Raw": "200000000000",
+        "totalA9Raw": "1500000000000",
+        "status": "COMPLETED",
+        "payoutTxHash": "tx_bad_sum_002"
+      },
+      "expectedTrustedSettled": false
+    },
+    {
+      "id": "O4F_COMPLETED_CONFIRMED_RECEIPT",
+      "title": "商城订单真实回执已确认 (COMPLETED + 守恒 1,500 + 350 = 1,850 A9)",
+      "inputSource": "worker/src/presale-hotwallet.mjs PRESALE_STATUS.COMPLETED",
+      "order": {
+        "orderId": "ord_qa_ok_03",
+        "skuId": "chest_bronze",
+        "tonNano": "990000000",
+        "deliveryFeeNano": "60000000",
+        "payTonNano": "1050000000",
+        "baseA9Raw": "1500000000000",
+        "bonusA9Raw": "350000000000",
+        "totalA9Raw": "1850000000000",
+        "status": "COMPLETED",
+        "payoutTxHash": "tx_confirmed_003"
+      },
+      "expectedTrustedSettled": true,
+      "expectedTotalA9Raw": "1850000000000"
+    },
+    {
+      "id": "O5_BRONZE_EXPIRED_REFUND",
+      "title": "青铜档 1.05 GRAM 逾期自动退款（扣除 0.03 GRAM 退回 Gas → 实退 1.02 GRAM）",
+      "inputSource": "worker/src/presale-hotwallet.mjs DELIVERY_GAS_FEE_NANO=60000000, REFUND_GAS_FEE_NANO=30000000",
+      "receivedNano": "1050000000",
+      "expectedRefundFeeNano": "30000000",
+      "expectedRefundNano": "1020000000"
+    }
+  ],
+  "expectedChestCatalog": [
+    {
+      "skuId": "chest_bronze",
+      "tier": "bronze",
+      "zh": "青铜宝箱",
+      "priceNano": "990000000",
+      "deliveryFeeNano": "60000000",
+      "totalPayNano": "1050000000",
+      "baseA9Raw": "1500000000000",
+      "maxBoostA9Raw": "1000000000000",
+      "maxA9Raw": "2500000000000",
+      "refundFeeNano": "30000000"
+    },
+    {
+      "skuId": "chest_silver",
+      "tier": "silver",
+      "zh": "白银宝箱",
+      "priceNano": "4990000000",
+      "deliveryFeeNano": "60000000",
+      "totalPayNano": "5050000000",
+      "baseA9Raw": "8000000000000",
+      "maxBoostA9Raw": "4000000000000",
+      "maxA9Raw": "12000000000000",
+      "refundFeeNano": "30000000"
+    },
+    {
+      "skuId": "chest_gold",
+      "tier": "gold",
+      "zh": "黄金宝箱",
+      "priceNano": "9990000000",
+      "deliveryFeeNano": "60000000",
+      "totalPayNano": "10050000000",
+      "baseA9Raw": "17500000000000",
+      "maxBoostA9Raw": "7500000000000",
+      "maxA9Raw": "25000000000000",
+      "refundFeeNano": "30000000"
+    },
+    {
+      "skuId": "chest_platinum",
+      "tier": "platinum",
+      "zh": "白金宝箱",
+      "priceNano": "19990000000",
+      "deliveryFeeNano": "60000000",
+      "totalPayNano": "20050000000",
+      "baseA9Raw": "37000000000000",
+      "maxBoostA9Raw": "13000000000000",
+      "maxA9Raw": "50000000000000",
+      "refundFeeNano": "30000000"
+    },
+    {
+      "skuId": "chest_diamond",
+      "tier": "diamond",
+      "zh": "钻石宝箱",
+      "priceNano": "99990000000",
+      "deliveryFeeNano": "60000000",
+      "totalPayNano": "100050000000",
+      "baseA9Raw": "195000000000000",
+      "maxBoostA9Raw": "55000000000000",
+      "maxA9Raw": "250000000000000",
+      "refundFeeNano": "30000000"
+    },
+    {
+      "skuId": "chest_legendary",
+      "tier": "legendary",
+      "zh": "传说宝箱",
+      "priceNano": "500000000000",
+      "deliveryFeeNano": "60000000",
+      "totalPayNano": "500060000000",
+      "baseA9Raw": "1025000000000000",
+      "maxBoostA9Raw": "275000000000000",
+      "maxA9Raw": "1300000000000000",
+      "refundFeeNano": "30000000"
+    }
+  ]
+}

@@ -17,6 +17,7 @@ import { L } from '../i18n.js';
 import { tonConnect, LIVE_READONLY_REASON } from '../tonconnect.js';
 import { pendingTxManager } from '../tx-ux.js';
 import { deriveRoundUiState } from '../round-state.js';
+import { hasSeenOnboarding, markOnboardingSeen, renderOnboardingBanner, renderOnboardingCard } from './onboarding.js';
 import {
   PROTOCOL_SPECS,
   serverNowMs,
@@ -30,7 +31,10 @@ import {
   fetchWarmupCurrent,
   registerWarmup,
   cancelWarmup,
+  fetchRoundReport,
+  createHistoricalRoundLoader,
 } from '../data.js';
+import { openRoundReportShareSheet, formatShareSnapshotTime } from '../share.js';
 import {
   qIcon,
   finiteOrNull,
@@ -41,6 +45,7 @@ import {
 } from './quest-ui.js';
 
 let stageViewSeq = 0;
+const historicalRoundLoader = createHistoricalRoundLoader(fetchRoundReport);
 
 function pad2(n) {
   const v = finiteOrNull(n);
@@ -161,25 +166,147 @@ export function rawToPlainDecimal(rawVal) {
   }
 }
 
-/** 派生 12 面旗单个时段的紧凑详情文案（时段、判定均价、目标价、状态） */
-export function describeCandleSlotDetail(candle, targetPrice) {
+function formatSlotTimeRange(periodStart, periodEnd) {
+  const startMs = toMs(periodStart);
+  const endMs = toMs(periodEnd);
+  if (startMs === null || endMs === null) return L('时间待确认', 'Time pending');
+  const s = new Date(startMs);
+  const e = new Date(endMs);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return L('时间待确认', 'Time pending');
+  const p2 = (v) => String(v).padStart(2, '0');
+  const sHm = `${p2(s.getHours())}:${p2(s.getMinutes())}`;
+  const eHm = `${p2(e.getHours())}:${p2(e.getMinutes())}`;
+  const sameDay = s.getFullYear() === e.getFullYear() && s.getMonth() === e.getMonth() && s.getDate() === e.getDate();
+  const md = `${p2(s.getMonth() + 1)}-${p2(s.getDate())}`;
+  return sameDay ? `${md} ${sHm}–${eHm}` : `${md} ${sHm} – ${p2(e.getMonth() + 1)}-${p2(e.getDate())} ${eHm}`;
+}
+
+/** 派生 12 面旗单个时段的完整核验详情（时间范围、目标价、该格均价、确认状态、判定结果） */
+export function describeCandleSlotDetail(candle, targetPrice, { roundState = '' } = {}) {
   const idx = finiteOrNull(candle?.index) ?? 1;
   const st = String(candle?.status || 'pending').toLowerCase();
+  const isPaused = String(roundState || '').toUpperCase() === 'ORACLE_PAUSED';
   const priceText = st === 'closed' || st === 'active' ? fmtUsdOrDash(candle?.p) : '—';
   const targetText = fmtUsdOrDash(targetPrice);
+  const timeRangeText = formatSlotTimeRange(candle?.periodStart, candle?.periodEnd);
+  const coverageText = finiteOrNull(candle?.coverageBps) !== null
+    ? `${(Number(candle.coverageBps) / 100).toFixed(1)}%`
+    : null;
   if (st === 'closed' && candle?.bull === true) {
-    return { index: idx, statusText: L('达标', 'Met'), tone: 'win', priceText, targetText };
+    return {
+      index: idx, statusText: L('达标', 'Met'), confirmLabel: L('已确认', 'Confirmed'),
+      badgeText: L('已确认 · 达标', 'Confirmed · Met'),
+      resultLabel: L('达标', 'Met'), tone: 'win', priceText, targetText, timeRangeText, coverageText,
+    };
   }
   if (st === 'closed' && candle?.bull === false) {
-    return { index: idx, statusText: L('未达标', 'Missed'), tone: 'lose', priceText, targetText };
+    return {
+      index: idx, statusText: L('未达标', 'Missed'), confirmLabel: L('已确认', 'Confirmed'),
+      badgeText: L('已确认 · 未达标', 'Confirmed · Missed'),
+      resultLabel: L('未达标', 'Missed'), tone: 'lose', priceText, targetText, timeRangeText, coverageText,
+    };
+  }
+  if (isPaused && (st === 'active' || st === 'unknown')) {
+    return {
+      index: idx, statusText: L('暂停（预言机保护）', 'Paused (Oracle)'), confirmLabel: L('暂停', 'Paused'),
+      badgeText: L('暂停 · 预言机保护', 'Paused · Oracle'),
+      resultLabel: L('暂缓判定', 'On hold'), tone: 'paused', priceText, targetText, timeRangeText, coverageText,
+    };
   }
   if (st === 'active') {
-    return { index: idx, statusText: L('采集中', 'Sampling'), tone: 'active', priceText, targetText };
+    return {
+      index: idx, statusText: L('采集中', 'Live'), confirmLabel: L('暂定', 'Provisional'),
+      badgeText: L('暂定 · 采集中', 'Provisional · Live'),
+      resultLabel: candle?.bull ? L('暂定达标', 'Provisional met') : L('暂定未达标', 'Provisional below'),
+      tone: 'active', priceText, targetText, timeRangeText, coverageText,
+    };
   }
   if (st === 'unknown') {
-    return { index: idx, statusText: L('缺少确认数据', 'Confirmation missing'), tone: 'missing', priceText, targetText };
+    return {
+      index: idx, statusText: L('缺采样', 'Missing sample'), confirmLabel: L('缺采样', 'Missing sample'),
+      badgeText: L('缺采样 · 待确认', 'Missing sample · Pending'),
+      resultLabel: L('待确认', 'Pending'), tone: 'missing', priceText, targetText, timeRangeText, coverageText,
+    };
   }
-  return { index: idx, statusText: L('待同步', 'Pending'), tone: 'idle', priceText, targetText };
+  return {
+    index: idx, statusText: L('待同步', 'Pending'), confirmLabel: L('待采样', 'Pending'),
+    badgeText: L('待采样 · 待同步', 'Pending'),
+    resultLabel: L('未开始', 'Not started'), tone: 'idle', priceText, targetText, timeRangeText, coverageText,
+  };
+}
+
+/**
+ * 派生固定轮次战报的 5 类核心结果态（硬约束：达到 8/12 但尚未结算时绝不能提前写成链上已通关）。
+ */
+export function describeRoundOutcomeSummary(uiStage, r) {
+  const total = finiteOrNull(r?.protocolConfig?.candleCount) ?? PROTOCOL_SPECS.passTotal;
+  const minQ = finiteOrNull(r?.minQualifiedCandles) ?? PROTOCOL_SPECS.passRequired;
+  const q = finiteOrNull(r?.qualifiedCandles);
+  const rawState = String(r?.rawState || '').toUpperCase();
+  if (uiStage === 'passed') {
+    return {
+      kind: 'settled_passed',
+      heroCls: 'q-hero--green',
+      badge: L('已结算通关', 'Passed & Settled'),
+      headline: L('链上已结算通关', 'Passed and settled on-chain'),
+      sub: L('本金全退，通关奖金按 20% 秒提 + 14 天逐秒解锁释放。', 'Full principal back; rewards unlock 20% instantly + 14-day linear vesting.'),
+    };
+  }
+  if (uiStage === 'failed') {
+    return {
+      kind: 'settled_failed',
+      heroCls: 'q-hero--gray',
+      badge: L('已结算未通关', 'Missed & Settled'),
+      headline: L('已结算未通关 · 自动止损退本', 'Missed & settled · auto stop-loss'),
+      sub: L('头矿 6H 退 95% 本金，普通时段退 90% 本金。', 'First 6H refunds 95% principal; Standard refunds 90%.'),
+    };
+  }
+  if (uiStage === 'aborted') {
+    return {
+      kind: 'aborted',
+      heroCls: 'q-hero--gray',
+      badge: L('异常中止', 'Aborted'),
+      headline: L('本轮异常中止 · 可退回 100% 本金', 'Round aborted · 100% principal refundable'),
+      sub: L('异常中止轮次无任何止损销毁，可在金库领回 100% 本金。', 'No stop-loss burn; reclaim 100% principal in Vault.'),
+    };
+  }
+  if ((uiStage === 'charge' || uiStage === 'settling') && q !== null && q >= minQ) {
+    return {
+      kind: 'threshold_met_unsettled',
+      heroCls: 'q-hero--ink',
+      badge: L(`已达 ${minQ}/${total} 门槛 · 待结算`, `${minQ}/${total} Met · Unsettled`),
+      headline: L(`已确认 ${q}/${total} 格达标 · 等待链上最终结算`, `${q}/${total} confirmed · awaiting on-chain settlement`),
+      sub: L('已达到达标门槛，但链上尚未最终结算，最终结果以链上结算凭据为准。', 'Threshold reached, but not yet settled on-chain; final outcome awaits settlement.'),
+    };
+  }
+  if (uiStage === 'charge' && rawState === 'ORACLE_PAUSED') {
+    return {
+      kind: 'paused',
+      heroCls: 'q-hero--ink',
+      badge: L('判定暂停', 'Paused'),
+      headline: L('预言机采样暂停 · 等待恢复', 'Oracle sampling paused · awaiting resume'),
+      sub: L('已确认时段保持不变，暂停时段待恢复后继续采集。', 'Confirmed slots remain locked; paused slot resumes once oracle recovers.'),
+    };
+  }
+  if (uiStage === 'charge' || uiStage === 'settling') {
+    const need = q !== null ? Math.max(0, minQ - q) : null;
+    return {
+      kind: 'in_progress',
+      heroCls: 'q-hero--ink',
+      badge: uiStage === 'settling' ? L('等待链上结算', 'Awaiting Settlement') : L(`冲价中 · ${q ?? '—'}/${total}`, `Push Live · ${q ?? '—'}/${total}`),
+      headline: need !== null && need > 0
+        ? L(`已确认 ${q}/${total} 格 · 还差 ${need} 格达标`, `${q}/${total} confirmed · ${need} more needed`)
+        : L('等待链上结算确认', 'Awaiting on-chain settlement'),
+      sub: L(`12 个 1 小时时段满 ${minQ} 格达标即可进入通关结算。`, `Reach ${minQ} of ${total} hourly slots to qualify for pass settlement.`),
+    };
+  }
+  return {
+    kind: 'other',
+    heroCls: 'q-hero--gray',
+    badge: L('待确认', 'Pending'),
+    headline: L('轮次状态同步中', 'Round status pending'),
+    sub: L('可点开下方时段核对已同步数据。', 'Tap any slot below to inspect synced details.'),
+  };
 }
 
 /** 渲染 Tab 1 · 冲关主视图 */
@@ -200,9 +327,13 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     warmupError: null,
     warmupBusy: false,
     selectedFlagIdx: null,
-    dlType: (rawDlType === 'bet' || rawDlType === 'round' || rawDlType === 'burn') ? rawDlType : '',
+    onboardStep: 0,
+    onboardDismissed: hasSeenOnboarding(),
+    dlType: (rawDlType === 'bet' || rawDlType === 'round' || rawDlType === 'burn') ? rawDlType : (dlRoundId !== null ? 'round' : ''),
     dlRoundId,
     deepLinkApplied: false,
+    historyState: dlRoundId !== null ? 'loading' : 'idle',
+    historyReport: null,
   };
 
   let auxSeq = 0;
@@ -244,10 +375,10 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     return tickets.find((t) => finiteOrNull(t.roundId) === rid && !t.exited) || null;
   };
 
-  const openStakePreviewSheet = (ui, restoredAmount = null) => {
+  const openStakePreviewSheet = (ui, restoredAmount = null, { previewOnly = false } = {}) => {
     const r = store.state.round;
     const u = store.state.user;
-    if (!u.connected) {
+    if (!u.connected && !previewOnly) {
       tonConnect.openConnectModal(() => renderStageView(root, navigate, _param, query));
       return;
     }
@@ -259,14 +390,13 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       const n = finiteOrNull(u.a9Available);
       return n !== null && n >= 0 ? (parseA9InputToRaw(n.toFixed(9)) ?? 0n) : null;
     };
-    let availRaw = isLive
-      ? (/^\d+$/.test(String(local.portfolio?.a9BalanceRaw ?? '')) ? BigInt(local.portfolio.a9BalanceRaw) : null)
-      : readDemoAvailRaw();
+    let availRaw = previewOnly && !u.connected
+      ? null
+      : (isLive
+        ? (/^\d+$/.test(String(local.portfolio?.a9BalanceRaw ?? '')) ? BigInt(local.portfolio.a9BalanceRaw) : null)
+        : readDemoAvailRaw());
     const minRaw = BigInt(PROTOCOL_SPECS.minStakeA9) * 1_000_000_000n;
-    const availWhole = availRaw !== null ? Number(availRaw / 1_000_000_000n) : null;
-    const defaultVal = restoredAmount ?? (availWhole !== null && availWhole >= PROTOCOL_SPECS.minStakeA9
-      ? Math.min(10000, Math.floor(availWhole))
-      : PROTOCOL_SPECS.minStakeA9);
+    const defaultVal = restoredAmount ?? PROTOCOL_SPECS.minStakeA9;
 
     const readAmount = (value) => {
       const text = String(value ?? '').trim();
@@ -291,16 +421,24 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         : calc.status === 'stale' || calc.status === 'unready'
           ? L('奖金估算待同步', 'Reward estimate pending')
           : L('输入数量查看预估', 'Enter an amount to estimate');
-      const loseValText = principal > 0n ? L(`退 ${formatEstimatedA9(amounts.failRefundRaw)}`, `Refund ${formatEstimatedA9(amounts.failRefundRaw)}`) : '—';
+      const loseValText = principal > 0n ? L(`退 ${formatRoundA9(amounts.failRefundRaw)}`, `Refund ${formatRoundA9(amounts.failRefundRaw)}`) : '—';
       const loseSubText = principal > 0n
-        ? L(`止损销毁 ${formatEstimatedA9(amounts.failBurnRaw)}`, `Stop-loss burn ${formatEstimatedA9(amounts.failBurnRaw)}`)
+        ? L(`止损销毁 ${formatRoundA9(amounts.failBurnRaw)}`, `Stop-loss burn ${formatRoundA9(amounts.failBurnRaw)}`)
         : '—';
+      const addLabel = calc.addition.inFirst6h ? L('本次新增（头矿 5%）', 'This addition (First 6H · 5%)') : L('本次新增（普通 10%）', 'This addition (Standard · 10%)');
+      const breakdownHtml = hasExisting ? `
+        <div class="q-stake-breakdown-box">
+          <div class="q-sb-row"><span>${L('已有仓位', 'Existing')}</span><b class="q-num">${escapeHtml(formatRoundA9(calc.existing.principalRaw))}</b><small>${L(`未通关退 ${formatRoundA9(calc.existing.failRefundRaw)} / 销毁 ${formatRoundA9(calc.existing.failBurnRaw)}`, `Miss: refund ${formatRoundA9(calc.existing.failRefundRaw)} / burn ${formatRoundA9(calc.existing.failBurnRaw)}`)}</small></div>
+          <div class="q-sb-row"><span>${addLabel}</span><b class="q-num">${escapeHtml(formatRoundA9(calc.addition.principalRaw))}</b><small>${BigInt(calc.addition.principalRaw) > 0n ? L(`未通关退 ${formatRoundA9(calc.addition.failRefundRaw)} / 销毁 ${formatRoundA9(calc.addition.failBurnRaw)}`, `Miss: refund ${formatRoundA9(calc.addition.failRefundRaw)} / burn ${formatRoundA9(calc.addition.failBurnRaw)}`) : '—'}</small></div>
+          <div class="q-sb-row is-total"><span>${L('追加后合计', 'Combined total')}</span><b class="q-num">${escapeHtml(formatRoundA9(calc.combined.principalRaw))}</b><small>${L(`未通关退 ${formatRoundA9(calc.combined.failRefundRaw)} / 销毁 ${formatRoundA9(calc.combined.failBurnRaw)}`, `Miss: refund ${formatRoundA9(calc.combined.failRefundRaw)} / burn ${formatRoundA9(calc.combined.failBurnRaw)}`)}</small></div>
+        </div>
+      ` : '';
       const summaryRows = `
         <div class="q-kv"><span>${L('预计每 1 A9 可分', 'Est. reward per 1 A9')}</span><b class="q-num">${escapeHtml(formatEstimatedA9(rewardPerA9))}</b></div>
         <div class="q-kv"><span>${L('提前解押', 'Early exit')}</span><b>${L('封盘前可退 85%', '85% back before close')}</b></div>
         <div class="q-kv"><span>${L('网络 Gas', 'Network gas')}</span><b class="q-num">${PROTOCOL_SPECS.stakeGasGram.toFixed(2)} GRAM</b></div>
       `;
-      return { winValText, winSubText, loseValText, loseSubText, summaryRows, hasExisting };
+      return { winValText, winSubText, loseValText, loseSubText, breakdownHtml, summaryRows, hasExisting };
     };
 
     const initCalc = calculateStakePreview({
@@ -310,7 +448,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       inFirst6h: activeFirst6h,
     });
     const initBill = renderBillHtml(initCalc);
-    const canFunds = store.fundsEnabled;
+    const canFunds = store.fundsEnabled && !previewOnly;
 
     const stakeDeadlineText = () => {
       const remaining = toMs(r.stakeCloseAt) - serverNowMs();
@@ -349,14 +487,16 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         <input class="q-stake-slider" id="q-stake-slider" type="range" min="0" max="1000" value="0"
           aria-label="${L('调整锁仓数量', 'Adjust lock amount')}" ${availRaw === null || availRaw <= minRaw ? 'disabled' : ''} />
 
+        <div id="q-stake-breakdown">${initBill.breakdownHtml}</div>
+
         <div class="q-ocs">
           <div class="q-oc q-oc-win">
-            <small id="q-oc-win-label">${qIcon('trophy', 14)} ${initBill.hasExisting ? L('通关 · 追加后总计', 'Pass · Combined') : L('若通关 · 8/12 达标', 'If passed · 8/12 met')}</small>
+            <small id="q-oc-win-label">${qIcon('trophy', 14)} ${initBill.hasExisting ? L('通关 · 合计', 'Pass · Combined') : L('本次新增 · 若通关', 'This lock · Pass')}</small>
             <b id="q-oc-win-val" class="q-num">${escapeHtml(initBill.winValText)}</b>
             <span id="q-oc-win-sub">${escapeHtml(initBill.winSubText)}</span>
           </div>
           <div class="q-oc q-oc-lose">
-            <small id="q-oc-lose-label">${qIcon('shield', 14)} ${initBill.hasExisting ? L('未通关 · 追加后总计', 'Miss · Combined') : L('若未通关', 'If missed')}</small>
+            <small id="q-oc-lose-label">${qIcon('shield', 14)} ${initBill.hasExisting ? L('未通关 · 合计', 'Miss · Combined') : L('本次新增 · 若未通关', 'This lock · Miss')}</small>
             <b id="q-oc-lose-val" class="q-num">${escapeHtml(initBill.loseValText)}</b>
             <span id="q-oc-lose-sub">${escapeHtml(initBill.loseSubText)}</span>
           </div>
@@ -412,12 +552,14 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       });
       const bill = renderBillHtml(calc);
       for (const [id, icon, label] of [
-        ['q-oc-win-label', 'trophy', bill.hasExisting ? L('通关 · 追加后总计', 'Pass · Combined') : L('若通关 · 8/12 达标', 'If passed · 8/12 met')],
-        ['q-oc-lose-label', 'shield', bill.hasExisting ? L('未通关 · 追加后总计', 'Miss · Combined') : L('若未通关', 'If missed')],
+        ['q-oc-win-label', 'trophy', bill.hasExisting ? L('通关 · 合计', 'Pass · Combined') : L('本次新增 · 若通关', 'This lock · Pass')],
+        ['q-oc-lose-label', 'shield', bill.hasExisting ? L('未通关 · 合计', 'Miss · Combined') : L('本次新增 · 若未通关', 'This lock · Miss')],
       ]) {
         const title = document.getElementById(id);
         if (title) title.innerHTML = `${qIcon(icon, 14)} ${label}`;
       }
+      const breakdownEl = document.getElementById('q-stake-breakdown');
+      if (breakdownEl) breakdownEl.innerHTML = bill.breakdownHtml;
       if (slider) {
         const span = availRaw === null ? 0n : availRaw - minRaw;
         const raw = addRaw ?? minRaw;
@@ -438,7 +580,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       } else if (addRaw !== null && addRaw > 0n && addRaw < minRaw) {
         errMsg = L(`最低锁仓 ${PROTOCOL_SPECS.minStakeA9} A9`, `Minimum ${PROTOCOL_SPECS.minStakeA9} A9`);
       } else if (availRaw !== null && addRaw !== null && addRaw > availRaw) {
-        errMsg = L('A9 可用余额不足', 'Insufficient A9 balance');
+        errMsg = L(`A9 可用余额不足（当前可用 ${formatRoundA9(availRaw.toString())}）`, `Insufficient A9 balance (${formatRoundA9(availRaw.toString())} available)`);
       }
       if (errEl) errEl.textContent = errMsg;
       document.querySelectorAll('[data-q-chip]').forEach((btn) => {
@@ -570,6 +712,15 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         const failBurnText = formatRoundA9(hasEx ? confirmCalc.combined.failBurnRaw : confirmCalc.addition.failBurnRaw);
         const exitRefText = formatRoundA9(hasEx ? confirmCalc.combined.earlyExitRefundRaw : confirmCalc.addition.earlyExitRefundRaw);
         let confirmDismissReason = null;
+        const confirmNote = hasEx
+          ? L(
+              `已有 ${formatRoundA9(confirmCalc.existing.principalRaw)}（未通关退 ${formatRoundA9(confirmCalc.existing.failRefundRaw)} / 销毁 ${formatRoundA9(confirmCalc.existing.failBurnRaw)}）+ 本次新增 ${formatRoundA9(confirmCalc.addition.principalRaw)}（${snapshotFirst6h ? '头矿 5% 止损' : '普通 10% 止损'}，未通关退 ${formatRoundA9(confirmCalc.addition.failRefundRaw)} / 销毁 ${formatRoundA9(confirmCalc.addition.failBurnRaw)}）= 合计 ${formatRoundA9(confirmCalc.combined.principalRaw)}（未通关退 ${failRefText} / 销毁 ${failBurnText}；通关预估奖金 ${estRewardText}；提前解押退 ${exitRefText}）。`,
+              `Existing ${formatRoundA9(confirmCalc.existing.principalRaw)} (miss: refund ${formatRoundA9(confirmCalc.existing.failRefundRaw)} / burn ${formatRoundA9(confirmCalc.existing.failBurnRaw)}) + New ${formatRoundA9(confirmCalc.addition.principalRaw)} (${snapshotFirst6h ? 'First 6H 5% SL' : 'Standard 10% SL'}, miss: refund ${formatRoundA9(confirmCalc.addition.failRefundRaw)} / burn ${formatRoundA9(confirmCalc.addition.failBurnRaw)}) = Combined ${formatRoundA9(confirmCalc.combined.principalRaw)} (miss: refund ${failRefText} / burn ${failBurnText}; est. pass reward ${estRewardText}; early exit ${exitRefText}).`
+            )
+          : L(
+              `本次新增 ${formatRoundA9(confirmCalc.addition.principalRaw)}（${snapshotFirst6h ? '头矿 6 小时 · 5% 止损' : '普通时段 · 10% 止损'}）· 通关预估奖金 ${estRewardText}（按当前全轮锁仓量估算，最终以结算为准）· 未通关退 ${failRefText} / 销毁 ${failBurnText} · 提前解押退 ${exitRefText}。`,
+              `New lock ${formatRoundA9(confirmCalc.addition.principalRaw)} (${snapshotFirst6h ? 'First 6H · 5% SL' : 'Standard · 10% SL'}) · Est. pass reward ${estRewardText} (subject to final stake) · Miss refund ${failRefText} / burn ${failBurnText} · Early exit ${exitRefText}.`
+            );
         const accepted = await tonConnect.confirmBeforeSign({
           title: L(`确认锁仓第 ${roundId ?? '—'} 关`, `Confirm Stage ${roundId ?? '—'} Lock`),
           contractLabel: 'RoundController',
@@ -577,10 +728,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           principalText: formatRoundA9(confirmCalc.addition.principalRaw),
           gasText: `${PROTOCOL_SPECS.stakeGasGram.toFixed(2)} GRAM`,
           totalText: `${formatRoundA9(confirmCalc.addition.principalRaw)} + ${PROTOCOL_SPECS.stakeGasGram.toFixed(2)} GRAM`,
-          note: L(
-            `${snapshotFirst6h ? '头矿 6 小时（5% 止损）' : '头矿已结束（10% 止损）'} · 通关预估奖金 ${estRewardText}（按当前全轮锁仓量估算，最终以结算为准）· 未通关退 ${failRefText} / 烧 ${failBurnText} · 提前解押退 ${exitRefText}。`,
-            `${snapshotFirst6h ? 'First 6H (5% SL)' : 'Standard (10% SL)'} · Est. pass reward ${estRewardText} (subject to final stake) · Miss refund ${failRefText} / burn ${failBurnText} · Early exit ${exitRefText}.`
-          ),
+          note: confirmNote,
           insufficientReason: !store.fundsEnabled
             ? LIVE_READONLY_REASON
             : (isLive && (!roundController || !userJettonWallet)
@@ -850,8 +998,223 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     }
   };
 
+  const goToCurrentRound = () => {
+    A9Haptic.light();
+    historicalRoundLoader.cancel();
+    try {
+      if (typeof window !== 'undefined' && window.history?.pushState) {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('startapp')) {
+          url.searchParams.delete('startapp');
+          window.history.pushState(null, '', `${url.pathname}${url.search}#/round`);
+        }
+      }
+    } catch (_) {}
+    navigate('/round');
+  };
+
+  const isHistoricalTarget = () => {
+    const curId = finiteOrNull(store.state.round?.currentRound);
+    return Boolean(local.dlRoundId !== null && (curId === null || local.dlRoundId !== curId));
+  };
+
+  const loadHistoricalReport = async (fresh = false) => {
+    if (!isHistoricalTarget()) {
+      local.historyState = 'idle';
+      local.historyReport = null;
+      return;
+    }
+    const targetId = local.dlRoundId;
+    local.historyState = 'loading';
+    paint();
+    const res = await historicalRoundLoader.load(targetId, {
+      fresh,
+      protocolConfig: store.state.round?.protocolConfig,
+      currentRoundId: finiteOrNull(store.state.round?.currentRound),
+      rounds: store.state.round?.rounds,
+    });
+    if (res.ignored || seq !== stageViewSeq || !root.isConnected) return;
+    local.historyReport = res.result;
+    local.historyState = res.result?.status || 'error';
+    paint();
+  };
+
+  const renderHistoricalReportView = () => {
+    const curRoundId = finiteOrNull(store.state.round?.currentRound);
+    const reqId = local.dlRoundId;
+    const curBtnLabel = curRoundId !== null
+      ? L(`查看当前关（第 ${curRoundId} 关）`, `View Current Stage (Stage ${curRoundId})`)
+      : L('查看当前关', 'View Current Stage');
+
+    if (local.historyState === 'loading') {
+      root.innerHTML = `
+        <div class="q-view" id="quest-stage-view" data-report-mode="historical" data-requested-round="${escapeHtml(String(reqId))}" data-history-status="loading">
+          <section class="q-hero q-hero--ink">
+            <div class="q-hero-top">
+              <span class="q-cart-tag">${L(`第 ${pad2(reqId)} 关 · 战报`, `STAGE ${pad2(reqId)} · REPORT`)}</span>
+              <span class="q-phase-pill">${L('读取中…', 'Loading…')}</span>
+            </div>
+            <div class="q-hero-label">${L(`正在读取第 ${reqId} 关历史战报…`, `Loading Stage ${reqId} report…`)}</div>
+            <div class="q-hero-ctas">
+              <button class="q-btn q-btn-white q-btn-block" id="q-view-current-round" type="button">${qIcon('chevR', 16)} ${escapeHtml(curBtnLabel)}</button>
+            </div>
+          </section>
+        </div>
+      `;
+      const curBtn = root.querySelector('#q-view-current-round');
+      if (curBtn) curBtn.onclick = goToCurrentRound;
+      return;
+    }
+
+    const rep = local.historyReport;
+    if (!rep || !rep.ok || !rep.view) {
+      const st = rep?.status || 'error';
+      const titleByStatus = {
+        not_found: L(`未找到第 ${reqId} 关战报`, `Stage ${reqId} Report Not Found`),
+        round_mismatch: L(`第 ${reqId} 关战报轮号不匹配`, `Stage ${reqId} Round Mismatch`),
+        invalid_id: L('轮次编号无效', 'Invalid Stage Number'),
+        error: L(`第 ${reqId} 关战报暂不可用`, `Stage ${reqId} Report Unavailable`),
+      };
+      root.innerHTML = `
+        <div class="q-view" id="quest-stage-view" data-report-mode="historical" data-requested-round="${escapeHtml(String(reqId))}" data-returned-round="${escapeHtml(String(rep?.returnedRoundId ?? ''))}" data-current-round="${escapeHtml(String(curRoundId ?? ''))}" data-history-status="${escapeHtml(st)}">
+          <section class="q-card" id="q-history-report-error">
+            <div class="q-card-h">
+              <h3>${qIcon('info', 18)} ${escapeHtml(titleByStatus[st] || titleByStatus.error)}</h3>
+              <span class="q-chip q-chip-red">${escapeHtml(st)}</span>
+            </div>
+            <p class="q-small q-muted" style="line-height:1.6;margin:0 0 12px;">${escapeHtml(rep?.errorMessage || L('无法读取该轮战报，不会以当前轮数据替代。', 'Unable to load this round report; current round data will not be substituted.'))}</p>
+            <div class="q-kv"><span>${L('链接请求轮号', 'Requested Stage')}</span><b class="q-num">#${escapeHtml(String(reqId))}</b></div>
+            <div class="q-kv"><span>${L('接口返回轮号', 'Returned Stage')}</span><b class="q-num">${rep?.returnedRoundId != null ? `#${escapeHtml(String(rep.returnedRoundId))}` : L('无 / 待确认', 'None / Pending')}</b></div>
+            <div class="q-kv"><span>${L('当前轮号', 'Current Stage')}</span><b class="q-num">${curRoundId !== null ? `#${escapeHtml(String(curRoundId))}` : L('待确认', 'Pending')}</b></div>
+            <div class="q-btn-row" style="margin-top:12px;">
+              <button class="q-btn q-btn-ghost q-grow" id="q-history-retry" type="button">${qIcon('refresh', 15)} ${L('重试读取', 'Retry')}</button>
+              <button class="q-btn q-btn-red q-grow" id="q-view-current-round" type="button">${escapeHtml(curBtnLabel)}</button>
+            </div>
+          </section>
+        </div>
+      `;
+      const retryBtn = root.querySelector('#q-history-retry');
+      if (retryBtn) retryBtn.onclick = () => void loadHistoricalReport(true);
+      const curBtn = root.querySelector('#q-view-current-round');
+      if (curBtn) curBtn.onclick = goToCurrentRound;
+      return;
+    }
+
+    const hr = rep.view;
+    const nowMs = serverNowMs();
+    const ui = deriveRoundUiState({ detail: hr, user: null, serverNowMs: nowMs });
+    const outcome = describeRoundOutcomeSummary(ui.stage, hr);
+    const slotCount = finiteOrNull(hr.protocolConfig?.candleCount) ?? PROTOCOL_SPECS.passTotal;
+    const threshold = finiteOrNull(hr.minQualifiedCandles) ?? PROTOCOL_SPECS.passRequired;
+    const qualified = finiteOrNull(hr.qualifiedCandles);
+    const updatedAtMs = hr.settledAt ?? hr.lastConfirmedCandleAt ?? hr.lastValidPriceAt ?? hr.syncedAt ?? null;
+    const updatedAtText = formatShareSnapshotTime(updatedAtMs) || L('待确认', 'Pending');
+    const candles = Array.isArray(hr.candles) && hr.candles.length === slotCount
+      ? hr.candles
+      : Array.from({ length: slotCount }, (_, idx) => ({ index: idx + 1, status: 'unknown' }));
+    const pickedCandle = local.selectedFlagIdx !== null
+      ? (candles.find((c) => Number(c.index) === Number(local.selectedFlagIdx)) || null)
+      : null;
+    const flagsHtml = candles.map((c) => {
+      const isPicked = pickedCandle !== null && Number(c.index) === Number(pickedCandle.index);
+      const d = describeCandleSlotDetail(c, hr.targetPrice, { roundState: hr.rawState });
+      const aria = escapeHtml(L(`第 ${c.index} 小时 · ${d.statusText}`, `Hour ${c.index} · ${d.statusText}`));
+      const stateClass = { win: 'pass', lose: 'fail', active: 'now', paused: 'missing', missing: 'missing', idle: 'idle' }[d.tone] || 'idle';
+      const marker = d.tone === 'win' ? qIcon('check', 12, 3) : d.tone === 'lose' ? qIcon('x', 11, 3) : `<span>${c.index}</span>`;
+      return `<button type="button" class="q-flag ${stateClass}${isPicked ? ' is-picked' : ''}" data-q-flag-idx="${c.index}" aria-pressed="${isPicked}" aria-label="${aria}">${marker}</button>`;
+    }).join('');
+    const flagDetailHtml = pickedCandle ? (() => {
+      const d = describeCandleSlotDetail(pickedCandle, hr.targetPrice, { roundState: hr.rawState });
+      return `
+        <div class="q-flag-detail" id="q-flag-detail" data-flag-index="${d.index}" data-confirm-status="${escapeHtml(d.tone)}">
+          <div style="display:flex;flex-direction:column;gap:4px;min-width:0;">
+            <span><b>${L(`第 ${d.index} 小时`, `Hour ${d.index}`)}</b> · ${escapeHtml(d.timeRangeText)}</span>
+            <span>${d.tone === 'active' ? L('暂定均价', 'Provisional avg') : L('小时均价', 'Hourly avg')} <b class="q-num">${escapeHtml(d.priceText)}</b> · ${L('目标价', 'Target')} <b class="q-num">${escapeHtml(d.targetText)}</b>${d.coverageText ? ` · ${L('覆盖率', 'Coverage')} ${escapeHtml(d.coverageText)}` : ''}</span>
+          </div>
+          <span class="q-fd-badge ${escapeHtml(d.tone)}">${escapeHtml(d.badgeText || d.statusText)}</span>
+        </div>
+      `;
+    })() : `<div class="q-small q-muted" id="q-flag-tap-hint" style="margin-top:8px;">${L('点击上方任意一格，核对该时段的时间范围、目标价、小时均价与确认状态。', 'Tap any slot above to inspect its time window, target price, hourly average, and confirmation status.')}</div>`;
+    const flagStatus = buildChargeFlagStatusText(ui.stage, hr);
+    const proof = hr.finalityProof || {};
+    const settledAtText = formatShareSnapshotTime(proof.settledAt) || L('待确认', 'Pending');
+    const isDemoReport = Boolean(config.isDemo || hr.source === 'fixture');
+
+    root.innerHTML = `
+      <div class="q-view" id="quest-stage-view" data-stage="${escapeHtml(ui.stage)}" data-report-mode="historical" data-requested-round="${escapeHtml(String(reqId))}" data-returned-round="${escapeHtml(String(hr.returnedRoundId ?? reqId))}" data-current-round="${escapeHtml(String(curRoundId ?? ''))}" data-outcome-kind="${escapeHtml(outcome.kind)}">
+        ${isDemoReport ? `<div class="q-notice yellow" id="q-history-demo-notice">${qIcon('info', 16)}<span>${L('演示战报：当前展示本地演示历史样本，非链上真实结算。', 'Demo Report: local demo fixture, not live on-chain data.')}</span></div>` : ''}
+        ${rep.hasMissingSamples ? `<div class="q-notice yellow" id="q-history-missing-notice">${qIcon('info', 16)}<span>${L(`第 ${reqId} 关存在 ${rep.missingSlotCount} 个缺采样时段，已按“缺采样”标注，不以其他轮次补填。`, `Stage ${reqId} has ${rep.missingSlotCount} missing sample slot(s), labeled explicitly without substitution.`)}</span></div>` : ''}
+        <section class="q-hero ${outcome.heroCls}" id="q-history-hero">
+          <span class="q-corner-badge">${qIcon(ui.stage === 'passed' ? 'trophy' : ui.stage === 'failed' || ui.stage === 'aborted' ? 'shield' : 'flag', 21)}</span>
+          <div class="q-hero-top">
+            <span class="q-cart-tag" id="q-report-round-tag">${L(`第 ${pad2(reqId)} 关 · 战报`, `STAGE ${pad2(reqId)} · REPORT`)}</span>
+            <span class="q-phase-pill" id="q-report-status-pill">${escapeHtml(outcome.badge)}</span>
+          </div>
+          <div class="q-hero-label" id="q-report-headline">${escapeHtml(outcome.headline)}</div>
+          <div class="q-hero-count q-num" id="q-report-score">${qualified !== null ? `${qualified} / ${slotCount}` : '— / 12'}</div>
+          <div class="q-hero-sub" id="q-report-updated">${L('已确认达标格数', 'Confirmed qualifying slots')} · ${L('门槛', 'Threshold')} ${threshold}/${slotCount} · ${L('数据更新于', 'Updated')} <b class="q-num">${escapeHtml(updatedAtText)}</b></div>
+          <div class="q-hero-ctas">
+            <button class="q-btn q-btn-white q-grow" id="q-view-current-round" type="button">${qIcon('chevR', 16)} ${escapeHtml(curBtnLabel)}</button>
+            <button class="q-btn q-btn-glass" id="q-share-round-report" type="button">${qIcon('share', 16)} ${L('分享战报', 'Share')}</button>
+          </div>
+        </section>
+
+        <section class="q-card" id="q-race-card">
+          <div class="q-card-h">
+            <h3><span class="q-badge red">${qIcon('flag', 16)}</span> ${L(`第 ${reqId} 关 · 12 时段判定`, `Stage ${reqId} · 12-Slot Verification`)}</h3>
+            <span class="q-chip q-num ${qualified !== null && qualified >= threshold ? 'q-chip-green' : ''}">${qualified !== null ? L(`${qualified} / ${slotCount} 达标`, `${qualified} / ${slotCount} met`) : L('待确认', 'Pending')}</span>
+          </div>
+          <div id="q-race-plot">${racePriceChart(hr, isDemoReport, pickedCandle ? Number(pickedCandle.index) : null)}</div>
+          <div class="q-flags" role="group" aria-label="${L(`第 ${reqId} 关 12 个冲价时段`, `Stage ${reqId} hourly slots`)}">${flagsHtml}</div>
+          ${flagDetailHtml}
+          <div class="q-flag-status ${flagStatus.tone}" id="q-flag-status">
+            ${qIcon(flagStatus.tone === 'win' ? 'trophy' : flagStatus.tone === 'lose' ? 'shield' : 'info', 17)}
+            <span>${escapeHtml(flagStatus.text)}</span>
+          </div>
+        </section>
+
+        <section class="q-card" id="q-report-proof-card">
+          <div class="q-card-h">
+            <h3>${qIcon('shield', 18)} ${L(`第 ${reqId} 关 · 结算凭据与字段来源`, `Stage ${reqId} · Settlement Proof`)}</h3>
+            <span class="q-chip">${L('只读核验', 'Read-only')}</span>
+          </div>
+          <div class="q-kv"><span>${L('战报轮号', 'Report Stage')}</span><b class="q-num">#${escapeHtml(String(reqId))}</b></div>
+          <div class="q-kv"><span>${L('目标价', 'Target Price')}</span><b class="q-num">${escapeHtml(fmtUsdOrDash(hr.targetPrice))}</b></div>
+          <div class="q-kv"><span>${L('基准参考价', 'Baseline Price')}</span><b class="q-num">${escapeHtml(fmtUsdOrDash(hr.roundBasePrice))}</b></div>
+          <div class="q-kv"><span>${L('数据更新于', 'Data Updated')}</span><b class="q-num">${escapeHtml(updatedAtText)}</b></div>
+          <div class="q-kv"><span>${L('最终结算时间', 'Settled At')}</span><b class="q-num">${escapeHtml(settledAtText)}</b></div>
+          <div class="q-kv"><span>${L('12 格数据摘要', 'Candle Hash')}</span><b class="q-num" style="word-break:break-all;">${proof.candleHash ? escapeHtml(proof.candleHash.length > 22 ? `${proof.candleHash.slice(0, 12)}…${proof.candleHash.slice(-8)}` : proof.candleHash) : L('待确认', 'Pending')}</b></div>
+          <div class="q-kv"><span>${L('链上结算凭据', 'Settlement Tx')}</span><b class="q-num" style="word-break:break-all;">${proof.txHash ? escapeHtml(`${proof.txHash.slice(0, 14)}…`) : L('待确认', 'Pending')}</b></div>
+          <div class="q-foot-note">${L('历史战报仅提供只读核验与分享；如需参与本轮，请点击上方“查看当前关”。', 'Historical reports are read-only for verification and sharing. Tap View Current Stage above to inspect the active round.')}</div>
+        </section>
+      </div>
+    `;
+
+    const curBtn = root.querySelector('#q-view-current-round');
+    if (curBtn) curBtn.onclick = goToCurrentRound;
+    const shareBtn = root.querySelector('#q-share-round-report');
+    if (shareBtn) shareBtn.onclick = () => openRoundReportShareSheet(hr);
+    const pickSlot = (idx, selector) => {
+      local.selectedFlagIdx = local.selectedFlagIdx === idx ? null : idx;
+      paint();
+      root.querySelector(`[${selector}="${idx}"]`)?.focus?.({ preventScroll: true });
+    };
+    root.querySelectorAll('[data-q-flag-idx]').forEach((btn) => {
+      btn.onclick = () => pickSlot(Number(btn.dataset.qFlagIdx), 'data-q-flag-idx');
+    });
+    const racePlot = root.querySelector('#q-race-plot');
+    if (racePlot) racePlot.onclick = (event) => {
+      const marker = event.target.closest?.('[data-race-point]');
+      if (marker) pickSlot(Number(marker.dataset.racePoint), 'data-race-point');
+    };
+  };
+
   const paint = () => {
     if (seq !== stageViewSeq || !root.isConnected) return;
+    if (isHistoricalTarget()) {
+      renderHistoricalReportView();
+      return;
+    }
     const r = store.state.round;
     const u = store.state.user;
     const nowMs = serverNowMs();
@@ -905,8 +1268,26 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         </div>
       `;
     } else if (ui.stage === 'stake') {
+      const isLiveReadOnly = isLive && !store.fundsEnabled;
       if (!u.connected) {
-        heroCtaHtml = `<div class="q-hero-ctas"><button class="q-btn q-btn-white q-btn-block" id="q-stage-connect" type="button">${qIcon('wallet', 18)} ${L('连接钱包参赛', 'Connect Wallet to Join')}</button></div>`;
+        heroCtaHtml = isLiveReadOnly
+          ? `
+            <div class="q-hero-ctas">
+              <button class="q-btn q-btn-white q-grow" id="q-open-bill-example" type="button">${qIcon('chart', 17)} ${L('查看规则与账单示例', 'Rules & Bill Example')}</button>
+              <button class="q-btn q-btn-glass" id="q-stage-connect" type="button">${qIcon('wallet', 16)} ${L('查钱包记录', 'Wallet')}</button>
+            </div>
+          `
+          : `<div class="q-hero-ctas"><button class="q-btn q-btn-white q-btn-block" id="q-stage-connect" type="button">${qIcon('wallet', 18)} ${L('连接钱包参赛', 'Connect Wallet to Join')}</button></div>`;
+      } else if (isLiveReadOnly) {
+        heroCtaHtml = `
+          <div class="q-hero-ctas">
+            <button class="q-btn q-btn-white q-grow" id="q-open-stake" type="button">
+              ${L('查看账单示例', 'Preview Bill')}
+              <span class="q-sub">${L('只读', 'Read-Only')}</span>
+            </button>
+            <a class="q-btn q-btn-glass" href="#/rules">${L('看规则', 'Rules')}</a>
+          </div>
+        `;
       } else {
         const subTag = ui.inFirst6h ? L('5% 止损', '5% Stop-Loss') : L('10% 止损', '10% Stop-Loss');
         heroCtaHtml = `
@@ -958,18 +1339,21 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       : null;
     const flagsHtml = candles.map((c) => {
       const isPicked = pickedCandle !== null && Number(c.index) === Number(pickedCandle.index);
-      const { tone, statusText } = describeCandleSlotDetail(c);
+      const { tone, statusText } = describeCandleSlotDetail(c, r.targetPrice, { roundState: r.rawState });
       const aria = escapeHtml(L(`第 ${c.index} 小时 · ${statusText}`, `Hour ${c.index} · ${statusText}`));
-      const stateClass = { win: 'pass', lose: 'fail', active: 'now', missing: 'missing', idle: 'idle' }[tone];
+      const stateClass = { win: 'pass', lose: 'fail', active: 'now', paused: 'missing', missing: 'missing', idle: 'idle' }[tone] || 'idle';
       const marker = tone === 'win' ? qIcon('check', 12, 3) : tone === 'lose' ? qIcon('x', 11, 3) : `<span>${c.index}</span>`;
       return `<button type="button" class="q-flag ${stateClass}${isPicked ? ' is-picked' : ''}" data-q-flag-idx="${c.index}" aria-pressed="${isPicked}" aria-label="${aria}" ${showSlots ? '' : 'disabled'}>${marker}</button>`;
     }).join('');
     const flagDetailHtml = pickedCandle ? (() => {
-      const d = describeCandleSlotDetail(pickedCandle, r.targetPrice);
+      const d = describeCandleSlotDetail(pickedCandle, r.targetPrice, { roundState: r.rawState });
       return `
-        <div class="q-flag-detail" id="q-flag-detail" data-flag-index="${d.index}">
-          <span>${L(`第 ${d.index} 小时`, `Hour ${d.index}`)} · ${d.tone === 'active' ? L('暂定均价', 'Provisional avg') : L('均价', 'Avg')} <b class="q-num">${escapeHtml(d.priceText)}</b> · ${L('目标', 'Target')} <b class="q-num">${escapeHtml(d.targetText)}</b></span>
-          <span class="q-fd-badge ${d.tone}">${escapeHtml(d.statusText)}</span>
+        <div class="q-flag-detail" id="q-flag-detail" data-flag-index="${d.index}" data-confirm-status="${escapeHtml(d.tone)}">
+          <div style="display:flex;flex-direction:column;gap:3px;min-width:0;">
+            <span><b>${L(`第 ${d.index} 小时`, `Hour ${d.index}`)}</b> · ${escapeHtml(d.timeRangeText)}</span>
+            <span>${d.tone === 'active' ? L('暂定均价', 'Provisional avg') : L('均价', 'Avg')} <b class="q-num">${escapeHtml(d.priceText)}</b> · ${L('目标', 'Target')} <b class="q-num">${escapeHtml(d.targetText)}</b></span>
+          </div>
+          <span class="q-fd-badge ${escapeHtml(d.tone)}">${escapeHtml(d.badgeText || d.statusText)}</span>
         </div>
       `;
     })() : '';
@@ -1074,8 +1458,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
               const seen = item.qualifiedCandles;
               const hasScore = !aborted && Number.isInteger(seen) && seen >= 0 && seen <= slotCount;
               const id = formatNum(item.roundId);
-              return `<li><span>${L(`第 ${id} 关`, `Stage ${id}`)}</span>
-                <b class="${passed ? 'is-passed' : ''}">${label}${hasScore ? ` · ${seen} / ${slotCount}` : ''}</b></li>`;
+              return `<li><a class="q-history-link" href="#/round?dl=round&round=${encodeURIComponent(String(item.roundId))}" data-history-round="${encodeURIComponent(String(item.roundId))}" style="display:flex;justify-content:space-between;align-items:center;width:100%;text-decoration:none;color:inherit;"><span>${L(`第 ${id} 关`, `Stage ${id}`)}</span><b class="${passed ? 'is-passed' : ''}">${label}${hasScore ? ` · ${seen} / ${slotCount}` : ''} ›</b></a></li>`;
             }).join('')}
           </ul>
         ` : `<p class="q-small q-muted">${L('历史结算明细暂未同步。', 'Past settlement details have not synced yet.')}</p>`}
@@ -1093,10 +1476,13 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const raceCardHtml = `
         <section class="q-card" id="q-race-card">
           <div class="q-card-h">
-            <h3>${qIcon('flag', 18)} ${L('冲价赛程', 'Push Schedule')}</h3>
-            <span class="q-chip q-num ${qualified !== null && qualified >= threshold ? 'q-chip-green' : ''}">
-              ${showSlots && qualified !== null ? L(`${qualified} / ${slotCount} 达标`, `${qualified} / ${slotCount} met`) : L(`≥ ${threshold} / ${slotCount} 通关`, `≥ ${threshold} / ${slotCount} to pass`)}
-            </span>
+            <h3><span class="q-badge red">${qIcon('flag', 16)}</span> ${L('冲价赛程', 'Push Schedule')}</h3>
+            <div class="q-row" style="gap:6px;">
+              <span class="q-chip q-num ${qualified !== null && qualified >= threshold ? 'q-chip-green' : ''}">
+                ${showSlots && qualified !== null ? L(`${qualified} / ${slotCount} 达标`, `${qualified} / ${slotCount} met`) : L(`≥ ${threshold} / ${slotCount} 通关`, `≥ ${threshold} / ${slotCount} to pass`)}
+              </span>
+              ${roundId !== null ? `<button type="button" class="q-chip" id="q-share-round-report" style="border:0;cursor:pointer;">${qIcon('share', 12)} ${L('分享战报', 'Share')}</button>` : ''}
+            </div>
           </div>
           <div id="q-race-plot">${racePriceChart(r, config.isDemo, pickedCandle ? Number(pickedCandle.index) : null)}</div>
           <div class="q-flags" role="group" aria-label="${L('冲价时段', 'Hourly periods')}">${flagsHtml}</div>
@@ -1145,16 +1531,23 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         </section>
     `;
 
-    const myPosHtml = myTicket && /^\d+$/.test(String(myTicket.amountRaw ?? '')) && BigInt(myTicket.amountRaw) > 0n ? (() => {
-      const posCalc = calculateStakePreview({ view: r, existingTicket: myTicket, addAmountRaw: 0n, inFirst6h: ui.inFirst6h });
-      const ex = posCalc.existing;
+    const hasExistingPos = Boolean(myTicket && /^\d+$/.test(String(myTicket.amountRaw ?? '')) && BigInt(myTicket.amountRaw) > 0n);
+    const sharedPosCalc = hasExistingPos
+      ? calculateStakePreview({ view: r, existingTicket: myTicket, addAmountRaw: 0n, inFirst6h: Boolean(ui.inFirst6h) })
+      : null;
+
+    const myPosHtml = hasExistingPos && sharedPosCalc ? (() => {
+      const ex = sharedPosCalc.existing;
       const splitNote = ex.splitSource === 'legacy_standard'
         ? L('旧票未记录分仓字段，按合约与服务端规则计入普通仓（10% 止损）。', 'Legacy ticket without split fields; calculated as Standard (10% stop-loss).')
         : ex.splitIncomplete
           ? L('票据分仓字段不完整，已按服务端可用字段保守核算。', 'Incomplete split fields; calculated conservatively from available data.')
           : '';
+      const phaseRuleNote = ui.stage === 'stake' && !ui.inFirst6h && BigInt(ex.earlyRaw) > 0n
+        ? L('已锁头矿仓位继续按 5% 止损（退 95%）计算；现在新增的部分按普通仓 10% 止损（退 90%）计算。', 'Existing First-6H lock keeps 5% stop-loss (95% refund); new additions now use Standard 10% stop-loss (90% refund).')
+        : '';
       return `
-        <section class="q-card" id="q-my-pos-card">
+        <section class="q-card" id="q-my-pos-card" data-split-source="${escapeHtml(ex.splitSource)}">
           <div class="q-card-h">
             <h3>${qIcon('user', 18)} ${L('我的本关仓位', 'My Stage Position')}</h3>
             <span class="q-chip q-chip-red q-num">${escapeHtml(formatRoundA9(ex.principalRaw))}</span>
@@ -1179,11 +1572,12 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             </div>
             <div class="q-oc q-oc-lose">
               <small>${qIcon('shield', 14)} ${L('已有仓位若未达标', 'Existing Position If Missed')}</small>
-              <b class="q-num">${L(`退 ${escapeHtml(formatEstimatedA9(ex.failRefundRaw))}`, `Refund ${escapeHtml(formatEstimatedA9(ex.failRefundRaw))}`)}</b>
-              <span>${L(`止损 ${escapeHtml(formatEstimatedA9(ex.failBurnRaw))} 销毁`, `Stop-loss ${escapeHtml(formatEstimatedA9(ex.failBurnRaw))} burned`)}</span>
+              <b class="q-num">${L(`退 ${escapeHtml(formatRoundA9(ex.failRefundRaw))}`, `Refund ${escapeHtml(formatRoundA9(ex.failRefundRaw))}`)}</b>
+              <span>${L(`止损销毁 ${escapeHtml(formatRoundA9(ex.failBurnRaw))}`, `Stop-loss burn ${escapeHtml(formatRoundA9(ex.failBurnRaw))}`)}</span>
             </div>
           </div>
-          ${splitNote ? `<div class="q-foot-note">${escapeHtml(splitNote)}</div>` : ''}
+          ${phaseRuleNote ? `<div class="q-foot-note" id="q-my-pos-phase-note">${escapeHtml(phaseRuleNote)}</div>` : ''}
+          ${splitNote ? `<div class="q-foot-note" id="q-my-pos-split-note">${escapeHtml(splitNote)}</div>` : ''}
         </section>
       `;
     })() : '';
@@ -1191,17 +1585,124 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const heroLabelText = ui.stage === 'stake'
       ? (ui.inFirst6h
           ? L('头矿剩余 · 5% 止损', 'First 6H remaining · 5% stop-loss')
-          : L('头矿已结束 · 本次锁入未达标退 90%', 'First 6H ended · 90% refund if missed'))
+          : L('头矿已结束 · 本次锁入未达标退 90%', 'First 6H ended · New lock 90% refund if missed'))
       : (ui.stage === 'charge' && r.rawState !== 'ORACLE_PAUSED'
           ? L('冲价剩余', 'Time left in price push')
           : ui.title);
     const isChargePriority = ui.stage === 'charge' || ui.stage === 'settling';
 
+    // 主卡收益与未通关退本预览：有仓位时与仓位卡共用同一份 sharedPosCalc，严禁按当前时段比例覆盖已有分仓结果。
+    let heroStatPreviewHtml = '';
+    if (ui.stage === 'stake') {
+      if (hasExistingPos && sharedPosCalc) {
+        const ex = sharedPosCalc.existing;
+        const winText = sharedPosCalc.status === 'ok' && ex.winRewardRaw !== null
+          ? formatEstimatedA9(ex.winRewardRaw, { gain: true })
+          : '—';
+        heroStatPreviewHtml = `
+          <div class="q-hero-divider"></div>
+          <div class="q-hero-datarow" id="q-hero-pos-preview">
+            <div class="q-hero-dcell">
+              <small>${L(`已有 ${formatRoundA9(ex.principalRaw)} · 若通关`, `Existing ${formatRoundA9(ex.principalRaw)} · Pass`)}</small>
+              <b class="q-num">${escapeHtml(winText)}</b>
+            </div>
+            <div class="q-hero-dcell end">
+              <small>${L('已有仓位 · 若未通关', 'Existing · If missed')}</small>
+              <b class="q-num">${L(`退 ${escapeHtml(formatRoundA9(ex.failRefundRaw))}`, `Refund ${escapeHtml(formatRoundA9(ex.failRefundRaw))}`)}</b>
+              <span class="q-hero-dsub q-num">${L(`销毁 ${escapeHtml(formatRoundA9(ex.failBurnRaw))}`, `Burn ${escapeHtml(formatRoundA9(ex.failBurnRaw))}`)}</span>
+            </div>
+          </div>
+        `;
+      } else {
+        const exampleCalc = calculateStakePreview({
+          view: r,
+          existingTicket: null,
+          addAmountRaw: BigInt(PROTOCOL_SPECS.minStakeA9) * 1_000_000_000n,
+          inFirst6h: Boolean(ui.inFirst6h),
+        });
+        if (exampleCalc.status === 'ok' && exampleCalc.addition.newShareRewardRaw !== null) {
+          const add = exampleCalc.addition;
+          heroStatPreviewHtml = `
+            <div class="q-hero-divider"></div>
+            <div class="q-hero-datarow" id="q-hero-pos-preview">
+              <div class="q-hero-dcell">
+                <small>${L('100 A9 示例 · 若通关', '100 A9 example · Pass')}</small>
+                <b class="q-num">${escapeHtml(formatEstimatedA9(add.newShareRewardRaw, { gain: true }))}</b>
+              </div>
+              <div class="q-hero-dcell end">
+                <small>${L('100 A9 示例 · 若未通关', '100 A9 example · Miss')}</small>
+                <b class="q-num">${L(`退 ${escapeHtml(formatRoundA9(add.failRefundRaw))}`, `Refund ${escapeHtml(formatRoundA9(add.failRefundRaw))}`)}</b>
+                <span class="q-hero-dsub q-num">${L(`销毁 ${escapeHtml(formatRoundA9(add.failBurnRaw))}`, `Burn ${escapeHtml(formatRoundA9(add.failBurnRaw))}`)}</span>
+              </div>
+            </div>
+          `;
+        }
+      }
+    }
+
+    const openOnboardingSheet = (startStep = local.onboardStep) => {
+      local.onboardStep = Math.max(0, Math.min(2, startStep));
+      const renderSheet = () => {
+        openQuestSheet(
+          L('新手 3 步说明（100 A9 示例）', '3-Step Guide (100 A9 Example)'),
+          renderOnboardingCard(local.onboardStep, { isLive, fundsEnabled: store.fundsEnabled })
+        );
+        const nextBtn = document.getElementById('q-ob-next');
+        if (nextBtn) {
+          nextBtn.onclick = () => {
+            A9Haptic.light();
+            if (local.onboardStep >= 2) {
+              local.onboardDismissed = true;
+              markOnboardingSeen();
+              closeModal();
+              paint();
+            } else {
+              local.onboardStep += 1;
+              renderSheet();
+            }
+          };
+        }
+        const skipBtn = document.getElementById('q-ob-skip');
+        if (skipBtn) {
+          skipBtn.onclick = () => {
+            A9Haptic.light();
+            local.onboardDismissed = true;
+            markOnboardingSeen();
+            closeModal();
+            paint();
+          };
+        }
+        const billBtn = document.getElementById('q-ob-bill-example');
+        if (billBtn) {
+          billBtn.onclick = () => {
+            A9Haptic.light();
+            local.onboardDismissed = true;
+            markOnboardingSeen();
+            openStakePreviewSheet(ui, PROTOCOL_SPECS.minStakeA9, { previewOnly: isLive && !store.fundsEnabled });
+          };
+        }
+        const rulesLink = document.getElementById('q-ob-rules');
+        if (rulesLink) {
+          rulesLink.onclick = () => {
+            local.onboardDismissed = true;
+            markOnboardingSeen();
+            closeModal();
+          };
+        }
+      };
+      renderSheet();
+    };
+
     root.innerHTML = `
       <div class="q-view" id="quest-stage-view" data-stage="${escapeHtml(ui.stage)}" data-deeplink-type="${escapeHtml(local.dlType)}">
         ${deepLinkBannerHtml}
         <section class="q-hero ${heroCls}" data-lock-phase="${ui.stage === 'stake' ? (ui.inFirst6h ? 'first6h' : 'standard') : ''}">
-          <span class="q-wm">${pad2(roundId)}</span>
+          ${r.confirmedUnopened ? `
+            <div class="q-hero-label">${L('尚未开轮', 'Not open yet')}</div>
+            <div class="q-hero-sub">${L('首轮开始前，可以先查看玩法和费用。', 'Read the rules and fees before the first round opens.')}</div>
+            <div class="q-hero-ctas"><a class="q-btn q-btn-white q-btn-block" href="#/rules">${L('先看规则', 'Read Rules')}</a></div>
+          ` : `
+          <span class="q-corner-badge">${qIcon(ui.stage === 'passed' ? 'trophy' : ui.stage === 'failed' || ui.stage === 'aborted' ? 'shield' : 'lock', 21)}</span>
           <div class="q-hero-top">
             <span class="q-cart-tag">${L(`第 ${pad2(roundId)} 关`, `STAGE ${pad2(roundId)}`)}</span>
             <span class="q-phase-pill">${isLivePulse ? '<i class="q-live-dot"></i>' : ''}${escapeHtml(ui.badgeLabel)}</span>
@@ -1222,19 +1723,22 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
               <span style="flex:12">${L('冲价 12 小时', 'Push 12H')}</span>
             </div>
           ` : ''}
+          ${heroStatPreviewHtml}
           ${heroCtaHtml}
+          `}
         </section>
+        ${!local.onboardDismissed ? renderOnboardingBanner({ isLive, fundsEnabled: store.fundsEnabled }) : ''}
 
         ${isChargePriority ? raceCardHtml : ''}
         ${myPosHtml && !isChargePriority ? myPosHtml : ''}
 
-        <a class="q-steps3" href="#/rules">
-          <span class="q-st ${stepClass('lock')}">${qIcon('lock', 17)}${L('锁仓 24 小时', '24H Lock')}<small>${L('头矿止损 5%', 'First 6H 5%')}</small></span>
+        <div class="q-steps3" role="group" aria-label="${L('冲关流程', 'Quest timeline')}">
+          <button type="button" class="q-st ${stepClass('lock')}" data-q-step="lock">${qIcon('lock', 17)}${L('锁仓 24 小时', '24H Lock')}<small>${L('头矿止损 5%', 'First 6H 5%')}</small></button>
           <span class="q-arrow">${qIcon('chevR', 15)}</span>
-          <span class="q-st ${stepClass('push')}">${qIcon('chart', 17)}${L('冲价 12 小时', '12H Push')}<small>${L('8 / 12 达标', '8 / 12 Met')}</small></span>
+          <button type="button" class="q-st ${stepClass('push')}" data-q-step="push">${qIcon('chart', 17)}${L('冲价 12 小时', '12H Push')}<small>${L('8 / 12 达标', '8 / 12 Met')}</small></button>
           <span class="q-arrow">${qIcon('chevR', 15)}</span>
-          <span class="q-st ${stepClass('win')}">${qIcon('trophy', 17)}${L('达标分奖', 'Split Pool')}<small>${L('单人封顶 5×', '5× Cap')}</small></span>
-        </a>
+          <button type="button" class="q-st ${stepClass('win')}" data-q-step="win">${qIcon('trophy', 17)}${L('达标分奖', 'Split Pool')}<small>${L('单人封顶 5×', '5× Cap')}</small></button>
+        </div>
 
         ${warmupCardHtml}
         ${!isChargePriority ? poolCardHtml : ''}
@@ -1248,6 +1752,43 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     if (pendingScrollSelector) {
       root.querySelector(pendingScrollSelector)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     }
+    const obOpenBtn = root.querySelector('#q-ob-open');
+    if (obOpenBtn) {
+      obOpenBtn.onclick = () => {
+        A9Haptic.light();
+        openOnboardingSheet(local.onboardStep);
+      };
+    }
+    const obDismissBtn = root.querySelector('#q-ob-dismiss');
+    if (obDismissBtn) {
+      obDismissBtn.onclick = () => {
+        A9Haptic.light();
+        local.onboardDismissed = true;
+        markOnboardingSeen();
+        paint();
+      };
+    }
+    const stepExplainText = {
+      lock: L('锁仓窗口共 24 小时（最低 100 A9）：头矿前 6 小时未通关退 95% A9（销毁 5%），普通时段未通关退 90% A9（销毁 10%）；封盘前提前解押退 85% A9（销毁 15%），均按 A9 代币数量计算，不含网络 GRAM Gas 与市值波动。', 'The 24H lock window starts from 100 A9: First-6H lock refunds 95% in A9 if missed (5% burned), Standard refunds 90% (10% burned), and early exit before close refunds 85% (15% burned). All rates are in A9 token units, excluding GRAM gas and market price changes.'),
+      push: L('锁仓封盘后进入 12 小时冲价，期间禁进禁出；每 1 小时均价达到或超过目标价记 1 面旗，拿够 8/12 面即通关分奖。', 'After lock closes, entries and exits stop for the 12H push. Each hourly average at or above target earns one flag — reach 8 of 12 to pass and split the pool.'),
+      win: L('通关：退回全部 A9 本金，奖金 20% 秒提，其余 80% 在 14 天内逐秒解锁（单轮封顶本金 5×）。未通关：按 A9 数量自动退回（头矿退 95%、普通退 90%），锁仓期提前解押退 85%（销毁 15%）；以上均按 A9 数量计，不含网络 GRAM Gas 与 A9 市值波动。', 'If passed: 100% A9 principal back, 20% of rewards instantly and 80% vesting over 14 days (capped at 5× principal). If missed: A9 refunds by tier (95% First 6H, 90% Standard); early exit during lock refunds 85% (15% burned). All rates are in A9 units, excluding GRAM gas and A9 market price changes.'),
+    };
+    const stepTitleText = {
+      lock: L('锁仓 24 小时', '24H Lock'),
+      push: L('冲价 12 小时', '12H Push'),
+      win: L('达标分奖', 'Split Pool'),
+    };
+    root.querySelectorAll('[data-q-step]').forEach((btn) => {
+      btn.onclick = () => {
+        A9Haptic.light();
+        const key = btn.dataset.qStep;
+        openQuestSheet(
+          stepTitleText[key] || L('冲关流程', 'Quest Timeline'),
+          `<div class="q-small" style="line-height:1.6;">${escapeHtml(stepExplainText[key] || '')}</div>`,
+          { footHtml: `<a class="q-btn q-btn-ghost q-btn-block" href="#/rules">${L('查看完整规则', 'View full rules')}</a>` }
+        );
+      };
+    });
     const retryBtn = root.querySelector('#q-stage-retry');
     if (retryBtn) retryBtn.onclick = () => window.dispatchEvent(new Event('a9:force-sync'));
 
@@ -1265,8 +1806,14 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       if (marker) pickSlot(Number(marker.dataset.racePoint), 'data-race-point');
     };
 
+    const shareBtn = root.querySelector('#q-share-round-report');
+    if (shareBtn) shareBtn.onclick = () => openRoundReportShareSheet(r);
+
     const connBtn = root.querySelector('#q-stage-connect');
     if (connBtn) connBtn.onclick = () => tonConnect.openConnectModal(() => renderStageView(root, navigate, _param, query));
+
+    const billExampleBtn = root.querySelector('#q-open-bill-example');
+    if (billExampleBtn) billExampleBtn.onclick = () => openStakePreviewSheet(ui, PROTOCOL_SPECS.minStakeA9, { previewOnly: true });
 
     const stakeBtn = root.querySelector('#q-open-stake');
     if (stakeBtn) stakeBtn.onclick = () => openStakePreviewSheet(ui);
@@ -1281,7 +1828,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         local.warmupBusy = true;
         paint();
         try {
-                if (local.warmup?.isReserved) {
+          if (local.warmup?.isReserved) {
             await cancelWarmup({ roundId: local.warmup.roundId, walletAddress: u.address, userId: uid });
             store.update((s) => { s.user.warmupRegistered = false; });
             showToast(L('已取消本轮预约', 'Warm-up reservation cancelled'));
@@ -1303,6 +1850,10 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
   };
 
   const loadAuxData = async () => {
+    if (isHistoricalTarget()) {
+      await loadHistoricalReport(false);
+      return;
+    }
     const reqAuxSeq = ++auxSeq;
     const r = store.state.round;
     const u = store.state.user;

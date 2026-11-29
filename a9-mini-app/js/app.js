@@ -8,7 +8,7 @@ import { peekDemoModule } from './demo-loader.js';
 
 import { store } from './store.js';
 import { config } from './config.js';
-import { loadSnapshot, mapRoundView, submitStartAppAttribution, fetchChestById, assistChestById, rawToA9, fetchMe, serverNowMs } from './data.js';
+import { loadSnapshot, mapRoundView, sanitizeUserErrorMessage, submitStartAppAttribution, fetchChestById, assistChestById, rawToA9, fetchMe, serverNowMs } from './data.js';
 import { A9TMA, A9Haptic, isReducedMotion } from './tma.js';
 import { A9Audio, bindKineticSurfaces, cleanupKineticSurfaces } from './audio.js';
 import { matchRoute, resolveRouteAlias, getCachedRouteHandler, loadRouteHandler } from './router.js';
@@ -35,8 +35,8 @@ const TABS = [
 
 let dataReady = false;
 let lastLoadError = null;
-let isSyncing = false;
-let pendingForceSync = false;
+let activeSyncCount = 0;
+let syncSeq = 0;
 let lastDataKey = '';
 let pendingDeferredRender = false;
 let activeViewTransition = null;
@@ -222,7 +222,9 @@ function renderHeader(route) {
   const round = store.state.round;
   const stageLabel = dataReady && round.currentRound != null
     ? L(`第 ${formatNum(round.currentRound)} 关`, `Stage ${formatNum(round.currentRound)}`)
-    : '';
+    : (dataReady && round.confirmedUnopened && !round.stale
+        ? L('尚未开轮', 'Not open yet')
+        : ((!dataReady && lastLoadError) || round.roundAvailability === 'unavailable' ? L('轮次暂不可用', 'Unavailable') : ''));
   const demoBalance = config.isDemo && user.connected ? finiteOrNull(user.a9Available) : null;
   const balanceLabel = demoBalance === null ? walletLabel : demoBalance.toLocaleString('en-US', { maximumFractionDigits: 9 });
   const walletActionLabel = demoBalance === null
@@ -243,8 +245,8 @@ function renderHeader(route) {
       }
     </div>
     <div class="header-right">
-      ${modeBadge ? `<span class="header-demo-dot">${modeBadge}</span>` : ''}
       <button class="wallet-pill${user.connected ? '' : ' disconnected'}${demoBalance === null ? '' : ' wallet-pill-balance'}" id="btn-wallet-pill" type="button" aria-label="${escapeHtml(walletActionLabel)}">
+        ${modeBadge ? `<span class="header-demo-dot">${escapeHtml(modeBadge)}</span>` : ''}
         ${demoBalance === null ? icon('wallet', 16) : ''}
         ${demoBalance === null
           ? `<span>${escapeHtml(balanceLabel)}</span>`
@@ -501,16 +503,20 @@ function renderLoading() {
 }
 
 function renderDataError(error) {
+  const safeMsg = sanitizeUserErrorMessage(error);
   mainEl.innerHTML = `
     <div class="col-gap anim-page-enter">
       ${renderStaticStatusStripHtml()}
-      <div class="card card-glow-red data-error-card" role="alert">
+      <div class="card card-glow-red data-error-card" role="alert" data-round-notice="unavailable">
         <div class="row-between data-error-header">
-          <div class="card-title">${icon('shieldAlert', 16, 'text-red')} ${L('轮次数据暂不可用', 'Round data unavailable')}</div>
+          <div class="card-title">${icon('shieldAlert', 16, 'text-red')} ${L('轮次暂不可用', 'Round temporarily unavailable')}</div>
           <span class="chip chip-red">${L('暂不可用', 'Unavailable')}</span>
         </div>
-        <div class="text-sec" style="font-size:12px;line-height:1.6;overflow-wrap:anywhere;">${escapeHtml(error?.message || L('网络连接异常，暂时无法获取最新轮次数据。你可以重试或先逛宝箱商城。', 'Network unavailable. Retry loading round data or explore Chest Mall below.'))}</div>
-        <button class="btn btn-primary" id="data-retry" type="button" style="margin-top:12px;">${icon('refresh', 16)} ${L('重试', 'Retry')}</button>
+        <div class="text-sec" style="font-size:12px;line-height:1.6;overflow-wrap:anywhere;">${escapeHtml(safeMsg)}</div>
+        <div class="row-start" style="gap:8px;margin-top:12px;flex-wrap:wrap;">
+          <button class="btn btn-primary" id="data-retry" type="button">${icon('refresh', 16)} ${L('重试', 'Retry')}</button>
+          <a class="btn btn-secondary" id="data-rules-link" href="#/rules">${icon('book', 15)} ${L('先看规则', 'Read Rules')}</a>
+        </div>
       </div>
       ${renderStaticIntroCardHtml()}
       ${renderStaticQuickGatesHtml()}
@@ -528,7 +534,7 @@ function renderDataError(error) {
       lastLoadError = null;
       if (!dataReady) {
         renderLoading();
-        bootApp();
+        syncData({ forceRender: true });
       } else {
         syncData({ forceRender: true });
       }
@@ -541,20 +547,85 @@ function staleBanner() {
   if (!r.stale) return '';
   const hhmm = formatLastUpdatedHHMM(r.fetchedAt);
   const label = hhmm
-    ? L(`上次更新 ${hhmm}`, `Last updated ${hhmm}`)
-    : L('上次更新 待确认', 'Last updated pending');
+    ? L(`轮次暂不可用 · 上次更新 ${hhmm}`, `Round unavailable · Last updated ${hhmm}`)
+    : L('轮次暂不可用 · 上次更新 待确认', 'Round unavailable · Last updated pending');
   return `
     <div class="card row-between" id="a9-stale-banner" role="status" style="border-color:var(--gold-border);margin-bottom:2px;gap:8px;">
       <span class="row-start num-xs text-sec" style="min-width:0;">${icon('clock', 13, 'text-gold')} ${escapeHtml(label)}</span>
-      <button class="btn btn-secondary btn-sm" id="stale-retry" type="button" style="flex-shrink:0;">${L('重试', 'Retry')}</button>
+      <span class="row-start" style="gap:6px;flex-shrink:0;">
+        <a class="btn btn-secondary btn-sm" href="#/rules">${L('先看规则', 'Read Rules')}</a>
+        <button class="btn btn-secondary btn-sm" id="stale-retry" type="button">${L('重试', 'Retry')}</button>
+      </span>
     </div>
   `;
 }
 
+function syncRoundStatusNoticeInPlace(route) {
+  if (!mainEl) return;
+  const existing = mainEl.querySelector('#a9-round-status-notice');
+  if (existing) existing.remove();
+  if (!route || !TABS.some(tab => tab.path === route.path)) return;
+
+  const round = store.state.round;
+  let mode = null;
+  let copy = '';
+  let actionLabel = L('重试', 'Retry');
+
+  if (!dataReady && lastLoadError) {
+    mode = 'unavailable';
+    const safeReason = sanitizeUserErrorMessage(lastLoadError);
+    const title = L('轮次暂不可用', 'Round temporarily unavailable');
+    copy = safeReason.startsWith(title) ? safeReason : `${title} · ${safeReason}`;
+    actionLabel = L('重试', 'Retry');
+  } else if (dataReady && round.confirmedUnopened && !round.stale && round.currentRound == null) {
+    mode = 'unopened';
+    copy = L('尚未开轮 · 服务端已确认首轮尚未开启，可先看规则或稍后刷新', 'Not open yet · Server confirmed no round is open yet');
+    actionLabel = L('刷新', 'Refresh');
+  }
+  if (!mode && dataReady && round.roundAvailability === 'unavailable') {
+    mode = 'unavailable';
+    copy = L('轮次暂不可用，请稍后重试或先看规则。', 'Round temporarily unavailable. Retry or read the rules.');
+  }
+  if (!mode) return;
+
+  const notice = document.createElement('div');
+  notice.id = 'a9-round-status-notice';
+  notice.className = 'q-notice';
+  notice.setAttribute('role', 'status');
+  notice.setAttribute('data-round-notice', mode);
+  notice.innerHTML = `
+    <span class="q-grow">${escapeHtml(copy)}</span>
+    <a class="q-btn q-btn-ghost q-btn-sm" href="#/rules" id="a9-notice-rules">${L('先看规则', 'Read Rules')}</a>
+    <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="a9-notice-retry">${escapeHtml(actionLabel)}</button>
+  `;
+  const retry = notice.querySelector('#a9-notice-retry');
+  if (retry) retry.onclick = () => syncData({ forceRender: true });
+  mainEl.prepend?.(notice);
+}
+
+function syncStaleBannerInPlace() {
+  if (!mainEl) return;
+  const existing = mainEl.querySelector('#a9-stale-banner');
+  const html = staleBanner();
+  if (!html) {
+    if (existing) existing.remove();
+    return;
+  }
+  if (existing) {
+    existing.outerHTML = html;
+  } else {
+    mainEl.insertAdjacentHTML('afterbegin', html);
+  }
+  const btn = mainEl.querySelector('#stale-retry');
+  if (btn) btn.onclick = () => syncData({ forceRender: true });
+}
+
 let lastRenderedPath;
 let lastFullHash = '';
+let renderedLocation = '';
 let routeRenderSeq = 0;
 export async function renderCurrentRoute() {
+  renderedLocation = window.location.href;
   const seq = ++routeRenderSeq;
   pendingDeferredRender = false;
   if (lastFullHash) scrollMemory.set(lastFullHash, window.scrollY || 0);
@@ -617,14 +688,8 @@ export async function renderCurrentRoute() {
     mainEl.appendChild(viewHost);
     renderTarget = viewHost;
   }
-  if (!dataReady && lastLoadError && TABS.some(tab => tab.path === route.path) && renderTarget !== mainEl) {
-    const notice = document.createElement('div');
-    notice.className = 'q-notice';
-    notice.setAttribute('role', 'status');
-    notice.innerHTML = `<span class="q-grow">${L('轮次数据暂不可用', 'Round data unavailable')}</span><button type="button" class="q-btn q-btn-ghost q-btn-sm">${L('重试', 'Retry')}</button>`;
-    const retry = notice.querySelector('button');
-    if (retry) retry.onclick = () => syncData({ forceRender: true });
-    mainEl.prepend?.(notice);
+  if (renderTarget !== mainEl) {
+    syncRoundStatusNoticeInPlace(route);
   }
   try {
     const cachedRender = getCachedRouteHandler(route);
@@ -650,6 +715,7 @@ export async function renderCurrentRoute() {
     if (seq === routeRenderSeq) renderDataError(error);
     return;
   }
+  if (seq !== routeRenderSeq) return;
   if (prevPath && route.path !== prevPath) {
     if (route.shell === 'stack') A9Audio.pageTurn();
     if (!isReducedMotion()) {
@@ -661,12 +727,10 @@ export async function renderCurrentRoute() {
   bindKineticSurfaces(renderTarget);
   requestAnimationFrame(() => syncSlidingSegTabs(renderTarget));
 
-  const banner = staleBanner();
-  if (banner) {
-    mainEl.insertAdjacentHTML('afterbegin', banner);
-    const btn = mainEl.querySelector('#stale-retry');
-    if (btn) btn.onclick = () => syncData({ forceRender: true });
+  if (renderTarget !== mainEl) {
+    syncRoundStatusNoticeInPlace(route);
   }
+  syncStaleBannerInPlace();
   syncPendingTxBanner();
   const hasHashAnchor = Boolean(String(currentHash || '').split('#')[2]);
   if (!hasHashAnchor) {
@@ -690,6 +754,8 @@ function applySnapshotToStore(snapshot, { forceRender = false } = {}) {
   const key = [
     view.rawState,
     view.currentRound,
+    view.confirmedUnopened,
+    view.roundAvailability,
     view.qualifiedCandles,
     view.candlesSeen,
     view.source,
@@ -710,6 +776,7 @@ function applySnapshotToStore(snapshot, { forceRender = false } = {}) {
     JSON.stringify(view.unlock),
     JSON.stringify(view.candles)
   ].join('|');
+  const wasReady = dataReady;
   const changed = key !== lastDataKey;
 
   store.update(s => { Object.assign(s.round, view); });
@@ -721,6 +788,16 @@ function applySnapshotToStore(snapshot, { forceRender = false } = {}) {
   if (typeof window !== 'undefined' && !window.__A9_DATA_READY_TS) {
     window.__A9_DATA_READY_TS = performance.now() + performance.timeOrigin;
     window.dispatchEvent(new Event('a9:data-ready'));
+  }
+
+  // 刷新失败回退到内存 lastGoodSnapshot（stale=true）时，原地更新顶栏与 stale 横幅，绝不重建当前页 DOM 清空已确认模块
+  if (wasReady && view.stale) {
+    const activeRoute = matchRoute(window.location.hash || '#/round').route;
+    renderHeader(activeRoute);
+    renderTicker(activeRoute.ticker);
+    syncRoundStatusNoticeInPlace(activeRoute);
+    syncStaleBannerInPlace();
+    return;
   }
 
   // If staying on observation/proof radar with only slot/count progression, update in-place without full DOM rebuild
@@ -739,6 +816,14 @@ function applySnapshotToStore(snapshot, { forceRender = false } = {}) {
     return;
   }
 
+  const viewingHistoricalReport = typeof document !== 'undefined' && document.getElementById('quest-stage-view')?.dataset?.reportMode === 'historical';
+  if (viewingHistoricalReport && wasReady && !forceRender) {
+    const activeRoute = matchRoute(window.location.hash || '#/round').route;
+    renderHeader(activeRoute);
+    syncRoundStatusNoticeInPlace(activeRoute);
+    syncStaleBannerInPlace();
+    return;
+  }
   if (forceRender || changed) {
     if (!forceRender && shouldDeferRouteRender(document)) {
       pendingDeferredRender = true;
@@ -750,51 +835,56 @@ function applySnapshotToStore(snapshot, { forceRender = false } = {}) {
       renderCurrentRoute();
     }
   } else {
-    renderHeader(matchRoute(window.location.hash).route);
+    const activeRoute = matchRoute(window.location.hash || '#/round').route;
+    renderHeader(activeRoute);
+    syncRoundStatusNoticeInPlace(activeRoute);
+    syncStaleBannerInPlace();
   }
 }
 
 async function syncData({ forceRender = false } = {}) {
-  if (isSyncing) {
-    if (forceRender) pendingForceSync = true;
+  if (!forceRender && activeSyncCount > 0) {
     return;
   }
-  isSyncing = true;
+  const mySyncSeq = ++syncSeq;
+  activeSyncCount += 1;
   try {
     const snapshot = await loadSnapshot({
+      fresh: forceRender,
       onPartial: (partialSnapshot) => {
+        if (mySyncSeq !== syncSeq) return;
         // config + rounds 先到先渲染，避免用户死等当前轮 detail 才看到首屏数据
         applySnapshotToStore(partialSnapshot, { forceRender: !dataReady || forceRender });
       }
     });
+    if (mySyncSeq !== syncSeq) return;
     applySnapshotToStore(snapshot, { forceRender });
   } catch (error) {
+    if (mySyncSeq !== syncSeq) return;
     if (!dataReady) {
       lastLoadError = error;
       dataReady = false;
       const activeRoute = matchRoute(window.location.hash || '#/round').route;
+      renderHeader(activeRoute);
       if (!ROUTES_ALLOW_WITHOUT_SNAPSHOT.has(activeRoute.path)) {
         renderDataError(error);
-      } else if (TABS.some(tab => tab.path === activeRoute.path) && !shouldDeferRouteRender(document)) {
-        renderCurrentRoute();
+      } else if (TABS.some(tab => tab.path === activeRoute.path)) {
+        // 原地更新顶部故障条，绝不清空用户在当前页或已确认模块中的内容
+        syncRoundStatusNoticeInPlace(activeRoute);
       }
     } else {
       store.update(s => { s.round.stale = true; });
+      const activeRoute = matchRoute(window.location.hash || '#/round').route;
+      renderHeader(activeRoute);
+      renderTicker(activeRoute.ticker);
+      syncRoundStatusNoticeInPlace(activeRoute);
+      syncStaleBannerInPlace();
       if (shouldDeferRouteRender(document)) {
         pendingDeferredRender = true;
-        const activeRoute = matchRoute(window.location.hash || '#/round').route;
-        renderHeader(activeRoute);
-        renderTicker(activeRoute.ticker);
-      } else {
-        renderCurrentRoute();
       }
     }
   } finally {
-    isSyncing = false;
-    if (pendingForceSync) {
-      pendingForceSync = false;
-      void syncData({ forceRender: true });
-    }
+    activeSyncCount = Math.max(0, activeSyncCount - 1);
   }
 }
 
@@ -1031,6 +1121,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 function syncLivePriceDomInPlace(r) {
+  if (document.getElementById('quest-stage-view')?.dataset?.reportMode === 'historical') return;
   const race = document.getElementById('q-race-plot');
   // Demo ticks update the reference series only. Hourly points reflect their fixture/round snapshot.
   if (race && r.rawState === 'STAKING_OPEN' && !race.querySelector('[data-race-point]')) {
@@ -1115,6 +1206,9 @@ function startDisplayLoop() {
         : L('封盘后禁进禁出', 'No entry or exit after close');
     }
     const stageView = document.getElementById('quest-stage-view');
+    if (stageView && stageView.dataset.reportMode === 'historical') {
+      return;
+    }
     if (stageView && stageView.dataset.stage !== uiState.stage) {
       if (shouldDeferRouteRender(document)) pendingDeferredRender = true;
       else renderCurrentRoute();
@@ -1210,6 +1304,7 @@ try {
   }
 } catch (_) {}
 A9TMA.init();
+A9TMA.setSettingsButton(true, openMoreQuickSheet);
 tonConnect.restoreOnStartup(renderCurrentRoute);
 
 if (config.apiOverrideRejected && config.apiOverrideError) {
@@ -1351,7 +1446,12 @@ function handleRuntimeError(msg) {
 window.addEventListener('error', () => handleRuntimeError());
 window.addEventListener('unhandledrejection', () => handleRuntimeError());
 
-window.addEventListener('hashchange', renderCurrentRoute);
+function renderOnHistoryChange() {
+  if (renderedLocation === window.location.href) return;
+  renderCurrentRoute();
+}
+window.addEventListener('popstate', renderOnHistoryChange);
+window.addEventListener('hashchange', renderOnHistoryChange);
 window.addEventListener('a9:force-sync', () => syncData({ forceRender: true }));
 store.subscribe(() => renderHeader(matchRoute(window.location.hash).route));
 pendingTxManager.subscribe(() => syncPendingTxBanner());

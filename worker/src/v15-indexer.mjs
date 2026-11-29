@@ -82,6 +82,9 @@ export function mapV15RoundDetail(roundId, round, candles = [], nowSec = Math.fl
     qualifiedCandles: qualified,
     candles,
     candleHash: round.candleHash || '0x0',
+    observationStart: Number(round.stakeCloseAt || 0) || null,
+    settlementTxHash: round.settlementTxHash || null,
+    oracleSource: round.oracleSource || null,
     unlock: {
       model: 'LINEAR_14D',
       immediateBps: Number(round.immediateBps || 2000),

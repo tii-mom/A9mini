@@ -286,6 +286,66 @@ export const A9TMA = {
     } catch (_) {}
   },
 
+  /**
+   * Telegram 原生「设置」入口（右上角系统菜单项）。点击行为与头部自定义齿轮图标
+   * 完全复用同一个回调（openMoreQuickSheet），两者并存：非 Telegram 环境下齿轮图标
+   * 仍可用，SettingsButton 在不支持的客户端里是安全的空操作（optional chaining）。
+   */
+  setSettingsButton(visible, onClick) {
+    const tg = getTg();
+    if (!tg?.SettingsButton) return;
+    try {
+      tg.SettingsButton.offClick(this._settingsHandler);
+      if (visible && onClick) {
+        this._settingsHandler = onClick;
+        tg.SettingsButton.onClick(onClick);
+        tg.SettingsButton.show();
+      } else {
+        tg.SettingsButton.hide();
+      }
+    } catch (_) {}
+  },
+
+  /**
+   * 绑定 Telegram 原生 MainButton 为「签名前风控确认」弹层的主要动作（仅限 tx-ux.js
+   * 的 openTxRiskConfirmModal 单一共享入口调用，不在各业务页面里分散绑定）。
+   * 弹层内原有的 #tx-confirm-ok 按钮保持不变，作为非 Telegram 浏览器环境下的回退；
+   * 两者文案与可用状态保持同步，点击任一个都执行同一个回调。
+   */
+  bindMainButton({ text, onClick, enabled = true } = {}) {
+    const tg = getTg();
+    if (!tg?.MainButton) return false;
+    try {
+      tg.MainButton.offClick(this._mainButtonHandler);
+      const isDark = document.documentElement?.dataset?.theme === 'dark';
+      tg.MainButton.setParams({
+        text: String(text || '').slice(0, 64),
+        color: isDark ? '#D91424' : '#E60012',
+        text_color: '#FFFFFF',
+        is_active: Boolean(enabled),
+        is_visible: true,
+      });
+      if (onClick) {
+        this._mainButtonHandler = onClick;
+        tg.MainButton.onClick(onClick);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  },
+
+  /** 隐藏并清理 MainButton 的点击绑定；必须在确认弹层的每一个退出路径（确认/取消/关闭/遮罩点击）都调用一次。 */
+  hideMainButton() {
+    const tg = getTg();
+    if (!tg?.MainButton) return;
+    try {
+      tg.MainButton.offClick(this._mainButtonHandler);
+      this._mainButtonHandler = null;
+      tg.MainButton.hide();
+    } catch (_) {}
+  },
+
   openExternalLink(url) {
     const tg = getTg();
     if (tg?.openLink) {

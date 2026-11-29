@@ -45,7 +45,7 @@ import {
 let vaultViewSeq = 0;
 
 function vaultTickerParts(raw) {
-  const amount = formatEstimatedA9(raw);
+  const amount = formatRoundA9(raw);
   if (amount === '—') return null;
   const [whole, fraction] = amount.slice(0, -3).split('.');
   return { whole, fraction: fraction ? '.' + fraction : '' };
@@ -314,13 +314,19 @@ export function buildInstantCashoutQuote(ticket) {
   }
   const principalRaw = ticket.claimablePrincipalRaw;
   const claimRewardRaw = ticket.claimableRewardRaw;
+  const normalClaimBi = BigInt(principalRaw) + BigInt(claimRewardRaw);
+  const bonusBi = isDigits(ticket.instantCashoutBonusRaw)
+    ? BigInt(ticket.instantCashoutBonusRaw)
+    : (lockedBi > burnBi ? (lockedBi - burnBi) : 0n);
   const waitExtraRaw = burnBi.toString();
-  const quoteKey = `${ticket.ticketAddress}|${ticket.instantCashoutTotalRaw}|${ticket.instantCashoutBurnRaw}|${ticket.lockedRemainingRaw}|${principalRaw}|${claimRewardRaw}`;
+  const quoteKey = `${ticket.ticketAddress}|${ticket.instantCashoutTotalRaw}|${bonusBi.toString()}|${ticket.instantCashoutBurnRaw}|${ticket.lockedRemainingRaw}|${principalRaw}|${claimRewardRaw}`;
   return {
     valid: true,
     reason: 'OK',
     ticketAddress: ticket.ticketAddress,
     roundId: ticket.roundId ?? '—',
+    normalClaimRaw: normalClaimBi.toString(),
+    instantBonusRaw: bonusBi.toString(),
     instantTotalRaw: ticket.instantCashoutTotalRaw,
     claimPrincipalRaw: principalRaw,
     claimRewardRaw,
@@ -393,12 +399,17 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       const promoClaimable = isEmpty ? 0 : (finiteOrNull(u.promoClaimableA9) ?? 0);
       let claimableBi = 0n;
       let lockedBi = 0n;
+      let receivedBi = 0n;
+      let receivedUnknown = false;
       let perSec = 0;
       let totalLinear = 0n;
       let vestedLinear = 0n;
       for (const ticket of tickets) {
+        const acc = resolveTicketAccounting(ticket);
         if (/^\d+$/.test(String(ticket.claimableTotalRaw ?? ''))) claimableBi += BigInt(ticket.claimableTotalRaw);
         if (/^\d+$/.test(String(ticket.lockedRemainingRaw ?? ''))) lockedBi += BigInt(ticket.lockedRemainingRaw);
+        if (acc.actualRewardReceivedRaw === null) receivedUnknown = true;
+        else receivedBi += BigInt(acc.actualRewardReceivedRaw);
         if (ticket.forfeited || !/^\d+$/.test(String(ticket.vestingPrincipalRaw ?? '')) ||
             !/^\d+$/.test(String(ticket.lockedRemainingRaw ?? '')) || !(ticket.vestingSeconds > 0)) continue;
         const total = BigInt(ticket.vestingPrincipalRaw);
@@ -413,6 +424,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         tickets,
         claimableRaw: isEmpty ? '0' : claimableBi.toString(),
         lockedRaw: isEmpty ? '0' : lockedBi.toString(),
+        receivedRaw: isEmpty ? '0' : (receivedUnknown ? null : receivedBi.toString()),
+        receivedUnknown: !isEmpty && receivedUnknown,
         promoClaimableRaw: null,
         promoClaimable,
         perSec: isEmpty ? 0 : perSec,
@@ -430,10 +443,15 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     const lockedRaw = ready ? state.portfolio.lockedRaw : null;
     const promoClaimableRaw = state.promo && !state.promoError ? state.promo.claimableRaw ?? state.promo.availableRaw : null;
 
+    let receivedBi = 0n;
+    let receivedUnknown = false;
     let perSec = 0;
     let totalLinear = 0n;
     let vestedLinear = 0n;
     for (const ticket of tickets) {
+      const acc = resolveTicketAccounting(ticket);
+      if (acc.actualRewardReceivedRaw === null) receivedUnknown = true;
+      else receivedBi += BigInt(acc.actualRewardReceivedRaw);
       if (ticket.forfeited || !/^\d+$/.test(ticket.vestingPrincipalRaw) ||
           !/^\d+$/.test(ticket.lockedRemainingRaw) || !(ticket.vestingSeconds > 0)) continue;
       const total = BigInt(ticket.vestingPrincipalRaw);
@@ -449,6 +467,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       tickets,
       claimableRaw,
       lockedRaw,
+      receivedRaw: ready ? (receivedUnknown ? null : receivedBi.toString()) : null,
+      receivedUnknown: ready && receivedUnknown,
       promoClaimableRaw,
       promoClaimable: rawToA9(promoClaimableRaw),
       perSec,
@@ -510,10 +530,10 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         totalText: `${gas.toFixed(2)} GRAM`,
         note: instantDiscount
           ? L(
-              `本次报价 ${payout}（其中本金 ${formatRoundA9(quote.claimPrincipalRaw)}）；预计销毁 ${formatRoundA9(quote.instantBurnRaw)}。继续解锁只会增加实得、减少销毁，金额以结算为准。`,
-              `Quoted payout ${payout} (principal ${formatRoundA9(quote.claimPrincipalRaw)}); estimated burn ${formatRoundA9(quote.instantBurnRaw)}. Further vesting increases payout and reduces burn. Final amounts are calculated at settlement.`
+              `现在多拿 +${formatRoundA9(quote.instantBonusRaw)}｜永久销毁 ${formatRoundA9(quote.instantBurnRaw)}。本次实得合计 ${payout}（含普通可领 ${formatRoundA9(quote.normalClaimRaw)}，其中本金 ${formatRoundA9(quote.claimPrincipalRaw)} 100% 不打折）。继续解锁只会增加实得、减少销毁，金额以结算为准。`,
+              `Extra now +${formatRoundA9(quote.instantBonusRaw)} | Permanently burned ${formatRoundA9(quote.instantBurnRaw)}. Total payout ${payout} (incl. normal claim ${formatRoundA9(quote.normalClaimRaw)}, principal ${formatRoundA9(quote.claimPrincipalRaw)} 100% intact). Final amounts are calculated at settlement.`
             )
-          : L(`可领本金 ${formatRoundA9(ticket.claimablePrincipalRaw)}，奖金 ${formatRoundA9(ticket.claimableRewardRaw)}。`, `Principal ${formatRoundA9(ticket.claimablePrincipalRaw)}, reward ${formatRoundA9(ticket.claimableRewardRaw)}.`),
+          : L(`普通领取实得 ${payout}（可领本金 ${formatRoundA9(ticket.claimablePrincipalRaw)}，奖金 ${formatRoundA9(ticket.claimableRewardRaw)}），零销毁。`, `Normal claim ${payout} (principal ${formatRoundA9(ticket.claimablePrincipalRaw)}, reward ${formatRoundA9(ticket.claimableRewardRaw)}), zero burn.`),
       });
       if (!accepted || wallet !== store.state.user.address || pendingTxManager.isLocked() || !store.fundsEnabled) return;
       if (instantDiscount) {
@@ -622,6 +642,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     }
 
     const burnStr = formatRoundA9(quote.instantBurnRaw);
+    const extraNowStr = formatRoundA9(quote.instantBonusRaw);
+    const normalClaimStr = formatRoundA9(quote.normalClaimRaw);
     const totalStr = formatRoundA9(quote.instantTotalRaw);
     const principalStr = formatRoundA9(quote.claimPrincipalRaw);
     const waitExtraStr = formatRoundA9(quote.waitExtraRaw);
@@ -635,9 +657,20 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
             ${qIcon('bolt', 16)}
             <span>${L('70% 销毁仅作用于尚未解锁的奖金，链上执行后不可撤销；本金 100% 不打折。', '70% burn applies only to unvested rewards and is irreversible on-chain; principal stays 100% intact.')}</span>
           </div>
-          <div class="q-kv"><span>${L('预计实得总额', 'Estimated Payout')}</span><b class="q-num green" id="q-cashout-payout">${escapeHtml(totalStr)}</b></div>
+          <div class="q-ocs" id="q-cashout-side-by-side" style="margin-bottom:10px;">
+            <div class="q-oc q-oc-win">
+              <small>${L('现在多拿（未解锁 30%）', 'Extra Now (30% Unvested)')}</small>
+              <b class="q-num" id="q-cashout-extra-now">+${escapeHtml(extraNowStr)}</b>
+              <span>${L(`加普通可领 ${normalClaimStr}`, `Plus ${normalClaimStr} normal claim`)}</span>
+            </div>
+            <div class="q-oc q-oc-lose">
+              <small>${L('永久销毁（未解锁 70%）', 'Permanently Burned (70%)')}</small>
+              <b class="q-num" id="q-cashout-burn">${escapeHtml(burnStr)}</b>
+              <span>${L('链上销毁不可撤销', 'Irreversible on-chain burn')}</span>
+            </div>
+          </div>
+          <div class="q-kv"><span>${L('本次预计实得总额', 'Total Instant Payout')}</span><b class="q-num green" id="q-cashout-payout">${escapeHtml(totalStr)}</b></div>
           <div class="q-kv"><span>${L('其中本金（100% 不打折）', 'Principal (100% Intact)')}</span><b class="q-num" id="q-cashout-principal">${escapeHtml(principalStr)}</b></div>
-          <div class="q-kv"><span>${L('永久销毁（未解锁奖金 70%）', 'Permanently Burned (70% Unvested)')}</span><b class="q-num red" id="q-cashout-burn">${escapeHtml(burnStr)}</b></div>
           <div class="q-kv"><span>${L('等到满 14 天还能多领', 'Wait Until Day 14 for Extra')}</span><b class="q-num green" id="q-cashout-wait-extra">+${escapeHtml(waitExtraStr)}</b></div>
           <div class="q-kv"><span>${L('预付网络费', 'Network Gas')}</span><b class="q-num">${escapeHtml(gasStr)}</b></div>
         </div>
@@ -718,7 +751,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     const isBusyAny = Boolean(state.busyTicket) || pendingTxManager.isLocked();
 
     const claimableParts = vaultTickerParts(d.claimableRaw);
-    const promoAmount = isLive ? formatEstimatedA9(d.promoClaimableRaw) : fmtExactA9(d.promoClaimable);
+    const promoAmount = isLive ? formatRoundA9(d.promoClaimableRaw) : fmtExactA9(d.promoClaimable);
     const vestingProgress = d.avgProgress === null ? null : d.avgProgress * 100;
     const rateText = d.perSec < 1e-9 ? '< 0.000000001' : `+${formatNum(d.perSec, d.perSec < 0.0001 ? 9 : 4)}`;
     const vestingTickets = d.tickets.filter((t) => !t.forfeited && (rawToA9(t.lockedRemainingRaw) ?? 0) > 0);
@@ -744,12 +777,12 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     root.innerHTML = `
       <div class="q-view" id="quest-vault-view">
         <section class="q-hero q-hero--blue">
-          <span class="q-wm" style="font-size:92px;">${qIcon('vault', 100, 1.4)}</span>
+          <span class="q-corner-badge">${qIcon('vault', 21)}</span>
           <div class="q-hero-top">
             <span class="q-cart-tag">${L('个人金库', 'VAULT')}</span>
             ${d.perSec > 0 ? `<span class="q-phase-pill"><i class="q-live-dot"></i>${L('逐秒解锁中', 'Vesting')}</span>` : ''}
           </div>
-          <div class="q-hero-label">${L('轮次可领', 'Claimable from rounds')}</div>
+          <div class="q-hero-label">${L('现在可领', 'Claimable now')}</div>
           ${claimableParts ? `
             <div class="q-ticker">
               <b id="q-vault-int">${escapeHtml(claimableParts.whole)}</b><span id="q-vault-dec">${escapeHtml(claimableParts.fraction)}</span><em>A9</em>
@@ -757,9 +790,9 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
           ` : `<div class="q-ticker q-ticker-empty">${state.loading ? L('加载中…', 'Loading…') : '—'}</div>`}
           ${claimableParts && d.perSec > 0 ? `<div class="q-v-rate"><span id="q-vault-rate">${escapeHtml(rateText)}</span> A9 / ${L('秒', 's')}</div>` : ''}
           <div class="q-v-strip" id="q-vault-overview-strip">
-            <div><small>${L('待解锁', 'Unvested')}</small><b>${escapeHtml(formatEstimatedA9(d.lockedRaw))}</b></div>
-            <div><small>${L('已解锁进度', 'Vested')}</small><b>${vestingProgress === null ? '—' : `${vestingProgress.toFixed(1)}%`}</b>${vestingProgress === null ? '' : `<div class="q-v-progress" aria-hidden="true"><i style="width:${vestingProgress}%"></i></div>`}</div>
-            <div><small>${L('推广余额', 'Promo balance')}</small><b>${escapeHtml(promoAmount)}</b></div>
+            <div data-vault-bucket="claimable"><small>${L('现在可领', 'Claimable now')}</small><b id="q-vault-strip-claimable">${escapeHtml(formatRoundA9(d.claimableRaw))}</b></div>
+            <div data-vault-bucket="unvested"><small>${L('待解锁', 'Unvested')}</small><b id="q-vault-strip-unvested">${escapeHtml(formatRoundA9(d.lockedRaw))}</b>${vestingProgress === null ? '' : `<div class="q-v-progress" aria-hidden="true"><i style="width:${vestingProgress}%"></i></div>`}</div>
+            <div data-vault-bucket="received"><small>${L('已到账奖金', 'Rewards received')}</small><b id="q-vault-strip-received">${d.receivedUnknown ? L('待核验', 'Unverified') : escapeHtml(formatRoundA9(d.receivedRaw))}</b></div>
           </div>
           <div class="q-hero-ctas">
             ${!d.hasWallet ? `
@@ -873,8 +906,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                   </div>
                   <div class="q-tk-g">
                     <div>${L('本金', 'Principal')}<b class="q-num">${escapeHtml(formatRoundA9(acc.principalRaw))}</b></div>
-                    <div>${L('现在可领', 'Claimable')}<b class="q-num" data-q-tk-claimable="${escapeHtml(t.ticketAddress)}">${escapeHtml(formatEstimatedA9(acc.claimTotalRaw))}</b></div>
-                    <div>${L('尚未解锁', 'Unvested')}<b class="q-num" data-q-tk-unvested="${escapeHtml(t.ticketAddress)}">${escapeHtml(formatEstimatedA9(acc.lockedRemainingRaw))}</b></div>
+                    <div>${L('现在可领', 'Claimable')}<b class="q-num" data-q-tk-claimable="${escapeHtml(t.ticketAddress)}">${escapeHtml(formatRoundA9(acc.claimTotalRaw))}</b></div>
+                    <div>${L('尚未解锁', 'Unvested')}<b class="q-num" data-q-tk-unvested="${escapeHtml(t.ticketAddress)}">${escapeHtml(formatRoundA9(acc.lockedRemainingRaw))}</b></div>
                   </div>
                   <dl class="q-tk-ledger">${ledgerItems.map((it) => `<div class="q-tk-ledger-i ${it.cls}"><dt>${escapeHtml(it.label)}</dt><dd>${escapeHtml(it.value)}</dd></div>`).join('')}</dl>
                   ${canClaim || canInstant ? `<div class="q-tk-gas">${escapeHtml(gasText)}</div>` : ''}
@@ -990,8 +1023,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                       <div class="q-kv"><span>${L('较今天急提多保住（未来试算）', 'Saved vs Today (Forecast)')}</span><b class="q-num green">${escapeHtml(formatEstimatedA9(activeSim.extraSavedRaw, { gain: true }))}</b></div>
                     ` : `
                       <div class="q-kv"><span>${L(`第 ${curveTicket.roundId ?? '—'} 关 · 实际累计已领`, `Stage ${curveTicket.roundId ?? '—'} · Actual Claimed`)}</span><b class="q-num">${escapeHtml(formatRoundA9(curveAcc.actualRewardReceivedRaw))}（${L('即时', 'Imm')} ${escapeHtml(formatRoundA9(curveAcc.immediateClaimedRaw))} + ${L('线性', 'Lin')} ${escapeHtml(formatRoundA9(curveAcc.actualLockedReceivedRaw))}）</b></div>
-                      <div class="q-kv"><span>${L('今天急提实得（扣已领）', 'Today Cashout Payout')}</span><b class="q-num green">${escapeHtml(formatEstimatedA9(curveAcc.instantTotalRaw))}</b></div>
-                      <div class="q-kv"><span>${L('今天急提销毁（未解锁 70%）', 'Today Cashout Burn')}</span><b class="q-num red">${escapeHtml(formatEstimatedA9(curveAcc.instantBurnRaw))}</b></div>
+                      <div class="q-kv"><span>${L('今天急提实得（扣已领）', 'Today Cashout Payout')}</span><b class="q-num green">${escapeHtml(formatRoundA9(curveAcc.instantTotalRaw))}</b></div>
+                      <div class="q-kv"><span>${L('今天急提销毁（未解锁 70%）', 'Today Cashout Burn')}</span><b class="q-num red">${escapeHtml(formatRoundA9(curveAcc.instantBurnRaw))}</b></div>
                     `}
                   </div>
                 ` : ''}
@@ -1036,8 +1069,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
           if (/^\d+$/.test(String(tk.claimableTotalRaw ?? ''))) totalRaw += BigInt(tk.claimableTotalRaw);
           const tkClaimEl = root.querySelector(`[data-q-tk-claimable="${tk.ticketAddress}"]`);
           const tkLockEl = root.querySelector(`[data-q-tk-unvested="${tk.ticketAddress}"]`);
-          if (tkClaimEl) tkClaimEl.textContent = formatEstimatedA9(tk.claimableTotalRaw);
-          if (tkLockEl) tkLockEl.textContent = formatEstimatedA9(tk.lockedRemainingRaw);
+          if (tkClaimEl) tkClaimEl.textContent = formatRoundA9(tk.claimableTotalRaw);
+          if (tkLockEl) tkLockEl.textContent = formatRoundA9(tk.lockedRemainingRaw);
         }
         updateTicker(totalRaw);
       }, 1000);

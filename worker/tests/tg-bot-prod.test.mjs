@@ -196,6 +196,8 @@ await test('Webhook commands (/start, /status, /help) reply even when A9_BROADCA
   assert.equal(resStatusEmpty.status, 200);
   assert.ok(resStatusEmpty.body.data.replyText.includes('待核验'));
   assert.ok(!resStatusEmpty.body.data.replyText.includes('700,000,000'));
+  assert.equal(new URL(resStatusEmpty.body.data.buttonUrl).searchParams.get('startapp'), 'round');
+  assert.equal(resStatusEmpty.body.data.buttonText, '查看轮次状态');
 
   // 4) /status with real active round (7 qualified candles out of 10 seen in 12H push)
   const activeRound = {

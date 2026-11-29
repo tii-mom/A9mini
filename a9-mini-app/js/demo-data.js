@@ -121,6 +121,116 @@ export function demoFixture(scene) {
   };
 }
 
+/** 演示模式专用历史轮次战报夹具（仅 config.isDemo === true 使用，明确标注演示来源）。 */
+export function demoRoundReport(roundId) {
+  const id = Number(roundId);
+  if (!Number.isInteger(id) || id < 1) return null;
+  const now = Date.now();
+  const candleMs = 3600 * 1000;
+  const buildCandles = (rId, obsStart, rows) => rows.map(([twap, qualified, missing], i) => {
+    if (missing) return null;
+    return {
+      roundId: rId,
+      candleIndex: i,
+      periodStart: obsStart + i * candleMs,
+      periodEnd: obsStart + (i + 1) * candleMs,
+      twapPriceUsdE8: twap,
+      qualified,
+      coverageBps: 9850,
+      validSourceCount: 5,
+      dataDigest: `demo-r${rId}-slot-${i + 1}`,
+    };
+  }).filter(Boolean);
+
+  if (id === 2) {
+    const obsStart = now - 54 * candleMs;
+    const rows = [
+      ['241200', true], ['246800', true], ['239500', true], ['224100', false],
+      ['248900', true], ['252400', true], ['227800', false], ['254100', true],
+      ['259300', true], ['244600', true], ['229400', false], ['256200', true],
+    ];
+    return {
+      roundId: 2,
+      state: 'SUCCEEDED',
+      nextState: null,
+      secondsRemaining: 0,
+      targetLocked: true,
+      targetPriceUsdE8: '232000',
+      roundBasePriceUsdE8: '160000',
+      priceUsdE8: '256200',
+      priceValid: true,
+      priceSampledAt: obsStart + 12 * candleMs,
+      lastConfirmedCandleAt: obsStart + 12 * candleMs,
+      stakeOpenAt: obsStart - 24 * candleMs,
+      stakeCloseAt: obsStart,
+      earlyCloseAt: obsStart - 18 * candleMs,
+      observationStart: obsStart,
+      observationEnd: obsStart + 12 * candleMs,
+      settledAt: obsStart + 12 * candleMs + 420 * 1000,
+      totalAcceptedStakeRaw: '295000000000000000',
+      earlyStakeRaw: '180000000000000000',
+      totalWeightRaw: '295000000000000000',
+      rewardBudgetRaw: '700000000000000000',
+      candlesSeen: 12,
+      qualifiedCandles: 9,
+      candles: buildCandles(2, obsStart, rows),
+      candleHash: '0xdemo000000000000000000000000000000000000000000000000000000000002',
+      settlementTxHash: null,
+      oracleSource: 'demo-twap-fixture',
+      entryCount: 19,
+      stakerCount: 19,
+      updatedAt: obsStart + 12 * candleMs + 420 * 1000,
+    };
+  }
+
+  if (id === 1) {
+    const obsStart = now - 96 * candleMs;
+    const rows = [
+      ['182100', true], ['185400', true], ['171200', false], ['188300', true],
+      ['190500', true], ['172900', false], ['184200', true], ['173800', false],
+      ['186900', true], ['191200', true], ['174100', false], ['189700', true],
+    ];
+    return {
+      roundId: 1,
+      state: 'SUCCEEDED',
+      nextState: null,
+      secondsRemaining: 0,
+      targetLocked: true,
+      targetPriceUsdE8: '180000',
+      roundBasePriceUsdE8: '116000',
+      priceUsdE8: '189700',
+      priceValid: true,
+      priceSampledAt: obsStart + 12 * candleMs,
+      lastConfirmedCandleAt: obsStart + 12 * candleMs,
+      stakeOpenAt: obsStart - 24 * candleMs,
+      stakeCloseAt: obsStart,
+      earlyCloseAt: obsStart - 18 * candleMs,
+      observationStart: obsStart,
+      observationEnd: obsStart + 12 * candleMs,
+      settledAt: obsStart + 12 * candleMs + 360 * 1000,
+      totalAcceptedStakeRaw: '198000000000000000',
+      earlyStakeRaw: '122000000000000000',
+      totalWeightRaw: '198000000000000000',
+      rewardBudgetRaw: '700000000000000000',
+      candlesSeen: 12,
+      qualifiedCandles: 8,
+      candles: buildCandles(1, obsStart, rows),
+      candleHash: '0xdemo000000000000000000000000000000000000000000000000000000000001',
+      settlementTxHash: null,
+      oracleSource: 'demo-twap-fixture',
+      entryCount: 11,
+      stakerCount: 11,
+      updatedAt: obsStart + 12 * candleMs + 360 * 1000,
+    };
+  }
+
+  if (id === 3) {
+    return demoFixture('early').detail;
+  }
+
+  return null;
+}
+
 /* ---------------- 以下为模拟资金行为，仅 DEMO 模式可调用 ---------------- */
 
 export function demoTxHash(prefix = 'EQB') {

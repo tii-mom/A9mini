@@ -108,6 +108,22 @@ class TestA9BotRoundStates(unittest.TestCase):
         self.assertIn("$0.3150", start_text)
         self.assertIn("9/12", round_text)
 
+    def test_status_button_routes_to_round_or_report_bilingual(self):
+        zh_unknown_label, zh_unknown_url = self.mod.build_status_button({"status": "unavailable"}, lang="zh")
+        en_unknown_label, en_unknown_url = self.mod.build_status_button({"status": "unavailable"}, lang="en")
+        self.assertEqual(zh_unknown_label, "查看轮次状态")
+        self.assertEqual(en_unknown_label, "View Round Status")
+        self.assertIn("startapp=round", zh_unknown_url)
+        self.assertNotIn("startapp=market", zh_unknown_url)
+        self.assertIn("startapp=round", en_unknown_url)
+
+        zh_known_label, zh_known_url = self.mod.build_status_button({"status": "active", "round_id": 2}, lang="zh")
+        en_known_label, en_known_url = self.mod.build_status_button({"status": "active", "round_id": 2}, lang="en")
+        self.assertEqual(zh_known_label, "查看第 #2 关战报")
+        self.assertEqual(en_known_label, "View Stage #2 Report")
+        self.assertIn("startapp=round_2", zh_known_url)
+        self.assertIn("startapp=round_2", en_known_url)
+
 
 if __name__ == "__main__":
     unittest.main()

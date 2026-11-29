@@ -471,6 +471,8 @@ export function createApiRouter({
           ...(style ? { style } : {}),
         });
 
+        const isEn = /^en/i.test(String(msg.from?.language_code || ''));
+        const tBot = (zh, en) => (isEn ? en : zh);
         let replyText = '';
         let buttonText = null;
         let buttonUrl = null;
@@ -498,16 +500,22 @@ export function createApiRouter({
           }
           const isTestnet = String(env.A9_NETWORK || '').toLowerCase() === 'testnet';
           if (/^https:\/\//.test(String(env.A9_PUBLIC_ORIGIN || ''))) welcomePhoto = `${String(env.A9_PUBLIC_ORIGIN).replace(/\/+$/, '')}/assets/brand/bot-welcome.png`;
-          replyText = [
-            isTestnet ? 'A9  /  测试网' : 'A9',
-            '开宝箱 · 闯关 · 与战队同行',
-            '点击下方，开始你的冒险。',
-          ].join('\n\n');
+          replyText = isEn
+            ? [
+                isTestnet ? 'A9  /  Testnet' : 'A9',
+                'Price-Unlock Quest · Vault · Chest Mall · Squad',
+                'Tap below to open the Mini App.',
+              ].join('\n\n')
+            : [
+                isTestnet ? 'A9  /  测试网' : 'A9',
+                '开宝箱 · 闯关 · 与战队同行',
+                '点击下方，开始你的冒险。',
+              ].join('\n\n');
           inlineKeyboard = [
-            [entry('开始冒险', safePayload || 'plaza', 'danger')],
-            [entry('宝箱商城', 'market', 'primary'), entry('轮次闯关', 'round', 'success')],
-            [entry('我的战队', 'team'), entry('我的资产', 'profile')],
-            [entry('用户指南', 'rules'), { text: 'A9 官网', url: 'https://a9.lat' }],
+            [entry(tBot('开始冒险', 'Open A9'), safePayload || 'round', 'danger')],
+            [entry(tBot('宝箱商城', 'Chest Mall'), 'market', 'primary'), entry(tBot('轮次闯关', 'Quest Round'), 'round', 'success')],
+            [entry(tBot('我的战队', 'My Squad'), 'team'), entry(tBot('我的资产', 'My Vault'), 'profile')],
+            [entry(tBot('用户指南', 'Rules & Guide'), 'rules'), { text: tBot('A9 官网', 'A9 Website'), url: 'https://a9.lat' }],
           ];
         } else if (command === 'status') {
           const ps = stateStore?.getProtocolState?.() || null;
@@ -515,78 +523,126 @@ export function createApiRouter({
           const item = curId > 0 ? stateStore?.getRound?.(curId) : null;
           const detail = item ? mapV15RoundDetail(curId, item.round, item.candles, nowSec, stateStore.getTiming()) : null;
           if (!ps?.dataAvailable || !detail) {
-            replyText = '当前链上轮次数据待核验（尚未开轮或正在同步 TonCenter 节点，绝不展示模拟数值）。请稍后再试或进入小程序核验。';
-            buttonText = '进入小程序查看链上状态';
-            buttonUrl = `https://t.me/${botHandle}?startapp=market`;
+            replyText = tBot(
+              '当前链上轮次数据待核验（尚未开轮或正在同步 TonCenter 节点，绝不展示模拟数值）。请稍后再试或进入冲关页核验。',
+              'On-chain round data is pending verification (no active round yet or syncing; never shows mock values). Retry later or open the Quest status page.'
+            );
+            buttonText = tBot('查看轮次状态', 'View Round Status');
+            buttonUrl = `https://t.me/${botHandle}?startapp=round`;
           } else {
             const targetUsdNum = detail.targetPriceUsdE8 ? Number(detail.targetPriceUsdE8) : 0;
-            const targetUsdStr = targetUsdNum > 0 ? `$${(targetUsdNum / 1e8).toFixed(4)}` : '待核验';
-            const poolStr = formatWholeA9FromRaw(detail.rewardBudgetRaw) || '待核验';
+            const targetUsdStr = targetUsdNum > 0 ? `$${(targetUsdNum / 1e8).toFixed(4)}` : tBot('待核验', 'Pending');
+            const poolStr = formatWholeA9FromRaw(detail.rewardBudgetRaw) || tBot('待核验', 'Pending');
             const qualified = Number(detail.qualifiedCandles ?? 0);
-            replyText = [
-              `第 #${curId} 轮链上战况（v17.0 涨价解锁）`,
-              `轮次阶段：${detail.state}${detail.inFirst6h ? '（头矿 6H · 5% 轻止损窗口）' : ''}`,
-              `目标底价：${targetUsdStr}`,
-              `本轮奖励池：${poolStr} A9（全员 1:1 平分 · 封顶 5x）`,
-              `12H 冲价进度：${qualified}/12 时段（>= 8 通关派奖，< 8 永不爆仓自动退本 95%/90%）`,
-            ].join('\n');
-            buttonText = `查看第 #${curId} 轮实时走势`;
+            replyText = isEn
+              ? [
+                  `Stage #${curId} On-Chain Status (v17.0 Price-Unlock)`,
+                  `Phase: ${detail.state}${detail.inFirst6h ? ' (First 6H · 5% Stop-Loss)' : ''}`,
+                  `Target Price: ${targetUsdStr}`,
+                  `Stage Pool: ${poolStr} A9 (1:1 split · 5x cap)`,
+                  `12H Push Progress: ${qualified}/12 slots (>= 8 to pass, < 8 auto stop-loss refund 95%/90%)`,
+                ].join('\n')
+              : [
+                  `第 #${curId} 关链上战报（v17.0 涨价解锁）`,
+                  `轮次阶段：${detail.state}${detail.inFirst6h ? '（头矿 6H · 5% 轻止损窗口）' : ''}`,
+                  `目标底价：${targetUsdStr}`,
+                  `本轮奖励池：${poolStr} A9（全员 1:1 平分 · 封顶 5x）`,
+                  `12H 冲价进度：${qualified}/12 时段（>= 8 通关派奖，< 8 永不爆仓自动退本 95%/90%）`,
+                ].join('\n');
+            buttonText = tBot(`查看第 #${curId} 关战报`, `View Stage #${curId} Report`);
             buttonUrl = `https://t.me/${botHandle}?startapp=${encodeURIComponent(`round_${curId}`)}`;
           }
         } else if (command === 'market') {
-          replyText = [
-            'A9 宝箱商城与免费宝箱',
-            '6 档宝箱保底加赠合并直发钱包，也可查看 5 阶免费箱开启条件。',
-            '实际开售状态、档位与订单小票请在小程序内核验。',
-          ].join('\n\n');
+          replyText = isEn
+            ? [
+                'A9 Chest Mall & Free Chests',
+                '6 paid tiers send guaranteed base + random bonus straight to your wallet, plus 5 free task chest tiers.',
+                'Verify live availability, pricing, and order receipts inside the Mini App.',
+              ].join('\n\n')
+            : [
+                'A9 宝箱商城与免费宝箱',
+                '6 档宝箱保底加赠合并直发钱包，也可查看 5 阶免费箱开启条件。',
+                '实际开售状态、档位与订单小票请在小程序内核验。',
+              ].join('\n\n');
           inlineKeyboard = [
-            [entry('打开宝箱商城', 'market', 'primary')],
-            [entry('下轮预热', 'warmup'), entry('闯关', 'round', 'success')],
+            [entry(tBot('打开宝箱商城', 'Open Chest Mall'), 'market', 'primary')],
+            [entry(tBot('下轮预热', 'Next-Stage Warm-Up'), 'warmup'), entry(tBot('冲关', 'Quest'), 'round', 'success')],
           ];
         } else if (command === 'team') {
-          replyText = [
-            'A9 战队与推广返佣',
-            '加入或管理战队，查看 6% 商城直推与 8% 好友通关返佣明细。',
-            '群绑定与创世金库核验状态以小程序服务端返回为准。',
-          ].join('\n\n');
+          replyText = isEn
+            ? [
+                'A9 Squad & Referral Rebates',
+                'View the current round report without holding A9, join a squad, and track 6% mall + 8% pass rebates.',
+                'Group binding and Founding Vault verification follow live server records.',
+              ].join('\n\n')
+            : [
+                'A9 战队与推广返佣',
+                '无需持币即可查看本轮战报，加入或管理战队，查看 6% 商城直推与 8% 好友通关返佣明细。',
+                '群绑定与创世金库核验状态以小程序服务端返回为准。',
+              ].join('\n\n');
           inlineKeyboard = [
-            [entry('进入我的战队', 'team', 'danger')],
-            [entry('排行榜', 'leaderboard'), entry('宝箱商城', 'market', 'primary')],
+            [entry(tBot('进入我的战队', 'Open My Squad'), 'team', 'danger')],
+            [entry(tBot('查看冲关战报', 'View Round Report'), 'round', 'success'), entry(tBot('宝箱商城', 'Chest Mall'), 'market', 'primary')],
           ];
         } else if (command === 'profile') {
-          replyText = [
-            '我的资产、凭证与领奖中心',
-            '个人余额、StakeTicket 凭证与可领取金额仅在小程序完成身份与钱包验签后展示。',
-            '点击下方按钮直接进入我的页面核验。',
-          ].join('\n\n');
+          replyText = isEn
+            ? [
+                'My Vault, Tickets & Claims',
+                'Personal balances, StakeTickets, and claimable amounts are shown only after Telegram + wallet verification inside the Mini App.',
+                'Tap below to open your Vault.',
+              ].join('\n\n')
+            : [
+                '我的资产、凭证与领奖中心',
+                '个人余额、StakeTicket 凭证与可领取金额仅在小程序完成身份与钱包验签后展示。',
+                '点击下方按钮直接进入我的页面核验。',
+              ].join('\n\n');
           inlineKeyboard = [
-            [entry('打开我的资产', 'profile', 'danger')],
-            [entry('领奖中心', 'claim', 'success'), entry('用户指南', 'rules')],
+            [entry(tBot('打开我的资产', 'Open My Assets'), 'profile', 'danger')],
+            [entry(tBot('金库领奖', 'Open Vault'), 'claim', 'success'), entry(tBot('用户指南', 'Rules & Guide'), 'rules')],
           ];
         } else if (command === 'rules') {
-          replyText = [
-            'A9用户指南',
-            '24H 锁仓（头矿 6H 5% 止损 / 普通 10% 止损）→ 12H 冲价 >= 8/12 通关，通关 20% 秒提 + 14 天逐秒解锁。',
-            '完整规则、费用说明与链上合约验真请在小程序内查看。',
-          ].join('\n\n');
+          replyText = isEn
+            ? [
+                'A9 Rules & Guide',
+                '24H Lock (First 6H 5% stop-loss / Standard 10% stop-loss) -> 12H Push >= 8/12 slots to pass; 20% instant + 14-day linear vesting.',
+                'Read full rules, fees, and on-chain verification inside the Mini App.',
+              ].join('\n\n')
+            : [
+                'A9用户指南',
+                '24H 锁仓（头矿 6H 5% 止损 / 普通 10% 止损）→ 12H 冲价 >= 8/12 通关，通关 20% 秒提 + 14 天逐秒解锁。',
+                '完整规则、费用说明与链上合约验真请在小程序内查看。',
+              ].join('\n\n');
           inlineKeyboard = [
-            [entry('阅读用户指南', 'rules', 'primary')],
-            [entry('进入 A9', 'plaza', 'danger'), entry('闯关', 'round', 'success')],
+            [entry(tBot('阅读用户指南', 'Read Rules & Guide'), 'rules', 'primary')],
+            [entry(tBot('查看冲关', 'Open Quest'), 'round', 'success')],
           ];
         } else {
-          replyText = [
-            'A9 Bot 命令与安全指南（v17.0 涨价解锁）',
-            '/start — 打开主菜单并绑定邀请归因（好友通关 8% 返佣）',
-            '/status — 实时查询链上轮次、头矿 6H 与 12H 冲价进度',
-            '/market — 直达宝箱商城与免费宝箱入口',
-            '/team — 直达我的战队与推广返佣明细',
-            '/profile — 直达我的资产、凭证与领奖中心',
-            '/rules — 查看用户指南与费用说明',
-            '/help — 查看全部命令与资金安全红线',
-            '核心规则：24H 锁仓（头矿 6H 5% 止损 / 普通 10% 止损，锁仓期可提前解押扣 15% 销毁）→ 12H 冲价 >= 8/12 通关；通关 20% 秒提 + 14 天逐秒解锁（支持 3 折急提、7 折销毁）；超 7 天未结算无许可 AbortRound 100% 退本。',
-            '安全提示：严禁未下单直接向热钱包转账；商城购箱含 +0.06 GRAM 配送 Gas，逾期/异常自动退款固定扣除 0.03 GRAM Gas。',
-          ].join('\n');
-          buttonText = '阅读完整用户指南';
+          replyText = isEn
+            ? [
+                'A9 Bot Commands & Safety Guide (v17.0 Price-Unlock)',
+                '/start — Open main menu and bind referral attribution (8% friend pass rebate)',
+                '/status — Check live round status, First 6H window, and 12H push progress',
+                '/market — Open Chest Mall and free task chests',
+                '/team — Open Squad and referral earnings',
+                '/profile — Open my assets, tickets, and Vault',
+                '/rules — Read rules and fee disclosures',
+                '/help — Show all commands and safety boundaries',
+                'Core rules: 24H Lock (First 6H 5% SL / Standard 10% SL; early exit burns 15%) -> 12H Push >= 8/12 to pass; 20% instant + 14-day vesting (optional 30% instant cashout burns 70% unvested); 7-day AbortRound refunds 100% principal.',
+                'Safety: Never transfer directly to a hot wallet without creating an order; Chest Mall includes +0.06 GRAM delivery gas and expired/anomalous refunds deduct 0.03 GRAM gas.',
+              ].join('\n')
+            : [
+                'A9 Bot 命令与安全指南（v17.0 涨价解锁）',
+                '/start — 打开主菜单并绑定邀请归因（好友通关 8% 返佣）',
+                '/status — 实时查询链上轮次、头矿 6H 与 12H 冲价进度',
+                '/market — 直达宝箱商城与免费宝箱入口',
+                '/team — 直达我的战队与推广返佣明细',
+                '/profile — 直达我的资产、凭证与领奖中心',
+                '/rules — 查看用户指南与费用说明',
+                '/help — 查看全部命令与资金安全红线',
+                '核心规则：24H 锁仓（头矿 6H 5% 止损 / 普通 10% 止损，锁仓期可提前解押扣 15% 销毁）→ 12H 冲价 >= 8/12 通关；通关 20% 秒提 + 14 天逐秒解锁（支持 3 折急提、7 折销毁）；超 7 天未结算无许可 AbortRound 100% 退本。',
+                '安全提示：严禁未下单直接向热钱包转账；商城购箱含 +0.06 GRAM 配送 Gas，逾期/异常自动退款固定扣除 0.03 GRAM Gas。',
+              ].join('\n');
+          buttonText = tBot('阅读完整用户指南', 'Read Full Rules & Guide');
           buttonUrl = `https://t.me/${botHandle}?startapp=rules`;
         }
 
@@ -609,10 +665,14 @@ export function createApiRouter({
         return ok({
           handled: true,
           command,
+          lang: isEn ? 'en' : 'zh',
           chatId,
           replied: Boolean(sendRes?.sent),
           sendReason: sendRes?.reason || null,
           replyText,
+          buttonText,
+          buttonUrl,
+          inlineKeyboard,
         });
       }
 

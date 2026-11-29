@@ -184,6 +184,7 @@ async def current_round_summary():
         twap_label = "24H 参考均价" if raw_twap is not None else "1H 均价"
     return {
         "status": "active",
+        "round_id": round_id,
         "round": f"#{round_id}",
         "state": STATE_LABELS.get(raw_state, raw_state),
         "target": usd_e8(r.get("targetPriceUsdE8")),
@@ -224,15 +225,43 @@ async def render_start():
     )
 
 
-async def render_round():
+def build_status_button(summary, lang="zh"):
+    """构造 /status 与 /round 的一致跳转按钮：已知轮次直达 round_<id>，未知回冲关 round，绝不指向商城。"""
+    is_en = str(lang or "").lower().startswith("en")
+    round_id = summary.get("round_id") if isinstance(summary, dict) else None
+    if isinstance(round_id, int) and round_id > 0:
+        label = f"View Stage #{round_id} Report" if is_en else f"查看第 #{round_id} 关战报"
+        return label, build_mini_app_url(f"round_{round_id}")
+    label = "View Round Status" if is_en else "查看轮次状态"
+    return label, build_mini_app_url("round")
+
+
+async def render_round(lang="zh"):
     s = await current_round_summary()
+    is_en = str(lang or "").lower().startswith("en")
     if s["status"] == "unavailable":
+        if is_en:
+            return (
+                f"<b>Round {_esc(s['round'])} Live Status</b>\n"
+                "• Phase: Pending\n"
+                "• Target Price: <code>Pending</code>\n"
+                "• Confirmed Slots: <code>Pending</code> (need >= 8/12)\n"
+                "Protocol status API is temporarily unavailable; please retry later."
+            )
         return (
             f"<b>轮次 {_esc(s['round'])} 实时状态</b>\n"
             f"• 阶段：{_esc(s['state'])}\n"
             f"• 目标价：<code>{_esc(s['target'])}</code>\n"
             f"• 达标时段：<code>{_esc(s['qualified'])}</code>（需 ≥ 8/12）\n"
             "协议状态接口暂不可达或返回数据异常，当前数据待核验，请稍后重试。"
+        )
+    if is_en:
+        return (
+            f"<b>Stage {_esc(s['round'])} Live Status</b>\n"
+            f"• Phase: {_esc(s['state'])}\n"
+            f"• Target Price: <code>{_esc(s['target'])}</code>\n"
+            f"• Confirmed Slots: <code>{_esc(s['qualified'])}</code> (need >= 8/12)\n"
+            "Data from protocol API; missing fields are marked Pending."
         )
     return (
         f"<b>轮次 {_esc(s['round'])} 实时状态</b>\n"
@@ -257,6 +286,7 @@ def build_bot():
     async def post_init(app: Application):
         await app.bot.set_my_commands([
             BotCommand("start", "打开 A9"),
+            BotCommand("status", "查看当前轮次状态"),
             BotCommand("round", "查看当前轮次状态"),
             BotCommand("claim", "打开金库领奖页"),
             BotCommand("position", "查看我的资产与凭证"),
@@ -289,8 +319,11 @@ def build_bot():
         msg = update.effective_message
         if msg is None:
             return
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("查看实时轮次", web_app=WebAppInfo(url=build_mini_app_url("round")))]])
-        await msg.reply_text(await render_round(), parse_mode="HTML", reply_markup=kb)
+        lang = getattr(update.effective_user, "language_code", None) or "zh"
+        summary = await current_round_summary()
+        btn_label, btn_url = build_status_button(summary, lang=lang)
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(btn_label, web_app=WebAppInfo(url=btn_url))]])
+        await msg.reply_text(await render_round(lang=lang), parse_mode="HTML", reply_markup=kb)
 
     async def cmd_claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
         msg = update.effective_message
@@ -317,6 +350,7 @@ def build_bot():
 
     app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("status", cmd_round))
     app.add_handler(CommandHandler("round", cmd_round))
     app.add_handler(CommandHandler("claim", cmd_claim))
     for c in ("position", "team", "rank", "help"):

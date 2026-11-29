@@ -13,7 +13,7 @@ import { config } from '../config.js';
 import { loadDemoModule } from '../demo-loader.js';
 import { A9Haptic, A9TMA, isReducedMotion } from '../tma.js';
 import { A9Audio } from '../audio.js';
-import { escapeHtml, formatNum, showToast, closeModal } from '../components.js';
+import { escapeHtml, formatNum, showToast, closeModal, copyText } from '../components.js';
 import { L } from '../i18n.js';
 import { tonConnect, canonicalWalletKey, LIVE_READONLY_REASON } from '../tonconnect.js';
 import { pendingTxManager } from '../tx-ux.js';
@@ -82,6 +82,12 @@ export function evaluatePresaleOrderResume({
     return { allowed: false, reason: 'INCOMPLETE_ORDER' };
   }
   return { allowed: true, reason: 'CONFIRMED_UNSENT' };
+}
+
+function catalogTotalGram(sku, price, fee) {
+  if (sku.totalPayGram != null) return sku.totalPayGram;
+  if (price === null || fee === null) return null;
+  return (Math.round(price * 1e9) + Math.round(fee * 1e9)) / 1e9;
 }
 
 function formatCatalogGram(value, minimumFractionDigits = 0) {
@@ -190,6 +196,115 @@ export function settledChestAmounts(order) {
   if (![baseA9Raw, bonusA9Raw, totalA9Raw].every(v => typeof v === 'string' && /^\d+$/.test(v))) return null;
   if (BigInt(baseA9Raw) <= 0n || BigInt(baseA9Raw) + BigInt(bonusA9Raw) !== BigInt(totalA9Raw)) return null;
   return { baseA9Raw, bonusA9Raw, totalA9Raw };
+}
+
+/** 校验服务端 /api/presale/orders 回包结构：严格区分合法空数组与坏回包，绝不把非法回包静默当 0 笔。 */
+export function validatePresaleOrdersPayload(raw) {
+  if (!Array.isArray(raw)) {
+    return { valid: false, errorKind: 'bad_payload', orders: null };
+  }
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { valid: false, errorKind: 'bad_payload', orders: null };
+    }
+    const hasId = Boolean(String(item.orderId || item.id || item.memo || '').trim());
+    const hasStatus = Boolean(String(item.statusCode || item.status || '').trim());
+    if (!hasId || !hasStatus) {
+      return { valid: false, errorKind: 'bad_payload', orders: null };
+    }
+  }
+  return { valid: true, errorKind: null, orders: raw };
+}
+
+/** 统一归类订单读取错误：区分无权限/未验签、坏回包与网络/服务故障，绝不向用户正文暴露堆栈或内部绑定名。 */
+export function classifyOrdersLoadError(err) {
+  const code = String(err?.code || '').trim().toUpperCase();
+  const status = Number(err?.status);
+  if (
+    status === 401 ||
+    status === 403 ||
+    code === 'UNAUTHORIZED' ||
+    code === 'FORBIDDEN' ||
+    code === 'WALLET_NOT_VERIFIED' ||
+    code === 'WALLET_MISMATCH' ||
+    code === 'IDENTITY_REQUIRED' ||
+    code === 'AUTH_REQUIRED'
+  ) {
+    return {
+      kind: 'auth',
+      zh: '当前钱包尚未完成身份核验或无权查询订单，请验证钱包后重试。',
+      en: 'Wallet verification or permission is required to view orders. Verify your wallet and retry.',
+    };
+  }
+  if (code === 'BAD_RESPONSE' || err?.errorKind === 'bad_payload') {
+    return {
+      kind: 'bad_payload',
+      zh: '订单数据格式异常，暂无法确认订单数量，请重试。',
+      en: 'Malformed order response; order count cannot be confirmed. Please retry.',
+    };
+  }
+  return {
+    kind: 'failed',
+    zh: '订单读取失败，暂无法确认订单数量，请稍后重试。',
+    en: 'Failed to load orders; order count cannot be confirmed. Please retry.',
+  };
+}
+
+/** 统一到账语义：Live 模式下只有 COMPLETED 且通过 settledChestAmounts 校验才显示「已到账」与实发金额。 */
+export function getOrderSettlementMeta(order, isLive = true) {
+  const desc = describePresaleOrderStatus(order);
+  if (desc.status === 'COMPLETED') {
+    if (!isLive) {
+      return {
+        ...desc,
+        trustedSettled: true,
+        settlement: null,
+        displayLabel: desc.label,
+        displayGroup: 'completed',
+        amountDisplay: fmtExactA9(order?.totalA9 ?? order?.a9),
+      };
+    }
+    const settlement = settledChestAmounts(order);
+    if (!settlement) {
+      return {
+        ...desc,
+        trustedSettled: false,
+        settlement: null,
+        displayLabel: L('到账金额待核验', 'Settlement Unverified'),
+        displayGroup: 'review',
+        amountDisplay: '—',
+      };
+    }
+    return {
+      ...desc,
+      trustedSettled: true,
+      settlement,
+      displayLabel: desc.label,
+      displayGroup: 'completed',
+      amountDisplay: formatRoundA9(settlement.totalA9Raw),
+    };
+  }
+  const amountDisplay = isLive
+    ? (desc.group === 'refund'
+      ? fmtRawGramOrDash(order?.refundTonNano)
+      : formatRoundA9(order?.totalA9Raw ?? order?.baseA9Raw ?? order?.a9AmountRaw))
+    : fmtExactA9(order?.totalA9 ?? order?.a9);
+  return {
+    ...desc,
+    trustedSettled: false,
+    settlement: null,
+    displayLabel: desc.label,
+    displayGroup: desc.group,
+    amountDisplay,
+  };
+}
+
+function fmtOrdersSyncClock(tsMs) {
+  const n = Number(tsMs);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const d = new Date(n);
+  const pad = (v) => String(v).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
 let activeTheaterDismiss = null;
@@ -336,13 +451,30 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
   if (typeof activeTheaterDismiss === 'function') activeTheaterDismiss({ routeLeave: true });
   const isLive = !config.isDemo;
 
+  const getWalletSnapshot = () => {
+    const connected = Boolean(store.state.user.connected && (!isLive || store.state.user.address));
+    const address = connected ? String(store.state.user.address || '') : '';
+    return { connected, address, key: canonicalWalletKey(address) };
+  };
+  const isCurrentWallet = (wallet) => {
+    const targetKey = canonicalWalletKey(wallet);
+    if (!targetKey) return false;
+    const cur = getWalletSnapshot();
+    return cur.connected && cur.key === targetKey;
+  };
+
+  const initialWallet = getWalletSnapshot();
   const activePendingPresale = pendingTxManager.getActive();
   let auxSeq = 0;
+  let ordersReqSeq = 0;
+  let latestAppliedOrdersSeq = 0;
+  let activeWalletKey = initialWallet.key;
   let recoveryTimer = null;
-  let recoveryWallet = null;
+  let recoveryWalletKey = null;
+  let unsubStore = null;
   const trackedOrderIds = new Set();
   const orderKey = (o) => String(o?.orderId || o?.id || o?.memo || '');
-  if (activePendingPresale?.kind === 'presale') {
+  if (activePendingPresale?.kind === 'presale' && initialWallet.connected) {
     const initId = String(activePendingPresale.refId || activePendingPresale.id || '');
     if (initId) trackedOrderIds.add(initId);
   }
@@ -351,17 +483,35 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
       clearTimeout(recoveryTimer);
       recoveryTimer = null;
     }
-    recoveryWallet = null;
+    recoveryWalletKey = null;
+  };
+  const cleanupIfInactive = () => {
+    if (seq !== chestViewSeq || !root.isConnected) {
+      stopRecoveryPoller();
+      if (typeof unsubStore === 'function') {
+        const fn = unsubStore;
+        unsubStore = null;
+        fn();
+      }
+      return true;
+    }
+    return false;
   };
   const state = {
     skus: [],
     critTiers: [],
     feed: [],
     orders: [],
+    ordersStatus: isLive ? (initialWallet.connected ? 'loading' : 'disconnected') : (initialWallet.connected ? 'empty' : 'disconnected'),
+    ordersWalletKey: initialWallet.key,
+    ordersLastSyncedAt: null,
+    ordersStale: false,
+    ordersError: null,
+    ordersRefreshing: false,
     myChests: null,
     buying: false,
     openingFree: false,
-    waitingOrderId: activePendingPresale?.kind === 'presale' ? (activePendingPresale.refId || activePendingPresale.id) : null,
+    waitingOrderId: activePendingPresale?.kind === 'presale' && initialWallet.connected ? (activePendingPresale.refId || activePendingPresale.id) : null,
     waitingOrder: null,
     waitingOrders: [],
   };
@@ -370,12 +520,12 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
   let theaterOpen = false;
   const flushRevealQueue = () => {
     if (theaterOpen || !revealQueue.length) return;
-    if (seq !== chestViewSeq || !root.isConnected) {
+    if (cleanupIfInactive()) {
       revealQueue.length = 0;
       return;
     }
     const next = revealQueue.shift();
-    if (!next || store.state.user.address !== next.wallet) {
+    if (!next || !isCurrentWallet(next.wallet)) {
       flushRevealQueue();
       return;
     }
@@ -397,7 +547,7 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
   const revealCompletedOrderOnce = (wallet, order, settlement, { deferFlush = false } = {}) => {
     const oid = orderKey(order);
     if (!oid || !settlement) return false;
-    const dedupKey = `${wallet || 'anon'}:${oid}`;
+    const dedupKey = `${canonicalWalletKey(wallet) || 'anon'}:${oid}`;
     if (shownCompletedOrders.has(dedupKey)) return false;
     shownCompletedOrders.add(dedupKey);
     const matchedSku = state.skus.find((s) => s.skuId === order.skuId);
@@ -417,12 +567,41 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
     return true;
   };
 
-  const processOrdersUpdate = (wallet, list) => {
-    if (seq !== chestViewSeq || !root.isConnected || store.state.user.address !== wallet) {
+  const resetOrdersForWallet = (nextSnap) => {
+    stopRecoveryPoller();
+    ordersReqSeq += 1;
+    latestAppliedOrdersSeq = ordersReqSeq;
+    activeWalletKey = nextSnap.key;
+    state.orders = [];
+    state.ordersWalletKey = nextSnap.key;
+    state.ordersStatus = nextSnap.connected ? 'loading' : 'disconnected';
+    state.ordersLastSyncedAt = null;
+    state.ordersStale = false;
+    state.ordersError = null;
+    state.ordersRefreshing = false;
+    state.waitingOrders = [];
+    state.waitingOrder = null;
+    state.waitingOrderId = null;
+    trackedOrderIds.clear();
+    revealQueue.length = 0;
+    if (theaterOpen && typeof activeTheaterDismiss === 'function') {
+      activeTheaterDismiss({ routeLeave: true });
+    }
+  };
+
+  const processOrdersUpdate = (wallet, list, { skipScheduleRecovery = false } = {}) => {
+    if (cleanupIfInactive() || !isCurrentWallet(wallet)) {
       stopRecoveryPoller();
       return false;
     }
+    const wKey = canonicalWalletKey(wallet);
     state.orders = list;
+    state.ordersWalletKey = wKey;
+    state.ordersStatus = list.length > 0 ? 'ready' : 'empty';
+    state.ordersStale = false;
+    state.ordersError = null;
+    state.ordersRefreshing = false;
+    state.ordersLastSyncedAt = serverNowMs();
     const completedToReveal = [];
     const terminalNotices = [];
     const inFlightList = [];
@@ -454,42 +633,101 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
       showToast(L(`订单 ${notice.oid} 状态更新：${notice.desc.zh}`, `Order ${notice.oid}: ${notice.desc.en}`), 'amber');
     }
     if (inFlightList.length > 0) {
-      scheduleOrderRecovery(wallet);
+      if (!skipScheduleRecovery) scheduleOrderRecovery(wallet);
       return true;
     }
     stopRecoveryPoller();
     return false;
   };
 
+  /** 统一查单入口：首次加载、手动刷新、详情查单、续付核验、在途轮询共用同一五态与乱序防护语义。 */
+  const syncOrdersForWallet = async (wallet, { fresh = false, reason = 'load', skipScheduleRecovery = false } = {}) => {
+    if (!isLive) return { ok: true, orders: [] };
+    if (cleanupIfInactive()) return { ok: false, unmounted: true };
+    const wKey = canonicalWalletKey(wallet);
+    if (!wKey || !isCurrentWallet(wallet)) {
+      return { ok: false, staleWallet: true };
+    }
+    if (wKey !== activeWalletKey) {
+      resetOrdersForWallet(getWalletSnapshot());
+    }
+    const reqSeq = ++ordersReqSeq;
+    const hasPreservedRecords = state.ordersStatus === 'ready' && state.orders.length > 0 && state.ordersWalletKey === wKey;
+    if (hasPreservedRecords) {
+      state.ordersRefreshing = true;
+    } else {
+      state.ordersStatus = 'loading';
+      state.ordersError = null;
+      state.ordersStale = false;
+      state.ordersRefreshing = false;
+    }
+    if (reason === 'manual' || reason === 'retry' || reason === 'wallet_switch' || (!hasPreservedRecords && reason === 'load')) {
+      paint();
+    }
+    try {
+      const raw = await fetchPresaleOrders(wallet, { fresh });
+      if (cleanupIfInactive()) return { ok: false, unmounted: true };
+      if (!isCurrentWallet(wallet)) return { ok: false, staleWallet: true };
+      if (reqSeq < latestAppliedOrdersSeq || reqSeq !== ordersReqSeq) {
+        return { ok: false, superseded: true };
+      }
+      const validated = validatePresaleOrdersPayload(raw);
+      if (!validated.valid) {
+        const badErr = new Error('Malformed presale orders payload');
+        badErr.code = 'BAD_RESPONSE';
+        badErr.errorKind = 'bad_payload';
+        throw badErr;
+      }
+      latestAppliedOrdersSeq = reqSeq;
+      const hasInFlight = processOrdersUpdate(wallet, validated.orders, { skipScheduleRecovery });
+      return { ok: true, orders: validated.orders, hasInFlight };
+    } catch (err) {
+      if (cleanupIfInactive()) return { ok: false, unmounted: true };
+      if (!isCurrentWallet(wallet)) return { ok: false, staleWallet: true };
+      if (reqSeq < latestAppliedOrdersSeq || reqSeq !== ordersReqSeq) {
+        return { ok: false, superseded: true };
+      }
+      latestAppliedOrdersSeq = reqSeq;
+      state.ordersRefreshing = false;
+      const errInfo = classifyOrdersLoadError(err);
+      state.ordersError = errInfo;
+      if (state.ordersStatus === 'ready' && state.orders.length > 0 && state.ordersWalletKey === wKey) {
+        state.ordersStale = true;
+      } else {
+        state.orders = [];
+        state.ordersStatus = 'error';
+        state.ordersStale = false;
+      }
+      paint();
+      return { ok: false, error: errInfo };
+    }
+  };
+
   const scheduleOrderRecovery = (wallet) => {
     const pollMs = Number(typeof window !== 'undefined' && window.__A9_TEST_POLL_MS__) || 3500;
-    if (!isLive || !wallet) return;
-    if (recoveryTimer && recoveryWallet === wallet) return;
+    const wKey = canonicalWalletKey(wallet);
+    if (!isLive || !wKey) return;
+    if (recoveryTimer && recoveryWalletKey === wKey) return;
     stopRecoveryPoller();
-    recoveryWallet = wallet;
+    recoveryWalletKey = wKey;
     let attempts = 0;
     const tick = async () => {
       recoveryTimer = null;
-      if (seq !== chestViewSeq || !root.isConnected || store.state.user.address !== wallet) {
+      if (cleanupIfInactive() || !isCurrentWallet(wallet)) {
         stopRecoveryPoller();
         return;
       }
       attempts += 1;
-      let keepGoing = false;
-      try {
-        const list = await fetchPresaleOrders(wallet);
-        if (seq !== chestViewSeq || !root.isConnected || store.state.user.address !== wallet) {
-          stopRecoveryPoller();
-          return;
-        }
-        if (Array.isArray(list)) {
-          keepGoing = processOrdersUpdate(wallet, list);
-          return;
-        }
-      } catch (_) {
-        keepGoing = state.waitingOrders.length > 0;
+      const res = await syncOrdersForWallet(wallet, { fresh: true, reason: 'poll' });
+      if (cleanupIfInactive() || !isCurrentWallet(wallet)) {
+        stopRecoveryPoller();
+        return;
       }
-      if (keepGoing && attempts < 24 && seq === chestViewSeq && root.isConnected && store.state.user.address === wallet) {
+      if (res.ok) {
+        return;
+      }
+      const keepGoing = state.waitingOrders.length > 0 && state.ordersWalletKey === wKey;
+      if (keepGoing && attempts < 24 && isCurrentWallet(wallet)) {
         recoveryTimer = setTimeout(tick, pollMs);
       } else {
         stopRecoveryPoller();
@@ -522,7 +760,7 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
     const evStats = maxTotal === null ? null : computeSkuExpectedStats(sku, state.critTiers);
     const priceGram = finiteOrNull(sku.priceGram);
     const feeGram = finiteOrNull(sku.deliveryFeeGram ?? PROTOCOL_SPECS.deliveryFeeGram);
-    const totalGram = sku.totalPayGram ?? (priceGram === null || feeGram === null ? null : priceGram + feeGram);
+    const totalGram = catalogTotalGram(sku, priceGram, feeGram);
     const priceText = formatCatalogGram(priceGram);
     const feeText = formatCatalogGram(feeGram);
     const totalText = formatCatalogGram(totalGram, 2);
@@ -542,9 +780,11 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
           <div class="q-stat"><small>${L('保底', 'Guaranteed')}</small><b class="q-num">${fmtIntOrDash(baseA9)}</b>${baseA9 === null ? '' : '<span>A9</span>'}</div>
           <div class="q-stat"><small>${L('最高可得', 'Maximum')}</small><b class="q-num">${fmtIntOrDash(maxTotal)}</b>${maxTotal === null ? '' : `<span>A9 · +${fmtIntOrDash(maxBoost)}</span>`}</div>
         </div>
-        <div class="q-kv"><span>${L('宝箱价格', 'Chest Price')}</span><b class="q-num">${priceText ? `${priceText} GRAM` : '—'}</b></div>
-        <div class="q-kv"><span>${L('配送费', 'Delivery Gas')}</span><b class="q-num">${feeText ? `${feeText} GRAM` : '—'}</b></div>
-        <div class="q-kv"><span>${L('合计支付', 'Total Payment')}</span><b class="red q-num">${totalText ? `${totalText} GRAM` : '—'}</b></div>
+        <div class="q-kv"><span>${L('箱价', 'Chest Price')}</span><b class="q-num" id="q-buy-chest-price">${priceText ? `${priceText} GRAM` : '—'}</b></div>
+        <div class="q-kv"><span>${L('配送费', 'Delivery Gas')}</span><b class="q-num" id="q-buy-delivery-fee">${feeText ? `${feeText} GRAM` : '—'}</b></div>
+        <div class="q-kv"><span>${L('商品与配送合计', 'Total Payment')}</span><b class="red q-num" id="q-buy-total-pay">${totalText ? `${totalText} GRAM` : '—'}</b></div>
+        <div class="q-kv"><span>${L('钱包发起费', 'Wallet Tx Fee')}</span><b class="q-num">${L('另计（按链上实耗）', 'Separate (network gas)')}</b></div>
+        <div class="q-kv"><span>${L('异常 / 逾期退款扣费', 'Refund Gas Fee')}</span><b class="q-num">${PROTOCOL_SPECS.refundGasGram.toFixed(2)} GRAM</b></div>
         ${evStats?.valid ? `
           <details class="q-details">
             <summary>${L('平均加赠详情', 'Average bonus details')}</summary>
@@ -554,7 +794,7 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
           </details>
         ` : ''}
         <div class="q-foot-note">
-          ${L('保底与加赠合并直发。异常或逾期退款扣 0.03 GRAM 网络费。', 'Base and bonus arrive together. Failed or expired orders refund minus 0.03 GRAM gas.')}
+          ${L('保底与随机加赠按 A9 代币数量合并直发钱包（A9 市值随市场波动，另计）；钱包发起费由 TON 网络另行收取，逾期或异常退款固定扣除 0.03 GRAM。', 'Base and bonus are sent together in A9 token units (market value fluctuates separately). Wallet tx fee is paid to TON separately; expired or anomalous refunds deduct 0.03 GRAM.')}
         </div>
         ${blockMsg ? `<div class="q-notice yellow" style="margin-top:10px;">${qIcon('info', 16)}<span>${escapeHtml(blockMsg)}</span></div>` : ''}
       `,
@@ -661,18 +901,27 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
 
           showToast(L('已提交支付，正在等待链上确认与热钱包发币…', 'Payment sent, awaiting on-chain confirmation and A9 payout…'));
 
-          // Live 严格时序：轮询 fetchPresaleOrders / fetchMyChests，统一经 processOrdersUpdate 更新同钱包完整订单列表，不误停其他在途订单
+          // Live 严格时序：轮询统一经 syncOrdersForWallet 更新同钱包完整订单列表，切钱包不回填、短暂失败不清空已有订单、不误停其他在途订单
           pendingTxManager.pollUntilConfirmed({
             txId: tx?.id,
             intervalMs: Number(typeof window !== 'undefined' && window.__A9_TEST_POLL_MS__) || 4000,
             maxAttempts: 18,
             checkFn: async () => {
+              if (cleanupIfInactive() || !isCurrentWallet(walletAddress)) {
+                return { terminal: true };
+              }
               const [ordersRes] = await Promise.allSettled([
-                fetchPresaleOrders(walletAddress),
+                syncOrdersForWallet(walletAddress, { fresh: true, reason: 'tx_poll', skipScheduleRecovery: true }),
                 fetchMyChests(),
               ]);
-              const list = ordersRes.status === 'fulfilled' && Array.isArray(ordersRes.value) ? ordersRes.value : [];
-              state.orders = list;
+              if (cleanupIfInactive() || !isCurrentWallet(walletAddress)) {
+                return { terminal: true };
+              }
+              const syncOut = ordersRes.status === 'fulfilled' ? ordersRes.value : null;
+              if (!syncOut?.ok || !Array.isArray(syncOut.orders)) {
+                return false;
+              }
+              const list = syncOut.orders;
               const matched = list.find((o) =>
                 (o.orderId && o.orderId === order.orderId) ||
                 (o.id && o.id === order.id) ||
@@ -692,22 +941,20 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
               if (matched) {
                 const desc = describePresaleOrderStatus(matched);
                 if (!desc.inFlight && desc.group !== 'unpaid' && desc.group !== 'completed') {
-                  if (seq === chestViewSeq && root.isConnected && store.state.user.address === walletAddress) {
-                    processOrdersUpdate(walletAddress, list);
-                  }
+                  processOrdersUpdate(walletAddress, list);
                   return { terminal: true };
                 }
               }
               return false;
             },
             onConfirmed: (res) => {
-              if (seq !== chestViewSeq || !root.isConnected || store.state.user.address !== walletAddress) return;
+              if (cleanupIfInactive() || !isCurrentWallet(walletAddress)) return;
               const fullList = Array.isArray(res?.ordersList) ? res.ordersList : state.orders;
               processOrdersUpdate(walletAddress, fullList);
               revealCompletedOrderOnce(walletAddress, res?.order || order, res.settlement);
             },
             onTimeout: () => {
-              if (seq === chestViewSeq && root.isConnected && store.state.user.address === walletAddress) {
+              if (!cleanupIfInactive() && isCurrentWallet(walletAddress) && state.ordersStatus === 'ready') {
                 processOrdersUpdate(walletAddress, state.orders);
               }
               showToast(L('发币确认耗时较长，请稍后在下方订单记录查看最终状态', 'Payout confirmation taking longer; check your order list below'), 'amber');
@@ -734,14 +981,14 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
     const renderDetail = () => {
       const wallet = store.state.user.address || '';
       const gates = resolveChestMallGates(store.state.round, store.fundsEnabled);
-      const desc = describePresaleOrderStatus(curOrder);
+      const desc = getOrderSettlementMeta(curOrder, isLive);
       const skuHit = state.skus.find((s) => s.skuId === curOrder.skuId);
       const title = L(skuHit?.zh || '宝箱订单', skuHit?.en || 'Chest Order');
       const demoGram = !isLive ? formatCatalogGram(curOrder.ton, 2) : null;
       const payGramText = demoGram ? `${demoGram} GRAM` : fmtRawGramOrDash(curOrder.payTonNano || curOrder.tonNano);
-      const a9Display = isLive
-        ? formatRoundA9(curOrder.totalA9Raw ?? curOrder.baseA9Raw ?? curOrder.a9AmountRaw)
-        : fmtExactA9(curOrder.totalA9 ?? curOrder.a9);
+      const a9Display = desc.status === 'COMPLETED'
+        ? desc.amountDisplay
+        : (isLive ? formatRoundA9(curOrder.totalA9Raw ?? curOrder.baseA9Raw ?? curOrder.a9AmountRaw) : fmtExactA9(curOrder.totalA9 ?? curOrder.a9));
       const expSec = Number(curOrder.expiresAt);
       const expText = Number.isFinite(expSec) && expSec > 0 ? new Date(expSec * 1000).toLocaleString() : '—';
       const txHash = curOrder.payoutTxHash || curOrder.refundTxHash || curOrder.txHash || curOrder.hash || '';
@@ -760,13 +1007,15 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
       }) : { allowed: false, reason: 'DEMO' };
       const isPendingPay = desc.status === 'PENDING_PAYMENT';
 
+      const rawSupportUrl = String(store.state.round?.protocolConfig?.supportUrl || config.supportUrl || '').trim();
+      const supportUrl = /^https:\/\//i.test(rawSupportUrl) ? rawSupportUrl : '';
       openQuestSheet(
         L(`订单详情 · ${title}`, `Order Detail · ${title}`),
         `
-          <div id="q-chest-order-detail-sheet" data-order-id="${escapeHtml(targetId)}" data-order-status="${escapeHtml(desc.status)}">
-            <div class="q-kv"><span>${L('订单编号', 'Order ID')}</span><b class="q-num" style="word-break:break-all;">${escapeHtml(targetId || '—')}</b></div>
-            <div class="q-kv"><span>${L('当前状态', 'Status')}</span><b>${escapeHtml(desc.label)}</b></div>
-            <div class="q-kv"><span>${L('应付金额（含配送费）', 'Pay Amount (incl. gas)')}</span><b class="q-num">${escapeHtml(payGramText)}</b></div>
+          <div id="q-chest-order-detail-sheet" data-order-id="${escapeHtml(targetId)}" data-order-status="${escapeHtml(desc.status)}" data-order-settled-trusted="${desc.trustedSettled ? '1' : '0'}" data-support-configured="${supportUrl ? '1' : '0'}">
+            <div class="q-kv"><span>${L('订单编号', 'Order ID')}</span><b class="q-num" id="q-order-detail-id" style="word-break:break-all;">${escapeHtml(targetId || '—')}</b></div>
+            <div class="q-kv"><span>${L('当前状态', 'Status')}</span><b>${escapeHtml(desc.displayLabel)}</b></div>
+            <div class="q-kv"><span>${L('商品与配送合计', 'Total Paid (incl. delivery)')}</span><b class="q-num">${escapeHtml(payGramText)}</b></div>
             ${desc.group === 'refund' ? `<div class="q-kv"><span>${L('退款金额', 'Refund Amount')}</span><b class="q-num">${escapeHtml(fmtRawGramOrDash(curOrder.refundTonNano))}</b></div>` : ''}
             <div class="q-kv"><span>${L('对应 A9 数量', 'A9 Amount')}</span><b class="q-num">${escapeHtml(a9Display)}</b></div>
             ${curOrder.memo ? `<div class="q-kv"><span>Memo</span><b class="q-num" style="word-break:break-all;">${escapeHtml(curOrder.memo)}</b></div>` : ''}
@@ -795,19 +1044,38 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
                 <span>${L('退款交易记录统一读取服务端回执，可在区块浏览器核验到账。', 'Refund receipt read from server records; verify on block explorer.')}</span>
               </div>
             ` : ''}
+            ${supportUrl ? `
+              <div class="q-notice blue" id="q-order-support-ready" style="margin-top:10px;">
+                ${qIcon('info', 16)}
+                <span>${L('如需人工协助，请复制上方订单编号联系支持，切勿提供私钥或助记词。', 'Need help? Copy your Order ID above and contact support. Never share your seed phrase or private key.')}</span>
+              </div>
+            ` : `
+              <div class="q-notice yellow" id="q-order-support-pending" style="margin-top:10px;">
+                ${qIcon('info', 16)}
+                <span>${L('客服支持渠道尚未在当前环境配置。请先复制并保留上方订单编号，待官方支持渠道配置完成后凭单号核查（切勿向任何人提供助记词或私钥）。', 'Support channel is not configured in this environment yet. Copy and save your Order ID above for follow-up once support is configured (never share seed phrases or private keys).')}</span>
+              </div>
+            `}
           </div>
         `,
         {
           footHtml: `
-            <div class="q-btn-row">
+            <div class="q-btn-row" style="flex-wrap:wrap;">
+              ${targetId ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-order-copy-id">${qIcon('copy', 14)} ${L('复制订单编号', 'Copy Order ID')}</button>` : ''}
               ${isLive ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-order-refresh-btn" ${refreshing || resuming ? 'disabled' : ''}>${qIcon('refresh', 15)} ${refreshing ? L('查单中…', 'Refreshing…') : L('刷新支付状态', 'Refresh Status')}</button>` : ''}
               ${txUrl ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-order-explorer-btn">${L('查看回执', 'Explorer')}</button>` : ''}
+              ${supportUrl ? `<button type="button" class="q-btn q-btn-blue q-btn-sm" id="q-order-support-btn">${L('联系支持', 'Contact Support')}</button>` : ''}
               ${resumeEval.allowed ? `<button type="button" class="q-btn q-btn-red q-btn-sm q-grow" id="q-order-resume-pay-btn" ${refreshing || resuming ? 'disabled' : ''}>${resuming ? L('核验中…', 'Verifying…') : L('刷新后继续支付', 'Refresh & Pay')}</button>` : ''}
             </div>
           `,
         }
       );
 
+      const copyIdBtn = document.getElementById('q-order-copy-id');
+      if (copyIdBtn && targetId) {
+        copyIdBtn.onclick = () => copyText(targetId, L(`已复制订单编号 ${targetId}`, `Copied Order ID ${targetId}`));
+      }
+      const supportBtn = document.getElementById('q-order-support-btn');
+      if (supportBtn && supportUrl) supportBtn.onclick = () => A9TMA.openExternalLink(supportUrl);
       const expBtn = document.getElementById('q-order-explorer-btn');
       if (expBtn && txUrl) expBtn.onclick = () => A9TMA.openExternalLink(txUrl);
 
@@ -818,18 +1086,17 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
           refreshing = true;
           renderDetail();
           try {
-            const list = await fetchPresaleOrders(wallet);
-            if (Array.isArray(list)) {
-              processOrdersUpdate(wallet, list);
-              const fresh = list.find((o) => orderKey(o) === targetId);
+            const res = await syncOrdersForWallet(wallet, { fresh: true, reason: 'detail_refresh' });
+            if (res.ok && Array.isArray(res.orders)) {
+              const fresh = res.orders.find((o) => orderKey(o) === targetId);
               if (fresh) curOrder = fresh;
+              showToast(L('已刷新最新订单状态', 'Order status refreshed'));
+            } else if (!res.staleWallet && !res.unmounted && !res.superseded) {
+              showToast(L(res.error?.zh || '刷新订单状态失败，请重试', res.error?.en || 'Failed to refresh order status'), 'error');
             }
-            showToast(L('已刷新最新订单状态', 'Order status refreshed'));
-          } catch (e) {
-            showToast(e?.message || L('刷新订单状态失败，请重试', 'Failed to refresh order status'), 'error');
           } finally {
             refreshing = false;
-            if (document.getElementById('q-chest-order-detail-sheet')) renderDetail();
+            if (document.getElementById('q-chest-order-detail-sheet') && isCurrentWallet(wallet)) renderDetail();
           }
         };
       }
@@ -841,10 +1108,9 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
           resuming = true;
           renderDetail();
           const refreshPayableOrder = async (expected) => {
-            const list = await fetchPresaleOrders(wallet, { fresh: true });
-            if (seq !== chestViewSeq || !root.isConnected || wallet !== store.state.user.address) return null;
-            const latest = Array.isArray(list) ? list.find(o => orderKey(o) === targetId) : null;
-            if (Array.isArray(list)) processOrdersUpdate(wallet, list);
+            const res = await syncOrdersForWallet(wallet, { fresh: true, reason: 'resume_check' });
+            if (!res.ok || !Array.isArray(res.orders) || !isCurrentWallet(wallet)) return null;
+            const latest = res.orders.find(o => orderKey(o) === targetId) || null;
             if (latest) curOrder = latest;
             const gate = evaluatePresaleOrderResume({
               order: latest,
@@ -917,8 +1183,8 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
       : null;
 
     const freeBannerHtml = starterChest ? `
-      <div class="q-row" style="margin-top:12px;padding:10px 12px;border-radius:14px;background:rgba(255,255,255,.6);">
-        ${chestArtSvg(starterChest.tier || 'bronze', 44)}
+      <div class="q-row" style="margin-top:12px;padding:10px 12px;border-radius:14px;background:var(--q-surface-2);">
+        <span class="q-badge gold">${qIcon('chest', 16)}</span>
         <div class="q-grow">
           <b style="display:block;font-size:13px;">${escapeHtml(L(starterChest.labelZh || '免费任务宝箱', starterChest.labelEn || 'Free Task Chest'))}</b>
           <span class="q-small q-num">${escapeHtml(formatRoundA9(starterChest.baseA9Raw))}</span>
@@ -956,16 +1222,22 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
           const baseA9 = finiteOrNull(sku.baseA9);
           const maxBoost = finiteOrNull(sku.maxBoostA9);
           const maxTotal = baseA9 !== null && maxBoost !== null ? baseA9 + maxBoost : null;
-          const priceGram = formatCatalogGram(sku.priceGram);
+          const priceGramNum = finiteOrNull(sku.priceGram);
+          const feeGramNum = finiteOrNull(sku.deliveryFeeGram ?? PROTOCOL_SPECS.deliveryFeeGram);
+          const totalGramVal = catalogTotalGram(sku, priceGramNum, feeGramNum);
+          const priceGram = formatCatalogGram(priceGramNum);
+          const feeGram = formatCatalogGram(feeGramNum, 2);
+          const totalGram = formatCatalogGram(totalGramVal, 2);
           const baseW = maxTotal > 0 && baseA9 >= 0 && maxBoost >= 0 ? Math.round(baseA9 / maxTotal * 100) : null;
           const title = L(sku.zh || sku.name || tier, sku.en || sku.name || tier);
           const featured = tier === 'legendary';
           const skuEv = baseW !== null ? computeSkuExpectedStats(sku, state.critTiers) : null;
           return `
             <button type="button" class="q-chest-card${featured ? ' featured' : ''}" data-pick-sku="${escapeHtml(sku.skuId)}" style="--tcol:${featured ? pal.trim : pal.body};--tsoft:${pal.soft};">
-              <span class="q-art">${chestArtSvg(tier, 68)}</span>
+              <span class="q-art">${chestArtSvg(tier, 48)}</span>
               <span class="q-nm">${escapeHtml(title)}</span>
-              <span class="q-pr q-num">${priceGram ? `${priceGram} <small>GRAM</small>` : '—'}</span>
+              <span class="q-pr q-num">${totalGram ? `${L('合计', 'Total')} ${totalGram} <small>GRAM</small>` : (priceGram ? `${priceGram} <small>GRAM</small>` : '—')}</span>
+              ${priceGram && feeGram ? `<span class="q-per q-num" data-sku-price-split="1">${L(`箱价 ${priceGram} + 配送 ${feeGram}`, `Chest ${priceGram} + Delivery ${feeGram}`)}</span>` : ''}
               <span class="q-rg q-num">${baseW === null ? '—' : `<span class="q-sr-only">${L('保底到最高', 'Guaranteed to maximum')}</span>${fmtIntOrDash(baseA9)} – ${fmtIntOrDash(maxTotal)} A9`}</span>
               ${baseW === null ? '' : `<span class="q-range" aria-hidden="true"><i style="width:${baseW}%"></i><em style="left:${baseW}%"></em></span>`}
               ${skuEv?.valid ? `<span class="q-per q-num">${L(`平均加赠约 <b>${fmtApproxA9(skuEv.approxBonusA9)}</b> A9`, `Avg bonus ~<b>${fmtApproxA9(skuEv.approxBonusA9)}</b> A9`)}</span>` : ''}
@@ -978,26 +1250,101 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
 
     const oddsSummary = computeChestOddsSummary(state.critTiers);
     const oddsRows = oddsSummary.rows;
+    const curWallet = getWalletSnapshot();
+    const ordersStatus = isLive
+      ? (!curWallet.connected ? 'disconnected' : state.ordersStatus)
+      : (!curWallet.connected ? 'disconnected' : (orders.length > 0 ? 'ready' : 'empty'));
+    const ordersVisible = ordersStatus === 'ready' ? orders : [];
+    const ordersError = isLive ? state.ordersError : null;
+    const ordersStale = Boolean(isLive && ordersStatus === 'ready' && state.ordersStale && ordersError);
+    const syncClock = fmtOrdersSyncClock(state.ordersLastSyncedAt);
     const waitingDesc = state.waitingOrder ? describePresaleOrderStatus(state.waitingOrder) : null;
-    const unpaidOrder = !state.waitingOrderId && isLive
-      ? orders.find((o) => describePresaleOrderStatus(o).status === 'PENDING_PAYMENT') || null
+    const unpaidOrder = !state.waitingOrderId && isLive && ordersStatus === 'ready'
+      ? ordersVisible.find((o) => describePresaleOrderStatus(o).status === 'PENDING_PAYMENT') || null
       : null;
+
+    const ordersBadgeHtml = ordersStatus === 'disconnected'
+      ? `<span class="q-chip">${L('未连接', 'Disconnected')}</span>`
+      : ordersStatus === 'loading'
+        ? `<span class="q-chip">${L('读取中…', 'Loading…')}</span>`
+        : ordersStatus === 'error'
+          ? `<span class="q-chip q-chip-red">${ordersError?.kind === 'auth' ? L('需核验', 'Verify') : L('读取失败', 'Failed')}</span>`
+          : ordersStatus === 'empty'
+            ? `<span class="q-chip q-num">0</span>`
+            : `<span class="q-chip q-num">${formatNum(ordersVisible.length)}</span>`;
+
+    const ordersBodyHtml = ordersStatus === 'disconnected' ? `
+      <div class="q-small q-muted" id="q-chest-orders-disconnected" style="line-height:1.55;margin-bottom:10px;">
+        ${L('连接钱包后可查询当前钱包的购箱订单与到账状态。', 'Connect your wallet to view chest orders and payout status.')}
+      </div>
+      <button class="q-btn q-btn-ghost q-btn-sm" id="q-chest-orders-connect" type="button">${qIcon('wallet', 15)} ${L('连接钱包查单', 'Connect Wallet')}</button>
+    ` : ordersStatus === 'loading' ? `
+      <div class="q-small q-muted" id="q-chest-orders-loading" style="line-height:1.55;">
+        ${L('正在读取当前钱包的购箱订单…', 'Loading chest orders for the current wallet…')}
+      </div>
+    ` : ordersStatus === 'error' ? `
+      <div class="q-notice yellow" id="q-chest-orders-error" data-error-kind="${escapeHtml(ordersError?.kind || 'failed')}" style="margin-bottom:10px;">
+        ${qIcon('info', 16)}
+        <span>${escapeHtml(L(ordersError?.zh || '订单读取失败，暂无法确认订单数量，请重试。', ordersError?.en || 'Failed to load orders; order count cannot be confirmed. Please retry.'))}</span>
+      </div>
+      <div class="q-btn-row">
+        ${ordersError?.kind === 'auth' ? `<button class="q-btn q-btn-red q-btn-sm" id="q-chest-orders-verify" type="button">${qIcon('wallet', 15)} ${L('验证钱包', 'Verify Wallet')}</button>` : ''}
+        <button class="q-btn q-btn-ghost q-btn-sm" id="q-chest-orders-retry" type="button">${qIcon('refresh', 15)} ${L('重试查单', 'Retry')}</button>
+      </div>
+    ` : ordersStatus === 'empty' ? `
+      <div class="q-row" style="justify-content:space-between;gap:8px;align-items:center;">
+        <div class="q-small q-muted" id="q-chest-orders-empty">${L('暂无订单（当前钱包已确认 0 笔）。', 'No orders yet (verified 0 orders for this wallet).')}${syncClock ? ` · ${L(`更新于 ${syncClock}`, `Updated ${syncClock}`)}` : ''}</div>
+        ${isLive ? `<button class="q-btn q-btn-ghost q-btn-sm" id="q-chest-orders-refresh" type="button" ${state.ordersRefreshing ? 'disabled' : ''}>${qIcon('refresh', 14)} ${state.ordersRefreshing ? L('刷新中…', 'Refreshing…') : L('刷新', 'Refresh')}</button>` : ''}
+      </div>
+    ` : `
+      ${ordersStale ? `
+        <div class="q-notice yellow" id="q-chest-orders-stale-notice" data-error-kind="${escapeHtml(ordersError?.kind || 'failed')}" style="margin-bottom:10px;">
+          ${qIcon('info', 16)}
+          <span class="q-grow">${escapeHtml(L('更新失败，当前保留上次成功记录。', 'Refresh failed; showing last confirmed orders.'))}${syncClock ? ` ${escapeHtml(L(`上次更新 ${syncClock}`, `Last updated ${syncClock}`))}` : ''}</span>
+          <button class="q-btn q-btn-ghost q-btn-sm" id="q-chest-orders-retry" type="button" style="flex:0 0 auto;">${qIcon('refresh', 14)} ${L('重试', 'Retry')}</button>
+        </div>
+      ` : isLive ? `
+        <div class="q-row" id="q-chest-orders-meta" style="justify-content:space-between;gap:8px;align-items:center;margin-bottom:8px;">
+          <span class="q-small q-muted" id="q-chest-orders-updated">${syncClock ? L(`上次更新 ${syncClock}`, `Updated ${syncClock}`) : L('已同步当前钱包订单', 'Synced for current wallet')}</span>
+          <button class="q-btn q-btn-ghost q-btn-sm" id="q-chest-orders-refresh" type="button" ${state.ordersRefreshing ? 'disabled' : ''}>${qIcon('refresh', 14)} ${state.ordersRefreshing ? L('刷新中…', 'Refreshing…') : L('刷新', 'Refresh')}</button>
+        </div>
+      ` : ''}
+      <div class="q-feed">
+        ${[...ordersVisible.filter((o) => describePresaleOrderStatus(o).inFlight), ...ordersVisible.filter((o) => !describePresaleOrderStatus(o).inFlight)].slice(0, 10).map((o) => {
+          const meta = getOrderSettlementMeta(o, isLive);
+          const skuHit = skus.find(s => s.skuId === o.skuId);
+          const tierName = skuHit?.tier || o.tier || 'gold';
+          const oid = String(o.orderId || o.id || '');
+          return `
+          <div class="q-feed-i" role="button" tabindex="0" style="cursor:pointer;" data-order-id="${escapeHtml(oid)}" data-order-status="${escapeHtml(meta.status)}" data-order-group="${escapeHtml(meta.displayGroup)}" data-order-settled-trusted="${meta.trustedSettled ? '1' : '0'}">
+            ${chestArtSvg(tierName, 34)}
+            <div>
+              <span class="q-who">${escapeHtml(L(skuHit?.zh || '宝箱', skuHit?.en || 'Chest'))}</span>
+              <small>${escapeHtml(meta.displayLabel)}</small>
+            </div>
+            <span class="q-amt q-num">${escapeHtml(meta.amountDisplay)} ›</span>
+          </div>`;
+        }).join('')}
+      </div>
+    `;
 
     root.innerHTML = `
       <div class="q-view" id="quest-chest-view">
-        <section class="q-mall-hero">
-          <div class="q-art">${chestArtSvg('gold', 92)}</div>
-          <h2>${L('宝箱商城', 'Chest Mall')}</h2>
-          <p>${L('直发钱包 · 另付 0.06 GRAM 配送费', 'Delivered to wallet · plus 0.06 GRAM delivery')}</p>
+        <section class="q-card" id="q-mall-head-card">
+          <div class="q-card-h">
+            <h3><span class="q-badge gold lg">${qIcon('chest', 22)}</span> ${L('宝箱商城', 'Chest Mall')}</h3>
+            <a class="q-chip" href="#/rules#audit" style="text-decoration:none;">${qIcon('info', 13)} ${L('链上核验', 'On-chain audit')}</a>
+          </div>
+          <p class="q-small q-muted" style="margin:0;">${L('直发钱包 · 另付 0.06 GRAM 配送费', 'Delivered to wallet · plus 0.06 GRAM delivery')}</p>
           ${freeBannerHtml}
         </section>
 
         ${state.waitingOrderId ? `
-          <div class="q-notice blue" id="q-chest-waiting-banner" data-waiting-status="${escapeHtml(waitingDesc?.status || 'PAYOUT_PENDING')}" data-waiting-count="${state.waitingOrders.length || 1}">
+          <div class="q-notice blue" id="q-chest-waiting-banner" data-waiting-status="${escapeHtml(waitingDesc?.status || 'SUBMITTED')}" data-waiting-count="${state.waitingOrders.length || 1}">
             ${qIcon('clock', 17)}
             <span class="q-grow">${state.waitingOrders.length > 1
               ? L(`${state.waitingOrders.length} 笔订单处理中（${waitingDesc?.zh || '发币确认中'}），每笔到账后自动开箱。`, `${state.waitingOrders.length} orders in progress (${waitingDesc?.en || 'Confirming'}); each opens on settlement.`)
-              : escapeHtml(waitingDesc?.bannerZh ? L(waitingDesc.bannerZh, waitingDesc.bannerEn) : L('等待支付确认和发币，到账后自动开箱。', 'Confirming on-chain payment and hot-wallet payout… Opening theater will launch once settled.'))}</span>
+              : escapeHtml(waitingDesc?.bannerZh ? L(waitingDesc.bannerZh, waitingDesc.bannerEn) : L('已提交支付，等待链上确认与热钱包发币，到账后自动开箱。', 'Payment submitted; confirming on-chain payment and hot-wallet payout…'))}</span>
             <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-chest-jump-orders" style="flex:0 0 auto;">${L('查看明细', 'Details')}</button>
           </div>
         ` : unpaidOrder ? `
@@ -1019,37 +1366,12 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
 
         ${catalogHtml}
 
-        <section class="q-card" id="q-chest-orders-card">
+        <section class="q-card" id="q-chest-orders-card" data-orders-state="${escapeHtml(ordersStatus)}" data-orders-stale="${ordersStale ? '1' : '0'}" data-orders-error-kind="${escapeHtml(ordersError?.kind || '')}" data-orders-wallet="${escapeHtml(curWallet.key)}">
           <div class="q-card-h">
             <h3>${qIcon('book', 18)} ${L('购箱订单', 'Chest Orders')}</h3>
-            <span class="q-chip q-num">${formatNum(orders.length)}</span>
+            ${ordersBadgeHtml}
           </div>
-          ${orders.length === 0 ? `
-            <div class="q-small q-muted">${L('暂无订单。', 'No orders yet.')}</div>
-          ` : `
-            <div class="q-feed">
-              ${[...orders.filter((o) => describePresaleOrderStatus(o).inFlight), ...orders.filter((o) => !describePresaleOrderStatus(o).inFlight)].slice(0, 10).map((o) => {
-                const desc = describePresaleOrderStatus(o);
-                const skuHit = skus.find(s => s.skuId === o.skuId);
-                const tierName = skuHit?.tier || o.tier || 'gold';
-                const oid = String(o.orderId || o.id || '');
-                const amtDisplay = isLive
-                  ? (desc.group === 'refund'
-                    ? fmtRawGramOrDash(o.refundTonNano)
-                    : formatRoundA9(o.totalA9Raw ?? o.baseA9Raw ?? o.a9AmountRaw))
-                  : fmtExactA9(o.totalA9);
-                return `
-                <div class="q-feed-i" role="button" tabindex="0" style="cursor:pointer;" data-order-id="${escapeHtml(oid)}" data-order-status="${escapeHtml(desc.status)}">
-                  ${chestArtSvg(tierName, 34)}
-                  <div>
-                    <span class="q-who">${escapeHtml(L(skuHit?.zh || '宝箱', skuHit?.en || 'Chest'))}</span>
-                    <small>${escapeHtml(desc.label)}</small>
-                  </div>
-                  <span class="q-amt q-num">${escapeHtml(amtDisplay)} ›</span>
-                </div>`;
-              }).join('')}
-            </div>
-          `}
+          ${ordersBodyHtml}
         </section>
 
         <details class="q-card q-history" id="mall-base-receipt-strip" ${root.querySelector('#mall-base-receipt-strip')?.open ? 'open' : ''}>
@@ -1110,9 +1432,35 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
       openUnpaidBtn.onclick = () => openOrderDetailSheet(unpaidOrder);
     }
 
+    const ordersConnectBtn = root.querySelector('#q-chest-orders-connect');
+    if (ordersConnectBtn) {
+      ordersConnectBtn.onclick = () => tonConnect.openConnectModal();
+    }
+
+    const ordersVerifyBtn = root.querySelector('#q-chest-orders-verify');
+    if (ordersVerifyBtn) {
+      ordersVerifyBtn.onclick = () => tonConnect.openConnectModal();
+    }
+
+    const ordersRetryBtn = root.querySelector('#q-chest-orders-retry');
+    if (ordersRetryBtn && isLive) {
+      ordersRetryBtn.onclick = () => {
+        const snap = getWalletSnapshot();
+        if (snap.connected) void syncOrdersForWallet(snap.address, { fresh: true, reason: 'retry' });
+      };
+    }
+
+    const ordersRefreshBtn = root.querySelector('#q-chest-orders-refresh');
+    if (ordersRefreshBtn && isLive) {
+      ordersRefreshBtn.onclick = () => {
+        const snap = getWalletSnapshot();
+        if (snap.connected) void syncOrdersForWallet(snap.address, { fresh: true, reason: 'manual' });
+      };
+    }
+
     root.querySelectorAll('#q-chest-orders-card [data-order-id]').forEach((row) => {
       const openRow = () => {
-        const hit = orders.find((o) => String(o.orderId || o.id || '') === row.dataset.orderId);
+        const hit = ordersVisible.find((o) => String(o.orderId || o.id || '') === row.dataset.orderId);
         if (hit) openOrderDetailSheet(hit);
       };
       row.onclick = openRow;
@@ -1157,33 +1505,39 @@ export function renderChestView(root, _navigate, _param = null, _query = {}) {
     }
   };
 
+  if (isLive) {
+    unsubStore = store.subscribe(() => {
+      if (cleanupIfInactive()) return;
+      const nextSnap = getWalletSnapshot();
+      if (nextSnap.key !== activeWalletKey) {
+        resetOrdersForWallet(nextSnap);
+        paint();
+        if (nextSnap.connected) {
+          void syncOrdersForWallet(nextSnap.address, { fresh: true, reason: 'wallet_switch' });
+        }
+      }
+    });
+  }
+
   const loadAux = async () => {
     const reqAuxSeq = ++auxSeq;
     await resolveCatalog();
-    if (seq !== chestViewSeq || reqAuxSeq !== auxSeq || !root.isConnected) return;
+    if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
     paint();
 
-    const addr = store.state.user.connected ? store.state.user.address : null;
-    const [feedRes, ordersRes, chestsRes] = await Promise.allSettled([
+    const snap = getWalletSnapshot();
+    const tasks = [
       fetchChestCritFeed(8),
-      (isLive && addr) ? fetchPresaleOrders(addr) : Promise.resolve([]),
       fetchMyChests(),
-    ]);
-    const curAddr = store.state.user.connected ? store.state.user.address : null;
-    if (seq !== chestViewSeq || reqAuxSeq !== auxSeq || !root.isConnected) return;
-    if (isLive && addr !== curAddr) return;
+    ];
+    const ordersTask = (isLive && snap.connected)
+      ? syncOrdersForWallet(snap.address, { fresh: false, reason: 'load' })
+      : Promise.resolve({ ok: true, orders: [] });
+
+    const [feedRes, chestsRes] = await Promise.allSettled(tasks);
+    await ordersTask;
+    if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
     if (feedRes.status === 'fulfilled' && Array.isArray(feedRes.value)) state.feed = feedRes.value;
-    if (ordersRes.status === 'fulfilled' && Array.isArray(ordersRes.value)) {
-      if (isLive && addr) {
-        processOrdersUpdate(addr, ordersRes.value);
-        if (chestsRes.status === 'fulfilled' && chestsRes.value) {
-          state.myChests = chestsRes.value;
-          paint();
-        }
-        return;
-      }
-      state.orders = ordersRes.value;
-    }
     if (chestsRes.status === 'fulfilled' && chestsRes.value) state.myChests = chestsRes.value;
     paint();
   };

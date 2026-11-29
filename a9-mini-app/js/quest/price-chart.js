@@ -138,10 +138,11 @@ export function racePriceChart(round, demo, selectedSlot = null) {
   const deltaText = basePct === null ? '' : `${basePct >= 0 ? '+' : ''}${basePct.toFixed(1)}%`;
   const multiple = base !== null && target !== null ? (target / base).toFixed(2) : null;
   const targetLabel = multiple === null ? L('目标价', 'Target price') : L(`目标价 · 基准 ${multiple}×`, `Target · ${multiple}× baseline`);
+  const liveDot = (accepting && !preview && !status) ? '<i class="q-price-live-dot" aria-hidden="true"></i>' : '';
   const header = `<div class="q-price-row">
-    <div><small>${label}</small><b class="q-num">${fmtUsdOrDash(value)}</b>
+    <div class="q-price-cell"><small>${liveDot}${label}</small><b class="q-num">${fmtUsdOrDash(value)}</b>
       ${deltaText ? `<div class="q-price-gap ${basePct >= 0 ? 'q-up' : 'q-down'}">${L(`${deltaText} 较基准`, `${deltaText} vs baseline`)}</div>` : ''}</div>
-    <div class="q-race-quote-target"><small>${targetLabel}</small><b class="q-num q-target-price">${fmtUsdOrDash(target)}</b>${gapHtml}</div>
+    <div class="q-price-cell q-race-quote-target"><small>${targetLabel}</small><b class="q-num q-target-price">${fmtUsdOrDash(target)}</b>${gapHtml}</div>
   </div>`;
 
   const values = points.map(point => point.price);
@@ -170,9 +171,15 @@ export function racePriceChart(round, demo, selectedSlot = null) {
     if (adjacent) runs.at(-1).push(point);
     else runs.push([point]);
   }
-  const paths = runs.filter(run => run.length > 1).map(run => {
-    const line = 'M' + run.map(point => `${x(point.time)} ${y(point.price)}`).join('L');
-    return `<path class="q-race-chart-area" d="${line}L${x(run.at(-1).time)} 100H${x(run[0].time)}Z"/><path class="q-ch-line" d="${line}"/>`;
+  // 专业行情图三层叠加：发光描边（视觉强调）→ 填充区域 → 清晰主线，网格线作价格刻度参考。
+  const lineSegments = runs.filter(run => run.length > 1).map(run => 'M' + run.map(point => `${x(point.time)} ${y(point.price)}`).join('L'));
+  const runList = runs.filter(run => run.length > 1);
+  const areaPaths = runList.map((run, i) => `<path class="q-race-chart-area" d="${lineSegments[i]}L${x(run.at(-1).time)} 100H${x(run[0].time)}Z"/>`).join('');
+  const glowPaths = lineSegments.map(d => `<path class="q-ch-line-glow" d="${d}"/>`).join('');
+  const linePaths = lineSegments.map(d => `<path class="q-ch-line" d="${d}"/>`).join('');
+  const gridLines = [0.22, 0.5, 0.78].map((frac) => {
+    const yPos = (9 + 82 * frac).toFixed(2);
+    return `<line class="q-ch-grid" x1="0" x2="100" y1="${yPos}" y2="${yPos}"/>`;
   }).join('');
   const markers = preview
     ? last ? `<span class="q-race-point is-latest" style="--plot-x:${x(last.time)}%;--plot-y:${y(last.price)}%" aria-hidden="true"></span>` : ''
@@ -184,6 +191,14 @@ export function racePriceChart(round, demo, selectedSlot = null) {
 
   const validTime = resolveLastValidTime(round, last, accepting);
   const syncTime = formatSampleTime(round.syncedAt ?? round.updatedAt ?? round.fetchedAt);
+  // 交易所行情图标志性特征：当前价延伸到画布右边缘的虚线 + 悬浮价签。
+  // 仅在存在真实小时数据时渲染（与 has-hourly-data 同一判据），预览态沿用原有脈冲标记点，不重复展示。
+  const hasHourly = !preview && Boolean(last);
+  const liveY = hasHourly ? y(last.price) : null;
+  const isTrulyLive = Boolean(last?.active && accepting);
+  const liveEdge = liveY !== null ? `<line class="q-ch-live-edge${isTrulyLive ? '' : ' is-muted'}" x1="${x(last.time)}" x2="100" y1="${liveY}" y2="${liveY}"/>` : '';
+  const liveTag = liveY !== null ? `<span class="q-price-live-tag ${isTrulyLive ? 'is-live' : 'is-closed'}" style="--line-y:${liveY}%">${fmtUsdOrDash(last.price)}</span>` : '';
+  const pickedGuides = picked ? `<path class="q-race-selected-guide" d="M${x(picked.time)} 9V91"/><line class="q-race-selected-hguide" x1="0" x2="100" y1="${y(picked.price)}" y2="${y(picked.price)}"/>` : '';
   const meta = demo ? '' : `<div class="q-chart-meta">
     <span>${L('采样周期', 'Cadence')}: ${formatCadenceLabel(seconds, count)}</span>
     <span>${L('最后有效行情', 'Last valid price')}: <b class="q-num" data-price-time="1">${validTime || L('待同步', 'Pending')}</b></span>
@@ -197,14 +212,19 @@ export function racePriceChart(round, demo, selectedSlot = null) {
       <span class="q-race-band q-race-band-early" aria-hidden="true">${L('头矿', 'First 6H')}</span>
       <span class="q-race-band q-race-band-push" aria-hidden="true">${L(`封盘 · 冲价 ${pushHours}H`, `Sealed · ${pushHours}H`)}</span>
       <svg class="q-race-chart-plot" role="img" aria-label="${escapeHtml(chartLabel)}" viewBox="0 0 100 100" preserveAspectRatio="none">
-        <defs><linearGradient id="q-race-area" x2="0" y2="1"><stop stop-color="var(--q-red)" stop-opacity=".18"/><stop offset="1" stop-color="var(--q-red)" stop-opacity="0"/></linearGradient></defs>
+        <defs><linearGradient id="q-race-area" x2="0" y2="1"><stop stop-color="var(--q-red)" stop-opacity=".22"/><stop offset="1" stop-color="var(--q-red)" stop-opacity="0"/></linearGradient></defs>
+        ${gridLines}
+        ${areaPaths}
+        ${glowPaths}
         ${baseY === null ? '' : `<line class="q-ch-base" x2="100" y1="${baseY}" y2="${baseY}"/>`}
         ${targetY === null ? '' : `<line class="q-ch-target" x2="100" y1="${targetY}" y2="${targetY}"/>`}
-        ${paths}${provisionalLine}
-        ${picked ? `<path class="q-race-selected-guide" d="M${x(picked.time)} 9V91"/>` : ''}
+        ${linePaths}${provisionalLine}
+        ${liveEdge}
+        ${pickedGuides}
       </svg>
       ${targetY === null ? '' : `<span class="q-race-line-label is-target" style="--line-y:${targetY}%">${L('目标', 'Target')} ${fmtUsdOrDash(target)}</span>`}
       ${baseY === null ? '' : `<span class="q-race-line-label is-base" style="--line-y:${baseY}%">${L('基准', 'Baseline')} ${fmtUsdOrDash(base)}</span>`}
+      ${liveTag}
       ${markers}
       ${status ? `<span class="q-chart-status">${status}</span>` : ''}
     </div>${meta}`;

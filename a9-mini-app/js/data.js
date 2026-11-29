@@ -100,12 +100,55 @@ export const ENDPOINTS = Object.freeze({
   tonProofVerify: '/api/auth/ton-proof/verify'
 });
 
+const INTERNAL_ERROR_PATTERN = /PRODUCTION_CONFIG|D1_|A9_DB|KV_|R2_|ENV\.|wrangler|sqlite|stack|at\s+\S+\s*\(|binding|round_controller|jetton_master|hot_wallet|worker\/src\/|node_modules|TypeError|ReferenceError|SyntaxError|ECONNREFUSED|ENOTFOUND|SQLITE_|CF-RAY/i;
+
+const INTERNAL_ERROR_CODES = new Set([
+  'PRODUCTION_CONFIG_INCOMPLETE',
+  'SERVICE_UNAVAILABLE',
+  'INTERNAL_ERROR',
+  'DB_ERROR',
+  'D1_ERROR',
+  'CONFIG_ERROR',
+  'UPSTREAM_ERROR',
+  'BAD_GATEWAY',
+  'GATEWAY_TIMEOUT',
+  'API_ERROR',
+]);
+
+/**
+ * 将接口/网络异常映射为面向用户的安全文案，严禁透出内部绑定名、堆栈、SQL 或上游错误原文。
+ */
+export function sanitizeUserErrorMessage(errorOrCode, rawMessage = '', status = null) {
+  const errObj = (errorOrCode && typeof errorOrCode === 'object') ? errorOrCode : null;
+  const code = String(errObj ? (errObj.code || '') : (errorOrCode || '')).trim().toUpperCase();
+  const httpStatus = errObj ? (errObj.status ?? status) : status;
+  const candidate = String(errObj ? (errObj.message || '') : (rawMessage || '')).trim();
+
+  if (httpStatus === 408 || code === 'TIMEOUT') {
+    return L('请求超时，请稍后重试或先看规则。', 'Request timed out. Please retry or read the rules.');
+  }
+  if (code === 'NETWORK' || httpStatus === 0) {
+    return L('网络连接异常，请检查网络后重试。', 'Network connection unavailable. Please retry.');
+  }
+  if (code === 'BAD_RESPONSE') {
+    return L('数据暂不可用，请稍后重试。', 'Response data unavailable. Please retry.');
+  }
+  if ((typeof httpStatus === 'number' && httpStatus >= 500) || INTERNAL_ERROR_CODES.has(code) || INTERNAL_ERROR_PATTERN.test(candidate)) {
+    return L('轮次暂不可用，请稍后重试或先看规则。', 'Round temporarily unavailable. Please retry or read the rules.');
+  }
+  if (candidate && candidate.length <= 160 && !candidate.includes('\n')) {
+    return candidate;
+  }
+  return L('轮次暂不可用，请稍后重试或先看规则。', 'Round temporarily unavailable. Please retry or read the rules.');
+}
+
 export class ApiError extends Error {
-  constructor(code, message, status = null) {
+  constructor(code, message, status = null, upstreamMessage = null) {
     super(message);
     this.name = 'ApiError';
     this.code = code;
     this.status = status;
+    this.upstreamMessage = upstreamMessage;
   }
 }
 
@@ -158,20 +201,25 @@ async function request(path, { timeoutMs = config.timeoutMs, method = 'GET', bod
       try {
         body = await res.json();
       } catch (_) {
-        throw new ApiError('BAD_RESPONSE', L(`接口返回非 JSON（HTTP ${res.status}）`, `Non-JSON API response (HTTP ${res.status})`), res.status);
+        const fallbackCode = res.status >= 500 ? 'SERVICE_UNAVAILABLE' : 'BAD_RESPONSE';
+        throw new ApiError(fallbackCode, sanitizeUserErrorMessage(fallbackCode, '', res.status), res.status);
       }
       if (!body || typeof body !== 'object' || !('ok' in body)) {
-        throw new ApiError('BAD_RESPONSE', L('接口返回格式错误', 'Malformed API response'), res.status);
+        throw new ApiError('BAD_RESPONSE', sanitizeUserErrorMessage('BAD_RESPONSE', '', res.status), res.status);
       }
       if (typeof body.ts === 'number' && Number.isFinite(body.ts) && body.ts > 1_000_000_000_000) {
         serverClockOffsetMs = body.ts - Date.now();
       }
-      if (!body.ok) throw new ApiError(body.error?.code || 'API_ERROR', body.error?.message || L('接口返回错误', 'API error'), res.status);
+      if (!body.ok) {
+        const errCode = body.error?.code || (res.status >= 500 ? 'SERVICE_UNAVAILABLE' : 'API_ERROR');
+        const rawMsg = typeof body.error?.message === 'string' ? body.error.message : '';
+        throw new ApiError(errCode, sanitizeUserErrorMessage(errCode, rawMsg, res.status), res.status, rawMsg || null);
+      }
       return body.data;
     } catch (e) {
-      if (timedOut) throw new ApiError('NETWORK', L('请求超时，请重试', 'Request timed out; please retry'), 408);
+      if (timedOut) throw new ApiError('NETWORK', sanitizeUserErrorMessage('TIMEOUT', '', 408), 408);
       if (e instanceof ApiError) throw e;
-      throw new ApiError('NETWORK', L('网络异常或接口不可达，请重试', 'Network error or API unreachable; please retry'), 0);
+      throw new ApiError('NETWORK', sanitizeUserErrorMessage('NETWORK', '', 0), 0);
     } finally {
       clearTimeout(timer);
     }
@@ -213,7 +261,7 @@ export function getLastGoodSnapshot() {
 }
 
 /** 读取只读快照。先并发拉取 config + rounds 并可选通过 onPartial 先行渲染，再补齐当前轮详情 detail；失败时保留内存 lastGoodSnapshot 并标记 stale。 */
-export async function loadSnapshot({ onPartial } = {}) {
+export async function loadSnapshot({ onPartial, fresh = false } = {}) {
   const reqSeq = ++snapshotSeq;
   if (config.isDemo) {
     const demo = await loadDemoModule();
@@ -224,15 +272,13 @@ export async function loadSnapshot({ onPartial } = {}) {
 
   try {
     const [protocolConfig, rounds] = await Promise.all([
-      request(ENDPOINTS.config),
-      request(ENDPOINTS.rounds)
+      request(ENDPOINTS.config, { fresh }),
+      request(ENDPOINTS.rounds, { fresh })
     ]);
     if (!protocolConfig || !Array.isArray(rounds)) {
-      throw new ApiError('BAD_RESPONSE', L('接口返回配置或轮次格式错误', 'Invalid protocol config or rounds response'));
+      throw new ApiError('BAD_RESPONSE', sanitizeUserErrorMessage('BAD_RESPONSE'));
     }
     const focus = pickFocusRound(rounds);
-    // 轮次尚未开启（/api/config 正常、/api/rounds 为空）时允许进入只读广场与宝箱商城；
-    // detail 置 null，由各页面明确显示“待确认”，绝不伪造任何轮次或价格数据。
     if (!focus) {
       const snapshot = {
         source: 'api',
@@ -244,7 +290,7 @@ export async function loadSnapshot({ onPartial } = {}) {
         stale: false,
         partial: false,
       };
-      lastGoodSnapshot = snapshot;
+      if (reqSeq === snapshotSeq) lastGoodSnapshot = snapshot;
       return snapshot;
     }
 
@@ -258,14 +304,15 @@ export async function loadSnapshot({ onPartial } = {}) {
       stale: false,
       partial: true,
     };
-    if (typeof onPartial === 'function') {
+    if (reqSeq === snapshotSeq && typeof onPartial === 'function') {
       try { onPartial(partialSnapshot); } catch (_) {}
     }
 
     let detail = null;
     try {
-      detail = await request(ENDPOINTS.round(focus.roundId));
+      detail = await request(ENDPOINTS.round(focus.roundId), { fresh });
     } catch (detailError) {
+      const safeReason = sanitizeUserErrorMessage(detailError);
       if (lastGoodSnapshot && Number(lastGoodSnapshot.detail?.roundId) === Number(focus.roundId)) {
         return {
           ...lastGoodSnapshot,
@@ -273,7 +320,7 @@ export async function loadSnapshot({ onPartial } = {}) {
           rounds,
           stale: true,
           detailStale: true,
-          staleReason: detailError?.message || '',
+          staleReason: safeReason,
           error: detailError,
         };
       }
@@ -282,10 +329,10 @@ export async function loadSnapshot({ onPartial } = {}) {
         partial: false,
         stale: true,
         detailStale: true,
-        staleReason: detailError?.message || '',
+        staleReason: safeReason,
         error: detailError,
       };
-      lastGoodSnapshot = fallbackPartial;
+      if (reqSeq === snapshotSeq) lastGoodSnapshot = fallbackPartial;
       return fallbackPartial;
     }
 
@@ -303,7 +350,7 @@ export async function loadSnapshot({ onPartial } = {}) {
     return snapshot;
   } catch (error) {
     if (lastGoodSnapshot) {
-      return { ...lastGoodSnapshot, stale: true, staleReason: error.message, error };
+      return { ...lastGoodSnapshot, stale: true, staleReason: sanitizeUserErrorMessage(error), error };
     }
     throw error;
   }
@@ -338,10 +385,13 @@ const STAGE_BY_STATE = {
   TECHNICAL_ABORTED: 'halted'
 };
 
-/** BAM RoundDetail → a9mini 首页视图模型。服务端值优先，缺失值用 null（UI 显示明确状态）。 */
-export function mapRoundView(snapshot) {
+function buildRoundViewInternal(snapshot, { updateCurrentView = true } = {}) {
   const d = snapshot.detail || {};
   const c = snapshot.config || {};
+  const pool = c.poolState;
+  const confirmedUnopened = snapshot.source === 'api' && !snapshot.stale && !snapshot.partial &&
+    snapshot.detail == null && Array.isArray(snapshot.rounds) && snapshot.rounds.length === 0 &&
+    pool?.dataAvailable === true && (pool.currentRoundId === 0 || pool.currentRoundId === '0');
   const decimals = c.token?.decimals ?? 9;
   const candleCount = c.candleCount || 12;
   const minQualified = c.minQualifiedCandles || 8;
@@ -359,28 +409,38 @@ export function mapRoundView(snapshot) {
   const toMillis = value => Number(value) > 0 ? Number(value) * (Number(value) < 1e12 ? 1000 : 1) : null;
   const slotMs = Number(c.candleSeconds ?? 3600) * 1000;
   const observationStart = toMillis(d.observationStart ?? d.stakeCloseAt);
+  const observationEndAt = toMillis(d.observationEndAt ?? d.observationEnd)
+    ?? (observationStart && slotMs > 0 ? observationStart + candleCount * slotMs : null);
   const activeCandleEndAt = Number.isInteger(liveIndex) && liveIndex >= 0 && liveIndex < candleCount
     ? (toMillis(d.live?.periodEnd) ?? (observationStart && slotMs > 0 ? observationStart + (liveIndex + 1) * slotMs : null))
     : null;
   const livePrice = d.live ? e8ToUsd(d.live.twapPriceUsdE8) : judgePrice;
 
   const confirmedMap = new Map(
-    (d.candles || []).map(x => [Number(x.candleIndex), {
-      index: Number(x.candleIndex) + 1,
-      status: typeof x.qualified === 'boolean' ? 'closed' : 'unknown',
-      confirmed: typeof x.qualified === 'boolean',
-      bull: typeof x.qualified === 'boolean' ? x.qualified : null,
-      p: e8ToUsd(x.twapPriceUsdE8),
-      periodStart: toMillis(x.periodStart),
-      periodEnd: toMillis(x.periodEnd),
-      coverageBps: x.coverageBps,
-      digest: x.dataDigest
-    }])
+    (d.candles || []).map(x => {
+      const idx0 = Number(x.candleIndex);
+      const pStart = toMillis(x.periodStart) ?? (observationStart && slotMs > 0 && Number.isInteger(idx0) ? observationStart + idx0 * slotMs : null);
+      const pEnd = toMillis(x.periodEnd) ?? (pStart !== null && slotMs > 0 ? pStart + slotMs : null);
+      return [idx0, {
+        index: idx0 + 1,
+        status: typeof x.qualified === 'boolean' ? 'closed' : 'unknown',
+        confirmed: typeof x.qualified === 'boolean',
+        tentative: false,
+        bull: typeof x.qualified === 'boolean' ? x.qualified : null,
+        p: e8ToUsd(x.twapPriceUsdE8),
+        periodStart: pStart,
+        periodEnd: pEnd,
+        coverageBps: x.coverageBps ?? null,
+        digest: x.dataDigest ?? null
+      }];
+    })
   );
 
   const periodEnded = ['SUCCEEDED','FAILED_PERMANENT','TECHNICAL_ABORTED','SETTLING_SUCCESS','SETTLING_FAILURE'].includes(d.state);
   const candles = [];
   for (let i = 0; i < candleCount; i++) {
+    const fallbackStart = observationStart && slotMs > 0 ? observationStart + i * slotMs : null;
+    const fallbackEnd = fallbackStart !== null && slotMs > 0 ? fallbackStart + slotMs : null;
     if (confirmedMap.has(i)) {
       candles.push(confirmedMap.get(i));
     } else if (i === liveIndex) {
@@ -391,14 +451,37 @@ export function mapRoundView(snapshot) {
         tentative: true,
         bull: Boolean(d.live?.qualifiedTentative),
         p: livePrice,
+        periodStart: toMillis(d.live?.periodStart) ?? fallbackStart,
+        periodEnd: toMillis(d.live?.periodEnd) ?? fallbackEnd,
         progressBps: Number(d.live?.progressBps) || 0
       });
     } else {
       const missing = !Array.isArray(d.candles) || periodEnded || (seen !== null && i < seen) ||
         (d.state === 'OBSERVING' && (liveIndex < 0 || i < liveIndex));
-      candles.push({ index: i + 1, status: missing ? 'unknown' : 'pending', confirmed: false, bull: null, p: null });
+      candles.push({
+        index: i + 1,
+        status: missing ? 'unknown' : 'pending',
+        confirmed: false,
+        tentative: false,
+        bull: null,
+        p: null,
+        periodStart: fallbackStart,
+        periodEnd: fallbackEnd
+      });
     }
   }
+
+  const rawCandleHash = typeof d.candleHash === 'string' && d.candleHash.trim() && d.candleHash.trim() !== '0x0'
+    ? d.candleHash.trim()
+    : null;
+  const rawSettlementTxHash = typeof (d.settlementTxHash ?? d.settleTxHash ?? d.finalityTxHash) === 'string' &&
+    String(d.settlementTxHash ?? d.settleTxHash ?? d.finalityTxHash).trim()
+    ? String(d.settlementTxHash ?? d.settleTxHash ?? d.finalityTxHash).trim()
+    : null;
+  const settledAt = toMillis(d.settledAt);
+  const oracleSource = typeof (d.oracleSource ?? d.priceSource) === 'string' && String(d.oracleSource ?? d.priceSource).trim()
+    ? String(d.oracleSource ?? d.priceSource).trim()
+    : null;
 
   const view = {
     stage: STAGE_BY_STATE[d.state] || null,
@@ -422,6 +505,16 @@ export function mapRoundView(snapshot) {
     inFirst6h: Boolean(d.inFirst6h),
     earlySecondsRemaining: finiteNonNegIntOrNull(d.earlySecondsRemaining),
     earlyStakeRaw: d.earlyStakeRaw ?? null,
+    observationStart,
+    observationEndAt,
+    settledAt,
+    candleHash: rawCandleHash,
+    finalityProof: {
+      candleHash: rawCandleHash,
+      settledAt,
+      txHash: rawSettlementTxHash,
+      oracleSource,
+    },
     countdownSec: d.secondsRemaining === null || d.secondsRemaining === undefined ? null : Number(d.secondsRemaining),
     nextState: d.nextState || null,
     candlesSeen: seen,
@@ -453,12 +546,12 @@ export function mapRoundView(snapshot) {
       return null;
     })(),
     syncedAt: toMillis(d.updatedAt ?? c.syncedAt ?? snapshot.fetchedAt),
-    rewardBudgetRaw: d.rewardBudgetRaw ?? null,
+    rewardBudgetRaw: nonNegativeRaw(d.rewardBudgetRaw) !== null ? String(d.rewardBudgetRaw) : null,
     nextRoundCarryRaw: c.poolState?.dataAvailable === true && Number(c.poolState.currentRoundId) === Number(d.roundId)
       ? (c.poolState.carryRaw ?? null) : null,
     rewardBudgetA9: rawToA9(d.rewardBudgetRaw, decimals),
-    totalStakedRaw: d.totalAcceptedStakeRaw ?? null,
-    totalWeightRaw: d.totalWeightRaw ?? null,
+    totalStakedRaw: nonNegativeRaw(d.totalAcceptedStakeRaw) !== null ? String(d.totalAcceptedStakeRaw) : null,
+    totalWeightRaw: nonNegativeRaw(d.totalWeightRaw) !== null ? String(d.totalWeightRaw) : null,
     stakerCount: finiteNonNegIntOrNull(d.stakerCount ?? d.entryCount),
     entryCount: finiteNonNegIntOrNull(d.entryCount),
     successCount: Number.isInteger(c.poolState?.successCount) ? c.poolState.successCount : null,
@@ -476,11 +569,231 @@ export function mapRoundView(snapshot) {
     detailLoading: Boolean(snapshot.partial),
     detailStale: Boolean(snapshot.detailStale),
     staleReason: snapshot.staleReason || null,
+    confirmedUnopened,
+    roundAvailability: confirmedUnopened
+      ? 'unopened'
+      : snapshot.stale
+        ? 'stale'
+        : (d.state || d.roundId)
+          ? 'ready'
+          : 'unavailable',
     stakingEnabled: Boolean(c.contracts?.stakingEnabled),
     rounds: Array.isArray(snapshot.rounds) ? snapshot.rounds : [],
   };
-  currentView = view;
+  if (updateCurrentView) currentView = view;
   return view;
+}
+
+/** BAM RoundDetail → a9mini 首页视图模型。服务端值优先，缺失值用 null（UI 显示明确状态）。 */
+export function mapRoundView(snapshot) {
+  return buildRoundViewInternal(snapshot, { updateCurrentView: true });
+}
+
+/**
+ * 将单轮详情映射为独立只读战报视图（绝不覆写主快照 currentView / lastGoodSnapshot）。
+ */
+export function mapRoundDetailToView(detail, protocolConfig = {}, {
+  source = 'api',
+  label = null,
+  fetchedAt = Date.now(),
+  rounds = [],
+  requestedRoundId = null,
+  currentRoundId = null,
+} = {}) {
+  const view = buildRoundViewInternal({
+    source,
+    label: label || (source === 'fixture' ? L('测试数据', 'Demo') : L('实时数据', 'Live')),
+    fetchedAt,
+    config: protocolConfig || {},
+    rounds: Array.isArray(rounds) ? rounds : [],
+    detail,
+    stale: false,
+    partial: false,
+  }, { updateCurrentView: false });
+  const returnedRoundId = Number.isInteger(Number(detail?.roundId)) && Number(detail.roundId) > 0
+    ? Number(detail.roundId)
+    : null;
+  const reqId = Number.isInteger(Number(requestedRoundId)) && Number(requestedRoundId) > 0
+    ? Number(requestedRoundId)
+    : returnedRoundId;
+  const curId = Number.isInteger(Number(currentRoundId)) && Number(currentRoundId) > 0
+    ? Number(currentRoundId)
+    : null;
+  const missingSlotCount = (view.candles || []).filter(c => c.status === 'unknown').length;
+  return {
+    ...view,
+    requestedRoundId: reqId,
+    returnedRoundId,
+    currentRoundId: curId,
+    isHistorical: Boolean(reqId !== null && curId !== null && reqId !== curId),
+    hasMissingSamples: missingSlotCount > 0,
+    missingSlotCount,
+  };
+}
+
+/**
+ * 只读读取指定轮次战报（复用 ENDPOINTS.round(id)，绝不覆盖当前轮主快照）。
+ * 明确区分 requestedRoundId（链接请求轮号）、returnedRoundId（接口返回轮号）、currentRoundId（当前轮号），
+ * 并对轮号不匹配、不存在、缺采样、读取失败分别返回规范状态。
+ */
+export async function fetchRoundReport(roundId, {
+  fresh = false,
+  protocolConfig = null,
+  currentRoundId = null,
+  rounds = null,
+} = {}) {
+  const requestedRoundId = Number(roundId);
+  const curId = Number.isInteger(Number(currentRoundId)) && Number(currentRoundId) > 0
+    ? Number(currentRoundId)
+    : (Number.isInteger(Number(currentView?.currentRound)) && Number(currentView.currentRound) > 0
+        ? Number(currentView.currentRound)
+        : null);
+  const resolvedConfig = protocolConfig || currentView?.protocolConfig || lastGoodSnapshot?.config || {};
+  const resolvedRounds = Array.isArray(rounds) ? rounds : (currentView?.rounds || lastGoodSnapshot?.rounds || []);
+
+  if (!Number.isInteger(requestedRoundId) || requestedRoundId < 1) {
+    return {
+      ok: false,
+      status: 'invalid_id',
+      requestedRoundId: Number.isFinite(requestedRoundId) ? requestedRoundId : null,
+      returnedRoundId: null,
+      currentRoundId: curId,
+      hasMissingSamples: false,
+      missingSlotCount: 0,
+      view: null,
+      rawDetail: null,
+      errorMessage: L('链接中的轮次编号无效。', 'Invalid round number in link.'),
+    };
+  }
+
+  try {
+    let detail = null;
+    let source = 'api';
+    if (config.isDemo) {
+      const demo = await loadDemoModule();
+      detail = typeof demo.demoRoundReport === 'function' ? demo.demoRoundReport(requestedRoundId) : null;
+      source = 'fixture';
+      if (!detail) {
+        return {
+          ok: false,
+          status: 'not_found',
+          requestedRoundId,
+          returnedRoundId: null,
+          currentRoundId: curId,
+          hasMissingSamples: false,
+          missingSlotCount: 0,
+          view: null,
+          rawDetail: null,
+          errorMessage: L(`未找到第 ${requestedRoundId} 关的历史战报。`, `Stage ${requestedRoundId} report was not found.`),
+        };
+      }
+    } else {
+      detail = await request(ENDPOINTS.round(requestedRoundId), { fresh });
+    }
+
+    if (!detail || typeof detail !== 'object') {
+      return {
+        ok: false,
+        status: 'error',
+        requestedRoundId,
+        returnedRoundId: null,
+        currentRoundId: curId,
+        hasMissingSamples: false,
+        missingSlotCount: 0,
+        view: null,
+        rawDetail: null,
+        errorMessage: L(`第 ${requestedRoundId} 关战报数据格式异常，请稍后重试。`, `Stage ${requestedRoundId} report returned malformed data.`),
+      };
+    }
+
+    const returnedRoundId = Number.isInteger(Number(detail.roundId)) && Number(detail.roundId) > 0
+      ? Number(detail.roundId)
+      : null;
+
+    if (returnedRoundId !== requestedRoundId) {
+      return {
+        ok: false,
+        status: 'round_mismatch',
+        requestedRoundId,
+        returnedRoundId,
+        currentRoundId: curId,
+        hasMissingSamples: false,
+        missingSlotCount: 0,
+        view: null,
+        rawDetail: detail,
+        errorMessage: L(
+          `请求第 ${requestedRoundId} 关战报，但接口返回了第 ${returnedRoundId ?? '未知'} 关，已拦截展示以防串轮。`,
+          `Requested Stage ${requestedRoundId}, but the API returned Stage ${returnedRoundId ?? 'unknown'}. Blocked to prevent round mismatch.`
+        ),
+      };
+    }
+
+    const view = mapRoundDetailToView(detail, resolvedConfig, {
+      source,
+      fetchedAt: Date.now(),
+      rounds: resolvedRounds,
+      requestedRoundId,
+      currentRoundId: curId,
+    });
+
+    return {
+      ok: true,
+      status: view.hasMissingSamples ? 'missing_samples' : 'ready',
+      requestedRoundId,
+      returnedRoundId,
+      currentRoundId: curId,
+      hasMissingSamples: view.hasMissingSamples,
+      missingSlotCount: view.missingSlotCount,
+      view,
+      rawDetail: detail,
+      errorMessage: null,
+    };
+  } catch (err) {
+    const isNotFound = err?.status === 404 || String(err?.code || '').toUpperCase() === 'NOT_FOUND';
+    return {
+      ok: false,
+      status: isNotFound ? 'not_found' : 'error',
+      requestedRoundId,
+      returnedRoundId: null,
+      currentRoundId: curId,
+      hasMissingSamples: false,
+      missingSlotCount: 0,
+      view: null,
+      rawDetail: null,
+      error: err,
+      errorMessage: isNotFound
+        ? L(`未找到第 ${requestedRoundId} 关的历史战报记录。`, `Stage ${requestedRoundId} report was not found.`)
+        : sanitizeUserErrorMessage(err),
+    };
+  }
+}
+
+/**
+ * 防乱序历史轮次加载控制器：快速连续请求不同轮次时，旧请求晚返回会被静默丢弃，
+ * 保证视图始终停留在最新请求的轮次且不污染主快照。
+ */
+export function createHistoricalRoundLoader(fetcher = fetchRoundReport) {
+  let seq = 0;
+  let activeRoundId = null;
+  return {
+    getActiveRoundId() {
+      return activeRoundId;
+    },
+    cancel() {
+      seq += 1;
+      activeRoundId = null;
+    },
+    async load(roundId, opts = {}) {
+      const mySeq = ++seq;
+      const targetId = Number(roundId);
+      activeRoundId = Number.isInteger(targetId) && targetId > 0 ? targetId : null;
+      const result = await fetcher(roundId, opts);
+      if (mySeq !== seq) {
+        return { ignored: true, seq: mySeq, latestSeq: seq, requestedRoundId: targetId, result: null };
+      }
+      return { ignored: false, seq: mySeq, latestSeq: seq, requestedRoundId: targetId, result };
+    },
+  };
 }
 
 function assertFundsAllowedInMode() {
