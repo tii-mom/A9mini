@@ -43,17 +43,17 @@
 
 | 备份与现状登记项 | 实测记录 |
 |---|---|
-| 迁移前 Worker 部署版本 ID | 待填 |
-| 迁移前 D1 Time Travel Bookmark | 待填 |
-| 迁移前已应用迁移范围 | 待填（预期 `0001..0013`） |
-| SQL 备份文件路径与 SHA-256 | 待填 |
-| 未完成订单 / 退款 / 待领余额存量核对 | 待填 |
+| 迁移前 Worker 部署版本 ID | `0f9eb2bc-1fa9-4eab-a210-7c677b2ce58a`（2026-11-25 03:14:56 UTC，100% 流量；Wrangler `4.169.1`） |
+| 迁移前 D1 Time Travel Bookmark | `00000014-00000000-00005132-ff1c2c9cadebbe7afa61431e02725a32`（33 表 / 479 kB / 24h 写入 0） |
+| 迁移前已应用迁移范围 | `0001..0013`（13 条，待应用 `0014..0018` 共 5 条） |
+| SQL 备份文件路径与 SHA-256 | `~/.config/a9-mainnet/backups/a9mini-v15-prod-20261129-215841.sql`（16,950 字节，权限 600，SHA-256 `0d69827893061f47fd24171d48f3a2cb00624322d30af4dbff67bf7a98f04db2`） |
+| 未完成订单 / 退款 / 待领余额存量核对 | `presale_orders = 0`（未完成 0 / 待退款 0）、`promo_claims = 0`（未完成 0）、`promo_balances = 0`（正余额 0） |
 
 ### 1A.2 本地隔离恢复演练（未通过严禁执行远程迁移）
 
 按 `ops/MAINNET_LAUNCH_RUNBOOK.md` 第 1A.2 节使用仅含 `a9-restore-check` 绑定的隔离配置与全新本地持久化目录导入备份 SQL，完成后核验 `integrity_check = ok`、迁移记录表 `d1_migrations`、关键表行数及未完成订单/退款/待领余额与线上一致。
 
-- **恢复演练结果**：[ ] `integrity_check = ok` 且迁移记录、关键表行数与线上一致　　**复核人**：`________`
+- **恢复演练结果**：[x] 已通过（2026-11-29，`85 commands executed successfully`；SQLite 只读 `PRAGMA integrity_check = ok`；`d1_migrations` 13 条与线上一致；三张业务表均 0 行；临时恢复目录已清理）
 
 ### 1A.3 生产 D1 远程迁移逐文件核验表
 
@@ -61,7 +61,7 @@
 
 | 迁移文件 | 归属波次 | 核心对象 / 依赖说明 | 授权 | 执行结果 |
 |---|---|---|---|---|
-| `0001..0013` | 存量已应用 | 基线表、宝箱商城、热钱包游标、预热预留、精算加固、通知偏好 | 存量 | [ ] 已核 |
+| `0001..0013` | 存量已应用 | 基线表、宝箱商城、热钱包游标、预热预留、精算加固、通知偏好 | 存量 | [x] 已核 |
 | `0014_v17_price_unlock.sql` | 1A 基础库 | v17.0 涨价解锁轮次与账本结构 | [ ] | [ ] OK |
 | `0015_v17_1_chest_direct_payout.sql` | 1A 基础库 | v17.1 宝箱合并直发字段 | [ ] | [ ] OK |
 | `0016_v17_finality_snapshots.sql` | 增量 | `v17_round_finality_snapshots` 终局证据快照 | [ ] | [ ] OK |
