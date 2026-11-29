@@ -116,7 +116,7 @@ function buildD1Stack({ migrations = MIGRATIONS, budgetOverrides = null, require
     env: {
       A9_BOT_TOKEN: TEST_BOT_TOKEN,
       A9_ADMIN_TOKEN: 'adm-v17',
-      A9_CHEST_OPEN_ENABLED: '1',
+      A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1',
       A9_NETWORK: 'testnet',
       A9_ENVIRONMENT: 'candidate',
       ...envExtra,

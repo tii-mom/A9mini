@@ -34,7 +34,7 @@ const stateStore = {
   listRounds: () => [],
   getRound: () => null,
 };
-const ENV = { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_TON_PROOF_DOMAINS: 'a9.example', A9_NETWORK: 'testnet', A9_ADMIN_TOKEN: 'adm-p0' };
+const ENV = { A9_PILOT_MODE: 'public', A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_TON_PROOF_DOMAINS: 'a9.example', A9_NETWORK: 'testnet', A9_ADMIN_TOKEN: 'adm-p0' };
 
 function buildRouter(extra = {}) {
   const identityStore = extra.identityStore || new MemoryIdentityStore();
@@ -170,6 +170,44 @@ await test('user A cannot read, claim or order with user B\'s wallet (body / pat
   assert.equal(own.status, 200);
   assert.equal(own.body.data.walletAddress, 'EQ_WALLET_A');
   assert.equal((await presaleEngine.listOrders('EQ_WALLET_B')).length, 0);
+});
+
+await test('pilot gates new intents by signed identity while existing orders settle and refund', async () => {
+  const env = { ...ENV, A9_PILOT_MODE: 'allowlist', A9_PILOT_ALLOWLIST_TG_IDS: '6001, 6002' };
+  const { route, identityStore, presaleEngine, promoEngine } = buildRouter({ env });
+  const wallet = 'EQ_PILOT';
+  await identityStore.bindWallet('6001', wallet, 900);
+  promoEngine.creditReward(wallet, 7000000000000n);
+  const headers = await tgHeaders(6001, { nowSec: 1000 });
+  const call = (pathname, body = {}) => route({ method: 'POST', pathname, headers, body, nowSec: 1000 });
+  const buy = () => call('/api/presale/intent', { skuId: 'chest_silver', telegramUserId: '6002' });
+  const paid = await buy();
+  const late = await buy();
+  assert.equal(paid.status, 200);
+  assert.equal(late.status, 200);
+  assert.equal((await call('/api/promo/intent')).status, 200);
+  for (const [mode, ids] of [[undefined, '6001'], ['invalid', '6001'], ['allowlist', ''],
+    ['allowlist', '6001,broken'], ['allowlist', '6001,'], ['allowlist', '60010,6002']]) {
+    env.A9_PILOT_MODE = mode;
+    env.A9_PILOT_ALLOWLIST_TG_IDS = ids;
+    assert.equal((await buy()).body.error.code, 'PILOT_ACCESS_DENIED');
+    assert.equal((await call('/api/promo/intent', { telegramUserId: '6002' })).body.error.code, 'PILOT_ACCESS_DENIED');
+  }
+  const orders = await route({ method: 'GET', pathname: '/api/presale/orders/' + wallet, headers, nowSec: 1000 });
+  assert.equal(orders.body.data.length, 2);
+  await presaleEngine.ingestInbound(inbound(paid.body.data), 1001);
+  await presaleEngine.queueConfirmedPayouts(1002);
+  await presaleEngine.processPayouts(1003, { a9Broadcaster: async () => ({ txHash: 'pilot-pay' }),
+    verifier: async () => ({ state: 'CONFIRMED' }) });
+  assert.equal((await presaleEngine.getOrder(paid.body.data.orderId)).status, PRESALE_STATUS.COMPLETED);
+  const refund = await presaleEngine.ingestInbound(inbound(late.body.data), 3000);
+  assert.equal(refund.action, 'REFUND');
+  await presaleEngine.processPayouts(3001, { refundBroadcaster: async () => ({ txHash: 'pilot-refund' }),
+    verifier: async () => ({ state: 'CONFIRMED' }) });
+  assert.equal((await presaleEngine.getOrder(late.body.data.orderId)).status, PRESALE_STATUS.REFUNDED);
+  env.A9_PILOT_MODE = 'public';
+  env.A9_PILOT_ALLOWLIST_TG_IDS = '';
+  assert.equal((await buy()).status, 200);
 });
 
 await test('repeated referral submissions keep the first-touch referrer; self-referral ignored', async () => {
@@ -1332,6 +1370,7 @@ await test('D6: PresaleEngine defaults to closed; cf-worker refuses orders unles
   const idStore = new D1IdentityStore({ db });
   await idStore.bindWallet('9901', 'EQ_TRY_BUY', 1000);
   const envClosed = {
+    A9_PILOT_MODE: 'public',
     DB: db,
     A9_BOT_TOKEN: TEST_BOT_TOKEN,
     A9_PRESALE_HOT_WALLET_ADDRESS: 'EQ_PRESALE_ONLY',

@@ -137,7 +137,7 @@ await test('Real TonCenterClient.fetchWalletAccountState format: active passes, 
   });
 
   const router = createApiRouter({
-    env: { A9_BOT_TOKEN: BOT_TOKEN, A9_CHEST_OPEN_ENABLED: '1' },
+    env: { A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1' },
     stateStore: emptyStateStore,
     predictionEngine: pred,
     chestEngine: chest,
@@ -313,8 +313,9 @@ await test('Direct paid invitee (TG-only ref) unlocks vault, Captain >=50 gets 5
   assert.equal(verBlocked.body.data.captainBonus.reason, 'CHEST_OPEN_DISABLED');
 
   // With A9_CHEST_OPEN_ENABLED='1', captain receives the 5,000 A9 founding bonus
+  const pilot = { A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'allowlist', A9_PILOT_ALLOWLIST_TG_IDS: '999', A9_CHEST_OPEN_ENABLED: '1' };
   const routerBonusOpen = createApiRouter({
-    env: { A9_BOT_TOKEN: BOT_TOKEN, A9_CHEST_OPEN_ENABLED: '1' },
+    env: pilot,
     stateStore: emptyStateStore,
     promoEngine: promo,
     presaleEngine: presale,
@@ -325,6 +326,9 @@ await test('Direct paid invitee (TG-only ref) unlocks vault, Captain >=50 gets 5
     walletStateResolver: async () => ({ state: 'active', codeBoc: 'te6c' }),
     telegramGroupVerifier: async () => ({ botInGroup: true, operatorIsAdmin: true, chatId: '-100999', groupHandle: '@a9squad', tgMemberCount: 88 }),
   });
+  const denied = await routerBonusOpen({ method: 'POST', pathname: '/api/team/verify-tg', headers: hdrOwner, body: { teamId: 'TM-88' }, nowSec: 1040 });
+  assert.equal(denied.body.data.captainBonus.reason, 'PILOT_ACCESS_DENIED');
+  pilot.A9_PILOT_ALLOWLIST_TG_IDS = '1001';
   const verRes = await routerBonusOpen({ method: 'POST', pathname: '/api/team/verify-tg', headers: hdrOwner, body: { teamId: 'TM-88' }, nowSec: 1040 });
   assert.equal(verRes.status, 200);
   assert.equal(verRes.body.data.tgMemberCount, 88);
@@ -716,13 +720,19 @@ await test('POST /api/chests/open-all: 403 gate when disabled, full/tier batch o
   assert.equal(blocked.status, 403);
   assert.equal(blocked.body.error.code, 'CHEST_OPEN_DISABLED');
 
+  const pilot = { A9_BOT_TOKEN: BOT_TOKEN, A9_CHEST_OPEN_ENABLED: '1', A9_PILOT_MODE: 'allowlist', A9_PILOT_ALLOWLIST_TG_IDS: '95010' };
   const routerEnabled = createApiRouter({
-    env: { A9_BOT_TOKEN: BOT_TOKEN, A9_CHEST_OPEN_ENABLED: '1' },
+    env: pilot,
     stateStore: emptyStateStore,
     promoEngine: promo,
     chestEngine: chest,
     identityStore,
   });
+  for (const pathname of ['/api/chests/open-all', '/api/chests/ord_oa_1/open']) {
+    const denied = await routerEnabled({ method: 'POST', pathname, headers: hdr, body: { userId: '95010' }, nowSec: 8005 });
+    assert.equal(denied.body.error.code, 'PILOT_ACCESS_DENIED');
+  }
+  pilot.A9_PILOT_ALLOWLIST_TG_IDS = '9501';
   const silverRes = await routerEnabled({ method: 'POST', pathname: '/api/chests/open-all', headers: hdr, body: { tier: 'silver' }, nowSec: 8006 });
   assert.equal(silverRes.status, 200);
   assert.equal(silverRes.body.data.openedCount, 1);
@@ -893,7 +903,7 @@ await test('Paid referral 1=3 assists acceleration (Memory + D1) & self + direct
     assert.equal((await chest.getChest(goldBefore.chestId)).status, 'READY');
 
     const router = createApiRouter({
-      env: { A9_BOT_TOKEN: BOT_TOKEN, A9_CHEST_OPEN_ENABLED: '1' },
+      env: { A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1' },
       stateStore: emptyStateStore,
       promoEngine: promo,
       presaleEngine: presale,
@@ -936,7 +946,7 @@ await test('Captain founding bonus paid status (captainVaultPaid / foundingBonus
     await social.joinTeam({ teamId: 'TM-CAP-99', walletAddress: W_MEM_2, aliases: ['9903'] }, 9603);
 
     const router = createApiRouter({
-      env: { A9_BOT_TOKEN: BOT_TOKEN, A9_CHEST_OPEN_ENABLED: '1' },
+      env: { A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1' },
       stateStore: emptyStateStore,
       socialStore: social,
       predictionEngine: pred,

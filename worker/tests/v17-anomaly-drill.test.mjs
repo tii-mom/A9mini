@@ -25,7 +25,7 @@ async function setupRouterWithHeartbeat(heartbeatRef) {
   const env = {
     A9_NETWORK: 'testnet',
     A9_BOT_TOKEN: TEST_BOT_TOKEN,
-    A9_PRESALE_OPEN: '1',
+    A9_PILOT_MODE: 'public', A9_PRESALE_OPEN: '1',
     A9_REQUIRE_RUNNER_HEARTBEAT: '1',
     A9_RUNNER_HEARTBEAT_MAX_STALE_SEC: '120',
   };

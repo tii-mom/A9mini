@@ -7,5 +7,6 @@ if (window.location.origin === 'https://app.a9.lat') {
     network: 'mainnet',
     apiBase: 'https://api.a9.lat',
     liveFundsEnabled: false,
+    allowedLiveActions: [],
   };
 }

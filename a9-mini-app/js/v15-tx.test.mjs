@@ -206,4 +206,13 @@ test('wallet display formats preserve account identity across network flags and 
   assert.throws(() => formatTonAddress('not-an-address'));
 });
 
+test('wave 2 messages bind the full payable amount, destination and exact order or claim comment', () => {
+  const payTo = '0:' + '55'.repeat(32);
+  const sale = buildV15PresaleTx({ payTo, tonNano: '1050000000', memo: 'buy:order1' });
+  const promo = buildV15PromoFeeTx({ payTo, feeRequiredNano: '60000000', memo: 'claim:abc' });
+  assert.deepEqual(sale.messages, [{ address: payTo, amount: '1050000000', payload: encodeTextCommentBoc('buy:order1') }]);
+  assert.deepEqual(promo.messages, [{ address: payTo, amount: '60000000', payload: encodeTextCommentBoc('claim:abc') }]);
+  assert.notEqual(promo.messages[0].payload, encodeTextCommentBoc('claim:abcd'));
+});
+
 console.log(`All ${passed} v15 frontend tx-builder tests passed.`);

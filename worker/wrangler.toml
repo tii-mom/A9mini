@@ -43,6 +43,8 @@ database_id = "a4bb4edf-1f3c-44a2-94d7-ec73aac60bcd"
 crons = ["*/1 * * * *"]
 
 [env.production.vars]
+A9_PILOT_MODE = "allowlist"
+A9_PILOT_ALLOWLIST_TG_IDS = ""
 A9_ENVIRONMENT = "production"
 A9_PROTOCOL_VERSION = "v17"
 A9_NETWORK = "mainnet"

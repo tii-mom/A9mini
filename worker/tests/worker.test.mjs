@@ -92,7 +92,7 @@ await test('API router serves /api/health, /api/config, /api/rounds/:id, and aut
   };
   const identityStore = new MemoryIdentityStore();
   await identityStore.bindWallet('501', USER, 1000);
-  const route = createApiRouter({ env: { A9_NETWORK: 'testnet', A9_PROMO_HOT_WALLET_ADDRESS: HOT, A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore, promoEngine, identityStore });
+  const route = createApiRouter({ env: { A9_PILOT_MODE: 'public', A9_NETWORK: 'testnet', A9_PROMO_HOT_WALLET_ADDRESS: HOT, A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore, promoEngine, identityStore });
 
   const h = await route({ method: 'GET', pathname: '/api/health' });
   assert.equal(h.status, 200);
@@ -518,7 +518,7 @@ await test('POST /api/prediction/activate enforces anti-sybil capital check and 
   const identityStore = new MemoryIdentityStore();
   await identityStore.bindWallet('3001', WALLET, 1000);
   await identityStore.bindWallet('3002', WALLET2, 1000);
-  const route = createApiRouter({ env: { A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore, promoEngine: promo, presaleEngine: presale, predictionEngine: pred, identityStore });
+  const route = createApiRouter({ env: { A9_PILOT_MODE: 'public', A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore, promoEngine: promo, presaleEngine: presale, predictionEngine: pred, identityStore });
 
   pred.placeBet({ roundId: 1, userId: '3001', side: 'PASS' }, 1000);
   await pred.settleRoundBets(1, true, 18, '10000000000000', 1_000_000);
@@ -815,7 +815,7 @@ await test('D1 full-stack persistence loop (real SQLite): bindReferral -> placeB
     getRound: () => null,
   };
   const route = createApiRouter({
-    env: { A9_ADMIN_TOKEN: 'd1-adm', A9_BOT_TOKEN: TEST_BOT_TOKEN },
+    env: { A9_PILOT_MODE: 'public', A9_ADMIN_TOKEN: 'd1-adm', A9_BOT_TOKEN: TEST_BOT_TOKEN },
     stateStore, promoEngine: promo, presaleEngine: presale, socialStore: social, predictionEngine: pred, identityStore,
   });
   const H = (t) => tgHeaders(2001, { nowSec: t });
@@ -1808,7 +1808,7 @@ await test('W2-6: /api/user/:wallet scans historical tickets beyond 6 rounds, /a
   const router = createApiRouter({
     env: {
       A9_BOT_TOKEN: TEST_BOT_TOKEN,
-      A9_PRESALE_OPEN: '1',
+      A9_PILOT_MODE: 'public', A9_PRESALE_OPEN: '1',
       A9_REQUIRE_RUNNER_HEARTBEAT: '1',
       A9_RUNNER_HEARTBEAT_MAX_STALE_SEC: '120',
     },
@@ -2293,7 +2293,7 @@ await test('W2-8: Security audit regressions (queryId rotation, cursor freeze, v
     env: {
       A9_NETWORK: 'mainnet',
       A9_BOT_TOKEN: TEST_BOT_TOKEN,
-      A9_PRESALE_OPEN: '1',
+      A9_PILOT_MODE: 'public', A9_PRESALE_OPEN: '1',
       A9_REQUIRE_RUNNER_HEARTBEAT: '1',
       A9_RUNNER_HEARTBEAT_MAX_STALE_SEC: '120',
     },
@@ -2797,7 +2797,7 @@ await test('Batch B: claim preview, payout-daemon budget/rebind, Masterchain & p
   const idStore = new MemoryIdentityStore();
   await idStore.bindVerifiedWallet('7001', W1, 1000);
   const router = createApiRouter({
-    env: { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_NETWORK: 'testnet', A9_ADMIN_TOKEN: 'adm_secret_1' },
+    env: { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_NETWORK: 'testnet', A9_PILOT_MODE: 'public', A9_ADMIN_TOKEN: 'adm_secret_1' },
     stateStore: {
       getTiming: () => ({ observationSeconds: 86400 }),
       getProtocolState: () => ({ dataAvailable: true, currentRoundId: 1, successCount: 1, poolRemainingRaw: '100000000000000', poolExhaustedAt: 0 }),
@@ -3115,7 +3115,7 @@ await test('W2-11: deterministic broadcast failure degrades daemon heartbeat, an
     env: {
       A9_NETWORK: 'testnet',
       A9_BOT_TOKEN: TEST_BOT_TOKEN,
-      A9_PRESALE_OPEN: '1',
+      A9_PILOT_MODE: 'public', A9_PRESALE_OPEN: '1',
       A9_REQUIRE_RUNNER_HEARTBEAT: '1',
     },
     stateStore: { getTiming: () => ({}), getProtocolState: () => ({ dataAvailable: true, currentRoundId: 1 }), listRounds: () => [], getRound: () => null },

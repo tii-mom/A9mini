@@ -22,7 +22,7 @@ async function test(name, fn) {
 }
 
 const HOT = 'EQ_HARDEN_HOT';
-const ENV = {
+const ENV = { A9_PILOT_MODE: 'public',
   A9_BOT_TOKEN: TEST_BOT_TOKEN,
   A9_TON_PROOF_DOMAINS: 'a9.example',
   A9_NETWORK: 'testnet',

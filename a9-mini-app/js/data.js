@@ -821,9 +821,9 @@ export async function fetchPromoBalance(walletAddress) {
 }
 
 /** 查询单笔推广领奖单状态（轮询热钱包自动出账进度）。 */
-export async function fetchPromoClaim(claimId) {
+export async function fetchPromoClaim(claimId, { fresh = false } = {}) {
   if (!claimId) return null;
-  return request(ENDPOINTS.promoClaim(claimId));
+  return request(ENDPOINTS.promoClaim(claimId), { fresh });
 }
 
 /** 查询当前钱包的宝箱商城/固定兑换额度（真实只读接口）。 */

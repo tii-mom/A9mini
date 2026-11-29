@@ -49,7 +49,7 @@ function makeStack(mode = 'memory', { currentRoundId = 0, rounds = [], activeWal
     A9_ADMIN_TOKEN: ADMIN_TOKEN,
     A9_TON_PROOF_DOMAINS: 'a9.example',
     A9_NETWORK: 'testnet',
-    A9_CHEST_OPEN_ENABLED: '1',
+    A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1',
     A9_BROADCAST_ENABLED: '1',
   };
   const router = createApiRouter({

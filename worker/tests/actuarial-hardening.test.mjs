@@ -56,7 +56,7 @@ async function buildStack(backend, { budgetOverrides = null, walletStateResolver
       hotWalletAddress: HOT, open: true, promoEngine, socialStore, identityStore, chestEngine, budgetLedger,
     });
     const router = createApiRouter({
-      env: { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_ADMIN_TOKEN: 'adm-act', A9_CHEST_OPEN_ENABLED: '1', A9_TON_PROOF_DOMAINS: 'a9.example', A9_NETWORK: 'testnet' },
+      env: { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_ADMIN_TOKEN: 'adm-act', A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1', A9_TON_PROOF_DOMAINS: 'a9.example', A9_NETWORK: 'testnet' },
       stateStore, promoEngine, presaleEngine, socialStore, predictionEngine, chestEngine, budgetLedger, identityStore,
       walletStateResolver: stateResolver,
       telegramGroupVerifier,
@@ -82,7 +82,7 @@ async function buildStack(backend, { budgetOverrides = null, walletStateResolver
     db, hotWalletAddress: HOT, open: true, promoEngine, socialStore, identityStore, chestEngine, budgetLedger,
   });
   const router = createApiRouter({
-    env: { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_ADMIN_TOKEN: 'adm-act', A9_CHEST_OPEN_ENABLED: '1', A9_TON_PROOF_DOMAINS: 'a9.example', A9_NETWORK: 'testnet' },
+    env: { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_ADMIN_TOKEN: 'adm-act', A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1', A9_TON_PROOF_DOMAINS: 'a9.example', A9_NETWORK: 'testnet' },
     stateStore, promoEngine, presaleEngine, socialStore, predictionEngine, chestEngine, budgetLedger, identityStore,
     walletStateResolver: stateResolver,
     telegramGroupVerifier,

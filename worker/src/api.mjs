@@ -40,6 +40,17 @@ function publicBinding(b) {
   };
 }
 
+function pilotAllows(env, telegramUserId) {
+  if (env.A9_PILOT_MODE === 'public') return true;
+  if (env.A9_PILOT_MODE !== 'allowlist' || typeof env.A9_PILOT_ALLOWLIST_TG_IDS !== 'string') return false;
+  const ids = env.A9_PILOT_ALLOWLIST_TG_IDS.split(',').map(id => id.trim());
+  return ids.every(id => /^[1-9][0-9]*$/.test(id)) && ids.includes(telegramUserId);
+}
+
+function pilotDenied() {
+  return err('PILOT_ACCESS_DENIED', '当前仅向获准的测试账户开放', 403);
+}
+
 /**
  * 战队视图权限裁剪（P0-H）：
  * 仅对战队队长本人返回内部 tgChatId 与队长 5,000 A9 创世金库真实发放状态；
@@ -897,7 +908,8 @@ export function createApiRouter({
       // Promo hot-wallet (0.06 GRAM user-covered gas)
       if (method === 'POST' && pathname === '/api/promo/intent') {
         if (!promoEngine) return err('PROMO_DISABLED', 'promo hot wallet not configured', 503);
-        const { binding, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        const { identity, binding, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        if (!pilotAllows(env, identity.telegramUserId)) return pilotDenied();
         if (binding?.pending) {
           return err('PENDING_REBIND_ACTIVE', 'cannot create promo claim intent while a wallet rebind is pending; cancel rebind or wait for switch', 409);
         }
@@ -940,6 +952,7 @@ export function createApiRouter({
       if (method === 'POST' && pathname === '/api/presale/intent') {
         if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
         const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        if (!pilotAllows(env, identity.telegramUserId)) return pilotDenied();
         const skuId = body?.skuId ? String(body.skuId).trim() : null;
         const openMode = body?.openMode ? String(body.openMode).trim().toUpperCase() : undefined;
         const amount = body?.tonAmount ?? body?.gramAmount;
@@ -1181,7 +1194,9 @@ export function createApiRouter({
         );
         const view = sanitizeTeamView(team, binding.walletKey);
         if (chestEngine) {
-          if (env.A9_CHEST_OPEN_ENABLED === '1') {
+          if (env.A9_CHEST_OPEN_ENABLED === '1' && !pilotAllows(env, identity.telegramUserId)) {
+            view.captainBonus = { granted: false, reason: 'PILOT_ACCESS_DENIED', amountRaw: '0' };
+          } else if (env.A9_CHEST_OPEN_ENABLED === '1') {
             view.captainBonus = await chestEngine.grantCaptainFoundingBonus(
               {
                 teamId: team.teamId,
@@ -1444,6 +1459,7 @@ export function createApiRouter({
           return err('CHEST_OPEN_DISABLED', '当前真实模式处于只读验收阶段，宝箱开箱入账暂未开放', 403);
         }
         const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        if (!pilotAllows(env, identity.telegramUserId)) return pilotDenied();
         return ok(
           await chestEngine.openAllChests(
             {
@@ -1502,6 +1518,7 @@ export function createApiRouter({
         }
         const chestId = decodeURIComponent(chestOpenMatch[1]);
         const tgId = await auth.telegram();
+        if (!pilotAllows(env, tgId.telegramUserId)) return pilotDenied();
         const targetChest = typeof chestEngine.getChest === 'function' ? await chestEngine.getChest(chestId) : null;
         if (targetChest && targetChest.source === 'WARMUP_ROUND') {
           const binding = await identityStore.getBinding(tgId.telegramUserId, nowSec);

@@ -94,7 +94,17 @@ globalThis.fetch = async (target, init = {}) => {
   return {
     ok: true,
     status: 200,
-    async json() { return { ok: true, data: { payTo: 'EQ_FAKE', memo: 'claim:1', tonNano: '5000000000' }, ts: Date.now() }; },
+    async json() {
+      const common = { walletAddress: '0:' + '11'.repeat(32), expiresAt: Math.floor(Date.now()/1000) + 300 };
+      if (String(target).includes('/api/presale/orders/')) return { ok: true, data: [{
+        ...common, orderId: 'ord_live_1', payTo: 'kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18',
+        memo: 'buy:ord_live_1', payTonNano: '1050000000', status: 'PENDING_PAYMENT',
+      }] };
+      if (String(target).includes('/api/promo/claim/')) return { ok: true, data: {
+        ...common, claimId: 'abcdef', payTo: '0:' + '55'.repeat(32), memo: 'claim:abcdef',
+        feeRequiredNano: '60000000', status: 'PENDING_FEE',
+      } };
+      return { ok: true, data: { payTo: 'EQ_FAKE', memo: 'claim:1', tonNano: '5000000000' }, ts: Date.now() }; },
   };
 };
 const JS_URL = ${JSON.stringify(JS_URL)};
@@ -426,11 +436,11 @@ test('W2: URL parameter cannot enable liveFundsEnabled; only explicit injected c
   assert.equal(blocked.code, 'LIVE_FUNDS_DISABLED');
   assert.equal(blocked.txCount, 0);
 
-  // 2) Explicit injected liveFundsEnabled: true enables all real TON Connect wallet flows (including v17 EarlyExit & Instant Cashout)
+  // 2) Wave 2 allows only server-verified presale and promo payments
   const enabled = runScenario(
     {
-      href: 'https://a9.lat/?mode=live',
-      injectedConfig: { mode: 'live', apiBase: 'https://api.a9.lat', liveFundsEnabled: true },
+      href: 'https://a9.lat/?mode=live&allowedLiveActions=stake#/claim',
+      injectedConfig: { mode: 'live', apiBase: 'https://api.a9.lat', liveFundsEnabled: true, allowedLiveActions: ['presale', 'promo'] },
       sdkConnected: true,
       startParam: 'invite_100',
     },
@@ -498,27 +508,30 @@ test('W2: URL parameter cannot enable liveFundsEnabled; only explicit injected c
       const origSend = tonConnect.ui.sendTransaction.bind(tonConnect.ui);
       tonConnect.ui.sendTransaction = async (tx) => { txs.push(tx); return origSend(tx); };
 
-      const rPresale = await tonConnect.sendV15PresaleTx({
-        payTo: 'kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18',
-        tonNano: '990000000',
-        memo: 'buy:ord_live_1',
-      });
-      const rPromo = await tonConnect.sendV15PromoFee({
-        payTo: 'kQAZFnSDKMIwiflOo8YWiNweqnxTRuwejtg7qmic4pjf1rIP',
-        feeRequiredNano: '60000000',
-        memo: 'claim:cl_live_1',
-      });
-      const rStake = await tonConnect.sendV15StakeA9({
+      const assert = (await import('node:assert/strict')).default;
+      const order = { orderId: 'ord_live_1', payTo: 'kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18',
+        payTonNano: '1050000000', memo: 'buy:ord_live_1' };
+      const intent = { claimId: 'abcdef', payTo: '0:' + '55'.repeat(32), feeRequiredNano: '60000000', memo: 'claim:abcdef' };
+      for (const patch of [{payTo: intent.payTo}, {payTonNano:'1'}, {memo:'buy:other'}]) {
+        await assert.rejects(tonConnect.sendV15PresaleTx({...order,...patch}), {code:'LIVE_INTENT_MISMATCH'});
+      }
+      for (const patch of [{payTo: order.payTo}, {feeRequiredNano:'1'}, {memo:'claim:other'}]) {
+        await assert.rejects(tonConnect.sendV15PromoFee({...intent,...patch}), {code:'LIVE_INTENT_MISMATCH'});
+      }
+      const rPresale = await tonConnect.sendV15PresaleTx(order);
+      const rPromo = await tonConnect.sendV15PromoFee(intent);
+      await assert.rejects(tonConnect.sendV15StakeA9({
         userJettonWallet: 'kQAZFnSDKMIwiflOo8YWiNweqnxTRuwejtg7qmic4pjf1rIP',
         roundController: 'kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18',
         userAddress: '0:' + '11'.repeat(32),
         amountA9Raw: '1000000000000',
         roundId: 256,
-      });
-      const rClaim = await tonConnect.sendV15TicketClaim('kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18');
-      const rInstant = await tonConnect.sendV15TicketClaim('kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18', 101n, { instantDiscount: true });
-      const rEarlyExit = await tonConnect.sendV17TicketEarlyExit('kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18', 102n);
+      }), {code:'LIVE_ACTION_DISABLED'});
+      await assert.rejects(tonConnect.sendV15TicketClaim('kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18'), {code:'LIVE_ACTION_DISABLED'});
+      await assert.rejects(tonConnect.sendV15TicketClaim('kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18', 101n, { instantDiscount: true }), {code:'LIVE_ACTION_DISABLED'});
+      await assert.rejects(tonConnect.sendV17TicketEarlyExit('kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18', 102n), {code:'LIVE_ACTION_DISABLED'});
 
+      await assert.rejects(tonConnect._dispatch({}, 'presale'), {code:'LIVE_ACTION_DISABLED'});
       await requestChestPurchaseIntent({ walletAddress: '0:' + '11'.repeat(32), skuId: 'chest_bronze', openMode: 'BOOST' });
       await openChestById('ch_live_1', null, '0:' + '11'.repeat(32));
 
@@ -526,7 +539,7 @@ test('W2: URL parameter cannot enable liveFundsEnabled; only explicit injected c
         liveFundsEnabled: config.liveFundsEnabled,
         fundsEnabled: store.fundsEnabled,
         txCount: sdkCalls.sendTransaction,
-        simulatedFlags: [rPresale.simulated, rPromo.simulated, rStake.simulated, rClaim.simulated, rInstant.simulated, rEarlyExit.simulated],
+        simulatedFlags: [rPresale.simulated, rPromo.simulated],
         amounts: txs.map((t) => t.messages[0].amount),
         fetchUrls: fetchCalls.map((f) => f.url),
       }));
@@ -535,9 +548,9 @@ test('W2: URL parameter cannot enable liveFundsEnabled; only explicit injected c
 
   assert.equal(enabled.liveFundsEnabled, true);
   assert.equal(enabled.fundsEnabled, true);
-  assert.equal(enabled.txCount, 6);
-  assert.deepEqual(enabled.simulatedFlags, [false, false, false, false, false, false]);
-  assert.deepEqual(enabled.amounts, ['990000000', '60000000', '300000000', '220000000', '340000000', '340000000']);
+  assert.equal(enabled.txCount, 2);
+  assert.deepEqual(enabled.simulatedFlags, [false, false]);
+  assert.deepEqual(enabled.amounts, ['1050000000', '60000000']);
   assert.ok(enabled.fetchUrls.some((u) => u.endsWith('/api/presale/intent')));
   assert.ok(enabled.fetchUrls.some((u) => u.endsWith('/api/chests/ch_live_1/open')));
 });
@@ -684,7 +697,7 @@ test('Strict CSP guardrail: index.html has zero inline <script> blocks and _head
     assert.equal(body.trim(), '', `inline <script> body must be empty, found: ${body.trim().slice(0, 40)}`);
   }
   assert.match(indexHtml, /<script\s+src="\.\/js\/theme-init\.js"><\/script>/);
-  assert.match(indexHtml, /<script\s+src="\.\/js\/runtime-config\.js"><\/script>/);
+  assert.match(indexHtml, /<script\s+src="\.\/js\/runtime-config\.js\?v=[a-zA-Z0-9-]+"><\/script>/);
 
   const headersTxt = readFileSync(join(miniAppDir, '_headers'), 'utf8');
   const cspMatch = headersTxt.match(/Content-Security-Policy:\s*([^\r\n]+)/i);
@@ -1299,7 +1312,7 @@ test('Batch C: lockMode blocks ?mode=demo, TON Connect enforces mainnet chain & 
   const lockedOut = runScenario(
     {
       href: 'https://app.a9.lat/?mode=demo',
-      injectedConfig: { mode: 'live', lockMode: true, network: 'mainnet', apiBase: 'https://api.a9.lat', liveFundsEnabled: true },
+      injectedConfig: { mode: 'live', lockMode: true, network: 'mainnet', apiBase: 'https://api.a9.lat', liveFundsEnabled: true, allowedLiveActions: ['promo'] },
       sdkConnected: true,
     },
     `
@@ -1328,7 +1341,7 @@ test('Batch C: lockMode blocks ?mode=demo, TON Connect enforces mainnet chain & 
 
       // Inside Telegram Mini App with restored_binding -> succeeds and injects network: '-239' + from
       window.Telegram = { WebApp: { initData: 'user=%7B%22id%22%3A123%7D' } };
-      await tonConnect.sendV15TicketClaim('0:' + '55'.repeat(32));
+      await tonConnect.sendV15PromoFee({claimId:'abcdef', payTo:'0:' + '55'.repeat(32), feeRequiredNano:'60000000', memo:'claim:abcdef'});
 
       console.log(JSON.stringify({
         mode: config.mode,
@@ -2784,4 +2797,22 @@ test('Bottom tabbar layout, viewport gap, first-paint sync & dark contrast polis
   assert.ok(!/grid-template-columns:\s*[^;]*(?<!minmax\(0,\s*)1fr/.test(questCss), 'quest.css grids should use minmax(0, 1fr) to prevent 320px overflow');
   assert.ok(appJs.includes('function setManagedInterval('), 'app.js must manage global interval handles');
   assert.ok(appJs.includes('_syncInFlight'), 'app.js live poll must guard against overlapping syncData calls');
+});
+
+test('wave 2 rejects missing or malformed action settings and URL action injection', () => {
+  for (const allowedLiveActions of [undefined, null, 'promo', ['presale', 'unknown'], {}, []]) {
+    const out = runScenario({
+      href: 'https://app.a9.lat/?allowedLiveActions=promo#/market',
+      injectedConfig: { mode: 'live', network: 'mainnet', liveFundsEnabled: true, allowedLiveActions },
+    }, `
+      const { config } = await import(JS_URL + '/config.js');
+      const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+      tonConnect.assertWalletReadyForLiveTx = () => true;
+      let code;
+      try { await tonConnect.sendV15PromoFee({claimId:'abc', payTo:'0:'+'11'.repeat(32), memo:'claim:abc'}); }
+      catch (e) { code = e.code; }
+      console.log(JSON.stringify([config.allowedLiveActions, code, sdkCalls.sendTransaction]));
+    `);
+    assert.deepEqual(out, [[], 'LIVE_ACTION_DISABLED', 0]);
+  }
 });

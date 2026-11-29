@@ -141,6 +141,12 @@ const resolvedMode = readMode();
 const resolvedNetwork = readNetwork();
 const resolvedApi = resolveApiBase();
 
+const actions = injected.allowedLiveActions;
+const allowedLiveActions = Object.freeze(
+  Array.isArray(actions) && Array.from(actions).every(action => ['presale', 'promo'].includes(action))
+    ? [...new Set(actions)] : []
+);
+
 export const config = Object.freeze({
   mode: resolvedMode,
   lockMode: injected.lockMode === true,
@@ -153,6 +159,7 @@ export const config = Object.freeze({
   // 真实资金签名总闸：仅允许由受信任部署配置 window.__A9_CONFIG__.liveFundsEnabled === true 显式开启，
   // 绝不接受 URL 参数覆盖，默认严格保持 false（只读验收态）。
   liveFundsEnabled: resolvedMode === 'live' && injected.liveFundsEnabled === true,
+  allowedLiveActions,
   stakeProtocolVersion: resolveStakeProtocolVersion(injected.stakeProtocolVersion),
   timeoutMs: Number(params.get('timeout')) > 0 ? Number(params.get('timeout')) : 15000,
   pollMs: Number(params.get('poll')) > 0 ? Number(params.get('poll')) : 15000

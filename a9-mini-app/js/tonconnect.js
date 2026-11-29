@@ -15,13 +15,16 @@ import { icon } from './icons.js';
 import { L } from './i18n.js';
 import { buildV15StakeTx, buildV15ClaimTx, buildV17EarlyExitTx, buildV15PromoFeeTx, buildV15PresaleTx, parseTonAddress, formatTonAddress } from './v15-tx.js';
 import { A9TMA as TMA } from './tma.js';
-import { fetchMe, requestTonProofPayload, submitTonProof } from './data.js';
+import { fetchPresaleOrders, fetchPromoClaim, fetchMe, requestTonProofPayload, submitTonProof } from './data.js';
 import { openTxRiskConfirmModal } from './tx-ux.js';
 
 /** 真实模式且在 Telegram 内：钱包归属需通过 ton_proof 由服务端验证。 */
 const proofFlowEnabled = () => !config.isDemo && Boolean(TMA.getRawInitData());
 /** 真实模式且生产配置已显式开启实盘资金总闸。 */
 const liveFundsReady = () => !config.isDemo && config.liveFundsEnabled === true;
+
+const presalePayment = Symbol('presale');
+const promoPayment = Symbol('promo');
 
 export function canonicalWalletKey(addr) {
   const s = String(addr || '').trim();
@@ -103,6 +106,12 @@ const RETURN_START_PARAM_RE = /^(?:tonconnect(?:[-_]|$)|tc_ret(?:_|$))/i;
 function createFundsDisabledError(reason = null) {
   const err = new Error(reason || getLiveReadonlyReason());
   err.code = 'LIVE_FUNDS_DISABLED';
+  return err;
+}
+
+function invalidPaymentIntent() {
+  const err = new Error(L('付款信息已变化，请重新获取', 'Payment details changed; refresh the intent'));
+  err.code = 'LIVE_INTENT_MISMATCH';
   return err;
 }
 
@@ -680,17 +689,58 @@ class A9TonConnect {
    * - live 只读态（liveFundsEnabled=false）：一律抛出 LIVE_FUNDS_DISABLED，绝不调用 ui.sendTransaction。
    * - live 实盘态（liveFundsEnabled=true）：核验 SDK 与已连钱包后调用 TON Connect 2.0 sendTransaction。
    */
-  async _dispatch(tx, action = 'demo_tx') {
+  async _dispatch(tx, action = 'demo_tx', paymentId = null) {
     if (config.isDemo) {
       const demo = await loadDemoModule();
       return demo.demoWalletSendResult(action);
     }
     // 实盘签发瞬间复验总闸、SDK、网络、ton_proof 与绑定钱包一致性，消除确认卡停留期间的 TOCTOU 窗口
     this.assertWalletReadyForLiveTx();
+    const kind = action === presalePayment ? 'presale' : action === promoPayment ? 'promo' : null;
+    if (!config.allowedLiveActions.includes(kind)) {
+      throw Object.assign(new Error(L('当前阶段未开放此签名', 'Signing this action is disabled')), { code: 'LIVE_ACTION_DISABLED' });
+    }
+    const wallet = store.state.user.address;
+    const network = this.getExpectedNetwork();
+    const presale = kind === 'presale';
+    if (typeof paymentId !== 'string' || !paymentId) throw invalidPaymentIntent();
+    let record;
+    if (presale) {
+      const orders = await fetchPresaleOrders(wallet, { fresh: true });
+      record = Array.isArray(orders) && orders.find(order => order?.orderId === paymentId);
+    } else {
+      record = await fetchPromoClaim(paymentId, { fresh: true });
+    }
+    if (!record || canonicalWalletKey(record.walletAddress) !== canonicalWalletKey(wallet) ||
+        record.status !== (presale ? 'PENDING_PAYMENT' : 'PENDING_FEE') ||
+        record.memo !== (presale ? 'buy:' : 'claim:') + paymentId ||
+        !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= 0) {
+      throw invalidPaymentIntent();
+    }
+    if (!presale && (record.claimId !== paymentId || record.feeRequiredNano !== '60000000')) {
+      throw invalidPaymentIntent();
+    }
+    const { payTo, memo, expiresAt } = record;
+    const details = { payTo, memo, expiresAt, network };
+    const verified = presale
+      ? buildV15PresaleTx({ ...details, tonNano: record.payTonNano })
+      : buildV15PromoFeeTx({ ...details, feeRequiredNano: record.feeRequiredNano });
+    const expected = verified.messages[0];
+    const requested = tx.messages[0];
+    if (tx.messages.length !== 1 || requested.address !== expected.address ||
+        requested.amount !== expected.amount || requested.payload !== expected.payload ||
+        this.getExpectedNetwork() !== network) {
+      throw invalidPaymentIntent();
+    }
+    this.assertWalletReadyForLiveTx();
     const expectedChain = this.getExpectedChainId();
     const fromAddr = this.ui?.wallet?.account?.address || store.state.user.address || undefined;
+    if (canonicalWalletKey(fromAddr) !== canonicalWalletKey(wallet) ||
+        canonicalWalletKey(store.state.user.address) !== canonicalWalletKey(wallet)) {
+      throw invalidPaymentIntent();
+    }
     const outboundTx = {
-      ...tx,
+      ...verified,
       ...(expectedChain ? { network: expectedChain } : {}),
       ...(fromAddr ? { from: fromAddr } : {}),
     };
@@ -699,7 +749,7 @@ class A9TonConnect {
       return {
         simulated: false,
         boc: res?.boc || null,
-        action,
+        action: presale ? 'demo_v15_presale' : 'demo_v15_promo',
       };
     } catch (e) {
       const msg = String(e?.message || e || '');
@@ -787,7 +837,7 @@ class A9TonConnect {
       err.code = 'BAD_PROMO_INTENT';
       throw err;
     }
-    return await this._dispatch(buildV15PromoFeeTx({ ...intent, network: this.getExpectedNetwork() }), 'demo_v15_promo');
+    return await this._dispatch(buildV15PromoFeeTx({ ...intent, network: this.getExpectedNetwork() }), promoPayment, intent.claimId);
   }
 
   /** v16 宝箱商城 / A9 固定兑换 GRAM 支付（memo = buy:<orderId>，实付含 0.06 GRAM 发币 Gas）。 */
@@ -806,7 +856,7 @@ class A9TonConnect {
       memo: order.memo,
       expiresAt: order.expiresAt || null,
       network: this.getExpectedNetwork(),
-    }), 'demo_v15_presale');
+    }), presalePayment, order.orderId);
   }
 }
 
