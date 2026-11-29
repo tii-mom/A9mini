@@ -11,7 +11,7 @@
 | 1 | 正式域名 | 前端域名（如 `https://app.<domain>`）与 API 域名（如 `https://api.<domain>`） | Cloudflare DNS 接入正式域名并开启 HTTPS 代理 |
 | 2 | 正式 Telegram Bot | `A9_BOT_TOKEN`（Secret）、`A9_TG_WEBHOOK_SECRET`（Secret，>=16位）与 `A9_TG_BOT_HANDLE`（不含 `@`） | `@BotFather` 执行 `/newbot` 与 `/newapp` 绑定前端域名；`openssl rand -hex 24` 生成 Webhook Secret |
 | 3 | 主网 TonCenter Key | `TONCENTER_API_KEY`（Worker Secret）与 `TONCENTER_MAINNET_API_KEY`（Acton 1.1.0 主网 Key，建议 >= 10 RPS） | `@tonapibot` 或 toncenter.com 申请 Mainnet Key（CLI 会自动从 `TONCENTER_API_KEY` 映射） |
-| 4 | 主网钱包（7 个角色 / 当前锁定包 6 个独立 W5 地址） | 链上 5 角色（`deployer`、`treasury`、`keeper`、`roundOpener`、`teamWallet`）+ 波次 2 双独立热钱包（`presaleHotWallet`、`promoHotWallet`，严禁复用或混用）。当前锁定部署包 `ops/deploy-console/bundle-mainnet-v17.0.json` 中 `keeper` 与 `roundOpener` 合用同一地址（`UQA1vS1TvBUBEr0jTEBDbexKsDIL_74tOfleC08UmU32dLOI`），**角色合设仍需业主书面确认，不得自行更换地址或重新生成主网钱包** | 主网统一按 **W5 (`v5r1`, `chain = -239`)** 实际地址与 `signer-manifest.json`（含公开 `StateInit`）核验；波次 1B 支持外部手机/硬件 W5 扫码控制台（`ops/deploy-console/server.mjs`）或本机独立 `v5r1` 签名来源；不再以 `v4r2` 生成示例作为默认上线流程；助记词离线冷备 |
+| 4 | 主网钱包（7 个角色 / 当前锁定包 5 个独立 W5 + 1 个 2/3 多签） | 链上 5 角色（`deployer`、`treasury`、`keeper`、`roundOpener`、`teamWallet`）+ 波次 2 双独立热钱包（`presaleHotWallet`、`promoHotWallet`，严禁复用或混用）。当前锁定部署包 `ops/deploy-console/bundle-mainnet-v17.0.json` 中 `keeper` 与 `roundOpener` 已统一指向业主批准的 2/3 主网多签（`EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5`），**不得自行更换地址或重新生成主网钱包** | 主网统一按 **W5 (`v5r1`, `chain = -239`)** 实际地址与 `signer-manifest.json`（含公开 `StateInit`）核验；波次 1B 支持外部手机/硬件 W5 扫码控制台（`ops/deploy-console/server.mjs`）或本机独立 `v5r1` 签名来源；波次 3 轮次开轮/结算支持 `round-ops.mjs --export-multisig` 只读导出并由 2/3 多签双人审批；助记词离线冷备 |
 | 5 | 团队多签/硬件地址 | `A9_TEAM_WALLET_ADDRESS`（主网部署 `RoundController` 时永久固化） | 硬件钱包或 TON Multisig 主网地址 |
 | 6 | 管理与 D1 Token | `A9_ADMIN_TOKEN`（Secret）与 `CLOUDFLARE_API_TOKEN`（仅 `Account: D1: Edit` 权限） | `openssl rand -hex 32` 与 Cloudflare Dashboard API Tokens |
 | 7 | 代币元数据 JSON | `A9_METADATA_URI`（如 `https://app.a9.lat/a9.json`） | 上传符合 TEP-64 的 `a9.json`（精度 9、名称、Logo）至正式前端静态域 |
@@ -19,7 +19,7 @@
 建议主网启动 GRAM 储备（余额仅通过只读查询核对，严禁自动充值或跨钱包调拨）：
 - `deployer`：`>= 5 GRAM`（部署合约 Gas）
 - `treasury`：`>= 3 GRAM`（`10,000,000,000 A9` 一次铸造弃权 + `8,200,000,000 A9` 注资 RoundController）
-- `keeper` / `roundOpener`（当前合用地址）：`>= 3 GRAM`
+- `keeper` / `roundOpener`（2/3 主网多签 `EQDtbJ...3vK5`）：`>= 3 GRAM`（启动前须完成 0.01 GRAM 2/3 自转自检）
 - `presaleHotWallet`：`>= 5 GRAM`（A9 发币与被动退款 Gas 垫底）
 - `promoHotWallet`：`>= 3 GRAM`（启动储备，用户每次 0.06 GRAM 找零持续净增）
 
@@ -188,7 +188,7 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES node scripts/setup-tg-bot.mjs --execute \
 **前置门禁与波次 3 技术待办（完成并独立验收前严禁开启波次 3）**：
 - **波次 3 技术待办 1 — 主网返佣/空投终局核验服务**：在链上终局、实际通关奖金、真实参与者与随机种子证据核验服务完成并独立验收前，主网 `POST /api/admin/v17/stake-referral/settle` 与 `POST /api/admin/v17/airdrop/draw` 代码级保持 `503 V17_CHAIN_SETTLEMENT_UNAVAILABLE`；
 - **波次 3 技术待办 2 — 正式行情采集与轮次结算链路**：STON.fi 主网 A9/GRAM 初始流动性池建立后，完成 12 根 1H K 线采集、时间对齐与异常（缺段/重复/陈旧价格）自动化验证，主网严禁手工达标数旁路；
-- **波次 3 技术待办 3 — 外部 W5 运维签名通道与角色合设确认**：若主网 `keeper` / `roundOpener` 不放在本机 `wallets.toml` 而由外部手机/硬件 W5 签名，须在开轮前补充外部 W5 轮次签名通道；同时须获业主书面确认接受 `bundle-mainnet-v17.0.json` 中 `keeper` / `roundOpener` 合用同一地址的现状；
+- **波次 3 技术待办 3 — 2/3 多签主网自检与运维通道**：`round-ops.mjs --export-multisig` 只读提案导出与 2/3 多签全流程已在测试网闭环验收（见 `ops/测试网 2-3 多签与小程序全流程演练记录.md`）；主网开轮前须完成主网 2/3 多签（`EQDtbJ...3vK5`）的 0.01 GRAM 自转自检及业主书面确认；
 - 再次核对 `RoundController` JettonWallet 余额精确为 `8,200,000,000 A9` 且 `teamWallet` 为正确多签/硬件地址；
 
 ### 3.1 轮次日常运维（主网强制严格 12 根 1H K 线对齐）
