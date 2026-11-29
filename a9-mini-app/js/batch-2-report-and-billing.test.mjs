@@ -396,7 +396,8 @@ test('Share link roundtrip, cancel, legacy copy, unavailable fallback, zero priv
   renderTeamView(teamRoot1, () => {});
   assert.match(teamRoot1.innerHTML, /id="q-team-round-report-card"/);
   assert.match(teamRoot1.innerHTML, /第 3 关/);
-  assert.match(teamRoot1.innerHTML, /无需持币/);
+  assert.match(teamRoot1.innerHTML, /本轮公开战报/);
+  assert.match(teamRoot1.innerHTML, /id="q-team-open-round-report"/);
   teamRoot1.isConnected = false;
 
   store.update((s) => { s.round.currentRound = null; });

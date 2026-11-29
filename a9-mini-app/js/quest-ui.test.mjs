@@ -2689,7 +2689,7 @@ test('rc1-02: Instant cashout bill rejects missing burn fields, blocks matured t
     await new Promise((r) => setTimeout(r, 15));
     const l1Html = byId.get('modal-root')?.innerHTML || '';
     assert.match(l1Html, /id="q-instant-cashout-sheet"/);
-    assert.match(l1Html, /确认销毁 560 A9/);
+    assert.match(l1Html, /销毁 560 A9/);
     assert.match(l1Html, /1,440 A9/);
 
     // Layer 2 cancel -> 0 sends & same quote numbers

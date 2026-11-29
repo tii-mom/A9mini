@@ -40,9 +40,9 @@ test('5f 视觉规范：tokens.css 圆角 3 档/字号 5 档、--red=#E60012 与
   const lightVars = parseCssVars(tokensCss.slice(0, darkIdx));
   const darkVars = { ...lightVars, ...parseCssVars(tokensCss.slice(darkIdx)) };
 
-  // 圆角 3 档与字号 5 档
-  assert.equal(lightVars['--radius-lg'], '16px');
-  assert.equal(lightVars['--radius-md'], '12px');
+  // 圆角 3 档与字号 5 档（任天堂高彩度浑圆玩具规范：20 / 14 / 999px）
+  assert.equal(lightVars['--radius-lg'], '20px');
+  assert.equal(lightVars['--radius-md'], '14px');
   assert.equal(lightVars['--radius-pill'], '999px');
   assert.equal(lightVars['--fs-xs'], '11px');
   assert.equal(lightVars['--fs-sm'], '12px');

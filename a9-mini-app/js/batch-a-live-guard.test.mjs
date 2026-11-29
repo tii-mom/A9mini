@@ -2520,3 +2520,151 @@ test('wallet modal shares the in-flight proof challenge with SDK startup', () =>
     params: [{ state: 'loading' }, { state: 'ready', value: { tonProof: 'proof-challenge' } }],
   });
 });
+
+test('Phase 2: Option B in-drawer 2-step slide confirmation (zero nested modals) & 4-Tab order (玩 → 补币 → 领钱 → 拉人)', () => {
+  const miniAppDir = dirname(JS_DIR);
+  const appSrc = readFileSync(join(JS_DIR, 'app.js'), 'utf8');
+  const indexHtml = readFileSync(join(miniAppDir, 'index.html'), 'utf8');
+
+  // 1) Verify TABS order in app.js: round -> market -> rewards -> team
+  const tabsBlockMatch = appSrc.match(/const\s+TABS\s*=\s*\[([\s\S]*?)\];/);
+  assert.ok(tabsBlockMatch, 'TABS array must exist in app.js');
+  const tabKeys = [...tabsBlockMatch[1].matchAll(/key:\s*'([^']+)'/g)].map((m) => m[1]);
+  assert.deepEqual(tabKeys, ['round', 'market', 'rewards', 'team'], 'TABS order must follow 玩 → 补币 → 领钱 → 拉人');
+
+  // 2) Verify static #app-tabbar order in index.html: #/round -> #/market -> #/rewards -> #/team
+  const navMatch = indexHtml.match(/<nav[^>]*id="app-tabbar"[\s\S]*?<\/nav>/);
+  assert.ok(navMatch, '#app-tabbar must exist in index.html');
+  const navHrefs = [...navMatch[0].matchAll(/href="(#\/[^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(navHrefs, ['#/round', '#/market', '#/rewards', '#/team'], 'index.html tabbar order must match app.js TABS');
+
+  // 3) Verify Option B in-drawer 2-step slide confirmation without nested openModal
+  const out = runScenario(
+    {
+      href: 'https://app.a9.lat/?mode=live',
+      injectedConfig: { mode: 'live', apiBase: 'https://api.a9.lat', liveFundsEnabled: true },
+    },
+    `
+      const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+      const addr = 'UQBqTR8EYSz-uNKIBODC-3z0vOFlqoBGzLJb38wJOvCuiwbX';
+
+      const mkClassList = (initial = []) => {
+        const set = new Set(initial);
+        return {
+          add(...cls) { cls.forEach((c) => set.add(c)); },
+          remove(...cls) { cls.forEach((c) => set.delete(c)); },
+          contains(c) { return set.has(c); },
+        };
+      };
+
+      const step2Els = new Map();
+      let modalRootOverwriteCount = 0;
+      const modalRoot = {
+        classList: mkClassList([]), // open (not hidden)
+        _html: '<div class="q-sheet-viewport">initial</div>',
+        set innerHTML(v) {
+          modalRootOverwriteCount += 1;
+          this._html = String(v);
+        },
+        get innerHTML() { return this._html; },
+      };
+      const sheetTrack = {
+        classList: mkClassList([]),
+        dataset: { step: '1' },
+      };
+      const pane1Attrs = {};
+      const sheetPane1 = {
+        setAttribute(k, v) { pane1Attrs[k] = String(v); },
+      };
+      const pane2Attrs = {};
+      const sheetPane2 = {
+        _html: '',
+        setAttribute(k, v) { pane2Attrs[k] = String(v); },
+        set innerHTML(html) {
+          this._html = String(html);
+          const okDisabled = /id="tx-confirm-ok"[^>]*disabled/.test(this._html);
+          step2Els.set('tx-confirm-back', { onclick: null });
+          step2Els.set('tx-confirm-ok', { disabled: okDisabled, onclick: null });
+          step2Els.set('tx-confirm-cancel', { onclick: null });
+          step2Els.set('tx-confirm-close', { onclick: null });
+          step2Els.set('tx-confirm-copy-addr', { onclick: null });
+        },
+        get innerHTML() { return this._html; },
+      };
+
+      globalThis.document.getElementById = (id) => {
+        if (id === 'modal-root') return modalRoot;
+        if (id === 'q-sheet-track') return sheetTrack;
+        if (id === 'q-sheet-pane-1') return sheetPane1;
+        if (id === 'q-sheet-pane-2') return sheetPane2;
+        return step2Els.get(id) || null;
+      };
+
+      // Step A: Open Step 2 inside drawer -> click Back -> slides back to Step 1, outer modal stays open
+      const dismissReasons = [];
+      const pBack = tonConnect.confirmBeforeSign({
+        title: '确认冲关签名',
+        targetAddress: addr,
+        principalText: '1,000 A9',
+        gasText: '0.30 GRAM',
+        totalText: '1,000 A9 + 0.30 GRAM',
+        onDismiss: (r) => dismissReasons.push(r),
+      });
+      const step2Active = sheetTrack.classList.contains('is-step2') && sheetTrack.dataset.step === '2';
+      const pane2HasAddr = sheetPane2.innerHTML.includes('tonviewer.com/' + addr);
+      const modalNotOverwritten = modalRootOverwriteCount === 0;
+      const ariaOnStep2 = { p1: pane1Attrs['aria-hidden'], p2: pane2Attrs['aria-hidden'] };
+
+      step2Els.get('tx-confirm-back')?.onclick?.();
+      const backResult = await pBack;
+      const afterBackState = {
+        isStep2: sheetTrack.classList.contains('is-step2'),
+        step: sheetTrack.dataset.step,
+        modalStillOpen: !modalRoot.classList.contains('hidden'),
+        ariaP1: pane1Attrs['aria-hidden'],
+        ariaP2: pane2Attrs['aria-hidden'],
+      };
+
+      // Step B: Open Step 2 again -> click Confirm -> resolves true and closes modal
+      const pOk = tonConnect.confirmBeforeSign({
+        title: '确认冲关签名',
+        targetAddress: addr,
+        principalText: '1,000 A9',
+        gasText: '0.30 GRAM',
+        totalText: '1,000 A9 + 0.30 GRAM',
+        onDismiss: (r) => dismissReasons.push(r),
+      });
+      step2Els.get('tx-confirm-ok')?.onclick?.();
+      const okResult = await pOk;
+      const modalClosedAfterOk = modalRoot.classList.contains('hidden');
+
+      console.log(JSON.stringify({
+        step2Active,
+        pane2HasAddr,
+        modalNotOverwritten,
+        ariaOnStep2,
+        backResult,
+        afterBackState,
+        okResult,
+        modalClosedAfterOk,
+        dismissReasons,
+      }));
+    `,
+  );
+
+  assert.equal(out.step2Active, true);
+  assert.equal(out.pane2HasAddr, true);
+  assert.equal(out.modalNotOverwritten, true);
+  assert.deepEqual(out.ariaOnStep2, { p1: 'true', p2: 'false' });
+  assert.equal(out.backResult, false);
+  assert.deepEqual(out.afterBackState, {
+    isStep2: false,
+    step: '1',
+    modalStillOpen: true,
+    ariaP1: 'false',
+    ariaP2: 'true',
+  });
+  assert.equal(out.okResult, true);
+  assert.equal(out.modalClosedAfterOk, true);
+  assert.deepEqual(out.dismissReasons, ['user_cancel', 'confirm']);
+});
