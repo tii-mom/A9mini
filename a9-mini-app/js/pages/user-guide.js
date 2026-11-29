@@ -13,10 +13,10 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
   const hashAnchor = typeof window !== 'undefined' ? (String(window.location?.hash || '').split('#')[2] || '') : '';
   const activeAnchor = String(anchor || query?._anchor || query?.section || hashAnchor || '').toLowerCase();
   const destinations = [
-    ['/round', 'navRound', 'is-blue', L('冲关', 'Quest'), L('看进度和仓位', 'See slots and positions')],
-    ['/rewards', 'trophy', 'is-green', L('金库', 'Vault'), L('查看可领与解锁', 'Check claimable & unlocking')],
-    ['/market', 'chest', 'is-red', L('宝箱', 'Chest'), L('6 档 · 直发钱包', '6 tiers · wallet delivery')],
-    ['/team', 'team', 'is-amber', L('战队', 'Squad'), L('邀请返佣与任务箱', 'Referrals & task chests')],
+    ['/round', 'navRound', 'is-red', L('冲关', 'Quest'), L('看进度和仓位', 'See slots and positions')],
+    ['/market', 'chest', 'is-amber', L('宝箱', 'Chest'), L('6 档 · 直发钱包', '6 tiers · wallet delivery')],
+    ['/rewards', 'trophy', 'is-blue', L('金库', 'Vault'), L('查看可领与解锁', 'Check claimable & unlocking')],
+    ['/team', 'team', 'is-green', L('战队', 'Squad'), L('邀请返佣与任务箱', 'Referrals & task chests')],
   ];
   const outcomes = [
     ['pass', L('通关', 'Passed'), L('退 100% 本金', '100% principal back'), L('20% 奖金秒提，80% 在 14 天内逐秒解锁。', '20% of rewards available now. The other 80% unlocks over 14 days.')],

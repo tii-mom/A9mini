@@ -1,7 +1,7 @@
 /* ==========================================================================
-   A9 · 纯正任天堂第一方触感 UI 设计变量（双端统一单源真值）
-   - 90% 洁净雪白中性面 (#F4F5F8 / #FFFFFF) / 8% 任天堂正红 (#E60012) / 2% 语义色
-   - 纯正任天堂 Switch 级实体硬边按键触感与亮暗双主题（与官网 tokens.css 严格对齐）
+   A9 · 任天堂高彩度实体玩具触感 UI 设计变量（双端统一单源真值）
+   - 高饱和红 / 黄 / 蓝 / 绿标志色 + 蘑菇王国晴空浅蓝底与柔和波点纹理
+   - 浑圆大圆角 + 坚固深黑粗描边 + 实体厚底座阴影（支持亮暗双主题）
    ========================================================================== */
 
 @font-face {
@@ -20,37 +20,42 @@
   --wv-safe-left: max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left, 0px), var(--tg-content-safe-area-inset-left, 0px));
   --wv-safe-right: max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px), var(--tg-content-safe-area-inset-right, 0px));
 
-  --app-dock-row-height: 48px;
+  --app-dock-row-height: 50px;
   --app-dock-bottom-padding: max(8px, var(--wv-safe-bottom));
   --app-dock-viewport-gap: max(0px, calc(100dvh - var(--tg-viewport-stable-height, 100dvh)));
-  --app-dock-space: calc(var(--app-dock-row-height) + 5px + var(--app-dock-bottom-padding) + var(--app-dock-viewport-gap) + 16px);
+  --app-dock-space: calc(var(--app-dock-row-height) + 12px + var(--app-dock-bottom-padding) + var(--app-dock-viewport-gap) + 16px);
 
-  /* 90% 洁净中性底色与精工实体表面（双端统一） */
-  --paper-bg: #F4F5F8;
-  --paper-tray: #EAECEF;
-  --paper-tray-deep: #DFE3EC;
+  /* 蘑菇王国晴空浅蓝底 + 微弱波点纹理 */
+  --paper-bg: #DDF2FF;
+  --paper-bg-top: #CBEBFF;
+  --paper-dot: rgba(255, 255, 255, 0.58);
+  --paper-tray: #EDF7FF;
+  --paper-tray-deep: #CBE7FA;
 
+  /* 实体玩具卡片面 + 坚固深黑粗描边 */
+  --toy-stroke: #1A1D26;
+  --toy-stroke-w: 2.5px;
+  --toy-stroke-sm: 2px;
   --card-bg: #FFFFFF;
-  --card-soft: #F9FAFC;
-  --card-border: #DCE0EA;
-  --card-border-strong: #C9CFD9;
-  --card-thickness: #C5CBD8;
-  --card-highlight: rgba(255, 255, 255, 0.96);
+  --card-soft: #F3FAFF;
+  --card-border: #1A1D26;
+  --card-border-strong: #1A1D26;
+  --card-thickness: #1A1D26;
+  --card-highlight: rgba(255, 255, 255, 0.92);
 
-  /* Switch 第一方触感层级：L2 轻薄贴合信息卡 vs L1 实体硬边按键 */
-  --surface-shadow: 0 1px 0 var(--card-thickness);
+  /* 玩具硬边实体底座阴影 */
+  --surface-shadow: 0 4px 0 var(--toy-stroke);
   --card-shadow: var(--surface-shadow);
   --interactive-shadow:
-    inset 0 1px 0 var(--card-highlight),
-    0 3px 0 var(--card-thickness),
-    0 6px 14px rgba(20, 22, 30, 0.05);
+    inset 0 2px 0 var(--card-highlight),
+    0 4px 0 var(--toy-stroke);
   --card-shadow-sm:
-    inset 0 1px 0 var(--card-highlight),
-    0 2.5px 0 var(--card-thickness);
+    inset 0 1.5px 0 var(--card-highlight),
+    0 3px 0 var(--toy-stroke);
 
-  /* 5f 视觉规范：圆角 3 档 (16 / 12 / 999px) 与字号 5 档 (最小 11px) */
-  --radius-lg: 16px;
-  --radius-md: 12px;
+  /* 浑圆玩具圆角 3 档 (20 / 14 / 999px) 与字号 5 档 (最小 11px) */
+  --radius-lg: 20px;
+  --radius-md: 14px;
   --radius-pill: 999px;
   --fs-xs: 11px;
   --fs-sm: 12px;
@@ -58,48 +63,51 @@
   --fs-lg: 18px;
   --fs-xl: 24px;
 
-  /* 利落高对比炭黑字（全档 WCAG ≥ 4.5:1） */
+  /* 高对比深炭黑字（全档 WCAG ≥ 4.5:1） */
   --ink: #141720;
-  --nt-svg-stroke: #141720;
-  --ink-soft: #4A5162;
-  --ink-muted: #5B6375;
+  --nt-svg-stroke: #1A1D26;
+  --ink-soft: #374151;
+  --ink-muted: #475569;
 
-  /* 8% 唯一任天堂正红行动色（品牌正红 #E60012，配白字 4.80:1；文字/浅红胶囊用 #C80010 达 5.19:1） */
+  /* 高饱和马里奥正红（白字 4.80:1；文字/浅红胶囊用 #BD000F > 5.4:1） */
   --nt-red: #E60012;
-  --nt-red-top: #E60012;
-  --nt-red-edge: #9E000C;
-  --nt-red-soft: #FDECEE;
-  --nt-red-ink: #C80010;
+  --nt-red-top: #FF2436;
+  --nt-red-edge: #99000B;
+  --nt-red-soft: #FFE4E7;
+  --nt-red-ink: #BD000F;
 
-  /* 2% 任天堂四色高辨识语义规范（浅色全部 ≥ 4.75:1） */
-  --nt-blue: #1D63D0;
-  --nt-blue-top: #1D63D0;
-  --nt-blue-edge: #144696;
-  --nt-blue-soft: #EDF4FE;
+  /* 高饱和晴空/水蓝（白字/白底 5.18:1） */
+  --nt-blue: #0066E6;
+  --nt-blue-top: #1E90FF;
+  --nt-blue-edge: #00449E;
+  --nt-blue-soft: #DFF2FF;
 
-  --nt-green: #007940;
-  --nt-green-edge: #005C30;
-  --nt-green-soft: #E7F8EF;
-  --nt-green-ink: #006636;
-  --nt-green-stamp-bg: #007940;
+  /* 高饱和洛伊吉翠绿（白底 5.42:1 / 浅绿底 4.95:1 / 托盘 4.98:1） */
+  --nt-green: #007A3D;
+  --nt-green-top: #00B85C;
+  --nt-green-edge: #005229;
+  --nt-green-soft: #E2FAED;
+  --nt-green-ink: #006633;
+  --nt-green-stamp-bg: #007A3D;
 
-  --nt-gold: #E5A000;
-  --nt-gold-top: #F2B82E;
-  --nt-gold-edge: #A36E00;
-  --nt-gold-soft: #FDF6E3;
-  --nt-gold-ink: #825400;
+  /* 高饱和金币亮黄（浅黄底深金字 > 6.5:1） */
+  --nt-gold: #FFC400;
+  --nt-gold-top: #FFD53D;
+  --nt-gold-edge: #B57A00;
+  --nt-gold-soft: #FFF4CC;
+  --nt-gold-ink: #7A4B00;
 
   /* 语义报错红（与品牌正红 --red #E60012 明确区分，白底 6.57:1 / 浅粉底 5.74:1） */
   --nt-rose: #B42318;
   --nt-rose-edge: #82170F;
-  --nt-rose-soft: #FBECEF;
+  --nt-rose-soft: #FDE8EA;
   --err-red: #B42318;
 
   --header-bg: #FFFFFF;
   --tabbar-bg: #FFFFFF;
-  --paper-cut-shadow: drop-shadow(0 6px 12px rgba(20, 22, 30, 0.14));
-  --standee-filter: drop-shadow(0 6px 12px rgba(20, 22, 30, 0.14));
-  --glare-color: rgba(255, 255, 255, 0.45);
+  --paper-cut-shadow: drop-shadow(0 4px 0 rgba(26, 29, 38, 0.22));
+  --standee-filter: drop-shadow(0 4px 0 rgba(26, 29, 38, 0.24));
+  --glare-color: rgba(255, 255, 255, 0.55);
 
   /* 语义别名兼容（--red 固定为品牌正红 #E60012，报错文案使用 --err-red） */
   --bg-canvas: var(--paper-bg);
@@ -108,17 +116,17 @@
   --text-primary: var(--ink);
   --text-secondary: var(--ink-soft);
   --text-muted: var(--ink-muted);
-  --border-subtle: var(--card-border);
+  --border-subtle: rgba(26, 29, 38, 0.16);
   --green: var(--nt-green);
   --emerald: var(--nt-green);
   --red: #E60012;
   --gold: var(--nt-gold-ink);
   --cyan: var(--nt-blue);
-  --green-border: rgba(0, 125, 66, 0.34);
-  --emerald-border: rgba(0, 125, 66, 0.34);
-  --red-border: rgba(180, 35, 24, 0.34);
-  --gold-border: rgba(163, 110, 0, 0.34);
-  --blue-border: rgba(37, 116, 232, 0.36);
+  --green-border: #1A1D26;
+  --emerald-border: #1A1D26;
+  --red-border: #1A1D26;
+  --gold-border: #1A1D26;
+  --blue-border: #1A1D26;
   --ring-track: var(--paper-tray-deep);
 
   /* 双端统一本地字体栈：自托管 Rubik + 原生中文无衬线；等宽数字使用原生 monospace 防止跳动 */
@@ -129,76 +137,81 @@
   --ease-spring: cubic-bezier(0.22, 1.4, 0.36, 1);
 }
 
-/* Switch OLED 深石墨炭 × 任天堂正红暗夜主题（内凹托盘 #15171E 严格深于卡片表面 #1C1E26） */
+/* 星空夜蓝 × 高彩度实体玩具暗夜主题 */
 [data-theme="dark"] {
-  --paper-bg: #121318;
-  --paper-tray: #15171E;
-  --paper-tray-deep: #262A36;
+  --paper-bg: #111827;
+  --paper-bg-top: #0D1422;
+  --paper-dot: rgba(148, 197, 255, 0.08);
+  --paper-tray: #182236;
+  --paper-tray-deep: #243350;
 
-  --card-bg: #1C1E26;
-  --card-soft: #222530;
-  --card-border: #2C303D;
-  --card-border-strong: #3E4354;
-  --card-thickness: #090A0D;
-  --card-highlight: rgba(255, 255, 255, 0.075);
+  --toy-stroke: #070B12;
+  --card-bg: #1D2840;
+  --card-soft: #253352;
+  --card-border: #070B12;
+  --card-border-strong: #3E547A;
+  --card-thickness: #05080E;
+  --card-highlight: rgba(255, 255, 255, 0.10);
 
   --surface-shadow:
-    inset 0 1px 0 var(--card-highlight),
-    0 2px 0 var(--card-thickness);
+    inset 0 1.5px 0 var(--card-highlight),
+    0 4px 0 var(--toy-stroke);
   --card-shadow: var(--surface-shadow);
   --interactive-shadow:
-    inset 0 1px 0 var(--card-highlight),
-    0 3px 0 var(--card-thickness);
+    inset 0 2px 0 var(--card-highlight),
+    0 4px 0 var(--toy-stroke);
   --card-shadow-sm:
-    inset 0 1px 0 var(--card-highlight),
-    0 2.5px 0 var(--card-thickness);
+    inset 0 1.5px 0 var(--card-highlight),
+    0 3px 0 var(--toy-stroke);
 
-  --ink: #F2F4F8;
-  --nt-svg-stroke: #121318;
-  --ink-soft: #A8B0C2;
-  --ink-muted: #949DB3;
+  --ink: #F8FAFC;
+  --nt-svg-stroke: #070B12;
+  --ink-soft: #CBD5E1;
+  --ink-muted: #9FB0C8;
 
-  /* 暗夜主按钮红底 #D91424 配纯白字对比度 5.15:1 (≥ 4.5:1)；深底红字使用 --nt-red-ink #FF6B78 (6.04:1) */
+  /* 暗夜主按钮红底 #D91424 配纯白字 5.15:1；深底红字 --nt-red-ink #FF7582 (> 5.6:1) */
   --nt-red: #D91424;
-  --nt-red-top: #D91424;
-  --nt-red-edge: #8C0E19;
-  --nt-red-soft: #2E181D;
-  --nt-red-ink: #FF6B78;
+  --nt-red-top: #F22638;
+  --nt-red-edge: #8A0D18;
+  --nt-red-soft: #3B1B24;
+  --nt-red-ink: #FF7582;
 
-  --nt-blue: #5CA1FF;
-  --nt-blue-top: #5CA1FF;
-  --nt-blue-edge: #1D4B8F;
-  --nt-blue-soft: #172235;
+  --nt-blue: #63B3FF;
+  --nt-blue-top: #63B3FF;
+  --nt-blue-edge: #1A4E99;
+  --nt-blue-soft: #172C4A;
 
-  --nt-green: #22C876;
-  --nt-green-edge: #0E7542;
-  --nt-green-soft: #132B20;
-  --nt-green-ink: #4BE598;
+  --nt-green: #26D982;
+  --nt-green-top: #26D982;
+  --nt-green-edge: #0E7A45;
+  --nt-green-soft: #133528;
+  --nt-green-ink: #52EBA0;
   --nt-green-stamp-bg: #0E7A45;
 
-  --nt-gold: #F2B82E;
-  --nt-gold-top: #F2B82E;
-  --nt-gold-edge: #8F6506;
-  --nt-gold-soft: #2B2415;
-  --nt-gold-ink: #F5C44B;
+  --nt-gold: #FFD038;
+  --nt-gold-top: #FFD038;
+  --nt-gold-edge: #996E00;
+  --nt-gold-soft: #382D14;
+  --nt-gold-ink: #FFD966;
 
-  /* 暗夜语义报错红（#FF7A85 卡片 6.63:1 / 柔和红底 6.56:1），与品牌正红 --red #E60012 区分 */
-  --nt-rose: #FF7A85;
+  /* 暗夜语义报错红（#FF8590 在卡片与柔红底均 > 5.5:1），与品牌正红 --red #E60012 区分 */
+  --nt-rose: #FF8590;
   --nt-rose-edge: #962939;
-  --nt-rose-soft: #2E1921;
+  --nt-rose-soft: #3B1C25;
   --red: #E60012;
-  --err-red: #FF7A85;
+  --err-red: #FF8590;
 
-  --header-bg: #1C1E26;
-  --tabbar-bg: #1C1E26;
-  --paper-cut-shadow: brightness(0.96) drop-shadow(0 8px 14px rgba(0, 0, 0, 0.48));
-  --standee-filter: brightness(0.95) drop-shadow(0 8px 14px rgba(0, 0, 0, 0.52));
-  --glare-color: rgba(255, 255, 255, 0.14);
+  --header-bg: #1D2840;
+  --tabbar-bg: #1D2840;
+  --paper-cut-shadow: brightness(0.98) drop-shadow(0 5px 0 rgba(5, 8, 14, 0.65));
+  --standee-filter: brightness(0.98) drop-shadow(0 5px 0 rgba(5, 8, 14, 0.7));
+  --glare-color: rgba(255, 255, 255, 0.16);
 
-  --green-border: rgba(34, 200, 118, 0.36);
-  --emerald-border: rgba(34, 200, 118, 0.36);
-  --red-border: rgba(224, 86, 120, 0.36);
-  --gold-border: rgba(242, 184, 46, 0.38);
-  --blue-border: rgba(70, 141, 242, 0.40);
-  --ring-track: #262A36;
+  --border-subtle: rgba(148, 180, 224, 0.20);
+  --green-border: #070B12;
+  --emerald-border: #070B12;
+  --red-border: #070B12;
+  --gold-border: #070B12;
+  --blue-border: #070B12;
+  --ring-track: #243350;
 }

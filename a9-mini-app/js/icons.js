@@ -65,5 +65,5 @@ const PATHS = {
 
 export function icon(name, size = 16, cls = '') {
   const body = PATHS[name] || PATHS.terminal;
-  return `<svg class="a9-icon ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  return `<svg class="a9-icon ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 }

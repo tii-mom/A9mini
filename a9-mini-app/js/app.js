@@ -28,8 +28,8 @@ const simDrawerEl = document.getElementById('sim-drawer');
 
 const TABS = [
   { key: 'round',     path: '/round',           ic: 'navRound', labelKey: 'tab_round' },
-  { key: 'rewards',   path: '/rewards',         ic: 'navVault', labelKey: 'tab_vault' },
   { key: 'market',    path: '/market',          ic: 'chest',    labelKey: 'tab_market' },
+  { key: 'rewards',   path: '/rewards',         ic: 'navVault', labelKey: 'tab_vault' },
   { key: 'team',      path: '/team',            ic: 'navTeam',  labelKey: 'tab_team' }
 ];
 
