@@ -68,10 +68,10 @@ A9_TON_PROOF_DOMAINS = "app.a9.lat"
 A9_ALLOWED_ORIGINS = "https://app.a9.lat,https://a9.lat"
 A9_TG_BOT_HANDLE = "A9_TonBot"
 # 主网部署后填写合约与热钱包地址。
-A9_JETTON_MASTER_ADDRESS = ""
-A9_ROUND_CONTROLLER_ADDRESS = ""
-A9_PROMO_HOT_WALLET_ADDRESS = ""
-A9_PRESALE_HOT_WALLET_ADDRESS = ""
+A9_JETTON_MASTER_ADDRESS = "EQDyBUBbZ40uzMoLd5LU-WJsn4H1dbHoVNSMXvAsN7PNCsI2"
+A9_ROUND_CONTROLLER_ADDRESS = "EQBlX8SWerEBsIgILp3uMURwth4t8HSi_A1nC_glHv8zKnm2"
+A9_PROMO_HOT_WALLET_ADDRESS = "UQC4L819s6ENEWU51X1kAZ2lrFESvW670z_ziRa1sZyzQilQ"
+A9_PRESALE_HOT_WALLET_ADDRESS = "UQA0lNLvLrVVnmpwj6gkxOmKQX-TzGS5QrJZOYjOi4DWrCHG"
 
 # ---------------------------------------------------------------------------
 # v17 隔离候选测试网环境（现役生产与默认环境均已统一为 v17.0 涨价解锁）
