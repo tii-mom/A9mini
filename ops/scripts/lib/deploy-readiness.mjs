@@ -8,7 +8,7 @@ import { normalizeTonAddress, parseTonAddress } from '../../../worker/src/ton-ad
 import { parseBoc, parseStateInit, inspectWalletStateInit } from '../../../worker/src/ton-cell.mjs';
 
 export const LOCKED_BUNDLE_PATH = resolve(OPS_ROOT, 'deploy-console/bundle-mainnet-v17.0.json');
-export const LOCKED_BUNDLE_SHA256 = 'e8ebd1ead7f51d77918a353bb4d7c6704c818c2a74a25f984ce71c51bb9d3fd6';
+export const LOCKED_BUNDLE_SHA256 = '8a95151ea908324fed63a747f5f6a5c6fb4bb0aef7d7e6c8cd1ca1259d7f657b';
 // Canonical zero-state identities, from https://ton.org/{global-config.json,testnet-global.config.json}.
 export const ZERO_STATES = Object.freeze({
   mainnet: 'F6OpKZKqvqeFp6CQmFomXNMfMj2EnaUSOXN+Mh+wVWk=',

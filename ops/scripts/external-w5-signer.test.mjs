@@ -20,7 +20,7 @@ import {
 } from './lib/external-w5-signer.mjs';
 import { LOCKED_BUNDLE_SHA256 } from './lib/deploy-readiness.mjs';
 
-const TARGET_RC_MAINNET = 'EQBlX8SWerEBsIgILp3uMURwth4t8HSi_A1nC_glHv8zKnm2';
+const TARGET_RC_MAINNET = 'EQArF_unHB4JYsSe-EOmwe2J6P0eTNZfe54gWQawdZdbKjTI';
 const SAMPLE_PAYLOAD_BOC = 'te6cckEBAQEABgAACNNyFYz3BlvJ';
 const SIGNER_LIB_URL = new URL('./lib/external-w5-signer.mjs', import.meta.url).href;
 

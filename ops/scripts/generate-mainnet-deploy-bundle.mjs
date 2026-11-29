@@ -20,12 +20,12 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = resolve(OPS_ROOT, 'deploy-console');
 const OUT_FILE = resolve(OUT_DIR, 'bundle-mainnet-v17.0.json');
 
-// 业主确认的 6 个主网正式 W5 地址（零私钥，仅公开地址）
+// 业主确认的 主网角色地址（keeper 与 roundOpener 共用 2/3 多签）（零私钥，仅公开地址）
 const MAINNET_ROLES = Object.freeze({
   deployer: 'UQBqTR8EYSz-uNKIBODC-3z0vOFlqoBGzLJb38wJOvCuiwbX',
   treasury: 'UQCOoxmYvHU7OmvLOWGGSAS7RKalF-2lI_M1S6I1Dx0stW7e',
-  keeper: 'UQA1vS1TvBUBEr0jTEBDbexKsDIL_74tOfleC08UmU32dLOI',
-  roundOpener: 'UQA1vS1TvBUBEr0jTEBDbexKsDIL_74tOfleC08UmU32dLOI',
+  keeper: 'EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5',
+  roundOpener: 'EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5',
   teamWallet: 'UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf',
   presaleHotWallet: 'UQA0lNLvLrVVnmpwj6gkxOmKQX-TzGS5QrJZOYjOi4DWrCHG',
   promoHotWallet: 'UQC4L819s6ENEWU51X1kAZ2lrFESvW670z_ziRa1sZyzQilQ',
