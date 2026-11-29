@@ -77,8 +77,17 @@ export const A9TMA = {
           kbOpen = true;
         }
       }
+      if (!kbOpen && !inputFocused) {
+        const freshBase = Math.max(winH, stableH);
+        if (freshBase > 0) this._baseViewportHeight = freshBase;
+      }
 
       const root = document.documentElement;
+      if (vv && Number.isFinite(vv.height) && vv.height > 0) {
+        root.style.setProperty('--wv-vv-height', `${Math.round(vv.height)}px`);
+      } else {
+        root.style.removeProperty?.('--wv-vv-height');
+      }
       if (kbInset > 0) {
         root.style.setProperty('--wv-kb-inset', `${kbInset}px`);
       } else {

@@ -26,7 +26,7 @@
   --q-blue: var(--nt-blue, #0066E6);
   --q-blue-d: var(--nt-blue-edge, #00449E);
   --q-blue-soft: var(--nt-blue-soft, #DFF2FF);
-  --q-blue-ink: var(--nt-blue, #0066E6);
+  --q-blue-ink: var(--nt-blue-ink, #0052BD);
 
   --q-green: var(--nt-green, #007A3D);
   --q-green-d: var(--nt-green-edge, #005229);
@@ -340,7 +340,7 @@ body.quest-shell-active {
 .q-btn-red:active { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 0 var(--q-stroke); }
 .q-btn-blue {
   background: var(--q-blue);
-  color: #FFFFFF;
+  color: var(--on-nt-blue, #FFFFFF);
   box-shadow: inset 0 2.5px 0 rgba(255, 255, 255, 0.34), 0 4px 0 var(--q-stroke);
 }
 .q-btn-blue:active { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 0 var(--q-stroke); }
@@ -983,7 +983,7 @@ body.quest-shell-active {
   cursor: pointer;
 }
 
-.q-flag.pass { background: var(--q-green); color: #FFFFFF; border-color: var(--q-stroke); box-shadow: 0 2px 0 var(--q-stroke); }
+.q-flag.pass { background: var(--q-green); color: var(--on-nt-green, #FFFFFF); border-color: var(--q-stroke); box-shadow: 0 2px 0 var(--q-stroke); }
 .q-flag.fail { background: var(--q-red-soft); color: var(--q-red-ink); border-color: var(--q-stroke); box-shadow: 0 2px 0 var(--q-stroke); }
 .q-flag.now { background: var(--q-yellow); border-color: var(--q-stroke); color: #1A1D26; box-shadow: 0 2px 0 var(--q-stroke); }
 .q-flag.now.above { background: var(--q-green-soft); color: var(--q-green-ink); }
@@ -1829,7 +1829,7 @@ button.q-race-point { cursor: pointer; }
 }
 .q-tk-filters button.is-active {
   background: var(--q-blue);
-  color: #FFFFFF;
+  color: var(--on-nt-blue, #FFFFFF);
 }
 .q-tk-filters button:disabled { opacity: 0.42; cursor: not-allowed; box-shadow: none; }
 
@@ -1953,7 +1953,7 @@ button.q-race-point { cursor: pointer; }
 }
 .quest-shell-active .app-tabbar .tab-item[data-tab-key="rewards"].active {
   background: var(--q-blue);
-  color: #FFFFFF;
+  color: var(--on-nt-blue, #FFFFFF);
 }
 .quest-shell-active .app-tabbar .tab-item[data-tab-key="market"].active {
   background: var(--q-yellow);
@@ -1961,7 +1961,7 @@ button.q-race-point { cursor: pointer; }
 }
 .quest-shell-active .app-tabbar .tab-item[data-tab-key="team"].active {
   background: var(--q-green);
-  color: #FFFFFF;
+  color: var(--on-nt-green, #FFFFFF);
 }
 .quest-shell-active .app-tabbar .tab-item.active .tab-badge {
   background: var(--q-yellow);
@@ -2431,7 +2431,7 @@ body.quest-shell-active .btn-primary {
 }
 body.quest-shell-active .btn-nt-green {
   background: var(--q-green);
-  color: #FFFFFF;
+  color: var(--on-nt-green, #FFFFFF);
   box-shadow: inset 0 2.5px 0 rgba(255, 255, 255, 0.3), 0 4px 0 var(--q-stroke);
 }
 body.quest-shell-active .btn-secondary {
@@ -2700,17 +2700,26 @@ body.quest-shell-active .a9-switch.on {
   color: #062112;
 }
 
+.q-race-line-label.is-base.is-staggered {
+  left: auto;
+  right: 4px;
+}
+.q-race-chart-canvas.has-hourly-data .q-race-line-label.is-base.is-staggered {
+  left: auto;
+  right: 78px;
+}
+
 .quest-shell-active .app-tabbar {
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease;
 }
 html[data-kb-open="true"] .modal-sheet,
 html[data-kb-open="true"] .modal-sheet--quest {
-  max-height: calc(100vh - var(--wv-kb-inset, 0px) - 20px);
-  max-height: calc(100dvh - var(--wv-kb-inset, 0px) - 20px);
+  max-height: calc(var(--wv-vv-height, 100vh) - 20px);
+  max-height: calc(var(--wv-vv-height, 100dvh) - 20px);
   margin-bottom: var(--wv-kb-inset, 0px);
   padding-bottom: 12px;
 }
-html[data-kb-open="true"] .quest-shell-active .app-tabbar {
+html[data-kb-open="true"] .app-tabbar {
   transform: translateY(calc(100% + 28px));
   opacity: 0;
   pointer-events: none;

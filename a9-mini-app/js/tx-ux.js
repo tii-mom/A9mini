@@ -96,6 +96,7 @@ export function openTxRiskConfirmModal({
       sheetTrack && sheetPane2 &&
       modalRoot && modalRoot.classList && !modalRoot.classList.contains('hidden')
     );
+    const prevFocusEl = inDrawerMode ? (doc?.activeElement || null) : null;
 
     let settled = false;
     const finish = (accepted, { close = true, slideBack = false, reason = accepted ? 'confirm' : 'dismissed' } = {}) => {
@@ -114,6 +115,11 @@ export function openTxRiskConfirmModal({
         if (sheetPane2) {
           sheetPane2.inert = true;
           sheetPane2.innerHTML = '';
+        }
+        if (prevFocusEl?.isConnected && typeof prevFocusEl.focus === 'function') {
+          prevFocusEl.focus({ preventScroll: true });
+        } else {
+          sheetPane1?.querySelector?.('button:not([disabled]), input:not([disabled])')?.focus?.({ preventScroll: true });
         }
       } else if (close) {
         closeModal();
@@ -232,6 +238,9 @@ export function openTxRiskConfirmModal({
         A9Haptic.medium();
         finish(true, { close: true, reason: 'confirm' });
       };
+    }
+    if (inDrawerMode) {
+      (blockedReason ? backBtn : okBtn)?.focus?.({ preventScroll: true });
     }
     A9TMA.bindMainButton({
       text: blockedReason ? L('无法继续 · 请先满足前置条件', 'Blocked · Check Requirements') : (confirmText || L('确认并前往钱包签名', 'Confirm & Sign in Wallet')),

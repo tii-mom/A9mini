@@ -998,7 +998,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           showToast(e?.message || L('购箱下单失败，请重试', 'Chest order failed'), 'error');
         } finally {
           state.buying = false;
-          if (buyBtn && buyBtn.isConnected) buyBtn.disabled = false;
+          if (buyBtn && buyBtn.isConnected) buyBtn.disabled = Boolean(blockMsg || pendingTxManager.isLocked('presale'));
         }
       };
     }

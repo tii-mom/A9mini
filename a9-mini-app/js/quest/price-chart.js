@@ -275,7 +275,7 @@ export function racePriceChart(round, demo, selectedSlot = null) {
         ${pickedGuides}
       </svg>
       ${targetY === null ? '' : `<span class="q-race-line-label is-target" style="--line-y:${targetY}%">${L('目标', 'Target')} ${fmtUsdOrDash(target)}</span>`}
-      ${baseY === null ? '' : `<span class="q-race-line-label is-base" style="--line-y:${baseY}%">${L('基准', 'Baseline')} ${fmtUsdOrDash(base)}</span>`}
+      ${baseY === null ? '' : `<span class="q-race-line-label is-base${targetY !== null && Math.abs(Number(targetY) - Number(baseY)) < 14 ? ' is-staggered' : ''}" style="--line-y:${baseY}%">${L('基准', 'Baseline')} ${fmtUsdOrDash(base)}</span>`}
       ${liveTag}
       ${markers}
       ${status ? `<span class="q-chart-status">${status}</span>` : ''}

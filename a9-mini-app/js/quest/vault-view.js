@@ -741,8 +741,14 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     if (cancelBtn) cancelBtn.onclick = () => closeModal();
     const confirmBtn = document.getElementById('q-confirm-instant-burn');
     if (confirmBtn) {
-      confirmBtn.onclick = () => {
-        void executeTicket(freshTicket, true, { ...quote, quotedAtSec });
+      confirmBtn.onclick = async () => {
+        if (confirmBtn.disabled || state.busyTicket || pendingTxManager.isLocked()) return;
+        confirmBtn.disabled = true;
+        try {
+          await executeTicket(freshTicket, true, { ...quote, quotedAtSec });
+        } finally {
+          if (confirmBtn.isConnected) confirmBtn.disabled = Boolean(state.busyTicket || pendingTxManager.isLocked());
+        }
       };
     }
   };

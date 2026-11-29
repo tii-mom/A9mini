@@ -2668,3 +2668,79 @@ test('Phase 2: Option B in-drawer 2-step slide confirmation (zero nested modals)
   assert.equal(out.modalClosedAfterOk, true);
   assert.deepEqual(out.dismissReasons, ['user_cancel', 'confirm']);
 });
+
+test('Steps 2-4 regression: monotone race chart, Hero finish meter guard, chest top-up funnel, and dark WCAG contrast tokens', () => {
+  const miniAppDir = dirname(JS_DIR);
+  const tokensCss = readFileSync(join(miniAppDir, 'css/tokens.css'), 'utf8');
+  const questCss = readFileSync(join(miniAppDir, 'css/quest.css'), 'utf8');
+
+  assert.match(tokensCss, /--on-nt-blue:\s*#0B1324/i);
+  assert.match(tokensCss, /--on-nt-green:\s*#072214/i);
+  assert.match(questCss, /var\(--on-nt-blue/);
+  assert.match(questCss, /var\(--on-nt-green/);
+
+  const out = runScenario(
+    {
+      href: 'https://app.example.invalid/?mode=live',
+      injectedConfig: { mode: 'live', apiBase: 'https://api.example.invalid', liveFundsEnabled: false },
+    },
+    `
+      const { racePriceChart } = await import(JS_URL + '/quest/price-chart.js');
+      const { renderStageView } = await import(JS_URL + '/quest/stage-view.js');
+      const { renderInternalMarket } = await import(JS_URL + '/quest/chest-view.js');
+      const { store } = await import(JS_URL + '/store.js');
+
+      const chartAbove = racePriceChart({
+        rawState: 'OBSERVING',
+        targetPrice: 0.002,
+        roundBasePrice: 0.00195,
+        candles: [
+          { index: 1, status: 'closed', p: 0.0016, bull: false },
+          { index: 2, status: 'closed', p: 0.0019, bull: false },
+          { index: 3, status: 'closed', p: 0.0024, bull: true },
+        ],
+      }, false);
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      store.update((s) => {
+        s.round.currentRound = 9;
+        s.round.rawState = 'OBSERVING';
+        s.round.observationEndAt = nowSec + 3600;
+        s.round.qualifiedCandles = 8;
+        s.round.minQualifiedCandles = 8;
+        s.round.candles = Array.from({ length: 12 }, (_, i) => ({
+          index: i + 1,
+          status: i < 8 ? 'closed' : 'pending',
+          bull: i < 8 ? true : null,
+          p: i < 8 ? 0.0022 : null,
+        }));
+      });
+      const stageRoot = { isConnected: true, innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+      renderStageView(stageRoot, () => {});
+
+      const chestRoot = { isConnected: true, innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+      renderInternalMarket(chestRoot, () => {}, null, { from: 'stake' });
+      await new Promise((r) => setTimeout(r, 15));
+
+      console.log(JSON.stringify({
+        hasCubicSpline: /<path class="q-ch-line" d="M[^"]*C[^"]*"\\/>/.test(chartAbove),
+        hasPassZone: /class="q-ch-pass-zone"/.test(chartAbove),
+        hasAboveTag: /q-price-live-tag[^"]*is-above/.test(chartAbove),
+        hasStaggeredBase: /q-race-line-label is-base is-staggered/.test(chartAbove),
+        hasFinishMeter: stageRoot.innerHTML.includes('id="q-hero-finish-meter"'),
+        hasDynamicGateAttr: stageRoot.innerHTML.includes('data-gate="1"'),
+        noPrematurePass: !stageRoot.innerHTML.includes('已通关'),
+        hasReturnBanner: chestRoot.innerHTML.includes('id="q-chest-return-stake-banner"'),
+      }));
+    `,
+  );
+
+  assert.equal(out.hasCubicSpline, true);
+  assert.equal(out.hasPassZone, true);
+  assert.equal(out.hasAboveTag, true);
+  assert.equal(out.hasStaggeredBase, true);
+  assert.equal(out.hasFinishMeter, true);
+  assert.equal(out.hasDynamicGateAttr, true);
+  assert.equal(out.noPrematurePass, true);
+  assert.equal(out.hasReturnBanner, true);
+});

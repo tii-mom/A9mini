@@ -76,11 +76,13 @@
   --nt-red-soft: #FFE4E7;
   --nt-red-ink: #BD000F;
 
-  /* 高饱和晴空/水蓝（白字/白底 5.18:1） */
+  /* 高饱和晴空/水蓝（白字 5.19:1；浅蓝底文字用 --nt-blue-ink #0052BD 达 6.21:1） */
   --nt-blue: #0066E6;
   --nt-blue-top: #1E90FF;
   --nt-blue-edge: #00449E;
   --nt-blue-soft: #DFF2FF;
+  --nt-blue-ink: #0052BD;
+  --on-nt-blue: #FFFFFF;
 
   /* 高饱和洛伊吉翠绿（白底 5.42:1 / 浅绿底 4.95:1 / 托盘 4.98:1） */
   --nt-green: #007A3D;
@@ -89,6 +91,7 @@
   --nt-green-soft: #E2FAED;
   --nt-green-ink: #006633;
   --nt-green-stamp-bg: #007A3D;
+  --on-nt-green: #FFFFFF;
 
   /* 高饱和金币亮黄（浅黄底深金字 > 6.5:1） */
   --nt-gold: #FFC400;
@@ -180,6 +183,8 @@
   --nt-blue-top: #63B3FF;
   --nt-blue-edge: #1A4E99;
   --nt-blue-soft: #172C4A;
+  --nt-blue-ink: #63B3FF;
+  --on-nt-blue: #0B1324;
 
   --nt-green: #26D982;
   --nt-green-top: #26D982;
@@ -187,6 +192,7 @@
   --nt-green-soft: #133528;
   --nt-green-ink: #52EBA0;
   --nt-green-stamp-bg: #0E7A45;
+  --on-nt-green: #072214;
 
   --nt-gold: #FFD038;
   --nt-gold-top: #FFD038;
