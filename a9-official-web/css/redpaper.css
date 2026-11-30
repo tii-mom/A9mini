@@ -1,5 +1,5 @@
 /* ==========================================================================
-   A9 Redpaper — Nintendo High-Saturation Tactile Toy Stylesheet
+   A9 Redpaper — v17.3 Redesigned Nintendo Tactile Toy Stylesheet
    Aligned 1:1 with tokens.css + official.css
    ========================================================================== */
 
@@ -76,21 +76,23 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
   min-height: 40px;
   padding: 0 14px;
   border-radius: var(--radius-pill);
-  border: 2px solid var(--toy-stroke);
+  border: 1.5px solid rgba(255, 255, 255, 0.76);
   font-size: 0.84rem;
   font-weight: 900;
-  background: rgba(255, 255, 255, 0.22);
+  background: rgba(0, 0, 0, 0.14);
   color: var(--ink-on-dark);
-  border-color: rgba(255, 255, 255, 0.85);
-  box-shadow: 0 3px 0 rgba(0, 0, 0, 0.25);
+  transition: transform 0.08s var(--ease-spring), background-color 0.14s;
 }
+.paper-cover-links a:hover { background: rgba(0, 0, 0, 0.22); }
+.paper-cover-links a:active { transform: translateY(2px); }
 
 .paper-cover-links a:first-child {
   background: var(--cta-white-bg);
-  color: var(--nt-red-ink);
-  border-color: var(--toy-stroke);
+  color: var(--nt-red-edge);
+  border: 2px solid var(--toy-stroke);
   box-shadow: 0 3px 0 var(--toy-stroke);
 }
+.paper-cover-links a:first-child:hover { background: var(--cta-white-hover); }
 
 .paper-cover-art img {
   width: 100%;
@@ -103,7 +105,7 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
   gap: 14px;
   align-items: center;
   padding: 20px;
-  border: 2px solid var(--toy-stroke);
+  border: 1.5px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   background: var(--card-bg);
   box-shadow: var(--shadow-l2);
@@ -135,10 +137,17 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
 .paper-overview p { margin: 6px 0 0; color: var(--ink-soft); font-size: 0.84rem; font-weight: 600; }
 
 .paper-toc {
+  position: sticky;
+  top: calc(67px + env(safe-area-inset-top));
+  z-index: 4;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-block: 20px 24px;
+  margin-block: 16px 20px;
+  padding: 6px 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--header-bg);
 }
 
 .paper-toc a {
@@ -146,20 +155,25 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
   align-items: center;
   min-height: 42px;
   padding: 0 14px;
-  border: 2px solid var(--toy-stroke);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-pill);
   background: var(--card-bg);
-  box-shadow: 0 3px 0 var(--toy-stroke);
+  color: var(--ink);
   font-size: 0.84rem;
   font-weight: 900;
-  transition: transform 0.08s var(--ease-spring), background-color 0.14s;
+  transition: transform 0.08s var(--ease-spring), background-color 0.14s, color 0.14s;
 }
 
 .paper-toc a:hover { background: var(--nt-gold-soft); color: var(--nt-gold-ink); }
-.paper-toc a:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--toy-stroke); }
+.paper-toc a:active { transform: translateY(1px); }
+.paper-toc a.is-active {
+  background: var(--nt-red);
+  color: var(--ink-on-dark);
+}
 
 .paper-chapter {
   margin-bottom: 22px;
+  scroll-margin-top: 84px;
 }
 
 .paper-chapter-head {
@@ -168,7 +182,7 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
   justify-content: space-between;
   gap: 14px;
   padding: 14px 20px;
-  border: 2px solid var(--toy-stroke);
+  border: 1.5px solid var(--border-subtle);
   border-bottom: 0;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   background: var(--card-soft);
@@ -189,7 +203,7 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
 
 .paper-body {
   padding: clamp(16px, 3vw, 28px);
-  border: 2px solid var(--toy-stroke);
+  border: 1.5px solid var(--border-subtle);
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
   background: var(--card-bg);
   box-shadow: var(--shadow-l2);
@@ -223,10 +237,9 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
 .paper-proof article {
   min-width: 0;
   padding: 12px 14px;
-  border: 1.5px solid var(--border-subtle);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--card-soft);
-  box-shadow: var(--shadow-inset);
 }
 
 .paper-metrics dt,
@@ -300,18 +313,12 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
   position: relative;
   min-height: 36px;
   border-radius: 10px;
-  border: 2px solid var(--toy-stroke);
+  border: 1px solid var(--border-subtle);
   background: var(--paper-tray);
 }
 
-.paper-stamps .met {
-  background: var(--nt-green);
-}
-
-.paper-stamps .is-threshold {
-  box-shadow: 0 0 0 2.5px var(--nt-gold);
-}
-
+.paper-stamps .met { background: var(--nt-green); }
+.paper-stamps .is-threshold { border-color: var(--nt-gold); }
 .paper-stamps .is-threshold::after {
   content: '8/12';
   position: absolute;
@@ -343,6 +350,13 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
 .supply-meter i:nth-child(2) { background: var(--nt-gold); }
 .supply-meter i:nth-child(3) { background: var(--nt-blue); }
 
+.paper-meter i.part-12 { --part: 12; }
+.paper-meter i.part-18 { --part: 18; }
+.paper-meter i.part-20 { --part: 20; }
+.paper-meter i.part-30 { --part: 30; }
+.paper-meter i.part-70 { --part: 70; }
+.paper-meter i.part-80 { --part: 80; }
+
 .paper-risk {
   padding: 11px 14px;
   border-radius: var(--radius-md);
@@ -372,35 +386,16 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
 .paper-details-content { padding-top: 6px; }
 
 .paper-scenario-input { margin-bottom: 14px; }
-.paper-scenario-input label { display: block; margin-bottom: 5px; font-weight: 900; font-size: 0.86rem; }
-.paper-scenario-input input { max-width: 18rem; }
-
-@media (max-width: 760px) {
-  .paper-opening { grid-template-columns: minmax(0, 1fr); }
-  .paper-cover { grid-template-columns: minmax(0, 1fr); }
-  .paper-cover-art { display: none; }
-}
-
-/* ==========================================================================
-   v17.2 POLISH — Meter classes (zero inline style), Focus-Visible, Dark Mode & Reduced Motion
-   ========================================================================== */
-.paper-chapter { scroll-margin-top: 84px; }
-.paper-meter i.part-12 { --part: 12; }
-.paper-meter i.part-18 { --part: 18; }
-.paper-meter i.part-20 { --part: 20; }
-.paper-meter i.part-30 { --part: 30; }
-.paper-meter i.part-70 { --part: 70; }
-.paper-meter i.part-80 { --part: 80; }
-
-.paper-footer-links {
+.paper-scenario-head {
   display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
   flex-wrap: wrap;
-  gap: 12px 16px;
-  font-size: 0.82rem;
-  font-weight: 700;
+  margin-bottom: 8px;
 }
-.paper-footer-links a { color: var(--ink-soft); text-decoration: none; }
-.paper-footer-links a:hover { color: var(--nt-red-ink); }
+.paper-scenario-input label { font-weight: 900; font-size: 0.86rem; }
+.paper-scenario-input input { max-width: 22rem; }
 
 .redpaper a:focus-visible,
 .redpaper button:focus-visible,
@@ -411,13 +406,27 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
   border-radius: 4px;
 }
 
-[data-theme="dark"] .paper-chapter,
-[data-theme="dark"] .paper-overview,
-[data-theme="dark"] .paper-toc {
-  border-color: var(--border-subtle);
+.redpaper .paper-cover a:focus-visible { outline-color: var(--ink-on-dark); }
+
+@media (max-width: 760px) {
+  .paper-opening { grid-template-columns: minmax(0, 1fr); }
+  .paper-cover { grid-template-columns: minmax(0, 1fr); }
+  .paper-cover-art { display: none; }
+  .paper-toc {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: thin;
+  }
+  .paper-toc a { flex: none; white-space: nowrap; }
 }
-[data-theme="dark"] .paper-cover-links a {
-  color: var(--nt-red-edge);
+
+@media (max-width: 480px) {
+  .paper-stamps { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@media (max-width: 340px) {
+  .paper-stamps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -21,9 +21,9 @@
   <link rel="icon" type="image/png" sizes="32x32" href="../assets/brand/favicon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="../assets/brand/apple-touch-icon.png" />
   <script src="../js/boot-preferences.js"></script>
-  <link rel="stylesheet" href="../css/tokens.css?v=17.2-polish" />
-  <link rel="stylesheet" href="../css/official.css?v=17.2-polish" />
-  <link rel="stylesheet" href="../css/redpaper.css?v=17.2-polish" />
+  <link rel="stylesheet" href="../css/tokens.css?v=17.3-redesign" />
+  <link rel="stylesheet" href="../css/official.css?v=17.3-redesign" />
+  <link rel="stylesheet" href="../css/redpaper.css?v=17.3-redesign" />
   <script type="module" src="../js/redpaper.js"></script>
 </head>
 <body class="redpaper">
@@ -38,8 +38,14 @@
         </span>
       </a>
       <div class="header-actions">
-        <button type="button" class="pill-btn" id="paper-theme"><span lang="zh-CN">切换主题</span><span lang="en">Theme</span></button>
-        <button type="button" class="pill-btn mono" id="paper-language"><span lang="zh-CN">EN</span><span lang="en">中文</span></button>
+        <button type="button" class="pill-btn" id="paper-theme" aria-label="Toggle Theme">
+          <span class="theme-icon" aria-hidden="true">
+            <svg class="icon-moon" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 11.8A6.8 6.8 0 0 1 8.2 3.5a6.8 6.8 0 1 0 8.3 8.3z" /></svg>
+            <svg class="icon-sun" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="3.5" /><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M15.3 4.7L14 6M6 14l-1.3 1.3" /></svg>
+          </span>
+          <span class="pill-label"><span lang="zh-CN">主题</span><span lang="en">Theme</span></span>
+        </button>
+        <button type="button" class="pill-btn mono" id="paper-language" aria-label="Switch Language"><span lang="zh-CN">EN</span><span lang="en">中文</span></button>
         <a class="cta-btn cta-red header-cta" href="../#simulator" data-miniapp-cta="1"><span lang="zh-CN">打开小程序</span><span lang="en">Open Mini App</span></a>
       </div>
     </div>
@@ -71,12 +77,12 @@
       </aside>
     </div>
 
-    <nav class="paper-toc" aria-label="目录 / Contents">
-      <a href="#bp-gates"><span lang="zh-CN">目标价与 12H 冲价</span><span lang="en">Target & 12H Push</span></a>
-      <a href="#rules"><span lang="zh-CN">解锁、止损与急提</span><span lang="en">Unlocks & Stop-Loss</span></a>
-      <a href="#token-data"><span lang="zh-CN">供应、奖池与激励</span><span lang="en">Supply & Incentives</span></a>
-      <a href="#scenarios"><span lang="zh-CN">收益、止损与急提试算</span><span lang="en">Scenarios & Gas</span></a>
-      <a href="#verification"><span lang="zh-CN">链上验真</span><span lang="en">On-Chain Proof</span></a>
+    <nav class="paper-toc" id="paper-toc" aria-label="目录 / Contents">
+      <a href="#bp-gates" class="is-active" aria-current="location" data-chapter="bp-gates"><span lang="zh-CN">目标价与 12H 冲价</span><span lang="en">Target & 12H Push</span></a>
+      <a href="#rules" data-chapter="rules"><span lang="zh-CN">解锁、止损与急提</span><span lang="en">Unlocks & Stop-Loss</span></a>
+      <a href="#token-data" data-chapter="token-data"><span lang="zh-CN">固定供应与分配</span><span lang="en">Fixed Supply</span></a>
+      <a href="#scenarios" data-chapter="scenarios"><span lang="zh-CN">收益、止损与 Gas 试算</span><span lang="en">Scenarios & Gas</span></a>
+      <a href="#verification" data-chapter="verification"><span lang="zh-CN">链上验真</span><span lang="en">On-Chain Proof</span></a>
     </nav>
 
     <section class="paper-chapter" id="bp-gates">
@@ -160,9 +166,20 @@
       </div>
       <div class="paper-body">
         <div class="paper-scenario-input">
-          <label for="paper-principal"><span lang="zh-CN">示例实缴本金（A9，最低 100）</span><span lang="en">Illustrative principal (A9, min 100)</span></label>
-          <input class="sim-input mono" id="paper-principal" type="number" min="100" max="10000000000" step="1" value="1000" aria-describedby="paper-input-error" />
-          <p id="paper-input-error" hidden><span lang="zh-CN">请输入 100 至 10,000,000,000 之间的整数。</span><span lang="en">Enter a whole number from 100 to 10,000,000,000.</span></p>
+          <div class="paper-scenario-head">
+            <label for="paper-principal"><span lang="zh-CN">示例实缴本金（A9，最低 100）</span><span lang="en">Illustrative principal (A9, min 100)</span></label>
+            <div class="sim-presets" role="group" aria-label="Principal Presets">
+              <button type="button" class="sim-preset-btn mono" data-paper-preset="100" aria-pressed="false">100</button>
+              <button type="button" class="sim-preset-btn mono is-active" data-paper-preset="1000" aria-pressed="true">1,000</button>
+              <button type="button" class="sim-preset-btn mono" data-paper-preset="10000" aria-pressed="false">10,000</button>
+              <button type="button" class="sim-preset-btn mono" data-paper-preset="100000" aria-pressed="false">100,000</button>
+            </div>
+          </div>
+          <input class="sim-input mono" id="paper-principal" type="number" inputmode="numeric" min="100" max="10000000000" step="1" value="1000" aria-describedby="paper-input-error" />
+          <div class="sim-error-row" id="paper-input-error" hidden role="alert">
+            <span><span lang="zh-CN">请输入 100 至 10,000,000,000 之间的整数。</span><span lang="en">Enter a whole number from 100 to 10,000,000,000.</span></span>
+            <button type="button" class="sim-error-reset mono" id="paper-input-reset"><span lang="zh-CN">恢复 1,000 A9</span><span lang="en">Reset 1,000 A9</span></button>
+          </div>
         </div>
         <div class="paper-outcomes" aria-live="polite" aria-atomic="true">
           <article class="paper-outcome paper-pass">

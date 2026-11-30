@@ -6,9 +6,11 @@ import {
   ECOSYSTEM_PILLARS,
   GAS_ROWS,
   I18N,
+  readPrincipal,
 } from './data.js';
 
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const ICONS = {
   flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
@@ -22,19 +24,18 @@ function iconSvg(name, size = 22) {
 }
 
 const state = {
-  lang: localStorage.getItem('a9_official_lang') === 'en' ? 'en' : 'zh',
+  lang: document.documentElement.lang === 'en' ? 'en' : 'zh',
   theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
   selectedRoundId: 3,
   selectedCandleIdx: null,
-  simRefundRatio: 0.95, // 0.95 (First 6H -5%) | 0.90 (6H-24H -10%) | 0.85 (Early Exit -15%)
-  simUnlockTier: '0.2', // '0.2' | 'cashout' | '0.6' | '0.77' | '1.0'
+  simRefundRatio: 0.95,
+  simUnlockTier: '0',
+  simSelectedMult: 3, // keeps assumed reward synced when user edits principal
   wasCapped: false,
-  lastSandboxPass: true,
+  lastSandboxOutcome: 'pass',
   activeNavSection: 'observatory',
   lastModalTrigger: null,
   modalTimer: null,
-  previousOverflow: null,
-  drawerPrevOverflow: null,
 };
 
 const sandboxStamps = Array.from(
@@ -43,6 +44,11 @@ const sandboxStamps = Array.from(
 );
 
 const $ = (sel) => document.querySelector(sel);
+
+function syncScrollLock() {
+  const overlayOpen = $('#round-modal:not([hidden]), #mobile-drawer:not([hidden])');
+  document.documentElement.classList.toggle('is-scroll-locked', Boolean(overlayOpen));
+}
 
 function setText(sel, val) {
   const el = $(sel);
@@ -117,15 +123,14 @@ function setupDataAwakening() {
 function updateNavActive(sectionId) {
   const nav = $('#desktop-nav');
   if (!nav) return;
-  const targetId = sectionId === 'ledger' ? 'ecosystem' : sectionId;
-  state.activeNavSection = targetId;
+  state.activeNavSection = sectionId;
   nav.querySelectorAll('a[data-section]').forEach((link) => {
-    link.classList.toggle('is-active', link.dataset.section === targetId);
+    link.classList.toggle('is-active', link.dataset.section === sectionId);
   });
 }
 
 function setupScrollSpy() {
-  const sections = ['observatory', 'unlock', 'allocation', 'ecosystem', 'ledger']
+  const sections = ['observatory', 'unlock', 'allocation', 'ecosystem']
     .map((id) => document.getElementById(id))
     .filter(Boolean);
   if (!('IntersectionObserver' in window) || sections.length === 0) return;
@@ -135,7 +140,7 @@ function setupScrollSpy() {
       .filter((e) => e.isIntersecting)
       .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
     if (visible.length > 0) updateNavActive(visible[0].target.id);
-  }, { rootMargin: '-24% 0px -56% 0px', threshold: [0.1, 0.35] });
+  }, { rootMargin: '-22% 0px -56% 0px', threshold: [0.1, 0.35] });
 
   sections.forEach((sec) => spy.observe(sec));
 }
@@ -145,9 +150,7 @@ function setupScrollSpy() {
    ========================================================================== */
 function applyTheme() {
   document.documentElement.dataset.theme = state.theme;
-  try {
-    localStorage.setItem('a9_official_theme', state.theme);
-  } catch {}
+  officialPreferences.write('theme', state.theme);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', state.theme === 'dark' ? '#121318' : '#F4F5F8');
   const toggleBtn = $('#theme-toggle');
@@ -158,9 +161,7 @@ function applyTheme() {
 function applyI18n() {
   document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
   document.title = t('pageTitle');
-  try {
-    localStorage.setItem('a9_official_lang', state.lang);
-  } catch {}
+  officialPreferences.write('lang', state.lang);
   setText('#lang-toggle', state.lang === 'zh' ? 'EN' : '中文');
 
   document.querySelectorAll('[data-i18n]').forEach((el) => {
@@ -174,10 +175,8 @@ function applyI18n() {
   renderRoundTabs();
   renderObservatoryDetail();
   renderSandbox(false);
-  renderGasTable();
-  renderStages();
+  renderGasMatrix();
   renderEcosystem();
-  renderLedger();
   updateSimulator();
 }
 
@@ -194,7 +193,7 @@ function renderHeroFocal() {
   setText('#focal-progress-text', `${sample.qualified} / ${PROTOCOL_SPECS.passRequired}`);
   setText('#focal-pool', `${sample.poolA9} A9`);
   const barEl = $('#focal-progress-bar');
-  if (barEl) barEl.style.width = `${pct}%`;
+  if (barEl) barEl.setAttribute('width', String(pct));
 }
 
 function renderRoundTabs() {
@@ -228,6 +227,110 @@ function renderRoundTabs() {
   });
 }
 
+function selectObservatoryCandle(round, candle) {
+  state.selectedCandleIdx = candle.index;
+  const stampGrid = $('#stamp-grid');
+  if (stampGrid) {
+    stampGrid.querySelectorAll('button[data-slot]').forEach((tile) => {
+      const active = Number(tile.dataset.slot) === candle.index;
+      tile.classList.toggle('is-active', active);
+      tile.setAttribute('aria-pressed', String(active));
+    });
+  }
+  const chartWrap = $('#obs-twap-chart');
+  if (chartWrap) {
+    chartWrap.querySelectorAll('[data-bar-slot]').forEach((bar) => {
+      bar.classList.toggle('is-active', Number(bar.dataset.barSlot) === candle.index);
+    });
+  }
+  const statusTxt = candle.status === 'hit'
+    ? t('stampLegendHit')
+    : candle.status === 'miss'
+      ? t('stampLegendMiss')
+      : t('stampLegendPending');
+  const priceTxt = candle.price !== null ? formatUsd(candle.price) : '—';
+  let deltaTxt = '';
+  if (candle.price !== null && round.targetPrice) {
+    const pct = ((candle.price - round.targetPrice) / round.targetPrice) * 100;
+    deltaTxt = ` (${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%)`;
+  }
+  setText('#stamp-inspector', `H${String(candle.index).padStart(2, '0')} (${candle.hour}) · TWAP ${priceTxt}${deltaTxt} · ${statusTxt}`);
+}
+
+function renderTwapChart(round) {
+  const wrap = $('#obs-twap-chart');
+  if (!wrap) return;
+  setText('#chart-target-tag', `${t('chartTargetTag')} ${formatUsd(round.targetPrice)}`);
+
+  const prices = round.candles.map((c) => c.price).filter((p) => p !== null);
+  const minVal = Math.min(round.targetPrice * 0.88, ...prices);
+  const maxVal = Math.max(round.targetPrice * 1.12, ...prices);
+  const span = Math.max(0.0001, maxVal - minVal);
+
+  const W = 320;
+  const H = 96;
+  const padTop = 10;
+  const padBottom = 18;
+  const plotH = H - padTop - padBottom;
+  const barGap = 5;
+  const barW = (W - barGap * 11) / 12;
+
+  const yOf = (val) => padTop + plotH - ((val - minVal) / span) * plotH;
+  const targetY = yOf(round.targetPrice);
+
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('class', 'twap-svg');
+  svg.setAttribute('role', 'group');
+  svg.setAttribute('aria-label', t('chartTitle'));
+
+  round.candles.forEach((c, i) => {
+    const x = i * (barW + barGap);
+    const valY = c.price !== null ? yOf(c.price) : padTop + plotH * 0.62;
+    const h = Math.max(8, padTop + plotH - valY);
+
+    const rect = document.createElementNS(SVG_NS, 'rect');
+    rect.setAttribute('x', x.toFixed(1));
+    rect.setAttribute('y', valY.toFixed(1));
+    rect.setAttribute('width', barW.toFixed(1));
+    rect.setAttribute('height', h.toFixed(1));
+    rect.setAttribute('rx', '4');
+    rect.setAttribute('tabindex', '0');
+    rect.setAttribute('role', 'button');
+    rect.setAttribute('aria-label', `H${String(c.index).padStart(2, '0')} TWAP ${c.price !== null ? formatUsd(c.price) : '—'}`);
+    rect.setAttribute('data-bar-slot', String(c.index));
+    rect.setAttribute('class', `twap-bar ${c.status}${state.selectedCandleIdx === c.index ? ' is-active' : ''}`);
+    rect.addEventListener('click', () => selectObservatoryCandle(round, c));
+    rect.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectObservatoryCandle(round, c);
+      }
+    });
+    svg.appendChild(rect);
+
+    if (i === 0 || i === 7 || i === 11) {
+      const label = document.createElementNS(SVG_NS, 'text');
+      label.setAttribute('x', (x + barW / 2).toFixed(1));
+      label.setAttribute('y', String(H - 3));
+      label.setAttribute('text-anchor', 'middle');
+      label.setAttribute('class', 'twap-axis-label');
+      label.textContent = `H${String(c.index).padStart(2, '0')}`;
+      svg.appendChild(label);
+    }
+  });
+
+  const targetLine = document.createElementNS(SVG_NS, 'line');
+  targetLine.setAttribute('x1', '0');
+  targetLine.setAttribute('x2', String(W));
+  targetLine.setAttribute('y1', targetY.toFixed(1));
+  targetLine.setAttribute('y2', targetY.toFixed(1));
+  targetLine.setAttribute('class', 'twap-target-line');
+  svg.appendChild(targetLine);
+
+  wrap.replaceChildren(svg);
+}
+
 function renderObservatoryDetail() {
   const round = SAMPLE_ROUNDS.find((r) => r.id === state.selectedRoundId) || SAMPLE_ROUNDS[SAMPLE_ROUNDS.length - 1];
   if (!round) return;
@@ -243,6 +346,9 @@ function renderObservatoryDetail() {
   setText('#obs-target', formatUsd(round.targetPrice));
   setText('#obs-twap', round.latestTwap !== null ? formatUsd(round.latestTwap) : '—');
   setText('#obs-qualified', `${round.qualified} / ${PROTOCOL_SPECS.passTotal}`);
+  setText('#obs-pool', `${round.poolA9} A9`);
+
+  renderTwapChart(round);
 
   const stampGrid = $('#stamp-grid');
   if (!stampGrid) return;
@@ -257,26 +363,15 @@ function renderObservatoryDetail() {
     btn.setAttribute('aria-pressed', String(isActive));
     const mark = c.status === 'hit' ? '✓' : c.status === 'miss' ? '×' : '·';
     btn.innerHTML = `<span class="flag-h mono">H${String(c.index).padStart(2, '0')}</span><span class="flag-m">${mark}</span>`;
-    btn.addEventListener('click', () => {
-      state.selectedCandleIdx = c.index;
-      stampGrid.querySelectorAll('button[data-slot]').forEach((tile) => {
-        const active = Number(tile.dataset.slot) === c.index;
-        tile.classList.toggle('is-active', active);
-        tile.setAttribute('aria-pressed', String(active));
-      });
-      const statusTxt = c.status === 'hit'
-        ? t('stampLegendHit')
-        : c.status === 'miss'
-          ? t('stampLegendMiss')
-          : t('stampLegendPending');
-      const priceTxt = c.price !== null ? formatUsd(c.price) : '—';
-      setText('#stamp-inspector', `H${String(c.index).padStart(2, '0')} (${c.hour}) · TWAP ${priceTxt} · ${statusTxt}`);
-    });
+    btn.addEventListener('click', () => selectObservatoryCandle(round, c));
     stampGrid.appendChild(btn);
   });
 
   if (state.selectedCandleIdx === null) {
     setText('#stamp-inspector', t('stampHint'));
+  } else {
+    const activeCandle = round.candles.find((c) => c.index === state.selectedCandleIdx);
+    if (activeCandle) selectObservatoryCandle(round, activeCandle);
   }
 }
 
@@ -287,6 +382,7 @@ function renderSandbox(animateTransition = true) {
     sandboxStamps.forEach((_, index) => {
       const tile = document.createElement('button');
       tile.type = 'button';
+      tile.tabIndex = index === 0 ? 0 : -1;
       tile.innerHTML = '<span class="flag-h mono"></span><span class="flag-m" aria-hidden="true"></span>';
       tile.firstElementChild.textContent = `H${String(index + 1).padStart(2, '0')}`;
       tile.addEventListener('click', () => {
@@ -307,28 +403,242 @@ function renderSandbox(animateTransition = true) {
   });
 
   const qualified = sandboxStamps.filter(Boolean).length;
-  const pass = qualified >= PROTOCOL_SPECS.passRequired;
+  const outcome = qualified === 0 ? 'empty' : qualified >= PROTOCOL_SPECS.passRequired ? 'pass' : 'fail';
   setText('#sandbox-count', `${qualified} / ${PROTOCOL_SPECS.passTotal}`);
-  setText('#sandbox-verdict', t(pass ? 'sandboxPass' : 'sandboxFail'));
+  setText('#sandbox-verdict', t(outcome === 'empty' ? 'sandboxEmpty' : outcome === 'pass' ? 'sandboxPass' : 'sandboxFail'));
 
   const resEl = $('#sandbox-result');
   if (resEl) {
-    resEl.dataset.outcome = pass ? 'pass' : 'fail';
-    if (animateTransition && !prefersReducedMotion && pass !== state.lastSandboxPass) {
+    resEl.dataset.outcome = outcome;
+    if (animateTransition && !prefersReducedMotion && outcome !== state.lastSandboxOutcome) {
       resEl.classList.remove('is-transitioning');
       void resEl.offsetWidth;
       resEl.classList.add('is-transitioning');
     }
   }
-  state.lastSandboxPass = pass;
+  state.lastSandboxOutcome = outcome;
 
   const resetBtn = $('#sandbox-reset');
-  if (resetBtn) resetBtn.disabled = qualified === 0;
+  if (resetBtn) {
+    if (qualified === 0 && document.activeElement === resetBtn) grid.firstElementChild?.focus();
+    resetBtn.disabled = qualified === 0;
+  }
+}
+
+function bindSandboxNavigation() {
+  const grid = $('#sandbox-stamps');
+  if (!grid) return;
+
+  grid.addEventListener('focusin', (event) => {
+    if (event.target.parentElement !== grid) return;
+    grid.querySelector('[tabindex="0"]')?.setAttribute('tabindex', '-1');
+    event.target.tabIndex = 0;
+  });
+
+  grid.addEventListener('keydown', (event) => {
+    const tiles = Array.from(grid.children);
+    const index = tiles.indexOf(event.target);
+    if (index < 0) return;
+
+    const columns = Number(getComputedStyle(grid).getPropertyValue('--flag-columns')) || 6;
+    const rowStart = index - index % columns;
+    const rowEnd = Math.min(rowStart + columns - 1, tiles.length - 1);
+    const destinations = {
+      ArrowLeft: Math.max(rowStart, index - 1),
+      ArrowRight: Math.min(rowEnd, index + 1),
+      ArrowUp: index - columns,
+      ArrowDown: index + columns,
+      Home: event.ctrlKey ? 0 : rowStart,
+      End: event.ctrlKey ? tiles.length - 1 : rowEnd,
+    };
+    const next = destinations[event.key];
+    if (typeof next !== 'number') return;
+    event.preventDefault();
+    tiles[next]?.focus();
+  });
 }
 
 /* ==========================================================================
-   SIMULATOR — 3-tier refund + 5-tier custom radiogroup + 5x cap damping feedback
+   14D INTERACTIVE UNLOCK CURVE (SVG synced with Simulator Tier)
    ========================================================================== */
+const unlockCheckpoints = [0, 7, 10, PROTOCOL_SPECS.linearVestingDays];
+
+function selectUnlockTier(tier) {
+  const { immediateUnlockPct, instantCashoutPct, linearVestingDays } = PROTOCOL_SPECS;
+  const isCashout = tier === 'cashout';
+  const day = isCashout ? 0 : Number(tier);
+  const remainingPct = 100 - immediateUnlockPct;
+  const denominator = isCashout ? 10_000 : 100 * linearVestingDays;
+  const numerator = isCashout
+    ? immediateUnlockPct * 100 + remainingPct * instantCashoutPct
+    : immediateUnlockPct * linearVestingDays + remainingPct * day;
+  return { day, isCashout, numerator, denominator, pct: numerator * 100 / denominator };
+}
+
+function applyUnlockTier(tier) {
+  state.simUnlockTier = tier;
+  $('#sim-tier-group')?.querySelectorAll('[data-tier]').forEach((button) => {
+    const active = button.dataset.tier === tier;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-checked', String(active));
+    button.tabIndex = active ? 0 : -1;
+  });
+  updateSimulator();
+}
+
+function renderUnlockCurve() {
+  const wrap = $('#unlock-curve-wrap');
+  if (!wrap) return;
+
+  const { day: activeDay, pct: activePct, isCashout } = selectUnlockTier(state.simUnlockTier);
+  const pctLabel = Number(activePct.toFixed(2));
+
+  const pillLabel = isCashout
+    ? (state.lang === 'zh' ? '第 0 天 · 急提 44%（烧 56%）' : 'Day 0 · 44% Fast (56% Burn)')
+    : (state.lang === 'zh' ? `第 ${activeDay} 天 · 已解锁 ${pctLabel}%` : `Day ${activeDay} · ${pctLabel}% Vested`);
+  setText('#curve-active-pill', pillLabel);
+
+  const W = 420;
+  const H = 176;
+  const padL = 38;
+  const padR = 16;
+  const padT = 16;
+  const padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const xOf = (d) => padL + (d / PROTOCOL_SPECS.linearVestingDays) * plotW;
+  const yOf = (p) => padT + plotH - (p / 100) * plotH;
+
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('class', 'curve-svg');
+  svg.setAttribute('role', 'group');
+  svg.setAttribute('aria-label', t('curveCardTitle'));
+
+  const addEl = (tag, attrs, text = null, parent = svg) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, String(v)));
+    if (text !== null) el.textContent = text;
+    parent.appendChild(el);
+    return el;
+  };
+
+  // Horizontal grid lines (0%, 20%, 60%, 100%)
+  [0, 20, 60, 100].forEach((p) => {
+    const y = yOf(p);
+    addEl('line', { x1: padL, x2: W - padR, y1: y.toFixed(1), y2: y.toFixed(1), class: 'curve-grid-line' });
+    addEl('text', { x: padL - 6, y: (y + 3).toFixed(1), 'text-anchor': 'end', class: 'curve-axis-text' }, `${p}%`);
+  });
+
+  // X-axis labels
+  unlockCheckpoints.forEach((d) => {
+    addEl('text', { x: xOf(d).toFixed(1), y: H - 6, 'text-anchor': 'middle', class: 'curve-axis-text' }, `D${d}`);
+  });
+
+  if (isCashout) {
+    // Day 0 Instant 20% (green) + 24% cashout (gold) + 56% burn (red)
+    addEl('rect', {
+      x: padL, y: yOf(20).toFixed(1), width: plotW, height: (yOf(0) - yOf(20)).toFixed(1),
+      class: 'curve-area-vested',
+    });
+    addEl('rect', {
+      x: padL, y: yOf(44).toFixed(1), width: plotW, height: (yOf(20) - yOf(44)).toFixed(1),
+      class: 'curve-area-cashout',
+    });
+    addEl('rect', {
+      x: padL, y: yOf(100).toFixed(1), width: plotW, height: (yOf(44) - yOf(100)).toFixed(1),
+      class: 'curve-area-burn',
+    });
+  } else {
+    // Pending area under full 14D curve
+    const fullPoly = [
+      `${xOf(0).toFixed(1)},${yOf(0).toFixed(1)}`,
+      `${xOf(0).toFixed(1)},${yOf(20).toFixed(1)}`,
+      `${xOf(14).toFixed(1)},${yOf(100).toFixed(1)}`,
+      `${xOf(14).toFixed(1)},${yOf(0).toFixed(1)}`,
+    ].join(' ');
+    addEl('polygon', { points: fullPoly, class: 'curve-area-pending' });
+
+    // Vested area up to activeDay
+    if (activeDay > 0) {
+      const vestedPoly = [
+        `${xOf(0).toFixed(1)},${yOf(0).toFixed(1)}`,
+        `${xOf(0).toFixed(1)},${yOf(20).toFixed(1)}`,
+        `${xOf(activeDay).toFixed(1)},${yOf(activePct).toFixed(1)}`,
+        `${xOf(activeDay).toFixed(1)},${yOf(0).toFixed(1)}`,
+      ].join(' ');
+      addEl('polygon', { points: vestedPoly, class: 'curve-area-vested' });
+    } else {
+      addEl('rect', {
+        x: padL, y: yOf(20).toFixed(1), width: 12, height: (yOf(0) - yOf(20)).toFixed(1),
+        class: 'curve-area-vested',
+      });
+    }
+  }
+
+  // Main 14D linear unlock curve
+  addEl('path', {
+    d: `M ${xOf(0).toFixed(1)} ${yOf(0).toFixed(1)} L ${xOf(0).toFixed(1)} ${yOf(20).toFixed(1)} L ${xOf(14).toFixed(1)} ${yOf(100).toFixed(1)}`,
+    class: 'curve-line',
+  });
+
+  // Active checkpoint marker
+  const mx = xOf(activeDay);
+  const my = yOf(activePct);
+  addEl('line', {
+    x1: mx.toFixed(1), x2: mx.toFixed(1), y1: padT, y2: yOf(0).toFixed(1),
+    class: 'curve-marker-line',
+  });
+
+  // Interactive checkpoint nodes (bi-directionally synced with simulator tier radiogroup)
+  unlockCheckpoints.forEach((day) => {
+    const tier = String(day);
+    const { pct } = selectUnlockTier(tier);
+    const cx = xOf(day).toFixed(1);
+    const cy = yOf(pct).toFixed(1);
+    const isCurrent = state.simUnlockTier === tier;
+    const label = Number(pct.toFixed(2));
+    const node = addEl('g', {
+      tabindex: '0',
+      role: 'button',
+      'aria-label': state.lang === 'zh' ? `第 ${day} 天 · ${label}%` : `Day ${day} · ${label}%`,
+      'aria-pressed': String(isCurrent),
+      'data-curve-tier': tier,
+      class: `curve-node${isCurrent ? ' is-active' : ''}`,
+    });
+    addEl('circle', { cx, cy, r: 16, fill: 'transparent', 'aria-hidden': 'true' }, null, node);
+    addEl('circle', { cx, cy, r: isCurrent ? 6 : 4.5, class: 'curve-node-dot', 'aria-hidden': 'true' }, null, node);
+    node.addEventListener('click', () => applyUnlockTier(tier));
+    node.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        applyUnlockTier(tier);
+      }
+    });
+  });
+
+  if (isCashout) {
+    addEl('circle', { cx: mx.toFixed(1), cy: my.toFixed(1), r: '6', class: 'curve-dot' });
+  }
+
+  const focusedTier = document.activeElement?.dataset.curveTier;
+  wrap.replaceChildren(svg);
+  if (focusedTier) svg.querySelector(`[data-curve-tier="${focusedTier}"]`)?.focus({ preventScroll: true });
+}
+
+/* ==========================================================================
+   SIMULATOR — Presets + Validation + Synced Multiplier + 5x Cap Damping
+   ========================================================================== */
+function syncPrincipalPresetButtons(principal) {
+  document.querySelectorAll('[data-stake-preset]').forEach((btn) => {
+    const val = Number(btn.dataset.stakePreset);
+    const active = principal === val;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+}
+
 function syncMultiplierPresetButtons(principal, rawAssumed) {
   document.querySelectorAll('[data-reward-mult]').forEach((btn) => {
     const mult = Number(btn.dataset.rewardMult) || 0;
@@ -341,17 +651,32 @@ function syncMultiplierPresetButtons(principal, rawAssumed) {
 function updateSimulator() {
   const stakeInput = $('#sim-stake');
   const assumedInput = $('#sim-assumed-reward');
+  const errRow = $('#sim-stake-error');
   if (!stakeInput) return;
 
-  const minStake = PROTOCOL_SPECS.minStakeA9;
-  const principal = Math.max(minStake, Math.floor(Number(stakeInput.value) || minStake));
-  const tierRaw = String(state.simUnlockTier || '0.2');
-  const isCashout = tierRaw === 'cashout';
+  renderUnlockCurve();
 
-  // 第 0 天 3 折急提：20% 秒提 + 80% × 30% = 44% 实拿，56% 销毁
-  const instantRate = isCashout
-    ? (PROTOCOL_SPECS.immediateUnlockPct + (100 - PROTOCOL_SPECS.immediateUnlockPct) * (PROTOCOL_SPECS.instantCashoutPct / 100)) / 100
-    : (Number(tierRaw) || 0.2);
+  const principal = readPrincipal(stakeInput);
+  const validPrincipal = principal !== null;
+
+  stakeInput.setAttribute('aria-invalid', String(!validPrincipal));
+  if (errRow) errRow.hidden = validPrincipal;
+
+  if (!validPrincipal) {
+    syncPrincipalPresetButtons(-1);
+    syncMultiplierPresetButtons(-1, -1);
+    const capBadge = $('#sim-cap-badge');
+    if (capBadge) capBadge.hidden = true;
+    setText('#sim-out-pass', '—');
+    setText('#sim-out-locked', '—');
+    setText('#sim-out-fail', '—');
+    setText('#sim-out-cap', '—');
+    return;
+  }
+
+  syncPrincipalPresetButtons(principal);
+
+  const { isCashout, numerator, denominator } = selectUnlockTier(state.simUnlockTier);
 
   const allowedRatios = new Set([0.95, 0.90, 0.85]);
   const refundRatio = allowedRatios.has(state.simRefundRatio) ? state.simRefundRatio : 0.95;
@@ -362,7 +687,7 @@ function updateSimulator() {
   const rawAssumed = Math.max(0, Math.floor(Number(assumedInput?.value) || 0));
   const isCapped = rawAssumed > maxCapReward;
   const effectiveReward = Math.min(maxCapReward, rawAssumed);
-  const unlockedReward = Math.floor(effectiveReward * instantRate);
+  const unlockedReward = Math.floor(effectiveReward * numerator / denominator);
   const passTotal = principal + unlockedReward;
   const remainingOrBurn = effectiveReward - unlockedReward;
 
@@ -393,28 +718,14 @@ function updateSimulator() {
   setText('#sim-out-cap', `${fmt.format(maxCapReward)} A9`);
 }
 
-function renderGasTable() {
-  const tbody = $('#gas-tbody');
-  if (!tbody) return;
-  tbody.innerHTML = GAS_ROWS.map((row) => `
-    <tr>
-      <td><strong>${state.lang === 'zh' ? row.actionZh : row.actionEn}</strong></td>
-      <td class="mono"><span class="gas-pill">${row.fee}</span></td>
-      <td>${state.lang === 'zh' ? row.noteZh : row.noteEn}</td>
-    </tr>
-  `).join('');
-}
-
-function renderStages() {
-  const container = $('#stages-grid');
-  if (!container) return;
-  container.innerHTML = I18N[state.lang].stages.map((s) => `
-    <li class="stage-item">
-      <div class="stage-top">
-        <span class="stage-idx">${s.idx}</span>
-        <span class="stage-dur mono">${s.dur}</span>
-      </div>
-      <p>${s.desc}</p>
+function renderGasMatrix() {
+  const grid = $('#gas-grid');
+  if (!grid) return;
+  grid.innerHTML = GAS_ROWS.map((row) => `
+    <li class="gas-item">
+      <strong>${state.lang === 'zh' ? row.actionZh : row.actionEn}</strong>
+      <span class="gas-pill mono">${row.fee}</span>
+      <p>${state.lang === 'zh' ? row.noteZh : row.noteEn}</p>
     </li>
   `).join('');
 }
@@ -433,35 +744,6 @@ function renderEcosystem() {
       <p>${state.lang === 'zh' ? item.descZh : item.descEn}</p>
     </article>
   `).join('');
-}
-
-function renderLedger() {
-  const tbody = $('#ledger-tbody');
-  if (!tbody) return;
-  tbody.innerHTML = '';
-  SAMPLE_ROUNDS.forEach((round) => {
-    const tr = document.createElement('tr');
-    if (round.state === 'OBSERVING') tr.className = 'is-live';
-    const tag = String(round.id).padStart(2, '0');
-    const badgeCls = stateBadgeClass(round.state);
-    const statusText = STATE_LABELS[round.state][state.lang];
-    tr.innerHTML = `
-      <td class="mono"><strong>${tag}</strong></td>
-      <td class="mono">${round.multiplier}</td>
-      <td class="mono">${formatUsd(round.targetPrice)}</td>
-      <td class="mono">${round.qualified} / ${PROTOCOL_SPECS.passTotal}</td>
-      <td class="mono">${round.poolA9} A9</td>
-      <td><span class="status-badge ${badgeCls}">${statusText}</span></td>
-      <td><button type="button" class="pill-btn mono" data-inspect="${round.id}">${t('inspectBtn')}</button></td>
-    `;
-    tbody.appendChild(tr);
-  });
-
-  tbody.querySelectorAll('[data-inspect]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      openRoundModal(Number(btn.getAttribute('data-inspect')), e.currentTarget);
-    });
-  });
 }
 
 /* ==========================================================================
@@ -519,11 +801,12 @@ function openRoundModal(roundId, triggerEl = null) {
   clearTimeout(state.modalTimer);
   state.modalTimer = null;
   state.lastModalTrigger = triggerEl || document.activeElement;
-  if (state.previousOverflow === null) state.previousOverflow = document.body.style.overflow;
-  document.body.style.overflow = 'hidden';
   backdrop.hidden = false;
+  syncScrollLock();
   document.addEventListener('keydown', handleModalKeydown);
-  requestAnimationFrame(() => backdrop.classList.add('is-open'));
+  requestAnimationFrame(() => {
+    if (!backdrop.hidden && state.modalTimer === null) backdrop.classList.add('is-open');
+  });
   $('#modal-close')?.focus();
 }
 
@@ -534,10 +817,9 @@ function closeRoundModal() {
   document.removeEventListener('keydown', handleModalKeydown);
   const finish = () => {
     backdrop.hidden = true;
-    document.body.style.overflow = state.previousOverflow ?? '';
-    state.previousOverflow = null;
+    syncScrollLock();
     state.modalTimer = null;
-    state.lastModalTrigger?.focus?.();
+    state.lastModalTrigger?.focus?.({ preventScroll: true });
   };
   if (prefersReducedMotion) finish();
   else state.modalTimer = setTimeout(finish, 180);
@@ -547,6 +829,7 @@ function closeRoundModal() {
    EVENTS & BOOT
    ========================================================================== */
 function bindEvents() {
+  bindSandboxNavigation();
   document.querySelectorAll('[data-sandbox-preset]').forEach((preset) => {
     preset.addEventListener('click', () => {
       const qualified = Number(preset.dataset.sandboxPreset);
@@ -578,30 +861,30 @@ function bindEvents() {
   const drawer = $('#mobile-drawer');
   const closeDrawer = () => {
     if (!drawer || drawer.hidden) return;
+    const restoreFocus = drawer.contains(document.activeElement);
     drawer.hidden = true;
     menuBtn?.setAttribute('aria-expanded', 'false');
-    if (state.drawerPrevOverflow !== null) {
-      document.body.style.overflow = state.drawerPrevOverflow;
-      state.drawerPrevOverflow = null;
-    }
+    syncScrollLock();
+    if (restoreFocus) menuBtn?.focus({ preventScroll: true });
   };
 
   menuBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
     if (!drawer) return;
-    const open = drawer.hidden;
-    drawer.hidden = !open;
-    menuBtn.setAttribute('aria-expanded', String(open));
-    if (open) {
-      state.drawerPrevOverflow = document.body.style.overflow;
-      document.body.style.overflow = 'hidden';
-      drawer.querySelector('a')?.focus();
-    } else {
+    if (!drawer.hidden) {
       closeDrawer();
+      return;
     }
+    drawer.hidden = false;
+    menuBtn.setAttribute('aria-expanded', 'true');
+    syncScrollLock();
+    drawer.querySelector('a')?.focus();
   });
 
   drawer?.querySelectorAll('a').forEach((link) => link.addEventListener('click', closeDrawer));
+  window.matchMedia('(max-width: 980px)').addEventListener('change', (event) => {
+    if (!event.matches) closeDrawer();
+  });
 
   document.addEventListener('click', (e) => {
     if (!drawer || drawer.hidden) return;
@@ -624,19 +907,44 @@ function bindEvents() {
 
   const stakeInput = $('#sim-stake');
   const assumedInput = $('#sim-assumed-reward');
+
+  const applyPrincipalValue = (val) => {
+    if (!stakeInput) return;
+    stakeInput.value = String(val);
+    if (state.simSelectedMult && assumedInput) {
+      assumedInput.value = String(Math.round(val * state.simSelectedMult));
+    }
+    updateSimulator();
+  };
+
   if (stakeInput) {
     stakeInput.min = String(PROTOCOL_SPECS.minStakeA9);
-    stakeInput.addEventListener('input', updateSimulator);
-    stakeInput.addEventListener('blur', () => {
-      if (stakeInput.valueAsNumber >= PROTOCOL_SPECS.minStakeA9) return;
-      stakeInput.value = String(PROTOCOL_SPECS.minStakeA9);
+    stakeInput.addEventListener('input', () => {
+      const n = readPrincipal(stakeInput);
+      if (state.simSelectedMult && assumedInput && n !== null) {
+        assumedInput.value = String(Math.round(n * state.simSelectedMult));
+      }
       updateSimulator();
     });
   }
+
+  document.querySelectorAll('[data-stake-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = Number(btn.dataset.stakePreset) || 10000;
+      applyPrincipalValue(val);
+    });
+  });
+
+  $('#sim-stake-reset')?.addEventListener('click', () => applyPrincipalValue(10000));
+
   if (assumedInput) {
-    assumedInput.addEventListener('input', updateSimulator);
+    assumedInput.addEventListener('input', () => {
+      state.simSelectedMult = null;
+      updateSimulator();
+    });
     assumedInput.addEventListener('blur', () => {
-      const principal = Math.max(PROTOCOL_SPECS.minStakeA9, Number(stakeInput?.value) || PROTOCOL_SPECS.minStakeA9);
+      const principal = readPrincipal(stakeInput);
+      if (principal === null) return;
       const capped = Math.min(principal * PROTOCOL_SPECS.maxRewardMultiplier, Math.max(0, Math.round(Number(assumedInput.value) || 0)));
       assumedInput.value = String(capped);
       updateSimulator();
@@ -646,8 +954,9 @@ function bindEvents() {
   document.querySelectorAll('[data-reward-mult]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const mult = Number(btn.dataset.rewardMult) || 1;
-      const principal = Math.max(PROTOCOL_SPECS.minStakeA9, Number(stakeInput?.value) || PROTOCOL_SPECS.minStakeA9);
-      if (assumedInput) assumedInput.value = String(Math.round(principal * mult));
+      state.simSelectedMult = mult;
+      const principal = readPrincipal(stakeInput);
+      if (assumedInput && principal !== null) assumedInput.value = String(Math.round(principal * mult));
       updateSimulator();
     });
   });
@@ -655,29 +964,23 @@ function bindEvents() {
   const tierGroup = $('#sim-tier-group');
   if (tierGroup) {
     const tierBtns = Array.from(tierGroup.querySelectorAll('[data-tier]'));
-    const selectTier = (btn) => {
-      tierBtns.forEach((b) => {
-        const active = b === btn;
-        b.classList.toggle('is-active', active);
-        b.setAttribute('aria-checked', String(active));
-      });
-      state.simUnlockTier = btn.dataset.tier || '0.2';
-      updateSimulator();
-    };
     tierBtns.forEach((btn, idx) => {
-      btn.addEventListener('click', () => selectTier(btn));
+      btn.addEventListener('click', () => applyUnlockTier(btn.dataset.tier));
       btn.addEventListener('keydown', (e) => {
-        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-          e.preventDefault();
-          const next = tierBtns[(idx + 1) % tierBtns.length];
-          selectTier(next);
-          next.focus();
-        } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          const prev = tierBtns[(idx - 1 + tierBtns.length) % tierBtns.length];
-          selectTier(prev);
-          prev.focus();
-        }
+        const last = tierBtns.length - 1;
+        const positions = {
+          ArrowRight: idx === last ? 0 : idx + 1,
+          ArrowDown: idx === last ? 0 : idx + 1,
+          ArrowLeft: idx === 0 ? last : idx - 1,
+          ArrowUp: idx === 0 ? last : idx - 1,
+          Home: 0,
+          End: last,
+        };
+        const next = tierBtns[positions[e.key]];
+        if (!next) return;
+        e.preventDefault();
+        applyUnlockTier(next.dataset.tier);
+        next.focus();
       });
     });
   }
@@ -700,33 +1003,42 @@ function bindEvents() {
   });
 }
 
-// 初始化巨型奖池与链上销毁计数（null 不伪造为 0）
+// 初始化巨型奖池与链上销毁计数（null 严禁伪造为 0，保持主网待同步空状态）
+const poolCounter = document.getElementById('pool-giant-num');
+if (poolCounter) {
+  poolCounter.dataset.countTarget = String(PROTOCOL_SPECS.rewardPoolA9);
+  poolCounter.textContent = `${PROTOCOL_SPECS.rewardPoolA9.toLocaleString('en-US')}${poolCounter.dataset.countSuffix || ''}`;
+}
 for (const [id, amount] of [
-  ['pool-giant-num', PROTOCOL_SPECS.rewardPoolA9],
   ['burn-counter', CHAIN_TELEMETRY.confirmedBurned],
   ['remain-counter', CHAIN_TELEMETRY.remainingSupply],
 ]) {
   if (amount === null) continue;
   const counter = document.getElementById(id);
   if (!counter) continue;
+  counter.classList.remove('is-pending');
+  counter.removeAttribute('data-i18n');
   counter.dataset.countTarget = String(amount);
   counter.textContent = `${amount.toLocaleString('en-US')}${counter.dataset.countSuffix || ''}`;
 }
 
 bindEvents();
 
-const miniAppHref = `${location.protocol === 'file:' ? 'https:' : location.protocol}//app.a9.lat/`;
+const miniAppHref = 'https://app.a9.lat/';
 document.querySelectorAll('[data-miniapp-cta]').forEach((el) => {
   el.setAttribute('href', miniAppHref);
   el.setAttribute('target', '_blank');
   el.setAttribute('rel', 'noopener noreferrer');
 });
 
-// Hydrate official community & legal links from a9.json single source of truth
+// Hydrate official community & legal links from a9.json with resilient fallback
 const footerNav = document.querySelector('.footer-nav');
 if (footerNav && !footerNav.dataset.officialLinksMounted) {
   footerNav.dataset.officialLinksMounted = '1';
+  const mountedHrefs = new Set();
   const appendLink = (href, label, i18nKey = null) => {
+    if (mountedHrefs.has(href)) return;
+    mountedHrefs.add(href);
     const a = document.createElement('a');
     a.href = href;
     a.target = '_blank';

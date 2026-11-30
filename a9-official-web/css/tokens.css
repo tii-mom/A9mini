@@ -22,7 +22,7 @@
   /* 雪白纸感基底（与小程序单源一致） */
   --paper-bg: #F4F5F8;
   --paper-bg-top: #EDF0F4;
-  --paper-dot: rgba(20, 23, 32, 0.055);
+  --paper-dot: rgba(20, 23, 32, 0.035);
   --paper-tray: #E8EBF0;
   --paper-tray-deep: #DCE0E7;
 
@@ -38,7 +38,7 @@
 
   /* 硬边实体厚底座阴影 */
   --shadow-l1: inset 0 3px 0 rgba(255, 255, 255, 0.28), 0 5px 0 var(--toy-stroke);
-  --shadow-l2: 0 3px 0 var(--toy-stroke);
+  --shadow-l2: inset 0 1px 0 var(--card-highlight), 0 2px 8px rgba(26, 29, 38, 0.045);
   --shadow-btn: inset 0 2.5px 0 rgba(255, 255, 255, 0.34), 0 4px 0 var(--toy-stroke);
   --shadow-btn-sm: 0 3px 0 var(--toy-stroke);
   --shadow-inset: inset 0 2px 0 rgba(26, 29, 38, 0.05);
@@ -123,7 +123,7 @@
 
   --paper-bg: #121318;
   --paper-bg-top: #0E0F14;
-  --paper-dot: rgba(255, 255, 255, 0.05);
+  --paper-dot: rgba(255, 255, 255, 0.033);
   --paper-tray: #1A1C24;
   --paper-tray-deep: #242733;
 
@@ -135,7 +135,7 @@
   --header-bg: rgba(26, 28, 36, 0.94);
 
   --shadow-l1: inset 0 2px 0 rgba(255, 255, 255, 0.14), 0 5px 0 var(--toy-stroke);
-  --shadow-l2: inset 0 1.5px 0 var(--card-highlight), 0 3px 0 var(--toy-stroke);
+  --shadow-l2: inset 0 1px 0 var(--card-highlight), 0 2px 8px rgba(0, 0, 0, 0.18);
   --shadow-btn: inset 0 2px 0 rgba(255, 255, 255, 0.18), 0 4px 0 var(--toy-stroke);
   --shadow-btn-sm: 0 3px 0 var(--toy-stroke);
   --shadow-inset: inset 0 2px 4px rgba(0, 0, 0, 0.36);
