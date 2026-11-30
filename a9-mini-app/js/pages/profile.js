@@ -16,7 +16,7 @@ import { openXShareSheet, triggerStoryShare } from '../share.js';
 import { icon } from '../icons.js';
 import { L, LANGUAGES } from '../i18n.js';
 import { tonConnect } from '../tonconnect.js';
-import { fetchUserPortfolio, fetchPromoBalance, fetchPredictionUser, fetchPresaleOrders, fetchMyStakeReferrals, getEffectiveUserId, formatRoundA9, parseA9InputToRaw, rawToA9, serverNowMs } from '../data.js';
+import { fetchUserPortfolio, fetchPromoBalance, fetchPredictionUser, fetchPresaleOrders, fetchMyStakeReferrals, getEffectiveUserId, formatRoundA9, formatPromoReward, parseA9InputToRaw, rawToA9, serverNowMs } from '../data.js';
 import { deriveRoundUiState, deriveTicketRoundStatusLabel } from '../round-state.js';
 import { renderMyRewardsPage } from './rewards.js';
 import { buildTonviewerUrl } from '../tx-ux.js';
@@ -745,7 +745,7 @@ export function renderLedgerPage(root) {
               </div>
               <div class="check-row">
                 <div style="min-width:0;">
-                  <div class="num-xs" style="font-weight:700;">${L('好友通关 8% 返佣', '8% Pass Referral Credits')}</div>
+                  <div class="num-xs" style="font-weight:700;">${L('好友通关返佣', 'Pass Referral Rewards')}</div>
                   <div class="num-xs text-muted">${hasTg ? (refsErr ? L('读取失败', 'Read failed') : L(`共 ${refItems.length} 笔返佣`, `${refItems.length} credit(s)`)) : L('在 Telegram 内打开查看', 'Open in Telegram to view')}</div>
                 </div>
                 <b class="mono ${Number(refTotalA9) > 0 ? 'text-green' : 'text-muted'}" style="white-space:nowrap;">${hasTg ? (loading ? '…' : formatA9Amount(refTotalA9)) : '—'}</b>
@@ -789,29 +789,29 @@ export function renderLedgerPage(root) {
 
           <div>
             <div class="row-between" style="margin-bottom:6px;padding:0 2px;">
-              <span class="sw-section-label" style="margin:0;padding:0;">${L('好友通关 8% 返佣', '8% Pass Referral Credits')}</span>
+              <span class="sw-section-label" style="margin:0;padding:0;">${L('好友通关返佣', 'Pass Referral Rewards')}</span>
               <a class="text-link-btn" href="#/team/invite">${L('推广明细', 'Referral')} ›</a>
             </div>
             <div class="sw-menu-group">
               ${!hasTg ? `
                 <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('请在 Telegram 内打开查看返佣记录', 'Open in Telegram to view referral credits')}</span></div></div>
               ` : loading ? `
-                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('正在读取 8% 返佣记录…', 'Loading 8% referral credits…')}</span></div></div>
+                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('正在读取返佣记录…', 'Loading referral rewards…')}</span></div></div>
               ` : refsErr ? `
                 <div class="sw-menu-error" role="alert"><span>${L('读取失败', 'Read failed')}</span><button type="button" class="sw-retry-link" data-ledger-retry="1">${L('重试', 'Retry')}</button></div>
               ` : refItems.length === 0 ? `
-                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('暂无好友通关 8% 返佣记录', 'No 8% pass referral credits yet')}</span></div></div>
+                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('暂无好友通关返佣记录', 'No pass referral rewards yet')}</span></div></div>
               ` : refItems.slice(0, 8).map((it) => {
-                const commA9 = rawToA9(it.commissionRaw);
+                const amount = formatPromoReward(it, it.commissionRaw);
                 const isCred = String(it.status || '').toUpperCase() === 'CREDITED';
                 return `
                   <div class="sw-menu-row is-static">
                     <div class="sw-menu-left">
                       <span class="sw-menu-title">${L(`第 ${escapeHtml(String(it.roundId ?? '—'))} 轮返佣`, `Round #${escapeHtml(String(it.roundId ?? '—'))} Credit`)} · <span class="mono">${escapeHtml(it.refereeWallet || '—')}</span></span>
-                      <span class="sw-menu-sub">${isCred ? L('已到账', 'Credited') : L('待入账', 'Pending')}</span>
+                      <span class="sw-menu-sub">${it.status === 'PENDING_BIND' ? L('绑定钱包后可认领', 'Link wallet to collect') : isCred ? L('已到账', 'Credited') : L('待入账', 'Pending')}</span>
                     </div>
                     <div class="sw-menu-right">
-                      <span class="sw-menu-amount is-green">${commA9 != null ? `+${formatA9Amount(commA9)}` : '—'}</span>
+                      <span class="sw-menu-amount is-green">${escapeHtml(it.rewardMode === 'QUEST_CARDS' || amount === '—' ? amount : `+${amount}`)}</span>
                     </div>
                   </div>
                 `;

@@ -23,6 +23,7 @@ import {
   serverNowMs,
   rawToA9,
   formatRoundA9,
+  formatQuestCardReward,
   requestChestPurchaseIntent,
   fetchPresaleOrders,
   fetchMyChests,
@@ -315,7 +316,7 @@ function fmtOrdersSyncClock(tsMs) {
 let activeTheaterDismiss = null;
 
 /** 打开全屏开箱剧场（仅在 Demo 模拟完成或 Live 服务端 COMPLETED 拿到真实结算后调用）。 */
-export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, bonusA9 = 0, settlement = null, label = '', note = '', remainingCount = 0, secondaryAction = null, onClose = null, onDismissAll = null } = {}) {
+export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, bonusA9 = 0, settlement = null, cardReward = '', label = '', note = '', remainingCount = 0, secondaryAction = null, onClose = null, onDismissAll = null } = {}) {
   if (typeof document === 'undefined') return;
   if (typeof activeTheaterDismiss === 'function') {
     activeTheaterDismiss({ silent: true });
@@ -348,10 +349,10 @@ export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, b
     <div class="q-th-chest">${chestArtSvg(tier, 170)}<div class="q-coins" aria-hidden="true">${coins}</div></div>
     <div class="q-th-result">
       <span class="q-chip q-chip-yellow">${escapeHtml(label || L('已结算到账', 'Settled'))}</span>
-      <div class="q-th-amount">${amountText}</div>
-      <div class="q-th-split">${hasBonus
+      <div class="q-th-amount">${escapeHtml(cardReward || amountText)}</div>
+      ${cardReward ? '' : `<div class="q-th-split">${hasBonus
         ? L(`保底 ${baseText} + 随机加赠 ${bonusText}`, `Base ${baseText} + Bonus ${bonusText}`)
-        : L('固定奖励', 'Fixed reward')}</div>
+        : L('固定奖励', 'Fixed reward')}</div>`}
       <div class="q-th-note">${escapeHtml(note || L('保底与随机加赠已合并为一笔直发你的钱包。', 'Base + bonus settled straight to your wallet.'))}</div>
       <button class="q-btn q-btn-white q-btn-block" id="q-theater-close" type="button">${qIcon('check', 18, 3)} ${rem > 0 ? L(`收下 · 还有 ${rem} 个`, `Collect · ${rem} more`) : L('收下', 'Collect')}</button>
       ${secondaryAction?.label ? `<button class="q-btn q-btn-glass q-btn-block" id="q-theater-secondary" type="button" style="margin-top:8px;">${escapeHtml(secondaryAction.label)}</button>` : ''}
@@ -423,11 +424,29 @@ export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, b
 }
 
 export function showFreeChestReward(receipt) {
+  const dest = String(receipt?.destination || '').toUpperCase();
+  const cards = receipt?.issuedCards ?? receipt?.cards;
+  if (dest === 'QUEST_CARDS' || (Array.isArray(cards) && cards.length > 0)) {
+    const cardReward = formatQuestCardReward(cards);
+    if (!cardReward) {
+      showToast(L('开箱结果待同步，请刷新宝箱记录', 'Reward pending. Refresh chest history.'), 'amber');
+      return;
+    }
+    openQuestChestTheater({
+      tier: receipt.chest?.tier || 'bronze',
+      title: L('任务宝箱', 'Task Chest'),
+      cardReward,
+      label: L('冲关卡直入金库', 'Quest Cards to Vault'),
+      note: cards.some((card) => card.tradable === true)
+        ? L('可用于冲关锁仓。可交易卡也可去市场卖出。', 'Use the cards for staking. Tradable cards can also be sold on the Market.')
+        : L('绑定卡可用于冲关锁仓。', 'Bound cards can be used for staking.'),
+    });
+    return;
+  }
   if (!/^\d+$/.test(receipt?.rewardA9Raw)) {
     showToast(L('开箱结果待同步，请刷新宝箱记录', 'Reward pending. Refresh chest history.'), 'amber');
     return;
   }
-  const dest = String(receipt.destination || '').toUpperCase();
   const pending = dest === 'PENDING_VAULT';
   const directWallet = dest === 'WALLET' || dest === 'DIRECT_WALLET';
   openQuestChestTheater({
@@ -438,12 +457,12 @@ export function showFreeChestReward(receipt) {
       ? L('已直发钱包', 'Sent to wallet')
       : pending
         ? L('待激活金库', 'Pending activation')
-        : L('已入推广余额', 'Promo balance'),
+        : L('历史推广奖励', 'Historical promo reward'),
     note: directWallet
       ? L('奖励已直发至你的钱包。', 'Reward sent directly to your wallet.')
       : pending
-        ? L('奖励已记入待激活金库，完成激活条件后可在金库领取。', 'Reward recorded in your pending vault; activate then claim in Vault.')
-        : L('奖励已记入站内推广余额，可在金库通过 0.06 GRAM 一键领币。', 'Reward added to your promo balance; claim via 0.06 GRAM in Vault.'),
+        ? L('奖励已记入待激活金库，完成激活条件后可在金库查看。', 'Reward recorded in your pending vault; check in Vault after activation.')
+        : L('可在历史推广 A9 记录中核对本次奖励。', 'Find this reward in your historical promo A9 records.'),
   });
 }
 
@@ -1236,7 +1255,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         <span class="q-badge gold">${qIcon('chest', 16)}</span>
         <div class="q-grow">
           <b style="display:block;font-size:13px;">${escapeHtml(L(starterChest.labelZh || '免费任务宝箱', starterChest.labelEn || 'Free Task Chest'))}</b>
-          <span class="q-small q-num">${escapeHtml(formatRoundA9(starterChest.baseA9Raw))}</span>
+          <span class="q-small q-num">${escapeHtml(formatQuestCardReward(starterChest.rewardCards) || formatRoundA9(starterChest.baseA9Raw))}</span>
         </div>
         <button class="q-btn q-btn-red q-btn-sm" id="q-open-free-chest" type="button" ${gates.canOpenFree ? '' : 'disabled'}>
           ${gates.canOpenFree ? L('免费开启', 'Open Free') : L('暂未开放', 'Closed')}
@@ -1387,7 +1406,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         <div class="qc-subtabs" id="q-chest-subtabs" role="tablist" aria-label="${L('宝箱与冲关卡分区', 'Chest & Quest Card Sections')}">
           <button type="button" class="qc-subtab${activeSubTab === 'mall' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'mall' ? 'true' : 'false'}" data-chest-tab="mall">${L('宝箱商城', 'Chest Mall')}</button>
           <button type="button" class="qc-subtab${activeSubTab === 'cards' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'cards' ? 'true' : 'false'}" data-chest-tab="cards">${L('冲关卡交易', 'Quest Card Trade')}</button>
-          <button type="button" class="qc-subtab${activeSubTab === 'fuse' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'fuse' ? 'true' : 'false'}" data-chest-tab="fuse">${L('11合1合成', '11-to-1 Forge')}</button>
+          <button type="button" class="qc-subtab${activeSubTab === 'fuse' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'fuse' ? 'true' : 'false'}" data-chest-tab="fuse">${L('阶梯合成', 'Card Forge')}</button>
         </div>
         <div id="qc-chest-subtab-host"${activeSubTab === 'mall' ? ' style="display:none;"' : ''}></div>
         <div id="q-chest-mall-body"${activeSubTab !== 'mall' ? ' style="display:none;"' : ''}>

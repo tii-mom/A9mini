@@ -1020,50 +1020,18 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
 
         <section class="q-card" id="q-promo-vault-card">
           <div class="q-card-h">
-            <h3>${qIcon('gift', 18)} ${L('推广与待激活余额', 'Promo & Pending Rewards')}</h3>
-            <span class="q-chip q-chip-green q-num">${escapeHtml(promoAmount)}</span>
+            <h3>${qIcon('gift', 18)} ${L('推广奖励（冲关卡直入金库）', 'Promo Rewards (Quest Cards to Vault)')}</h3>
+            <span class="q-chip q-chip-green q-num">${L('已升级冲关卡', 'Upgraded')}</span>
           </div>
-          ${state.promoError ? `
-            <div class="q-notice red" id="q-promo-error-banner" style="margin-bottom:10px;">
-              ${qIcon('info', 16)}
-              <span class="q-grow">${escapeHtml(state.promoError)}</span>
-              ${state.promoNeedsVerification
-                ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-promo-verify">${L('验证钱包', 'Verify Wallet')}</button>`
-                : `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-promo-retry">${L('重试', 'Retry')}</button>`}
+          <div class="q-notice blue" id="q-promo-retired-notice" style="margin-bottom:8px;">
+            ${qIcon('info', 16)}
+            <span>${L('推广奖励已升级为冲关卡直入金库，购箱返佣、助力宝箱、预热宝箱与通关返佣发放后均可在上方「我的冲关卡」直接查看。', 'Promo rewards have upgraded to Quest Cards straight to Vault. Check your cards in My Quest Cards above.')}</span>
+          </div>
+          ${finiteOrNull(d.promoClaimable) > 0 ? `
+            <div class="q-small q-muted" id="q-promo-legacy-readonly">
+              ${L(`历史旧推广余额（只读留档）：${promoAmount}，旧推广热钱包已下线，如有未终局旧单请联系客服核查。`, `Legacy promo balance (read-only archive): ${promoAmount}. Legacy promo hot wallet is retired.`)}
             </div>
           ` : ''}
-          ${hasPendingReward ? `
-            <div class="q-pending-bar" id="q-pending-reward">
-              <div>
-                <b class="q-num" style="font-size:13px;">${L('待激活', 'Pending')} ${escapeHtml(formatRoundA9(reward.raw))}</b>
-                <small>${L('购箱、持票或直邀好友购箱即可激活至推广余额', 'Activate via chest purchase, round ticket, or direct invitee purchase')}</small>
-              </div>
-              <button class="q-btn q-btn-blue q-btn-sm" type="button" id="q-activate-reward" ${isReadOnlyLive || state.activationBusy ? 'disabled' : ''}>
-                ${isReadOnlyLive ? L('只读', 'Read-only') : state.activationBusy ? L('激活中…', 'Activating…') : !d.hasWallet ? L('连接钱包', 'Connect') : L('激活', 'Activate')}
-              </button>
-            </div>
-          ` : ''}
-          ${(() => {
-            const promoTxLocked = pendingTxManager.isLocked();
-            const promoDisabled = isReadOnlyLive || !d.hasWallet || state.promoBusy || promoTxLocked || Boolean(state.promoError) || !(finiteOrNull(d.promoClaimable) > 0);
-            const promoDisableReason = isReadOnlyLive
-              ? L('当前只读验收态，推广领币暂未开放', 'Read-only mode; promo claims disabled')
-              : !d.hasWallet
-                ? L('请先连接钱包后领取', 'Connect wallet first to claim')
-                : promoTxLocked
-                  ? L('当前有在途交易确认中，完成后可发起推广领币', 'Another transaction is in progress; wait for confirmation before claiming')
-                  : state.promoError
-                    ? L('推广余额读取失败，请先点击上方重试', 'Promo balance failed to load; retry above')
-                    : !(finiteOrNull(d.promoClaimable) > 0)
-                      ? L('当前无可领推广余额', 'No claimable promo balance')
-                      : '';
-            return `
-              <button class="q-btn q-btn-blue q-btn-block q-btn-sm" id="q-claim-promo-btn" type="button" ${promoDisabled ? 'disabled' : ''}>
-                ${qIcon('wallet', 16)} ${state.promoBusy ? L('准备支付单中…', 'Preparing Claim…') : L('0.06 GRAM 一键领币', 'Claim via 0.06 GRAM')}
-              </button>
-              ${promoDisabled && promoDisableReason ? `<div class="q-small q-muted" id="q-claim-promo-reason" style="margin-top:6px;">${escapeHtml(promoDisableReason)}</div>` : ''}
-            `;
-          })()}
         </section>
 
         <section class="q-card" id="q-instant-curve-card" data-curve-ticket="${escapeHtml(curveTicket?.ticketAddress || '')}" data-curve-round="${escapeHtml(String(curveTicket?.roundId ?? ''))}" data-curve-expanded="${showCurveBody ? '1' : '0'}">

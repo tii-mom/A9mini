@@ -15,6 +15,7 @@ import {
   getEffectiveUserId,
   rawToA9,
   formatRoundA9,
+  formatQuestCardReward,
   loadSnapshot,
   mapRoundView,
 } from '../data.js';
@@ -44,6 +45,7 @@ import { buildShareAngles, openXShareSheet, buildOgShareUrl, buildTmaDeepLink, g
 import {
   describePresaleOrderStatus,
   getOrderSettlementMeta,
+  showFreeChestReward,
   validatePresaleOrdersPayload,
   classifyOrdersLoadError,
 } from '../quest/chest-view.js';
@@ -82,6 +84,20 @@ function parsePositiveRawBigInt(val) {
 export function buildWarmupLadder(cfg) {
   if (!cfg || typeof cfg !== 'object') {
     return { valid: false, tiers: [], minInvites: null, maxInvites: null, baseA9: null, maxA9: null };
+  }
+
+  if (Array.isArray(cfg.questCardTiers)) {
+    const tiers = cfg.questCardTiers.map((tier) => ({
+      invites: Number(tier.invites),
+      rewardLabel: formatQuestCardReward(tier.cards),
+    }));
+    if (tiers.length === 0 || tiers.some((tier, index) =>
+      !Number.isInteger(tier.invites) || tier.invites < 1 || !tier.rewardLabel ||
+      (index > 0 && tier.invites <= tiers[index - 1].invites))) {
+      return { valid: false, tiers: [], minInvites: null, maxInvites: null };
+    }
+    const last = tiers.at(-1);
+    return { valid: true, tiers, minInvites: tiers[0].invites, maxInvites: last.invites, maxRewardLabel: last.rewardLabel };
   }
 
   let rawTiers = [];
@@ -240,10 +256,10 @@ export function mountWarmupSection(root, ctx = {}) {
     const inviteUrl = d?.inviteDeepLink || fallbackDeepLink;
 
     const ladder = buildWarmupLadder(d?.config);
+    const maxRewardLabel = ladder.valid ? (ladder.maxRewardLabel || `${formatNum(ladder.maxA9)} A9`) : null;
     const validInvites = d ? Number(myRes?.validInvites ?? chest?.currentAssists ?? 0) : null;
     const minInvites = ladder.valid ? ladder.minInvites : null;
     const maxFriends = ladder.valid ? ladder.maxInvites : null;
-    const totalChestA9 = chest ? rawToA9(chest.totalA9Raw ?? chest.baseA9Raw) : null;
     const chestPct = (validInvites !== null && maxFriends !== null && maxFriends > 0)
       ? Math.min(100, Math.round((Math.min(validInvites, maxFriends) / maxFriends) * 100))
       : 0;
@@ -274,7 +290,7 @@ export function mountWarmupSection(root, ctx = {}) {
         </button>
       `;
     } else if (chestOpened) {
-      primaryAreaHtml = `<div class="num-xs text-green" style="font-weight:700;">${L('本轮预热宝箱已开启，奖励已计入「待激活」余额。', 'Warm-up chest opened; reward added to Pending Activation.')}</div>`;
+      primaryAreaHtml = `<div class="num-xs text-green" style="font-weight:700;">${L('本轮预热宝箱已开启，绑定 T1 冲关卡已发放至金库。', 'Warm-up chest opened; bound T1 Quest Cards credited to your Vault.')}</div>`;
     } else if (chestReady) {
       if (openGateEnabled) {
         primaryAreaHtml = `
@@ -311,7 +327,7 @@ export function mountWarmupSection(root, ctx = {}) {
                 return `
                   <div class="warmup-ladder-pill ${reached ? 'is-reached' : ''}">
                     <span class="num-xs text-muted">${tier.invites} ${L('人', 'inv')}</span>
-                    <strong class="mono num-xs" style="white-space:nowrap;">${formatNum(tier.amountA9)} A9</strong>
+                    <strong class="mono num-xs" style="white-space:nowrap;">${tier.rewardLabel || `${formatNum(tier.amountA9)} A9`}</strong>
                   </div>
                 `;
               }).join('')}
@@ -360,7 +376,7 @@ export function mountWarmupSection(root, ctx = {}) {
           <div>
             <div class="row-between num-xs text-sec" style="margin-bottom:5px;">
               <strong id="warmup-unique-progress">${escapeHtml(uniqueProgressText)}</strong>
-              <span class="mono">${ladder.valid ? L(`最高 ${formatNum(ladder.maxA9)} A9`, `Up to ${formatNum(ladder.maxA9)} A9`) : '—'}</span>
+              <span class="mono">${maxRewardLabel ? L(`最高 ${maxRewardLabel}`, `Up to ${maxRewardLabel}`) : '—'}</span>
             </div>
             <div class="progress-track" style="height:7px;">
               <div class="progress-fill" style="width:${chestPct}%;"></div>
@@ -371,9 +387,9 @@ export function mountWarmupSection(root, ctx = {}) {
 
           <div class="rewards-activation-note">
             <div class="num-xs text-sec" style="line-height:1.5;">
-              <strong>${L('待激活说明：', 'Pending Activation: ')}</strong>${L(
-                '预热开箱奖励进入「待激活」余额；完成购任意宝箱、链上锁仓或邀 1 位好友购箱后自动激活并进入「我的奖励」可领余额（48 小时未激活回流奖池）。',
-                'Warm-up chest rewards credit to Pending Activation; auto-activates upon buying any chest, locking A9, or inviting 1 friend who buys a chest (moves to My Rewards; expires after 48h).'
+              <strong>${L('奖励说明：', 'Reward Note: ')}</strong>${L(
+                '预热开箱奖励已升级为绑定 T1 冲关卡（默认 2–5 位有效好友对应 2–5 张，不可挂售、不可合成，直接入账冲关卡金库）。',
+                'Warm-up chest rewards grant bound T1 Quest Cards (default 2–5 cards for 2–5 valid invites, non-tradable and non-fusable, credited directly to your Vault).'
               )}
             </div>
           </div>
@@ -478,7 +494,7 @@ export function mountWarmupSection(root, ctx = {}) {
     if (regBtn) regBtn.onclick = () => submitReserve();
 
     const doShare = () => {
-      const maxStr = ladder.valid ? `${formatNum(ladder.maxA9)} A9` : L('预热宝箱奖励', 'warm-up chest rewards');
+      const maxStr = maxRewardLabel || L('预热宝箱奖励', 'warm-up chest rewards');
       const shareText = L(
         `我已预约 A9 第 ${targetRoundId} 轮开局预热！点链接零门槛预约立领专属预热宝箱，绑活跃 TON 钱包一起解锁最高 ${maxStr}：`,
         `I reserved A9 Round ${targetRoundId} Warm-Up! Tap to reserve with 0 cost, get your Warm-Up Chest, and unlock up to ${maxStr}:`
@@ -546,13 +562,7 @@ export function mountWarmupSection(root, ctx = {}) {
         paint();
         try {
           const res = await openChestById(chest.chestId, store.state, store.state.user.address);
-          const gotA9 = rawToA9(res?.rewardA9Raw) || totalChestA9 || 0;
-          openChestCelebrationModal({
-            tier: 'gold',
-            title: L(`第 ${targetRoundId} 轮预热宝箱`, `Round ${targetRoundId} Warm-Up Chest`),
-            totalA9: gotA9,
-            openedCount: 1,
-          });
+          showFreeChestReward(res);
           state.busy = false;
           await load();
         } catch (e) {
@@ -845,7 +855,7 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
               <div class="sw-menu-row is-static" style="background:var(--nt-gold-soft);">
                 <div class="sw-menu-left">
                   <span class="sw-menu-title">${L('待激活奖励', 'Pending Activation')}</span>
-                  <span class="sw-menu-sub">${L('购箱后，符合条件的奖励将并入推广余额；宝箱内的 A9 单独直发钱包。', 'Eligible rewards move to your referral balance after purchase; chest A9 goes directly to your wallet.')}</span>
+                  <span class="sw-menu-sub">${L('购箱后，宝箱内的 A9 单独直发钱包；推广返佣已升级为冲关卡，发放后可在金库查看。', 'Chest A9 goes directly to your wallet; referral rewards now grant Quest Cards in your Vault.')}</span>
                 </div>
                 <div class="sw-menu-right">
                   <span class="sw-menu-amount is-amber">${formatNum(activationA9)} A9</span>
@@ -1359,19 +1369,11 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
           return;
         }
         const cid = b.dataset.openChest;
-        const target = allChests.find((c) => c.chestId === cid);
         b.disabled = true;
         try {
           const res = await openChestById(cid, store.state, store.state.user.address);
           if (res?.chest?.chestId === cid) openReceipts.set(cid, res);
-          const gotA9 = rawToA9(res?.rewardA9Raw) || 0;
-          openChestCelebrationModal({
-            tier: resolveChestTier(target || 'gold'),
-            title: target ? L(target.labelZh, target.labelEn) : L('宝箱', 'Chest'),
-            totalA9: gotA9,
-            openedCount: 1,
-            nextUnlocked: res?.nextUnlocked || null,
-          });
+          showFreeChestReward(res);
           await loadChests();
         } catch (e) {
           A9Haptic.error();

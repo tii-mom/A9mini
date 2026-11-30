@@ -252,12 +252,9 @@ await test('Shop Boost Chest: transient creation failure is idempotently backfil
   assert.equal(res.isCrit, false);
   assert.equal((await promo.getBalance(W_OWNER)).claimableRaw, '0');
 
-  // Referral 6% is computed strictly on baseA9Raw (17,500 * 6% = 1,050 A9) & triggers DM alert
+  // CHEST_REFERRAL replaces legacy 6% A9 cash referral: promo cash balance remains 0
   await presale.processReferralCredits(1050);
-  assert.equal((await promo.getBalance(W_H3)).claimableRaw, '1050000000000');
-  assert.equal(dmSent.length, 1);
-  assert.equal(dmSent[0].body.chat_id, '9001');
-  assert.match(dmSent[0].body.text, /返佣到账提醒/);
+  assert.equal((await promo.getBalance(W_H3)).claimableRaw, '0');
 });
 
 await test('Direct paid invitee (TG-only ref) unlocks vault, Captain >=50 gets 5,000 A9 & Live mode blocks /api/chests/:id/open', async () => {

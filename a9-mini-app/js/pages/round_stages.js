@@ -185,15 +185,15 @@ export function buildBattleRallyCopy(round, inviteLink, tpl = 'push') {
 export function renderRoundRallyCard(round) {
   const m = computeRoundPriceMetrics(round);
   const hintText = m.deltaPct === null
-    ? L('拉好友一起参与本轮涨价解锁，通关享 8% 好友奖金返佣 + 商城直推 6%。', 'Rally friends to push A9 past target and earn 8% friend pass credits + 6% mall referrals.')
+    ? L('邀请好友一起冲关。好友通关或购箱可获冲关卡返佣。', 'Earn Quest Cards when invited friends pass the round or buy chests.')
     : m.isAbove
-      ? L('已站上目标线！叫上战队一起稳住买盘守住盖章，同时赚好友通关 8% 返佣。', 'Above target! Rally your squad to hold the line and earn 8% friend pass credits.')
-      : L('想让本轮 A9 冲过目标价、尽快解锁奖池并额外赚好友通关 8% 返佣？立刻去战队动员喊单！', 'Want A9 to cross target, unlock the pool faster, and earn 8% friend pass credits? Rally your squad now!');
+      ? L('已站上目标线。邀请好友参与，好友通关可获冲关卡返佣。', 'Above target. Earn Quest Cards when invited friends pass.')
+      : L('邀请好友一起冲关，好友通关可获冲关卡返佣。', 'Invite friends to join the round and earn Quest Cards when they pass.');
   return `
     <section class="card sw-rally-card" id="round-rally-card">
       <div class="row-between" style="margin-bottom:6px;">
         <span class="card-title">${icon('team', 15, 'text-red')} ${L('战队动员助推 · 一起冲线', 'Squad Rally · Push Together')}</span>
-        <span class="chip chip-green mono">6% + 8%</span>
+        <span class="chip chip-green">${L('冲关卡', 'Quest Cards')}</span>
       </div>
       <p class="num-xs text-sec" style="margin:0 0 10px;line-height:1.5;">${hintText}</p>
       <div class="grid-2" style="gap:8px;">

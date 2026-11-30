@@ -29,6 +29,8 @@ import {
   PROTOCOL_SPECS,
   rawToA9,
   formatRoundA9,
+  formatPromoReward,
+  formatQuestCardReward,
   formatEstimatedA9,
   getEffectiveUserId,
   fetchMyChests,
@@ -56,12 +58,12 @@ let teamViewSeq = 0;
 
 /** 协议静态 6 独立额度桶硬顶配置表（总硬顶 550,000,000 A9，不伪造实时已用值） */
 const STATIC_PROMO_BUCKETS = Object.freeze([
-  { zh: '商城直推返佣 / 加赠', en: 'Chest Mall Referral & Bonus', capA9: 48_000_000 },
-  { zh: '免费任务宝箱', en: 'Free Task Chests', capA9: 100_000_000 },
+  { zh: '商城直推返佣（冲关卡）', en: 'Chest Mall Referral (Quest Cards)', capA9: 48_000_000 },
+  { zh: '免费任务宝箱（冲关卡）', en: 'Free Task Chests (Quest Cards)', capA9: 100_000_000 },
   { zh: '历史活动额度', en: 'Legacy activity allocation', capA9: 100_000_000 },
-  { zh: '下轮预热宝箱', en: 'Warm-Up Chests', capA9: 52_000_000 },
-  { zh: '好友通关返佣 8%', en: 'Friend Pass 8% Rebate', capA9: 200_000_000 },
-  { zh: '每关等权空投（100,000 A9 / 关）', en: 'Per-Stage Equal Airdrop', capA9: 50_000_000 },
+  { zh: '下轮预热宝箱（绑定 T1）', en: 'Warm-Up Chests (Bound T1)', capA9: 52_000_000 },
+  { zh: '好友通关返佣（冲关卡）', en: 'Friend Pass Rebate (Quest Cards)', capA9: 200_000_000 },
+  { zh: '每关等权空投（冲关卡）', en: 'Per-Stage Equal Airdrop (Quest Cards)', capA9: 50_000_000 },
 ]);
 
 function formatTeamActionError(err, fallback) {
@@ -265,7 +267,6 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     const promoDisplay = isLive
       ? formatEstimatedA9(state.promo?.claimableRaw ?? state.promo?.availableRaw)
       : fmtExactA9(store.state.user.promoClaimableA9);
-    const refTotalDisplay = formatEstimatedA9(state.stakeRefs?.totalCommissionRaw);
     const refCount = finiteOrNull(state.stakeRefs?.count);
 
     const chestsData = state.chestsData || {};
@@ -312,13 +313,13 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           <span class="q-corner-badge">${qIcon('team', 21)}</span>
           ${roleLabel || captainPaid ? `<div class="q-hero-top">
             ${roleLabel ? `<span class="q-cart-tag">${roleLabel}</span>` : ''}
-            ${captainPaid ? `<span class="q-phase-pill">${L('创世金库已发 5,000 A9', 'Founding Vault paid 5,000 A9')}</span>` : ''}
+            ${captainPaid ? `<span class="q-phase-pill">${L('建队奖励已发 3×T2', 'Founding reward: 3×T2')}</span>` : ''}
           </div>` : ''}
           <h2 class="q-hero-count">${escapeHtml(teamName)}</h2>
           ${state.teamError ? `<button type="button" class="q-btn q-btn-white is-blue q-btn-sm" id="q-team-retry">${qIcon('refresh', 15)} ${L('重试同步', 'Retry Sync')}</button>` : ''}
           <dl class="q-team-rebates">
-            <div><dt>${L('好友购箱返佣', 'Chest rebate')}</dt><dd class="q-num">${PROTOCOL_SPECS.referralPct}%</dd></div>
-            <div><dt>${L('好友通关返佣', 'Pass rebate')}</dt><dd class="q-num">${PROTOCOL_SPECS.stakeReferralPct}%</dd></div>
+            <div><dt>${L('好友购箱返佣', 'Chest rebate')}</dt><dd class="q-num">${L('冲关卡', 'Cards')}</dd></div>
+            <div><dt>${L('好友通关返佣', 'Pass rebate')}</dt><dd class="q-num">${L('冲关卡', 'Cards')}</dd></div>
             <div><dt>${L('每次购箱助力', 'Assists per chest')}</dt><dd class="q-num">3</dd></div>
           </dl>
           <div class="q-btn-row q-team-invite-actions">
@@ -353,13 +354,13 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           </div>
           <div class="q-grid2">
             <div class="q-stat">
-              <small>${L('可领推广余额', 'Claimable balance')}</small>
+              <small>${L('历史推广 A9 余额', 'Historical promo A9 balance')}</small>
               <b class="q-num">${escapeHtml(promoDisplay)}</b>
             </div>
             <div class="q-stat">
-              <small>${L('累计通关返佣', 'Total pass rebates')}</small>
-              <b class="q-num">${escapeHtml(refTotalDisplay)}</b>
-              ${refCount === null ? '' : `<span>${L(`${fmtIntOrDash(refCount)} 笔记录`, `${fmtIntOrDash(refCount)} records`)}</span>`}
+              <small>${L('通关返佣记录', 'Pass referral records')}</small>
+              <b class="q-num">${refCount === null ? '—' : fmtIntOrDash(refCount)}</b>
+              <a class="q-small" href="#/team/invite">${L('查看明细', 'View details')}</a>
             </div>
           </div>
         </section>
@@ -383,7 +384,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
               </div>
             </div>
           `}
-          ${role === 'captain' && !captainPaid ? `<p class="q-team-group-note q-small q-muted">${L('群核验达 50 人且战队满 3 人，可获 5,000 A9 创世金库资格。', 'A verified group of 50 and a squad of 3 qualify for the 5,000 A9 Founding Vault.')}</p>` : ''}
+          ${role === 'captain' && !captainPaid ? `<p class="q-team-group-note q-small q-muted">${L('群核验达 50 人且战队满 3 人，可获 3 张可交易 T2 冲关卡。', 'A verified group of 50 and a squad of 3 earn 3 tradable T2 Quest Cards.')}</p>` : ''}
           ${role === 'none' ? `
             <form id="q-join-team-form" style="margin-bottom:10px;">
               <div class="q-btn-row">
@@ -429,7 +430,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             const chestId = ch.chestId || ch.id || '';
             const isReady = Boolean(chestId && (status === 'READY' || ch.canOpen === true));
             const rewardRaw = ch.baseA9Raw ?? ch.rewardA9Raw;
-            const rewardText = rewardRaw == null ? fmtExactA9(ch.rewardA9) : formatRoundA9(rewardRaw);
+            const rewardText = formatQuestCardReward(ch.rewardCards) || (rewardRaw == null ? fmtExactA9(ch.rewardA9) : formatRoundA9(rewardRaw));
             const curA = finiteOrNull(ch.currentAssists);
             const reqA = finiteOrNull(ch.requiredAssists);
             const minVolGram = rawToA9(ch.minVolumeNano) ?? finiteOrNull(ch.minVolumeGram);
@@ -476,7 +477,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
         <details class="q-card q-history" id="q-airdrop-draws-card" ${root.querySelector('#q-airdrop-draws-card')?.open ? 'open' : ''}>
           <summary class="q-history-summary">
             <span class="q-history-title">${qIcon('dice', 18)} ${L('每关等权空投', 'Stage airdrops')}</span>
-            <span class="q-chip q-chip-blue q-num">100,000 A9</span>
+            <span class="q-chip q-chip-blue q-num">${L('冲关卡', 'Quest Cards')}</span>
             <span class="q-history-chevron" aria-hidden="true">${qIcon('chevR', 15)}</span>
           </summary>
           <p class="q-team-group-note q-small q-muted">${L(`锁仓满 ${PROTOCOL_SPECS.minStakeA9} A9 即入池，结算后等权开奖。`, `Lock ${PROTOCOL_SPECS.minStakeA9} A9 to enter. Equal odds after settlement.`)}</p>
@@ -487,7 +488,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
               ${state.airdrops.slice(0, 5).map((d) => `
                 <div class="q-feed-i">
                   <span class="q-chip q-chip-blue">${L(`第 ${fmtIntOrDash(d.roundId)} 关`, `Stage ${fmtIntOrDash(d.roundId)}`)}</span>
-                  <span class="q-amt q-num">${formatRoundA9(d.prizeRaw)}</span>
+                  <span class="q-amt q-num">${escapeHtml(formatPromoReward(d, d.prizeRaw))}</span>
                   <span class="q-who q-num">${escapeHtml(d.winnerWallet || '—')}</span>
                   ${d.seedHash ? `<details class="q-details"><summary>${L('SHA-256 种子', 'SHA-256 seed')}</summary><code>${escapeHtml(d.seedHash)}</code></details>` : ''}
                 </div>

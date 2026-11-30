@@ -405,7 +405,7 @@ export class TelegramBroadcaster {
             `战队大额开箱捷报 · ${t.name}`,
             `成员 ${maskWallet(order.walletAddress)} 刚在宝箱商城购入【${chestLabel}】：`,
             `实付 ${gramText} GRAM → 已确认合并直发 ${a9Text} A9（保底 + 随机区间加赠直发钱包）`,
-            `链上成交可查，本队同步享有 6% 邀友奖励归因。`,
+            `链上成交可查，符合条件的邀请人可获冲关卡返佣。`,
           ].join('\n'),
           buttonText: '前往宝箱商城查看档位',
           buttonUrl: url,
@@ -900,5 +900,53 @@ export class TelegramBroadcaster {
       attempted: pendingUids.length,
       hasMore: pendingUids.length >= lim || rateLimited,
     };
+  }
+
+  /** ⑨ 购箱返佣冲关卡发放成功私聊通知（去重键 comm_card:<sourceRef>） */
+  async notifyReferralCardReward({ order = null, recipientUserId, cards = [], sourceRef = '', nowSec = Math.floor(Date.now() / 1000) }) {
+    if (!this._canSend()) return { skipped: true, reason: 'DISABLED', sentCount: 0 };
+    const uid = String(recipientUserId || '').trim();
+    if (!/^\d{1,20}$/.test(uid)) return { skipped: true, reason: 'NO_TG_RECIPIENT', sentCount: 0 };
+    const cardSummary = (Array.isArray(cards) ? cards : [])
+      .map((c) => `${c.count}×${c.tier}${c.tradable ? '（可交易）' : '（绑定）'}`)
+      .join(' + ');
+    if (!cardSummary) return { skipped: true, reason: 'EMPTY_CARDS', sentCount: 0 };
+    const tonNano = order ? BigInt(String(order.tonNano || '0')) : 0n;
+    const sku = order ? CHEST_MALL_CATALOG[order.skuId || CHEST_MALL_NANO_TO_SKU[String(tonNano)] || ''] : null;
+    const itemText = sku ? `${sku.zh}（${sku.priceGram} GRAM）` : '宝箱商城订单';
+    const url = buildTeamDeepLink({ botHandle: this.botHandle, fallbackParam: 'profile' });
+    const eventKey = `comm_card:${String(sourceRef || order?.orderId || nowSec)}`;
+
+    return this._broadcastToTargets({
+      eventKey,
+      eventType: 'REFERRAL_CARD_REWARD',
+      targets: [{ chatId: uid, team: null }],
+      nowSec,
+      buildPayload: async () => ({
+        text: [
+          `返佣冲关卡已直入金库：+ ${cardSummary}`,
+          `你的直邀好友刚完成【${itemText}】，返佣冲关卡已自动发放至你的金库，可用于冲关或去市场卖卡！`,
+        ].join('\n'),
+        buttonText: '前往金库查看冲关卡',
+        buttonUrl: url,
+      }),
+    });
+  }
+
+  /** ⑩ 一人值守私人运维告警推送（独立于 A9_BROADCAST_ENABLED，仅依赖 A9_ADMIN_ALERT_TG_ID 与 A9_BOT_TOKEN） */
+  async sendAdminAlert({ chatId, text }) {
+    const cid = String(chatId || '').trim();
+    const bodyText = String(text || '').trim();
+    if (!cid || !bodyText) return { sent: false, reason: 'ADMIN_ALERT_NOT_CONFIGURED' };
+    if (!this.botToken || typeof this.fetchImpl !== 'function') {
+      return { sent: false, reason: 'BOT_NOT_CONFIGURED' };
+    }
+    try {
+      await this._sendTelegram({ chatId: cid, text: bodyText });
+      return { sent: true };
+    } catch (e) {
+      this.logger?.error?.(`[tg-broadcaster] sendAdminAlert -> ${cid} failed:`, e?.message || e);
+      return { sent: false, reason: 'SEND_FAILED', error: e?.message || 'SEND_FAILED' };
+    }
   }
 }

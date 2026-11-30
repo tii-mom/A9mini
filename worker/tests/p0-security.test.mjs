@@ -159,11 +159,13 @@ await test('user A cannot read, claim or order with user B\'s wallet (body / pat
   assert.equal((await route({ method: 'GET', pathname: '/api/presale/orders/EQ_WALLET_B', headers: hA, nowSec: 1000 })).status, 403);
   assert.equal((await route({ method: 'POST', pathname: '/api/presale/intent', body: { walletAddress: 'EQ_WALLET_B', skuId: 'chest_silver' }, headers: hA, nowSec: 1000 })).status, 403);
   assert.equal((await route({ method: 'POST', pathname: '/api/promo/intent', body: { walletAddress: 'EQ_WALLET_B' }, headers: hA, nowSec: 1000 })).status, 403);
-  // B's claim id is not visible to A
+  // B's historical claim id is not visible to A, and POST /api/promo/intent is retired (410 PROMO_A9_RETIRED)
   const hB = await tgHeaders(6002, { nowSec: 1000 });
-  const claimB = await route({ method: 'POST', pathname: '/api/promo/intent', body: {}, headers: hB, nowSec: 1000 });
-  assert.equal(claimB.status, 200);
-  const peek = await route({ method: 'GET', pathname: `/api/promo/claim/${claimB.body.data.claimId}`, headers: hA, nowSec: 1000 });
+  const retiredB = await route({ method: 'POST', pathname: '/api/promo/intent', body: {}, headers: hB, nowSec: 1000 });
+  assert.equal(retiredB.status, 410);
+  assert.equal(retiredB.body.error.code, 'PROMO_A9_RETIRED');
+  const legacyClaimB = promoEngine.createClaimIntent('EQ_WALLET_B', 950);
+  const peek = await route({ method: 'GET', pathname: `/api/promo/claim/${legacyClaimB.claimId}`, headers: hA, nowSec: 1000 });
   assert.equal(peek.status, 404);
   // A's own order goes to A's bound wallet even with no wallet in the body
   const own = await route({ method: 'POST', pathname: '/api/presale/intent', body: { skuId: 'chest_silver' }, headers: hA, nowSec: 1000 });
@@ -185,13 +187,13 @@ await test('pilot gates new intents by signed identity while existing orders set
   const late = await buy();
   assert.equal(paid.status, 200);
   assert.equal(late.status, 200);
-  assert.equal((await call('/api/promo/intent')).status, 200);
+  assert.equal((await call('/api/promo/intent')).status, 410);
   for (const [mode, ids] of [[undefined, '6001'], ['invalid', '6001'], ['allowlist', ''],
     ['allowlist', '6001,broken'], ['allowlist', '6001,'], ['allowlist', '60010,6002']]) {
     env.A9_PILOT_MODE = mode;
     env.A9_PILOT_ALLOWLIST_TG_IDS = ids;
     assert.equal((await buy()).body.error.code, 'PILOT_ACCESS_DENIED');
-    assert.equal((await call('/api/promo/intent', { telegramUserId: '6002' })).body.error.code, 'PILOT_ACCESS_DENIED');
+    assert.equal((await call('/api/promo/intent', { telegramUserId: '6002' })).body.error.code, 'PROMO_A9_RETIRED');
   }
   const orders = await route({ method: 'GET', pathname: '/api/presale/orders/' + wallet, headers, nowSec: 1000 });
   assert.equal(orders.body.data.length, 2);
@@ -663,7 +665,7 @@ for (const [name, make] of BACKENDS) {
     assert.equal((await e.resolveAnomaly('stray', { decision: 'CLOSE_NO_REFUND', faultParty: 'UNKNOWN', operator: 'ops', note: 'refunded off-band tx X' }, 1007)).status, 'CLOSED_NO_REFUND');
   });
 
-  await test(`[${name}] referral reward booked once; crash while crediting goes to review, never double-credits`, async () => {
+  await test(`[${name}] referral cash reward retired: processReferralCredits never credits promo A9 balance`, async () => {
     const promo = new PromoHotWalletEngine({ hotWalletAddress: HOT });
     const e = await make({ promoEngine: promo });
     const o = await e.createOrderIntent('EQ_REFBUY', '9.99', 1000, { referrerId: 'EQ_INVITER' });
@@ -671,24 +673,11 @@ for (const [name, make] of BACKENDS) {
     await e.queueConfirmedPayouts(1002);
     await e.processPayouts(1003, { a9Broadcaster: async () => ({ txHash: 'p' }) });
     await e.processReferralCredits(1004);
-    assert.equal(promo.getBalance('EQ_INVITER').claimableRaw, '0'); // only PAYOUT_SENT so far
+    assert.equal(promo.getBalance('EQ_INVITER').claimableRaw, '0');
     await e.processPayouts(1005, { verifier: async () => ({ state: 'CONFIRMED' }) });
     await e.processReferralCredits(1006);
     await e.processReferralCredits(1007);
-    assert.equal(promo.getBalance('EQ_INVITER').claimableRaw, String((17_500n * 1_000_000_000n * 6n) / 100n));
-
-    const crashing = { creditReward: () => { throw new Error('crash mid-credit'); } };
-    const e2 = await make({ promoEngine: crashing });
-    const o2 = await e2.createOrderIntent('EQ_REFBUY2', '9.99', 1000, { referrerId: 'EQ_INVITER2' });
-    await completePurchase(e2, 'EQ_FILLER', '4.99', 999).catch(() => {});
-    await e2.ingestInbound(inbound(o2), 1001);
-    await e2.queueConfirmedPayouts(1002);
-    await e2.processPayouts(1003, { a9Broadcaster: async () => ({ txHash: 'p2' }), verifier: async () => ({ state: 'CONFIRMED' }) });
-    await e2.processReferralCredits(1004).catch(() => {});
-    const promo2 = new PromoHotWalletEngine({ hotWalletAddress: HOT });
-    await e2.processReferralCredits(1005, { promoEngine: promo2 });
-    assert.equal(promo2.getBalance('EQ_INVITER2').claimableRaw, '0');
-    assert.equal((await e2.getReferralCredit(o2.orderId)).status, 'NEEDS_REVIEW');
+    assert.equal(promo.getBalance('EQ_INVITER').claimableRaw, '0');
   });
 
   // -------------------------------------------------------------------------

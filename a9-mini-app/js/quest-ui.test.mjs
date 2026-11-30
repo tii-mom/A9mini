@@ -125,7 +125,7 @@ test('quest-ui: vault-view clarifies dual instant-cashout denominators and enfor
   toggle.onclick();
   assert.ok(root.innerHTML.includes('本金 100%'), 'vault must explicitly state 100% principal is intact');
   assert.ok(root.innerHTML.includes('30%') && root.innerHTML.includes('44%'), 'instant cashout curve must clarify both 80% locked (30%->100%) and total reward (44%->100%) denominators');
-  assert.ok(root.innerHTML.includes('0.06 GRAM'), 'vault must expose 0.06 GRAM promo claim entry');
+  assert.ok(root.innerHTML.includes('冲关卡直入金库'), 'vault must display promo quest-card upgrade notice');
 
   const vaultSrc = readFileSync(join(JS_DIR, 'quest/vault-view.js'), 'utf8');
   assert.ok(vaultSrc.includes('sendV15TicketClaim(ticket.ticketAddress'), 'vault must sign single ticketAddress per tx');
@@ -2848,10 +2848,9 @@ test('rc1-05 & rc1-06: System oracle rules, 12H Push Log title, and 4-Tab User G
   assert.match(guideSrc, /战队/);
 });
 
-test('rc1-07: Vault promo card renders readable error + retry button and blocks requestPromoClaimIntent (0 calls) when global in-flight lock is active', async () => {
-  const { makeEl } = setupInteractiveDomStubs('live', true);
+test('rc1-07: Vault promo card shows quest-card upgrade notice, keeps ticket error isolation, and never calls retired /api/promo/claim-intent', async () => {
+  setupInteractiveDomStubs('live', true);
   const { store } = await import('./store.js');
-  const { pendingTxManager } = await import('./tx-ux.js');
   const { renderVaultView } = await import('./quest/vault-view.js');
   const origFundsDesc = Object.getOwnPropertyDescriptor(store, 'fundsEnabled');
 
@@ -2859,70 +2858,25 @@ test('rc1-07: Vault promo card renders readable error + retry button and blocks 
     Object.defineProperty(store, 'fundsEnabled', { get: () => true, configurable: true });
     store.update((s) => { s.user.connected = true; s.user.address = 'EQ_PROMO_TEST'; });
 
-    // Case A: Promo balance API error renders #q-promo-error-banner + #q-promo-retry
-    globalThis.fetch = async (url) => {
-      if (String(url).includes('/api/promo/balance/')) {
-        return { ok: false, status: 503, async json() { return { ok: false, error: 'PROMO_UPSTREAM_TIMEOUT' }; } };
-      }
-      return { ok: true, status: 200, async json() { return { ok: true, data: { ticketsAvailable: true, tickets: [] }, ts: Date.now() }; } };
-    };
-    const rootErr = makeRoot();
-    renderVaultView(rootErr, () => {});
-    await new Promise((r) => setTimeout(r, 25));
-    assert.match(rootErr.innerHTML, /id="q-promo-error-banner"/);
-    assert.match(rootErr.innerHTML, /id="q-promo-retry"/);
-    rootErr.isConnected = false;
-
-    // Verification leads to the wallet panel; a failed ticket fetch isn't an empty vault.
-    const { tonConnect } = await import('./tonconnect.js');
-    const originalOpenConnectModal = tonConnect.openConnectModal;
-    let openedWallet = 0;
-    tonConnect.openConnectModal = () => { openedWallet += 1; };
-    globalThis.fetch = async (url) => ({
-      status: String(url).includes('/api/promo/balance/') ? 403 : 503,
-      async json() {
-        return { ok: false, error: { code: String(url).includes('/api/promo/balance/') ? 'WALLET_NOT_VERIFIED' : 'UPSTREAM_TIMEOUT' } };
-      },
-    });
-    const verifyBtn = makeEl('q-promo-verify');
-    const rootVerify = makeRoot();
-    rootVerify.querySelector = (sel) => sel === '#q-promo-verify' ? verifyBtn : null;
-    try {
-      renderVaultView(rootVerify, () => {});
-      await new Promise((r) => setTimeout(r, 25));
-      assert.match(rootVerify.innerHTML, /id="q-promo-verify"/);
-      assert.doesNotMatch(rootVerify.innerHTML, /id="q-promo-retry"|暂无票据|0 张/);
-      assert.match(rootVerify.innerHTML, /票据状态暂不可用/);
-      verifyBtn.onclick();
-      assert.equal(openedWallet, 1);
-    } finally {
-      rootVerify.isConnected = false;
-      tonConnect.openConnectModal = originalOpenConnectModal;
-    }
-
-    // Case B: In-flight lock active -> clicking claim promo makes 0 calls to /api/promo/claim-intent
     let intentCalls = 0;
     globalThis.fetch = async (url) => {
-      if (String(url).includes('/api/promo/claim-intent')) {
+      if (String(url).includes('/api/promo/claim-intent') || String(url).includes('/api/promo/intent')) {
         intentCalls += 1;
-        return { ok: true, status: 200, async json() { return { ok: true, data: {} }; } };
+        return { ok: false, status: 410, async json() { return { ok: false, error: { code: 'PROMO_A9_RETIRED' } }; } };
       }
-      if (String(url).includes('/api/promo/balance/')) {
-        return { ok: true, status: 200, async json() { return { ok: true, data: { claimableRaw: '500000000000', pendingRaw: '0' }, ts: Date.now() }; } };
+      if (String(url).includes('/api/user/')) {
+        return { ok: false, status: 503, async json() { return { ok: false, error: { code: 'UPSTREAM_TIMEOUT' } }; } };
       }
-      return { ok: true, status: 200, async json() { return { ok: true, data: { ticketsAvailable: true, tickets: [] }, ts: Date.now() }; } };
+      return { ok: true, status: 200, async json() { return { ok: true, data: {}, ts: Date.now() }; } };
     };
-    pendingTxManager.start({ kind: 'stake', title: 'lock', titleEn: 'lock', amountText: '100 A9', targetRoute: '/round' });
-    const claimPromoBtn = makeEl('q-claim-promo-btn');
-    const rootLock = makeRoot();
-    rootLock.querySelector = (sel) => (sel === '#q-claim-promo-btn' ? claimPromoBtn : null);
-    renderVaultView(rootLock, () => {});
+    const rootVerify = makeRoot();
+    renderVaultView(rootVerify, () => {});
     await new Promise((r) => setTimeout(r, 25));
-    assert.match(rootLock.innerHTML, /id="q-claim-promo-reason"/);
-    if (typeof claimPromoBtn.onclick === 'function') await claimPromoBtn.onclick();
-    assert.equal(intentCalls, 0, 'in-flight lock must block requestPromoClaimIntent (0 calls)');
-    pendingTxManager.clear?.();
-    rootLock.isConnected = false;
+    assert.match(rootVerify.innerHTML, /id="q-promo-retired-notice"/);
+    assert.match(rootVerify.innerHTML, /冲关卡直入金库/);
+    assert.match(rootVerify.innerHTML, /票据状态暂不可用/);
+    assert.equal(intentCalls, 0, 'retired promo intent must never be called from vault');
+    rootVerify.isConnected = false;
   } finally {
     if (origFundsDesc) Object.defineProperty(store, 'fundsEnabled', origFundsDesc);
     else delete store.fundsEnabled;

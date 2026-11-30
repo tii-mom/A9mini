@@ -163,11 +163,11 @@ test('P3: 我的奖励首屏无 0.22/0.34/0.06 GRAM 费用行、无工程旧术�
   assert.ok(res.activeHtml.includes('轮次异常 7 天后可无损取回本金'));
   assert.ok(res.activeHtml.includes('网络手续费（多退）'));
   assert.ok(res.activeHtml.includes('30% 秒提 + 70% 销毁'));
-  // 3) 整行可领大数字完整展示不缩写 + 推广奖励
-  assert.ok(res.activeHtml.includes('1,243,367 A9'));
+  // 3) 整行可领大数字完整展示不缩写（独立于已停用的旧推广余额）+ 推广奖励切卡说明
+  assert.ok(res.activeHtml.includes('1,234,567 A9'));
   assert.ok(res.activeHtml.includes('待激活'));
   assert.ok(res.activeHtml.includes('解锁中（14 天）'));
-  assert.ok(res.activeHtml.includes('推广奖励（6% 商城 + 8% 通关）'));
+  assert.ok(res.activeHtml.includes('推广奖励（冲关卡直入金库）'));
   // 4) 单屏 btn-primary <= 1
   const activePrimaryCount = (res.activeHtml.match(/btn btn-primary/g) || []).length;
   assert.ok(activePrimaryCount <= 1, `Active rewards page must have <= 1 btn-primary, got ${activePrimaryCount}`);

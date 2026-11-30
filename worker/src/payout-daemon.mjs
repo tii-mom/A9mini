@@ -23,6 +23,7 @@ import { resolvePredictionConfig } from './prediction-config.mjs';
 import { D1IdentityStore } from './auth.mjs';
 import { D1SocialStore, D1PredictionEngine, D1PresaleStore } from './d1-growth-store.mjs';
 import { D1ChestEngine } from './d1-chest-store.mjs';
+import { D1QuestCardEngine } from './d1-quest-card-store.mjs';
 import { TelegramBroadcaster, D1BroadcastLog } from './tg-broadcaster.mjs';
 import { PresalePayoutRunner } from './presale-runner.mjs';
 import { PromoPayoutRunner } from './promo-runner.mjs';
@@ -89,9 +90,6 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
     }
     if (!String(env.A9_JETTON_MASTER_ADDRESS || '').trim()) {
       throw new Error('A9_JETTON_MASTER_ADDRESS is required in live execute mode');
-    }
-    if (promoAddr && !promoWalletName) {
-      throw new Error('A9_PROMO_HOT_WALLET_NAME is required when promo hot wallet is enabled in execute mode');
     }
     if (presaleAddr && !presaleWalletName) {
       throw new Error('A9_PRESALE_HOT_WALLET_NAME is required when presale hot wallet is enabled in execute mode');
@@ -181,7 +179,11 @@ export function createPayoutDaemon({
     : null;
   const identityStore = new D1IdentityStore({ db: ledger, promoEngine, canPromoteRebind, strictAtomicRebind: true });
   const socialStore = new D1SocialStore({ db: ledger });
-  const chestEngine = new D1ChestEngine({ db: ledger, budgetLedger });
+  const questCardEngine = new D1QuestCardEngine({
+    db: ledger,
+    teamWalletAddress: env.A9_TEAM_WALLET_ADDRESS || undefined,
+  });
+  const chestEngine = new D1ChestEngine({ db: ledger, budgetLedger, questCardEngine });
   const broadcaster = new TelegramBroadcaster({
     enabled: env.A9_BROADCAST_ENABLED === '1',
     botToken: env.A9_BOT_TOKEN || '',
@@ -220,23 +222,15 @@ export function createPayoutDaemon({
         identityStore,
         predictionEngine,
         chestEngine,
+        questCardEngine,
         budgetLedger,
         broadcaster,
       })
     : null;
 
   const projectRoot = resolve(__dirname, `../../${cfg.protocolVersion}`);
-  const resolvedPromoBc = promoBroadcaster || (cfg.executeLive && cfg.promoAddr
-    ? createActonPromoBroadcaster({
-        network: cfg.network,
-        hotWalletName: cfg.promoWalletName,
-        expectedHotWalletAddress: cfg.promoAddr,
-        jettonMasterAddress: cfg.jettonMasterAddress,
-        transferGasNano: env.A9_PROMO_TRANSFER_GAS_NANO || '50000000',
-        projectRoot,
-        baseEnv: env,
-      })
-    : null);
+  // 推广热钱包已下线：不再构造自动广播器，存量旧单仅在对账队列中人工核查。
+  const resolvedPromoBc = null;
 
   const resolvedPresaleA9Bc = presaleA9Broadcaster || (cfg.executeLive && cfg.presaleAddr
     ? createActonPromoBroadcaster({
@@ -266,7 +260,7 @@ export function createPayoutDaemon({
         tonCenter: tc,
         broadcaster: resolvedPromoBc,
         payoutVerifier: payoutVerifier || ((p) => tc.verifyOutboundPayout(cfg.promoAddr, p, { jettonMasterAddress: cfg.jettonMasterAddress })),
-        execute: cfg.executeLive && Boolean(resolvedPromoBc),
+        execute: cfg.executeLive,
         logger,
       })
     : null;

@@ -87,15 +87,15 @@ test('M2 · Demo 冲关卡全闭环：领20张非卖白卡、11合1合成（禁T
   const nb = demoClaimNewbieQuestCards();
   assert.equal(nb.claimed, true);
   assert.equal(nb.count, 20);
-  assert.equal(nb.cards.every((c) => !c.tradable && !c.fusable), true);
+  assert.equal(nb.cards.every((c) => !c.tradable && c.fusable), true);
 
-  // 11 tradable T1 -> 1 T2
+  // 10 tradable T1 -> 1 T2
   const mine1 = demoQuestCardsMine();
-  const fusableT1 = mine1.cards.filter((c) => c.tier === 'T1' && c.fusable).slice(0, 11).map((c) => c.cardId);
-  assert.equal(fusableT1.length, 11);
+  const fusableT1 = mine1.cards.filter((c) => c.tier === 'T1' && c.tradable && c.fusable).slice(0, 10).map((c) => c.cardId);
+  assert.equal(fusableT1.length, 10);
   const fused = demoFuseQuestCards(fusableT1);
   assert.equal(fused.outputCard.tier, 'T2');
-  assert.equal(fused.burnedCount, 11);
+  assert.equal(fused.burnedCount, 10);
 
   // Market list & buy
   const tradableT2 = demoQuestCardsMine().cards.find((c) => c.tier === 'T2' && c.tradable);

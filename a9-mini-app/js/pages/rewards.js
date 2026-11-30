@@ -254,7 +254,7 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
         hasWallet: true,
         roundClaimable,
         promoClaimable,
-        totalClaimable: roundClaimable + promoClaimable,
+        totalClaimable: roundClaimable,
         pendingActivation: pendingAct,
         unlocking14d: unlocking,
         promoClaimed: isEmpty ? 0 : Number(user.promoClaimedA9 || 0),
@@ -305,10 +305,8 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
       ? rawToA9(state.prediction.pendingActivationRaw)
       : null;
 
-    let totalClaimable = null;
-    if (roundClaimable !== null && promoClaimable !== null) {
-      totalClaimable = roundClaimable + promoClaimable;
-    }
+    // 旧推广余额停用后，轮次链上可领金额独立正常展示，不再依赖推广余额接口
+    const totalClaimable = roundClaimable !== null ? roundClaimable : null;
 
     const pendingConfirmedZero = !hasUid || (!state.predictionError && pendingActivation === 0);
     const knownAllZero = Boolean(
@@ -316,7 +314,6 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
       !state.loading &&
       portfolioReady &&
       !state.portfolioError &&
-      !state.promoError &&
       totalClaimable === 0 &&
       unlocking14d === 0 &&
       pendingConfirmedZero
@@ -334,7 +331,7 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
       promoClaimed,
       tickets,
       knownAllZero,
-      dataUnavailable: Boolean(state.portfolioError || state.promoError || (state.portfolio && state.portfolio.ticketsAvailable === false)),
+      dataUnavailable: Boolean(state.portfolioError || (state.portfolio && state.portfolio.ticketsAvailable === false)),
     };
   };
 
@@ -384,8 +381,8 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
         <div class="card-title">${icon('trophy', 16, 'text-red')} ${L('暂无可领奖励 · 这样获得 A9', 'No Rewards Yet · How to Earn A9')}</div>
         <div class="num-xs text-sec" style="line-height:1.6;">
           ${L(
-            '1. 参与闯关锁仓，冲价达标即可按份瓜分本轮奖池（20% 秒提 + 80% 分 14 天逐秒解锁）。<br/>2. 前往宝箱商城购箱，本金与加赠合并直发钱包。<br/>3. 邀请好友参与，可赚取 6% 商城返佣与 8% 通关奖金返佣。',
-            '1. Lock A9 in a Quest round to split the pool on pass (20% instant + 80% over 14 days).<br/>2. Open chests in Chest Mall for direct wallet payouts.<br/>3. Invite friends to earn 6% Chest Mall + 8% Quest pass credits.'
+            '1. 参与闯关锁仓，冲价达标即可按份瓜分本轮奖池（20% 秒提 + 80% 分 14 天逐秒解锁）。<br/>2. 前往宝箱商城购箱，本金与加赠合并直发钱包。<br/>3. 邀请好友购箱或通关，可获得冲关卡，发放后在金库查看。',
+            '1. Lock A9 in a Quest round to split the pool on pass (20% instant + 80% over 14 days).<br/>2. Open chests in Chest Mall for direct wallet payouts.<br/>3. Earn Quest Cards in your Vault when invited friends buy chests or pass a round.'
           )}
         </div>
         <div class="grid-2" style="gap:8px;">
@@ -395,40 +392,15 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
       </section>
     ` : '';
 
-    let promoBtnDisabled = false;
-    let promoBtnLabel = '';
-    if (isReadOnlyLive) {
-      promoBtnDisabled = true;
-      promoBtnLabel = L('当前只读 · 推广领取暂未开放', 'Read-Only · Referral Claim Disabled');
-    } else if (!data.hasWallet) {
-      promoBtnDisabled = true;
-      promoBtnLabel = L('连接钱包后领取推广奖励', 'Connect Wallet to Claim');
-    } else if (state.loading) {
-      promoBtnDisabled = true;
-      promoBtnLabel = L('读取推广余额中…', 'Loading Referral Balance…');
-    } else if (state.promoError || data.promoClaimable === null) {
-      promoBtnDisabled = true;
-      promoBtnLabel = L('推广余额暂不可用', 'Referral Balance Unavailable');
-    } else if (promoLocked) {
-      promoBtnDisabled = true;
-      promoBtnLabel = L('推广发放确认中…', 'Referral Payout Confirming…');
-    } else if (state.promoBusy) {
-      promoBtnDisabled = true;
-      promoBtnLabel = L('准备领取明细中…', 'Preparing Claim Details…');
-    } else if (hasClaimablePromo) {
-      promoBtnDisabled = false;
-      promoBtnLabel = L('领取推广奖励', 'Claim Referral Rewards');
-    } else {
-      promoBtnDisabled = true;
-      promoBtnLabel = L('暂无可领推广奖励', 'No Referral Rewards Claimable');
-    }
-    const promoBtnCls = takeBtnClass(!isReadOnlyLive && !firstClaimableTicket && hasClaimablePromo && !promoBtnDisabled);
+    const promoBtnDisabled = true;
+    const promoBtnLabel = L('推广奖励已升级为冲关卡直入金库', 'Upgraded to Quest Cards in Vault');
+    const promoBtnCls = 'btn-secondary';
 
     root.innerHTML = `
       <div class="col-gap anim-page-enter" id="my-rewards-page">
         <section class="card card-hero col-gap">
           <div>
-            <div class="num-xs text-muted">${L('可领取', 'Claimable Now')}</div>
+            <div class="num-xs text-muted">${L('轮次可领取', 'Round Claimable Now')}</div>
             <div class="rewards-hero-amount mono" id="rewards-claimable-hero">${escapeHtml(claimableHeroDisplay)}</div>
           </div>
 
@@ -445,9 +417,9 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
 
           <div class="rewards-activation-note">
             <div class="num-xs text-sec" style="line-height:1.55;">
-              <strong>${L('待激活规则与去向：', 'Activation & Destination: ')}</strong>${L(
-                '完成任一条件自动激活——购任意宝箱、参与链上锁仓或邀 1 位好友购箱；激活后进入「可领取」推广余额，48 小时未激活自动作废并回流奖池。',
-                'Auto-activates after buying any chest, locking A9 in a round, or inviting 1 friend who buys a chest. Activated rewards move to Claimable; unactivated balance expires after 48h and returns to the pool.'
+              <strong>${L('推广奖励说明：', 'Promo Rewards: ')}</strong>${L(
+                '推广奖励已升级为冲关卡直入金库，发放后可在金库查看；下方轮次链上奖励可随时独立领取。',
+                'Promo rewards now issue Quest Cards straight to Vault; on-chain round rewards below remain independently claimable.'
               )}
             </div>
           </div>
@@ -456,15 +428,15 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
             <summary class="num-xs text-muted">${L('领取与解锁说明', 'Claim & Unlock Details')}</summary>
             <div class="num-xs text-muted" style="line-height:1.5;margin-top:8px;">
               ${L(
-                '通关后返还本金，20% 奖金可立即领取，80% 分 14 天逐秒解锁。领取前可查看附带金额、网络手续费（多退）及固定领币费的适用规则。',
-                'On pass, principal returns and 20% of rewards can be claimed immediately. The remaining 80% unlocks over 14 days. Review attached GRAM, fee details and refund rules before claiming.'
+                '通关后返还本金，20% 奖金可立即领取，80% 分 14 天逐秒解锁。领取前可查看附带 GRAM 金额与网络手续费（多退）规则。',
+                'On pass, principal returns and 20% of rewards can be claimed immediately. The remaining 80% unlocks over 14 days. Review attached GRAM and refund rules before claiming.'
               )}
             </div>
           </details>
 
-          ${hasAnyError ? `
+          ${state.portfolioError ? `
             <div class="sw-menu-error" role="alert">
-              <span>${escapeHtml(state.portfolioError || state.promoError || state.predictionError || L('读取奖励数据失败', 'Failed to read reward data'))}</span>
+              <span>${escapeHtml(state.portfolioError)}</span>
               <button type="button" class="sw-retry-link" id="btn-rewards-retry">${L('重试', 'Retry')}</button>
             </div>
           ` : ''}
@@ -476,16 +448,15 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
 
         <section class="card col-gap" id="rewards-promo-section">
           <div class="row-between">
-            <span class="card-title">${icon('team', 16, 'text-red')} ${L('推广奖励（6% 商城 + 8% 通关）', 'Referral Rewards (6% Mall + 8% Quest)')}</span>
-            <span class="mono num-sm ${hasClaimablePromo ? 'text-green' : 'text-muted'}" style="white-space:nowrap;">${escapeHtml(fmtA9Exact(data.promoClaimable, { loading: state.loading && data.hasWallet, unavailable: Boolean(state.promoError) }))}</span>
+            <span class="card-title">${icon('team', 16, 'text-red')} ${L('推广奖励（冲关卡直入金库）', 'Referral Rewards (Quest Cards to Vault)')}</span>
+            <span class="mono num-sm text-muted" style="white-space:nowrap;">${escapeHtml(fmtA9Exact(data.promoClaimable, { loading: state.loading && data.hasWallet, unavailable: false }))}</span>
           </div>
           <div class="num-xs text-sec" style="line-height:1.5;">
-            ${L('好友购箱直推返佣 6% 与好友闯关通关奖金返佣 8% 合并在此领取；累计已领：', '6% Chest Mall referrals and 8% friend Quest pass credits combine here. Total claimed: ')}
+            ${L('好友购箱返佣与通关锁仓返佣已升级为冲关卡直入金库，发放后可在金库查看；历史累计已领：', 'Chest Mall and Quest pass referrals now issue Quest Cards straight to Vault. Legacy claimed total: ')}
             <b class="mono" style="white-space:nowrap;">${escapeHtml(fmtA9Exact(data.promoClaimed, { loading: state.loading && data.hasWallet }))}</b>
           </div>
-          ${state.lastPromoClaim ? `<div class="num-xs text-green mono">${L('最近发放单', 'Latest payout')}: ${escapeHtml(state.lastPromoClaim.claimId)} · ${escapeHtml(state.lastPromoClaim.status)}</div>` : ''}
           <button class="btn ${promoBtnCls}" id="btn-rewards-claim-promo" type="button" ${promoBtnDisabled ? 'disabled' : ''}>
-            ${icon(isReadOnlyLive ? 'lock' : 'wallet', 15)} ${escapeHtml(promoBtnLabel)}
+            ${icon('lock', 15)} ${escapeHtml(promoBtnLabel)}
           </button>
         </section>
 

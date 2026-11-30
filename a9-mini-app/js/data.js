@@ -1195,6 +1195,23 @@ export function formatRoundA9(raw) {
   return formatNanoTokenAmount(raw, 'A9');
 }
 
+/** Formats either issued card rows or reward specs without treating card value as an A9 balance. */
+export function formatQuestCardReward(cards) {
+  const counts = new Map();
+  for (const card of Array.isArray(cards) ? cards : []) {
+    const tier = String(card?.tier || '');
+    const count = Number(card?.count ?? 1);
+    if (!/^T[1-5]$/.test(tier) || !Number.isSafeInteger(count) || count < 1) continue;
+    counts.set(tier, (counts.get(tier) || 0) + count);
+  }
+  return [...counts].map(([tier, count]) => `${count.toLocaleString('en-US')}×${tier}`).join(' + ');
+}
+
+export function formatPromoReward(reward, legacyAmountRaw) {
+  if (reward?.rewardMode !== 'QUEST_CARDS') return formatRoundA9(legacyAmountRaw);
+  return formatQuestCardReward(reward.cards) || L('未发卡', 'No cards issued');
+}
+
 // Display-only rounding for previews and summaries. Transactions use raw amounts.
 export function formatEstimatedA9(raw, { gain = false } = {}) {
   const amount = nonNegativeRaw(raw);
@@ -1541,7 +1558,7 @@ export async function updateNotificationPrefs({ settlementPush }) {
   });
 }
 
-/** v17.0 好友通关 8% 返佣明细（Demo 返回演示数据；Live 严格读取服务端真实数据，无 initData 返回 null） */
+/** 好友通关返佣明细。Live 读取服务端记录，无 initData 时返回 null。 */
 export async function fetchMyStakeReferrals(limit = 50) {
   if (config.isDemo) {
     const demo = await loadDemoModule();

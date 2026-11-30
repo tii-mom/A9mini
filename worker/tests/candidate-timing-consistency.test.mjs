@@ -154,7 +154,8 @@ test('candidate environment fails closed when the Bot handle is missing or equal
   const placeholders = parseTomlSectionVars(readFileSync(resolve(REPO_ROOT, 'worker/wrangler.toml'), 'utf8'), '[env.candidate.vars]');
   const r = validateCandidateEnv({ DB: {}, ...placeholders });
   assert.equal(r.ok, false);
-  for (const key of ['A9_PUBLIC_ORIGIN', 'A9_TON_PROOF_DOMAINS', 'A9_ALLOWED_ORIGINS', 'A9_JETTON_MASTER_ADDRESS', 'A9_ROUND_CONTROLLER_ADDRESS', 'A9_PROMO_HOT_WALLET_ADDRESS', 'A9_PRESALE_HOT_WALLET_ADDRESS']) {
+  for (const key of ['A9_PUBLIC_ORIGIN', 'A9_TON_PROOF_DOMAINS', 'A9_ALLOWED_ORIGINS', 'A9_JETTON_MASTER_ADDRESS', 'A9_ROUND_CONTROLLER_ADDRESS', 'A9_PRESALE_HOT_WALLET_ADDRESS']) {
     assert.ok(r.missing.includes(key), `${key} placeholder must keep failing closed`);
   }
+  assert.ok(!r.missing.includes('A9_PROMO_HOT_WALLET_ADDRESS'), 'retired A9_PROMO_HOT_WALLET_ADDRESS must no longer be required');
 });

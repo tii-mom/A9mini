@@ -680,10 +680,14 @@ export class D1PromoStore {
   }
 
   async markPromoPayoutNeedsReview(payoutId, reason, nowSec) {
-    await this.db
-      .prepare("UPDATE promo_payouts SET status = 'NEEDS_REVIEW', last_error = ?, updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')")
-      .bind(reason, nowSec, payoutId)
-      .run();
+    await this.db.batch([
+      this.db
+        .prepare("UPDATE promo_payouts SET status = 'NEEDS_REVIEW', last_error = ?, updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')")
+        .bind(reason, nowSec, payoutId),
+      this.db
+        .prepare("UPDATE promo_claims SET status = 'NEEDS_REVIEW', updated_at = ? WHERE claim_id = (SELECT claim_id FROM promo_payouts WHERE payout_id = ?) AND status IN ('FEE_CONFIRMED', 'PAYOUT_SENT')")
+        .bind(nowSec, payoutId),
+    ]);
   }
 
   async completePromoPayout(payoutId, claimId, txHash, nowSec) {
@@ -692,8 +696,8 @@ export class D1PromoStore {
         .prepare("UPDATE promo_payouts SET status = 'CONFIRMED', ambiguous = 0, tx_hash = COALESCE(?, tx_hash), updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')")
         .bind(txHash, nowSec, payoutId),
       this.db
-        .prepare('UPDATE promo_claims SET status = ?, payout_tx_hash = COALESCE(?, payout_tx_hash), updated_at = ? WHERE claim_id = ? AND status IN (?, ?)')
-        .bind(CLAIM_STATUS.COMPLETED, txHash, nowSec, claimId, CLAIM_STATUS.FEE_CONFIRMED, CLAIM_STATUS.PAYOUT_SENT),
+        .prepare('UPDATE promo_claims SET status = ?, payout_tx_hash = COALESCE(?, payout_tx_hash), updated_at = ? WHERE claim_id = ? AND status IN (?, ?, ?)')
+        .bind(CLAIM_STATUS.COMPLETED, txHash, nowSec, claimId, CLAIM_STATUS.FEE_CONFIRMED, CLAIM_STATUS.PAYOUT_SENT, 'NEEDS_REVIEW'),
     ]);
     return this.getClaim(claimId);
   }

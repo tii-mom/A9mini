@@ -390,9 +390,9 @@ export function renderReferralPoster(canvas) {
     serialTag: 'A9 SQUAD PASS · v17.0',
     title: L('战队邀请函 · 涨价解锁', 'Squad Invite · Price-Unlock'),
     subtitle: L('24H 锁仓 → 12H 冲价 · 永不爆仓 · 头矿 6H 5% 止损', '24H Lock → 12H Push · No Liquidation · First 6H 5% SL'),
-    badgeText: L('通关返佣 8%', '8% REBATE'),
+    badgeText: L('通关返佣冲关卡', 'PASS REFERRAL CARDS'),
     metrics: [
-      { label: L('好友通关返佣', '8% Referral Rebate'), value: '8%', tone: 'green' },
+      { label: L('好友通关返佣', 'Pass Referral Reward'), value: L('冲关卡', 'Quest Cards'), tone: 'green' },
       { label: L('最低锁仓门槛', 'Min Lock'), value: '100 A9', tone: 'gold' },
       { label: L('单轮封顶倍率', 'Round Cap'), value: '5×', tone: 'ink' },
     ],
@@ -526,7 +526,7 @@ export function renderScenarioPoster(canvas, scenario = 'push', extra = {}) {
       serialTag: 'A9 CHEST · DIRECT PAYOUT',
       title: L('开箱喜报 · 合并直发钱包', 'Unboxing · Direct to Wallet'),
       subtitle: L('6 档纯随机开箱 · 0.99 GRAM 起 · 买完直通头矿 6H', '6-Tier Random Chest · From 0.99 GRAM · Straight to First 6H'),
-      badgeText: L('直推返佣 6%', '6% REFERRAL'),
+      badgeText: L('直推返佣冲关卡', 'REFERRAL CARDS'),
       metrics: [
         { label: L('本箱到账', 'Total Got'), value: totalA9 !== null ? `${fmtPosterNum(totalA9)} A9` : L('1,500–1,300,000 A9', '1,500–1,300,000 A9'), tone: 'green' },
         { label: L('保底 / 加赠', 'Base / Bonus'), value: (baseA9 !== null && bonusA9 !== null) ? `${fmtPosterNum(baseA9)}+${fmtPosterNum(bonusA9)}` : L('最高 +66.7%', 'Up to +66.7%'), tone: 'gold' },

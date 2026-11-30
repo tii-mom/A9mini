@@ -749,3 +749,27 @@ test('C1-en: English locale renders all 5 states cleanly without fake 0 or Chine
   root.isConnected = false;
   store.update((s) => { s.settings.language = 'zh-CN'; });
 });
+
+test('Quest Card chest receipt displays the issued cards and preserves historical cash receipts', async () => {
+  const { theaterLog } = setupDomEnv();
+  const { showFreeChestReward } = await import('./quest/chest-view.js');
+  const { formatPromoReward } = await import('./data.js');
+
+  showFreeChestReward({
+    chest: { tier: 'warmup' },
+    destination: 'QUEST_CARDS',
+    rewardA9Raw: '0',
+    issuedCards: [{ tier: 'T1', tradable: false }, { tier: 'T1', tradable: false }],
+  });
+  assert.match(theaterLog.at(-1).html, /q-th-amount">2×T1/);
+  assert.doesNotMatch(theaterLog.at(-1).html, /0 A9|去市场卖出/);
+  theaterLog.at(-1).closeBtn.onclick();
+
+  showFreeChestReward({ chest: { tier: 'bronze' }, destination: 'PENDING_VAULT', rewardA9Raw: '300000000000' });
+  assert.match(theaterLog.at(-1).html, /q-th-amount">300 A9/);
+  theaterLog.at(-1).closeBtn.onclick();
+
+  assert.equal(formatPromoReward({ rewardMode: 'QUEST_CARDS', cards: [{ tier: 'T3', count: 2 }] }, '0'), '2×T3');
+  assert.doesNotMatch(formatPromoReward({ rewardMode: 'QUEST_CARDS', cards: [] }, '0'), /A9/);
+  assert.equal(formatPromoReward({}, '1000000000'), '1 A9');
+});

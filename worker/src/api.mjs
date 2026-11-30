@@ -24,9 +24,12 @@ import { AuthError, MemoryIdentityStore, allowedProofDomains, createRequestAuth,
 import { V17RewardError } from './v17-rewards.mjs';
 import {
   QuestCardError,
+  computeWarmupChestCards,
+  FREE_CHEST_CARD_REWARDS,
   QUEST_CARD_TIERS,
   CHEST_QUEST_CARD_DROPS,
   FUSION_INPUT_COUNT,
+  FUSION_RECIPES,
   MAX_SLOTS_PER_ROUND,
   MAX_NEWBIE_FREE_SLOTS_PER_ROUND,
   NEWBIE_FREE_CARD_COUNT,
@@ -404,7 +407,7 @@ export function createApiRouter({
           deliveryFeeNano: CHEST_DELIVERY_GAS_NANO,
           refundFeeGram: CHEST_REFUND_GAS_GRAM,
           refundFeeNano: CHEST_REFUND_GAS_NANO,
-          freeTiers: FREE_CHEST_CHAIN,
+          freeTiers: questCardEngine ? FREE_CHEST_CHAIN.map((tier) => ({ ...tier, rewardCards: FREE_CHEST_CARD_REWARDS[tier.tier] })) : FREE_CHEST_CHAIN,
           captainFoundingBonusRaw: CAPTAIN_FOUNDING_BONUS_RAW.toString(),
           captainMinTgMembers: CAPTAIN_MIN_TG_MEMBERS,
           captainMinTeamMembers: CAPTAIN_MIN_TEAM_MEMBERS,
@@ -421,6 +424,7 @@ export function createApiRouter({
           maxSlotsPerRound: MAX_SLOTS_PER_ROUND,
           maxNewbieSlotsPerRound: MAX_NEWBIE_FREE_SLOTS_PER_ROUND,
           fusionInputCount: FUSION_INPUT_COUNT,
+          fusionRecipes: FUSION_RECIPES,
           marketFeeBps: MARKET_DEFAULT_FEE_BPS,
           marketDiscountFeeBps: MARKET_DISCOUNT_FEE_BPS,
           marketLockSec: MARKET_LOCK_TTL_SEC,
@@ -615,12 +619,12 @@ export function createApiRouter({
           replyText = isEn
             ? [
                 'A9 Squad & Referral Rebates',
-                'View the current round report without holding A9, join a squad, and track 6% mall + 8% pass rebates.',
+                'View round reports, join a squad, and track Quest Cards earned from referrals.',
                 'Group binding and Founding Vault verification follow live server records.',
               ].join('\n\n')
             : [
                 'A9 战队与推广返佣',
-                '无需持币即可查看本轮战报，加入或管理战队，查看 6% 商城直推与 8% 好友通关返佣明细。',
+                '查看本轮战报、加入或管理战队，并查看好友购箱或通关获得的冲关卡返佣。',
                 '群绑定与创世金库核验状态以小程序服务端返回为准。',
               ].join('\n\n');
           inlineKeyboard = [
@@ -954,24 +958,10 @@ export function createApiRouter({
         });
       }
 
-      // Promo hot-wallet (0.06 GRAM user-covered gas)
+      // Promo hot-wallet retired: enforce auth first, then return 410 PROMO_A9_RETIRED (keep read-only balance/claim queries below)
       if (method === 'POST' && pathname === '/api/promo/intent') {
-        if (!promoEngine) return err('PROMO_DISABLED', 'promo hot wallet not configured', 503);
-        const { identity, binding, walletAddress } = await auth.wallet(body?.walletAddress || null);
-        if (!pilotAllows(env, identity.telegramUserId)) return pilotDenied();
-        if (binding?.pending) {
-          return err('PENDING_REBIND_ACTIVE', 'cannot create promo claim intent while a wallet rebind is pending; cancel rebind or wait for switch', 409);
-        }
-        const balSnap = typeof promoEngine.getBalance === 'function' ? await promoEngine.getBalance(walletAddress) : null;
-        const reqA9Raw = balSnap?.claimableRaw && /^\d+$/.test(String(balSnap.claimableRaw)) ? BigInt(balSnap.claimableRaw) : 0n;
-        const minGramNano = BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000');
-        const hb = await checkRunnerHeartbeatGate(['promo', 'payout_daemon', 'daemon'], env, runnerHeartbeatReader, nowSec, {
-          flow: 'promo',
-          requiredA9Raw: reqA9Raw,
-          minGramNano,
-        });
-        if (!hb.ok) return err(hb.code || 'PAYOUT_RUNNER_OFFLINE', `推广出账进程离线或库存不足：${hb.reason}`, 503);
-        return ok(await promoEngine.createClaimIntent(walletAddress, nowSec));
+        await auth.wallet(body?.walletAddress || null);
+        return err('PROMO_A9_RETIRED', '推广奖励已升级为冲关卡，发放后可在金库查看', 410);
       }
 
       const claimMatch = method === 'GET' && pathname.match(/^\/api\/promo\/claim\/([a-f0-9]+)$/i);
@@ -1080,11 +1070,20 @@ export function createApiRouter({
         } catch (_) {
           // 匿名浏览仍可查看公开预约人数与目标进度
         }
+        const minInvites = Number(config.chestMinInvites);
+        const maxInvites = Number(config.chestMaxInvites);
+        const questCardTiers = Number.isInteger(minInvites) && Number.isInteger(maxInvites)
+          && minInvites > 0 && maxInvites >= minInvites && maxInvites <= 20
+          ? Array.from({ length: maxInvites - minInvites + 1 }, (_, index) => {
+              const invites = minInvites + index;
+              return { invites, cards: computeWarmupChestCards(invites, config) };
+            })
+          : [];
         return ok({
           roundId: requestedRoundId,
           currentOnchainRoundId,
           open: config.status === 'OPEN',
-          config,
+          config: questCardEngine ? { ...config, questCardTiers } : config,
           stats,
           myReservation,
           myWarmupChest,
@@ -1256,6 +1255,7 @@ export function createApiRouter({
                 teamMemberCount: Number(team.memberCount || 0),
                 predictionEngine,
                 budgetLedger,
+                questCardEngine,
               },
               nowSec,
             );
@@ -1484,8 +1484,9 @@ export function createApiRouter({
         return ok({
           catalog: Object.values(CHEST_MALL_CATALOG),
           critTiers: PAID_CHEST_CRIT_TIERS,
-          freeTiers: FREE_CHEST_CHAIN,
+          freeTiers: questCardEngine ? FREE_CHEST_CHAIN.map((tier) => ({ ...tier, rewardCards: FREE_CHEST_CARD_REWARDS[tier.tier] })) : FREE_CHEST_CHAIN,
           ...lists,
+          freeChests: questCardEngine ? lists.freeChests.map((chest) => ({ ...chest, rewardCards: FREE_CHEST_CARD_REWARDS[chest.tier] })) : lists.freeChests,
           chestHoldings,
         });
       }
@@ -1571,6 +1572,9 @@ export function createApiRouter({
         const targetChest = typeof chestEngine.getChest === 'function' ? await chestEngine.getChest(chestId) : null;
         if (targetChest && targetChest.source === 'WARMUP_ROUND') {
           const binding = await identityStore.getBinding(tgId.telegramUserId, nowSec);
+          const warmupConfig = (socialStore && typeof socialStore.getWarmupRoundConfig === 'function' && targetChest.roundId)
+            ? await socialStore.getWarmupRoundConfig(targetChest.roundId).catch(() => null)
+            : null;
           return ok(
             await chestEngine.openChest(
               {
@@ -1580,6 +1584,8 @@ export function createApiRouter({
                 promoEngine,
                 predictionEngine,
                 budgetLedger,
+                questCardEngine,
+                warmupConfig,
               },
               nowSec,
             ),
@@ -1644,6 +1650,7 @@ export function createApiRouter({
               promoEngine,
               predictionEngine,
               budgetLedger,
+              questCardEngine,
             },
             nowSec,
           ),
@@ -1756,7 +1763,7 @@ export function createApiRouter({
           return err('V17_CHAIN_SETTLEMENT_UNAVAILABLE', 'Mainnet reward settlement requires verified chain finality and allocation evidence', 503);
         }
         if (!v17RewardEngine) return err('V17_REWARD_DISABLED', 'v17 reward engine not configured', 503);
-        if (!promoEngine) return err('PROMO_DISABLED', 'promo hot wallet not configured', 503);
+        if (!questCardEngine && !promoEngine) return err('PROMO_DISABLED', 'quest card / promo engine not configured', 503);
         const roundId = Number(body?.roundId);
         if (!Number.isInteger(roundId) || roundId < 1) {
           return err('BAD_REQUEST', 'roundId (>=1) is required', 400);
@@ -1771,8 +1778,11 @@ export function createApiRouter({
                   referrerWallet: entry?.referrerWallet,
                   refereeWallet: entry?.refereeWallet,
                   refereeRewardRaw: entry?.refereeRewardRaw,
+                  stakeRaw: entry?.stakeRaw ?? entry?.refereeStakeRaw ?? null,
                   promoEngine,
                   budgetLedger,
+                  questCardEngine,
+                  identityStore,
                 },
                 nowSec,
               ),
@@ -1787,8 +1797,11 @@ export function createApiRouter({
               referrerWallet: body?.referrerWallet,
               refereeWallet: body?.refereeWallet,
               refereeRewardRaw: body?.refereeRewardRaw,
+              stakeRaw: body?.stakeRaw ?? body?.refereeStakeRaw ?? null,
               promoEngine,
               budgetLedger,
+              questCardEngine,
+              identityStore,
             },
             nowSec,
           ),
@@ -1807,7 +1820,7 @@ export function createApiRouter({
           return err('V17_CHAIN_SETTLEMENT_UNAVAILABLE', 'Mainnet airdrop requires verified chain finality and participant/seed evidence', 503);
         }
         if (!v17RewardEngine) return err('V17_REWARD_DISABLED', 'v17 reward engine not configured', 503);
-        if (!promoEngine) return err('PROMO_DISABLED', 'promo hot wallet not configured', 503);
+        if (!questCardEngine && !promoEngine) return err('PROMO_DISABLED', 'quest card / promo engine not configured', 503);
         return ok(
           await v17RewardEngine.drawRoundAirdrop(
             {
@@ -1815,8 +1828,12 @@ export function createApiRouter({
               participants: body?.participants,
               seedHash: body?.seedHash,
               prizeRaw: body?.prizeRaw,
+              isJackpot: Boolean(body?.isJackpot),
+              airdropTier: body?.airdropTier || 'normal',
               promoEngine,
               budgetLedger,
+              questCardEngine,
+              identityStore,
             },
             nowSec,
           ),
@@ -1876,7 +1893,7 @@ export function createApiRouter({
         }
         const poolArg = validateAdminPredictionPoolOverride(body?.poolA9Raw, predictionEngine.defaultPoolA9Raw);
         return ok(
-          await predictionEngine.settleRoundBets(roundId, body.passed, actualQualified, poolArg, nowSec * 1000, { budgetLedger }),
+          await predictionEngine.settleRoundBets(roundId, body.passed, actualQualified, poolArg, nowSec * 1000, { budgetLedger, questCardEngine }),
         );
       }
 
@@ -2116,6 +2133,17 @@ export function createApiRouter({
       if (method === 'GET' && pathname === '/api/cards/mine') {
         if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
         const id = await auth.telegram();
+        if (typeof questCardEngine.claimPendingWalletPromoJobs === 'function') {
+          const binding = await identityStore.getBinding(id.telegramUserId, nowSec).catch(() => null);
+          if (binding?.walletAddress) {
+            await questCardEngine.claimPendingWalletPromoJobs({
+              userId: id.telegramUserId,
+              walletAddress: binding.walletAddress,
+              broadcaster,
+              nowSec,
+            }).catch(() => {});
+          }
+        }
         return ok(await questCardEngine.listUserCards(id.telegramUserId, { status: query.status || null, tier: query.tier || null }));
       }
 

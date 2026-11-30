@@ -11,13 +11,13 @@ import { addressKey, addressAliases, normalizeTonAddress } from './ton-address.m
 import { parseBoc } from './ton-cell.mjs';
 import { BudgetError } from './promo-budget.mjs';
 import {
+  D1V17RewardEngine,
   V17RewardError,
   DEFAULT_AIRDROP_PRIZE_RAW,
   buildStakeReferralCreditId,
   computeStakeReferralCommissionRaw,
   pickDeterministicAirdropWinner,
 } from './v17-rewards.mjs';
-
 export const V17_FINALITY_SNAPSHOT_VERSION = 'a9-v17-chain-finality-v1';
 
 // 模块私有可信来源登记表：仅允许由本模块 buildVerifiedRoundFinalitySnapshot 经服务端链读取生成的不可变快照通过，
@@ -664,7 +664,10 @@ export async function persistOrVerifyFinalitySnapshot(db, snapshot, nowSec = Mat
  */
 export async function settleVerifiedStakeReferralsBatch({
   db,
-  budgetLedger,
+  budgetLedger = null,
+  questCardEngine = null,
+  identityStore = null,
+  resolveReferrerUserId = null,
   expectedNetwork,
   expectedRoundController,
   snapshot = null,
@@ -674,7 +677,8 @@ export async function settleVerifiedStakeReferralsBatch({
   nowSec = Math.floor(Date.now() / 1000),
 }) {
   if (!db) throw new V17RewardError('STORAGE_ERROR', 'D1 database binding is required');
-  assertSameDbBudgetLedger(db, budgetLedger);
+  const useQuestCards = Boolean(questCardEngine && typeof questCardEngine.issuePromoCards === 'function');
+  if (!useQuestCards) assertSameDbBudgetLedger(db, budgetLedger);
 
   const resolvedSnapshot = chainReader
     ? await buildVerifiedRoundFinalitySnapshot({
@@ -704,6 +708,51 @@ export async function settleVerifiedStakeReferralsBatch({
       duplicateCount: 0,
       totalCommissionRaw: '0',
       items: [],
+    };
+  }
+
+  if (useQuestCards) {
+    const rewards = new D1V17RewardEngine({ db });
+    const items = [];
+    for (const p of snapshot.participants) {
+      if (BigInt(p.stakeRaw) <= 0n) continue;
+      const referrerWallet = await resolveReferrerWallet(p.walletAddress, p.walletKey);
+      if (!referrerWallet || !normalizeTonAddress(referrerWallet)) continue;
+      const refKey = addressKey(referrerWallet);
+      if (refKey === p.walletKey) continue;
+      const credit = await rewards.settleStakeReferral({
+        roundId: snapshot.roundId,
+        referrerWallet,
+        refereeWallet: p.walletAddress,
+        stakeRaw: p.stakeRaw,
+        recipientUserId: await resolveReferrerUserId?.(referrerWallet, refKey),
+        identityStore,
+        questCardEngine,
+      }, nowSec);
+      items.push({
+        creditId: credit.creditId,
+        referrerWallet,
+        stakeRaw: p.stakeRaw,
+        cards: credit.cards || [],
+        mintedCardsCount: credit.mintedCards?.length || 0,
+        truncated: Boolean(credit.truncated),
+        status: credit.status,
+        duplicate: credit.duplicate,
+      });
+    }
+    const creditedCount = items.filter((item) => item.status === 'CREDITED' && !item.duplicate).length;
+    const duplicateCount = items.filter((item) => item.duplicate).length;
+    return {
+      roundId: snapshot.roundId,
+      evidenceHash: snapshot.evidenceHash,
+      statusCode: snapshot.statusCode,
+      creditedCount,
+      duplicateCount,
+      truncatedCount: items.filter((item) => item.truncated).length,
+      totalCommissionRaw: '0',
+      rewardMode: 'QUEST_CARDS',
+      duplicate: creditedCount === 0 && duplicateCount > 0,
+      items,
     };
   }
 
@@ -913,7 +962,11 @@ export async function settleVerifiedStakeReferralsBatch({
  */
 export async function drawVerifiedRoundAirdrop({
   db,
-  budgetLedger,
+  budgetLedger = null,
+  questCardEngine = null,
+  identityStore = null,
+  isJackpot = false,
+  airdropTier = 'normal',
   expectedNetwork,
   expectedRoundController,
   snapshot = null,
@@ -923,7 +976,8 @@ export async function drawVerifiedRoundAirdrop({
   nowSec = Math.floor(Date.now() / 1000),
 }) {
   if (!db) throw new V17RewardError('STORAGE_ERROR', 'D1 database binding is required');
-  assertSameDbBudgetLedger(db, budgetLedger);
+  const useQuestCards = Boolean(questCardEngine && typeof questCardEngine.issuePromoCards === 'function');
+  if (!useQuestCards) assertSameDbBudgetLedger(db, budgetLedger);
 
   const resolvedSnapshot = chainReader
     ? await buildVerifiedRoundFinalitySnapshot({
@@ -944,17 +998,39 @@ export async function drawVerifiedRoundAirdrop({
     throw new V17RewardError('NO_PARTICIPANTS', `round #${snapshot.roundId} has no eligible participants for airdrop`);
   }
 
-  const prizeBig = BigInt(String(prizeRaw || '0'));
-  if (prizeBig <= 0n) {
-    throw new V17RewardError('BAD_AMOUNT', 'prizeRaw must be positive');
-  }
-
   const participantWallets = snapshot.participants.map((p) => p.walletAddress);
   const picked = await pickDeterministicAirdropWinner(
     snapshot.roundId,
     participantWallets,
     snapshot.airdropSeedHash,
   );
+
+  if (useQuestCards) {
+    const existing = await db
+      .prepare('SELECT seed_hash, winner_wallet FROM round_jackpot_draws WHERE round_id = ? LIMIT 1')
+      .bind(snapshot.roundId)
+      .first();
+    if (existing && (String(existing.seed_hash) !== snapshot.airdropSeedHash ||
+        addressKey(existing.winner_wallet) !== addressKey(picked.winnerWallet))) {
+      throw new V17RewardError('FINALITY_EVIDENCE_CONFLICT', 'Stored airdrop does not match the verified round');
+    }
+    const rewards = new D1V17RewardEngine({ db });
+    const result = await rewards.drawRoundAirdrop({
+      roundId: snapshot.roundId,
+      participants: participantWallets,
+      seedHash: snapshot.airdropSeedHash,
+      questCardEngine,
+      identityStore,
+      isJackpot,
+      airdropTier,
+    }, nowSec);
+    return { ...result, evidenceHash: snapshot.evidenceHash };
+  }
+
+  const prizeBig = BigInt(String(prizeRaw || '0'));
+  if (prizeBig <= 0n) {
+    throw new V17RewardError('BAD_AMOUNT', 'prizeRaw must be positive');
+  }
 
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const existing = await db

@@ -107,7 +107,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
     <section class="card guide-panel">
       <h2>${L('战队与推广奖励', 'Squad & referral rewards')}</h2>
       <ul class="guide-list">
-        <li>${L('商城直推 6%，好友通关奖金返佣 8%。已入推广余额的奖励在「金库」合并领取。', 'Earn 6% from direct mall referrals and 8% of friends’ passing rewards. Claim credited rewards together in Vault.')}</li>
+        <li>${L('好友购箱或通关可获得冲关卡返佣，发放后在「金库」查看。可交易卡也可在市场卖出。', 'Earn Quest Cards when invited friends buy chests or pass a round. View cards in Vault and sell tradable cards on the Market.')}</li>
       </ul>
       <a class="btn btn-secondary btn-sm" href="#/team/invite">${L('查看邀请明细', 'View invite details')} ›</a>
     </section>

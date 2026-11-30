@@ -1093,6 +1093,14 @@ function computeDemoChestHoldings(s) {
   return { ...counts, distinctTypes, total };
 }
 
+const DEMO_FREE_CHEST_REWARD = {
+  bronze: [{ tier: 'T1', count: 2, tradable: false }],
+  silver: [{ tier: 'T1', count: 5, tradable: false }],
+  gold: [{ tier: 'T2', count: 2, tradable: true }],
+  platinum: [{ tier: 'T2', count: 8, tradable: true }],
+  diamond: [{ tier: 'T3', count: 2, tradable: true }],
+};
+
 function ensureDemoChests() {
   if (demoChestStore.initialized) return demoChestStore;
   const nowSec = Math.floor(Date.now() / 1000);
@@ -1102,7 +1110,7 @@ function ensureDemoChests() {
     { chestId: 'ch_demo_g1', source: 'FREE_TIER', tier: 'gold',     slotIndex: 1, labelZh: '黄金小队长箱', labelEn: 'Gold Squad Chest',        baseA9Raw: '8000000000000',    boostA9Raw: '0', maxBoostA9Raw: '0', requiredAssists: 10,  currentAssists: 0, minVolumeNano: '30000000000',   minTgMembers: 0,   status: 'LOCKED', createdAt: nowSec - 598 },
     { chestId: 'ch_demo_p1', source: 'FREE_TIER', tier: 'platinum', slotIndex: 1, labelZh: '白金社区长箱', labelEn: 'Platinum Community Chest', baseA9Raw: '40000000000000',   boostA9Raw: '0', maxBoostA9Raw: '0', requiredAssists: 60,  currentAssists: 0, minVolumeNano: '300000000000',  minTgMembers: 50,  status: 'LOCKED', createdAt: nowSec - 597 },
     { chestId: 'ch_demo_d1', source: 'FREE_TIER', tier: 'diamond',  slotIndex: 1, labelZh: '钻石大群主箱', labelEn: 'Diamond Captain Chest',   baseA9Raw: '200000000000000',  boostA9Raw: '0', maxBoostA9Raw: '0', requiredAssists: 300, currentAssists: 0, minVolumeNano: '2000000000000', minTgMembers: 200, status: 'LOCKED', createdAt: nowSec - 596 }
-  ];
+  ].map((chest) => ({ ...chest, rewardCards: DEMO_FREE_CHEST_REWARD[chest.tier] }));
   demoChestStore.shopChests = [
     {
       chestId: 'ch_demo_shop1',
@@ -1273,20 +1281,13 @@ export function demoOpenChest(state, chestId) {
     if (c.status === 'OPENED') throw new Error('该宝箱已开启');
     if (c.currentAssists < c.requiredAssists) throw new Error(`还需 ${c.requiredAssists - c.currentAssists} 位好友助力`);
     c.status = 'OPENED';
-    const rewardA9 = Number(BigInt(c.baseA9Raw) / 1_000_000_000n);
-    const toPending = c.tier === 'bronze' || c.tier === 'silver';
-    if (toPending) {
-      const cur = BigInt(state.prediction?.pendingActivationRaw || '0');
-      state.prediction.pendingActivationRaw = (cur + BigInt(c.baseA9Raw)).toString();
-    } else {
-      setDemoAvailableRaw(state.user, demoGetAvailableRaw(state.user) + BigInt(c.baseA9Raw));
-    }
+    const issuedCards = issueDemoChestCards(c.chestId, 'FREE_CHEST', c.rewardCards);
     let nextUnlocked = null;
     if (idx + 1 < s.freeChests.length && s.freeChests[idx + 1].status === 'LOCKED') {
       s.freeChests[idx + 1].status = s.freeChests[idx + 1].requiredAssists <= 0 ? 'READY' : 'ACTIVE';
       nextUnlocked = { ...s.freeChests[idx + 1] };
     }
-    return { chest: { ...c }, rewardA9Raw: c.baseA9Raw, destination: toPending ? 'PENDING_VAULT' : 'PROMO_BALANCE', nextUnlocked };
+    return { chest: { ...c }, issuedCards, rewardA9Raw: '0', destination: 'QUEST_CARDS', nextUnlocked };
   }
   const sc = s.shopChests.find((c) => c.chestId === chestId);
   if (!sc) throw new Error('未找到宝箱');
@@ -1392,7 +1393,8 @@ export function demoWarmupCurrent() {
       chestBaseA9Raw: '300000000000',
       chestStepA9Raw: '200000000000',
       chestMinInvites: 2,
-      chestMaxInvites: 5
+      chestMaxInvites: 5,
+      questCardTiers: [2, 3, 4, 5].map((invites) => ({ invites, cards: [{ tier: 'T1', count: invites, tradable: false }] }))
     },
     stats: {
       roundId: demoWarmupState.roundId,
@@ -1479,12 +1481,9 @@ export function demoOpenWarmupChest(state, chestId) {
     throw new Error(`还需 ${demoWarmupState.chest.requiredAssists - demoWarmupState.chest.currentAssists} 位已绑活跃钱包的预热好友`);
   }
   demoWarmupState.chest.status = 'OPENED';
-  const totalRaw = (BigInt(demoWarmupState.chest.baseA9Raw) + BigInt(demoWarmupState.chest.boostA9Raw)).toString();
-  if (state?.prediction) {
-    const cur = BigInt(state.prediction.pendingActivationRaw || '0');
-    state.prediction.pendingActivationRaw = (cur + BigInt(totalRaw)).toString();
-  }
-  return { chest: { ...demoWarmupState.chest }, rewardA9Raw: totalRaw, destination: 'PENDING_VAULT', nextUnlocked: null };
+  const count = Math.min(5, demoWarmupState.chest.currentAssists);
+  const issuedCards = issueDemoChestCards(demoWarmupState.chest.chestId, 'WARMUP_CHEST', [{ tier: 'T1', count, tradable: false }]);
+  return { chest: { ...demoWarmupState.chest }, issuedCards, rewardA9Raw: '0', destination: 'QUEST_CARDS', nextUnlocked: null };
 }
 
 /* ---------------- 演示模式：v17 好友通关 8% 返佣与每轮等权空投（DEMO ONLY） ---------------- */
@@ -1498,7 +1497,9 @@ export function demoStakeReferralsMe(limit = 50) {
       referrerWallet: 'UQ...489f',
       refereeWallet: 'UQ9F...8821',
       refereeRewardRaw: '125000000000000',
-      commissionRaw: '10000000000000',
+      commissionRaw: '0',
+      rewardMode: 'QUEST_CARDS',
+      cards: [{ tier: 'T3', count: 1 }, { tier: 'T2', count: 2 }, { tier: 'T1', count: 5 }],
       status: 'CREDITED',
       createdAt: nowSec - 86400
     },
@@ -1508,7 +1509,9 @@ export function demoStakeReferralsMe(limit = 50) {
       referrerWallet: 'UQ...489f',
       refereeWallet: 'EQ3A...410C',
       refereeRewardRaw: '60000000000000',
-      commissionRaw: '4800000000000',
+      commissionRaw: '0',
+      rewardMode: 'QUEST_CARDS',
+      cards: [{ tier: 'T2', count: 6 }],
       status: 'CREDITED',
       createdAt: nowSec - 90000
     }
@@ -1517,8 +1520,8 @@ export function demoStakeReferralsMe(limit = 50) {
   return {
     bound: true,
     walletAddress: 'UQ...489f',
-    totalCommissionRaw: '14800000000000',
-    creditedRaw: '14800000000000',
+    totalCommissionRaw: '0',
+    creditedRaw: '0',
     pendingRaw: '0',
     count: items.length,
     items: items.slice(0, lim)
@@ -1532,7 +1535,9 @@ export function demoRoundAirdropDraws(limit = 10) {
       roundId: 2,
       seedHash: '0x7a9e4c1b8f20d6e5a391c8b4f02d17e9a54c3b81f26d90e4a1c7b38f5d20e6a1',
       winnerWallet: 'UQ7B...19E4',
-      prizeRaw: '100000000000000',
+      prizeRaw: '0',
+      rewardMode: 'QUEST_CARDS',
+      cards: [{ tier: 'T2', count: 1 }],
       status: 'CREDITED',
       createdAt: nowSec - 86400
     },
@@ -1540,7 +1545,9 @@ export function demoRoundAirdropDraws(limit = 10) {
       roundId: 1,
       seedHash: '0x3f81d4c9a27e60b5f19c83d2a4e70b61c9f25a84e3d71b90c6a42f85e1b93d72',
       winnerWallet: 'EQ5C...72A9',
-      prizeRaw: '100000000000000',
+      prizeRaw: '0',
+      rewardMode: 'QUEST_CARDS',
+      cards: [{ tier: 'T2', count: 1 }],
       status: 'CREDITED',
       createdAt: nowSec - 259200
     }
@@ -1605,14 +1612,14 @@ export function setDemoRoundStage(round, stage) {
   }
 }
 
-/* ---------------- 演示模式：5 档冲关卡、11 合 1 合成台与二级冲关卡交易（DEMO ONLY） ---------------- */
+/* ---------------- 演示模式：5 档冲关卡、阶梯合成台与二级冲关卡交易（DEMO ONLY） ---------------- */
 
 const DEMO_QC_TIERS = {
-  T1: { tier: 'T1', rank: 1, zh: 'T1 白卡', en: 'T1 White Quest Card', faceValueRaw: '100000000000', fusableTo: 'T2', fusionFeeA9Raw: '10000000000', officialCapPriceRaw: null },
-  T2: { tier: 'T2', rank: 2, zh: 'T2 红卡', en: 'T2 Red Quest Card', faceValueRaw: '1000000000000', fusableTo: 'T3', fusionFeeA9Raw: '50000000000', officialCapPriceRaw: null },
-  T3: { tier: 'T3', rank: 3, zh: 'T3 石墨黑卡', en: 'T3 Graphite Quest Card', faceValueRaw: '10000000000000', fusableTo: null, fusionFeeA9Raw: null, officialCapPriceRaw: null },
-  T4: { tier: 'T4', rank: 4, zh: 'T4 熔金卡', en: 'T4 Molten Gold Quest Card', faceValueRaw: '100000000000000', fusableTo: null, fusionFeeA9Raw: null, officialCapPriceRaw: '2500000000000' },
-  T5: { tier: 'T5', rank: 5, zh: 'T5 幻彩透明卡', en: 'T5 Phantom Clear Quest Card', faceValueRaw: '1000000000000000', fusableTo: null, fusionFeeA9Raw: null, officialCapPriceRaw: '25000000000000' },
+  T1: { tier: 'T1', rank: 1, zh: 'T1 白卡', en: 'T1 White Quest Card', faceValueRaw: '100000000000', fusableTo: 'T2', fusionInputCount: 10, fusionFeeA9Raw: '5000000000', officialCapPriceRaw: null },
+  T2: { tier: 'T2', rank: 2, zh: 'T2 红卡', en: 'T2 Red Quest Card', faceValueRaw: '1000000000000', fusableTo: 'T3', fusionInputCount: 15, fusionFeeA9Raw: '20000000000', officialCapPriceRaw: null },
+  T3: { tier: 'T3', rank: 3, zh: 'T3 石墨黑卡', en: 'T3 Graphite Quest Card', faceValueRaw: '10000000000000', fusableTo: 'T4', fusionInputCount: 20, fusionFeeA9Raw: '200000000000', officialCapPriceRaw: null },
+  T4: { tier: 'T4', rank: 4, zh: 'T4 熔金卡', en: 'T4 Molten Gold Quest Card', faceValueRaw: '100000000000000', fusableTo: 'T5', fusionInputCount: 25, fusionFeeA9Raw: '1000000000000', officialCapPriceRaw: '2500000000000' },
+  T5: { tier: 'T5', rank: 5, zh: 'T5 幻彩透明卡', en: 'T5 Phantom Clear Quest Card', faceValueRaw: '1000000000000000', fusableTo: null, fusionInputCount: null, fusionFeeA9Raw: null, officialCapPriceRaw: '25000000000000' },
 };
 
 const demoQuestCardsStore = {
@@ -1671,6 +1678,32 @@ function ensureDemoQuestCards() {
   return demoQuestCardsStore;
 }
 
+function issueDemoChestCards(sourceRef, sourceKind, rewards) {
+  const store = ensureDemoQuestCards();
+  const createdAt = Math.floor(Date.now() / 1000);
+  const cards = rewards.flatMap(({ tier, count, tradable }) => {
+    const spec = DEMO_QC_TIERS[tier];
+    return Array.from({ length: count }, () => ({
+      cardId: `qc_demo_${++store.seq}`,
+      tier,
+      faceValueRaw: spec.faceValueRaw,
+      labelZh: spec.zh,
+      labelEn: spec.en,
+      ownerUserId: 'demo_user_01',
+      ownerWalletKey: 'UQ...489f',
+      tradable,
+      fusable: Boolean(tradable && spec.fusableTo),
+      sourceKind,
+      sourceRef,
+      status: 'OWNED',
+      createdAt,
+      updatedAt: createdAt,
+    }));
+  });
+  store.cards.push(...cards);
+  return cards;
+}
+
 export function demoQuestCardsMine() {
   const s = ensureDemoQuestCards();
   const visible = s.cards.filter((c) => c.status !== 'FUSED_BURNED');
@@ -1711,7 +1744,7 @@ export function demoClaimNewbieQuestCards() {
       labelEn: 'T1 White Quest Card',
       faceValueRaw: '100000000000',
       tradable: false,
-      fusable: false,
+      fusable: true,
       sourceKind: 'NEWBIE_FREE',
       status: 'OWNED',
       lockedRoundId: null,
@@ -1728,32 +1761,41 @@ export function demoClaimNewbieQuestCards() {
 export function demoFuseQuestCards(cardIds) {
   const s = ensureDemoQuestCards();
   const ids = [...new Set(Array.isArray(cardIds) ? cardIds : [])];
-  if (ids.length !== 11) throw new Error('11合1合成需要正好 11 张同级可交易冲关卡');
+  if (!ids.length) throw new Error('请选择同级冲关卡参与阶梯合成');
   const targets = ids.map((id) => s.cards.find((c) => c.cardId === id)).filter(Boolean);
-  if (targets.length !== 11) throw new Error('部分冲关卡不存在');
+  if (targets.length !== ids.length) throw new Error('部分冲关卡不存在');
   const baseTier = targets[0].tier;
   const spec = DEMO_QC_TIERS[baseTier];
-  if (!spec?.fusableTo) throw new Error(`${baseTier} 不可向上合成（T4/T5 仅限稀缺产出）`);
+  if (!spec?.fusableTo || !spec.fusionInputCount) throw new Error(`${baseTier} 已达最高档位，不可向上合成`);
+  const requiredCount = spec.fusionInputCount;
+  if (targets.length !== requiredCount) throw new Error(`${baseTier} → ${spec.fusableTo} 阶梯合成需要正好 ${requiredCount} 张同级冲关卡`);
+  const allTradable = targets.every((c) => Boolean(c.tradable));
+  const allBound = targets.every((c) => !c.tradable);
+  if (!allTradable && !allBound) throw new Error('严禁混用可交易卡与绑定卡进行合成');
   for (const c of targets) {
-    if (c.tier !== baseTier || c.status !== 'OWNED' || !c.tradable || !c.fusable) {
-      throw new Error('仅支持 11 张同级、可用且可交易的前 3 档冲关卡合成');
+    if (c.tier !== baseTier || c.status !== 'OWNED' || !c.fusable) {
+      throw new Error('仅支持同级、可用且允许合成的冲关卡');
+    }
+    if (allBound && (baseTier !== 'T1' || c.sourceKind !== 'NEWBIE_FREE')) {
+      throw new Error('绑定卡仅支持新人免费白卡（NEWBIE_FREE）合成绑定 T2');
     }
   }
   const now = Math.floor(Date.now() / 1000);
   for (const c of targets) c.status = 'FUSED_BURNED';
   const outSpec = DEMO_QC_TIERS[spec.fusableTo];
   s.seq += 1;
+  const outTradable = allTradable;
   const outCard = {
     cardId: `qc_demo_fused_${s.seq}`,
-    serialNo: null,
+    serialNo: (outSpec.tier === 'T4' || outSpec.tier === 'T5') ? s.seq : null,
     ownerUserId: 'demo_user_01',
     ownerWalletKey: 'UQ...489f',
     tier: outSpec.tier,
     labelZh: outSpec.zh,
     labelEn: outSpec.en,
     faceValueRaw: outSpec.faceValueRaw,
-    tradable: true,
-    fusable: Boolean(outSpec.fusableTo),
+    tradable: outTradable,
+    fusable: outTradable ? Boolean(outSpec.fusableTo) : false,
     sourceKind: 'FUSION',
     status: 'OWNED',
     lockedRoundId: null,
@@ -1761,7 +1803,7 @@ export function demoFuseQuestCards(cardIds) {
     updatedAt: now,
   };
   s.cards.unshift(outCard);
-  return { outputCard: { ...outCard }, burnedCount: 11, fusionFeeA9Raw: spec.fusionFeeA9Raw };
+  return { outputCard: { ...outCard }, burnedCount: requiredCount, fusionFeeA9Raw: spec.fusionFeeA9Raw };
 }
 
 export function demoQuestCardMarket(tier = null) {

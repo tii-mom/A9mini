@@ -111,9 +111,8 @@ await test('API router serves /api/health, /api/config, /api/rounds/:id, and aut
   assert.equal(anon.status, 401);
 
   const intent = await route({ method: 'POST', pathname: '/api/promo/intent', body: {}, headers: await tgHeaders(501, { nowSec: 2000 }), nowSec: 2000 });
-  assert.equal(intent.status, 200);
-  assert.equal(intent.body.data.payTo, HOT);
-  assert.equal(intent.body.data.feeRequiredNano, '60000000');
+  assert.equal(intent.status, 410);
+  assert.equal(intent.body.error.code, 'PROMO_A9_RETIRED');
 });
 
 await test('TonCenterClient parses v15 get_protocol_state, get_round, and finalized inbound txs', async () => {
@@ -487,7 +486,7 @@ await test('First-touch referral binding blocks self/mutual invites and credits 
   assert.equal(social.bindReferral(REF, BUYER, 103), null);
   assert.equal(social.getReferrer(REF), null);
 
-  // Presale chest_gold (9.99 GRAM -> 17,500 base A9) -> M-4 6% = 1,050 A9, booked only after the payout is confirmed.
+  // Presale 6% A9 cash referral is retired; processReferralCredits never credits promo A9 balance.
   const order = await presale.createOrderIntent(BUYER, null, 200, { skuId: 'chest_gold', referrerId: social.getReferrer(BUYER) });
   await presale.ingestInbound({ txHash: 'ref-buy-1', finality: 'finalized', to: HOT, from: BUYER, valueNano: order.payTonNano, memo: order.memo }, 210);
   await presale.queueConfirmedPayouts(211);
@@ -495,9 +494,7 @@ await test('First-touch referral binding blocks self/mutual invites and credits 
   assert.equal(promo.getBalance(REF).claimableRaw, '0');
   await presale.processPayouts(212, { a9Broadcaster: async () => ({ txHash: 'ref-pay-1' }), verifier: async () => ({ state: 'CONFIRMED' }) });
   await presale.processReferralCredits(213);
-  assert.equal(promo.getBalance(REF).claimableRaw, '1050000000000');
-  await presale.processReferralCredits(214);
-  assert.equal(promo.getBalance(REF).claimableRaw, '1050000000000');
+  assert.equal(promo.getBalance(REF).claimableRaw, '0');
 });
 
 await test('POST /api/prediction/activate enforces anti-sybil capital check and voucher expiry', async () => {
@@ -846,7 +843,7 @@ await test('D1 full-stack persistence loop (real SQLite): bindReferral -> placeB
   await presale.processReferralCredits(2030);
   await presale.processReferralCredits(2031);
   assert.equal((await presale.getOrder(ord.orderId)).status, 'COMPLETED');
-  assert.equal((await promo.getBalance(REF)).claimableRaw, '480000000000');
+  assert.equal((await promo.getBalance(REF)).claimableRaw, '0');
 
   // 5) Activate after COMPLETED -> succeeds & credits 800 A9 (M-3 dynamic pool for 1 bet) to the bound wallet
   const actRes = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: await H(2040), nowSec: 2040 });
@@ -1738,15 +1735,13 @@ await test('W2-4: D1PromoStore + PromoPayoutRunner recoverable state machine & p
     logger: { log() {}, error() {} },
   });
 
-  // Tick 1: verifies 0.06 GRAM fee, enqueues promo_payouts, broadcasts once -> SENT, records heartbeat
+  // Promo hot wallet retired: daemon verifies inbound fee but freezes unfinalized legacy claim in NEEDS_REVIEW with 0 broadcasts
   await daemon.runOnce(1010);
-  assert.equal(broadcastCount, 1);
-  // Tick 2: verifies downstream CONFIRMED -> marks claim COMPLETED without re-broadcasting!
+  assert.equal(broadcastCount, 0);
   await daemon.runOnce(1020);
-  assert.equal(broadcastCount, 1);
-  const doneClaim = await promo.getClaim(intent.claimId);
-  assert.equal(doneClaim.status, CLAIM_STATUS.COMPLETED);
-  assert.equal(doneClaim.payoutTxHash, '0xpromo_a9_tx_1');
+  assert.equal(broadcastCount, 0);
+  const frozenClaim = await promo.getClaim(intent.claimId);
+  assert.equal(frozenClaim.status, 'NEEDS_REVIEW');
 
   const hbRow = await db.prepare('SELECT * FROM runner_heartbeats WHERE runner_id = ?').bind('daemon-test-1').first();
   assert.equal(hbRow?.role, 'payout_daemon');
@@ -2133,17 +2128,11 @@ await test('W2-8: Security audit regressions (queryId rotation, cursor freeze, v
     execute: true,
     logger: { log() {}, error() {} },
   });
-  // Tick 1: broadcast -> SENT; same-tick FAILED MUST NOT re-broadcast
-  await promoRotRunner.tick(2010);
-  assert.equal(seenPromoQids.length, 1);
-  // Tick 2: SENT + FAILED -> RETRY
-  await promoRotRunner.tick(2020);
-  assert.equal(seenPromoQids.length, 1);
-  // Tick 3: RETRY -> rotates queryId and re-broadcasts
-  promoVerifyMode = 'PENDING';
-  await promoRotRunner.tick(2030);
-  assert.equal(seenPromoQids.length, 2);
-  assert.notEqual(seenPromoQids[0], seenPromoQids[1], 'promo retry MUST rotate queryId');
+  // Promo hot wallet retired: PromoPayoutRunner freezes unfinalized legacy promo payout in NEEDS_REVIEW with 0 broadcasts
+  const rotTick = await promoRotRunner.tick(2010);
+  assert.equal(rotTick.retired, true);
+  assert.equal(seenPromoQids.length, 0);
+  assert.equal((await promo1.getClaim(cl.claimId)).status, 'NEEDS_REVIEW');
 
   // 2) P0-2: v2 cursor stops strictly before unconfirmed tx & returns nextCursor: null when truncated; presale-runner freezes cursor on not_finalized
   const tcV2 = new TonCenterClient({
@@ -2282,7 +2271,7 @@ await test('W2-8: Security audit regressions (queryId rotation, cursor freeze, v
   assert.equal(savedPromoCur?.lt, '602', 'deterministic INSUFFICIENT_FEE must not wedge promo cursor');
   assert.equal(savedPromoCur?.hash, 'good_fee');
   const paidClaim = await promoP11.getClaim(clP11.claimId);
-  assert.equal(paidClaim.status, 'PAYOUT_SENT', 'tx.utime within claim window must pass expiry and broadcast even if scanned late');
+  assert.equal(paidClaim.status, 'NEEDS_REVIEW', 'tx.utime within claim window passes expiry and freezes in NEEDS_REVIEW after promo wallet retirement');
 
   // 5) P1-2: Heartbeat gate rejects degraded, dry-run (executeLive:false), and wrong-network heartbeats; daemon skips heartbeat when all runners skipped
   const dbHb = createSqliteD1(MIGRATIONS);
@@ -2838,12 +2827,12 @@ await test('Batch B: claim preview, payout-daemon budget/rebind, Masterchain & p
   assert.equal(admH.body.data.checks.db.error, 'internal-secret-err');
   assert.equal(admH.body.data.checks.runnerHeartbeats[0].meta.lastError, 'secret-stack');
 
-  // Pending rebind blocks POST /api/promo/intent with 409 PENDING_REBIND_ACTIVE
+  // POST /api/promo/intent is retired (410 PROMO_A9_RETIRED)
   await idStore.bindVerifiedWallet('7001', W2, 1005, { rebindDelaySec: 86400 });
   const tgHdr = await tgHeaders('7001', { authDate: 1010 });
   const blockedPromo = await router({ method: 'POST', pathname: '/api/promo/intent', headers: tgHdr, body: {}, nowSec: 1010 });
-  assert.equal(blockedPromo.status, 409);
-  assert.equal(blockedPromo.body.error.code, 'PENDING_REBIND_ACTIVE');
+  assert.equal(blockedPromo.status, 410);
+  assert.equal(blockedPromo.body.error.code, 'PROMO_A9_RETIRED');
 
   // Active in-flight claim pauses rebind promotion even after effectiveAt
   await idStore.bindVerifiedWallet('7001', W2, 1005, { rebindDelaySec: 60 });
@@ -3101,12 +3090,10 @@ await test('W2-11: deterministic broadcast failure degrades daemon heartbeat, an
     logger: { log() {}, error() {} },
   });
 
-  // 1) Deterministic broadcaster inventory error + low promo watermark -> heartbeat status === 'degraded'
+  // 1) Promo hot wallet retired (zero broadcast); presale inventory OK -> POST /api/promo/intent returns 410
   const out1 = await daemon.runOnce(1010);
-  assert.equal(out1.promo.errors.length, 1);
+  assert.equal(out1.promo.retired, true);
   const hb1 = JSON.parse((await db.prepare('SELECT meta_json FROM runner_heartbeats WHERE runner_id = ?').bind('daemon-inv-1').first()).meta_json);
-  assert.equal(hb1.status, 'degraded');
-  assert.equal(hb1.inventory.promo.ok, false);
   assert.equal(hb1.inventory.presale.ok, true);
 
   const ids = new D1IdentityStore({ db });
@@ -3126,11 +3113,11 @@ await test('W2-11: deterministic broadcast failure degrades daemon heartbeat, an
   });
   const hdrs = await tgHeaders('30001', { authDate: 1015 });
 
-  // Degraded promo inventory blocks POST /api/promo/intent with 503 HOT_WALLET_LOW_INVENTORY
+  // Retired POST /api/promo/intent returns 410 PROMO_A9_RETIRED
   await promoStore.creditReward(USER, '300000000000', 1012);
   const rejPromo = await router({ method: 'POST', pathname: '/api/promo/intent', headers: hdrs, body: {}, nowSec: 1015 });
-  assert.equal(rejPromo.status, 503);
-  assert.equal(rejPromo.body.error.code, 'HOT_WALLET_LOW_INVENTORY');
+  assert.equal(rejPromo.status, 410);
+  assert.equal(rejPromo.body.error.code, 'PROMO_A9_RETIRED');
 
   // 2) Top up promo to 5,000 A9 so daemon becomes status='ok', while presale stays at 10,000 A9:
   // Bronze chest (max 2,500 A9 <= 10,000 A9) succeeds, Legendary chest (max 1,833,334 A9 > 10,000 A9) blocks with 503 HOT_WALLET_LOW_INVENTORY!

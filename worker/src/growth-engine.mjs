@@ -42,6 +42,8 @@ function parseOptionalBigInt(val, fallback) {
   return n < 0n ? 0n : n;
 }
 
+import { PREDICTION_CARD_REWARDS } from './quest-card-engine.mjs';
+
 export class PredictionEngine {
   constructor({
     defaultPoolA9Raw = '1000000000000000',
@@ -50,6 +52,7 @@ export class PredictionEngine {
     maxRewardPerUserRaw = MAX_PRED_REWARD_PER_USER_RAW,
     poolPerBetRaw = PRED_POOL_PER_BET_RAW,
     budgetLedger = null,
+    questCardEngine = null,
   } = {}) { // default 1,000,000 A9 per round cap
     this.defaultPoolA9Raw = BigInt(defaultPoolA9Raw);
     this.firstLossBonusRaw = parseOptionalBigInt(firstLossBonusRaw, DEFAULT_FIRST_LOSS_BONUS_RAW);
@@ -57,6 +60,7 @@ export class PredictionEngine {
     this.maxRewardPerUserRaw = parseOptionalBigInt(maxRewardPerUserRaw, MAX_PRED_REWARD_PER_USER_RAW);
     this.poolPerBetRaw = parseOptionalBigInt(poolPerBetRaw, PRED_POOL_PER_BET_RAW);
     this.budgetLedger = budgetLedger;
+    this.questCardEngine = questCardEngine;
     // key: `${roundId}:${userId}` -> bet record
     this.bets = new Map();
     // key: `${roundId}:${referrerId}` -> Set<inviteeUserId>
@@ -199,7 +203,7 @@ export class PredictionEngine {
    *   Capped at 20n (2.0x).
    * Updates streak, winRate, pendingExpiresAt (nowMs + 48h), and per-voucher records.
    */
-  async settleRoundBets(roundId, passed, actualQualified, poolA9Raw = this.defaultPoolA9Raw, nowMs = Date.now(), { budgetLedger = this.budgetLedger } = {}) {
+  async settleRoundBets(roundId, passed, actualQualified, poolA9Raw = this.defaultPoolA9Raw, nowMs = Date.now(), { budgetLedger = this.budgetLedger, questCardEngine = this.questCardEngine } = {}) {
     const rId = Number(roundId);
     if (this.settledRounds.has(rId)) throw new GrowthError('ROUND_SETTLED', `round ${rId} already settled`);
     const winSide = passed ? 'PASS' : 'BURN';
@@ -210,6 +214,72 @@ export class PredictionEngine {
     for (const b of this.bets.values()) {
       if (b.roundId === rId) roundBets.push(b);
     }
+
+    if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
+      let winnersCount = 0;
+      let firstLossBonusCount = 0;
+      let mintedCardsCount = 0;
+      for (const b of roundBets) {
+        if (b.status !== 'OPEN') continue;
+        const st = this._getOrCreateStats(b.userId);
+        if (b.side === winSide) {
+          const res = await questCardEngine.issuePromoCards(
+            {
+              channel: 'PREDICTION',
+              sourceRef: `win:${rId}:${b.userId}`,
+              recipientUserId: b.userId,
+              cards: PREDICTION_CARD_REWARDS.win,
+            },
+            nowSec,
+          );
+          if (res?.minted) mintedCardsCount += (res.cards || []).length;
+          st.totalSettled += 1;
+          st.totalWon += 1;
+          st.streak += 1;
+          b.status = 'WON_CARD_ISSUED';
+          b.rewardRaw = '0';
+          winnersCount += 1;
+        } else {
+          const flRef = `first_loss:${b.userId}`;
+          const prevFl = typeof questCardEngine.getPromoJob === 'function'
+            ? await questCardEngine.getPromoJob('PREDICTION', flRef)
+            : null;
+          if (!prevFl || prevFl.status !== 'COMPLETED') {
+            const res = await questCardEngine.issuePromoCards(
+              {
+                channel: 'PREDICTION',
+                sourceRef: flRef,
+                recipientUserId: b.userId,
+                cards: PREDICTION_CARD_REWARDS.firstLoss,
+              },
+              nowSec,
+            );
+            if (res?.minted) mintedCardsCount += (res.cards || []).length;
+            b.status = 'LOST_FIRST_BONUS';
+            b.rewardRaw = '0';
+            firstLossBonusCount += 1;
+          } else {
+            b.status = 'LOST';
+            b.rewardRaw = '0';
+          }
+          st.totalSettled += 1;
+          st.streak = 0;
+        }
+      }
+      this.settledRounds.set(rId, winSide);
+      return {
+        roundId: rId,
+        winSide,
+        winnersCount,
+        effectivePoolRaw: '0',
+        distributedRaw: '0',
+        firstLossBonusCount,
+        firstLossBonusDistributedRaw: '0',
+        mintedCardsCount,
+        rewardMode: 'QUEST_CARDS',
+      };
+    }
+
     const dynamicCap = this.poolPerBetRaw > 0n ? BigInt(roundBets.length) * this.poolPerBetRaw : rawPool;
     const effectivePool = rawPool < dynamicCap ? rawPool : dynamicCap;
 

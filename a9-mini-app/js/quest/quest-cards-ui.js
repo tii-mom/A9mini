@@ -34,11 +34,11 @@ import {
 import { qIcon, openQuestSheet } from './quest-ui.js';
 
 export const QUEST_CARD_TIER_META = Object.freeze({
-  T1: { tier: 'T1', zh: 'T1 白卡', en: 'T1 White', faceA9: '100', faceRaw: '100000000000', cls: 'qc-t1', fusableTo: 'T2', fuseFeeA9: '10', fuseRaw: '10000000000', artPath: 'assets/quest-cards/t1-white.jpg' },
-  T2: { tier: 'T2', zh: 'T2 红卡', en: 'T2 Red', faceA9: '1,000', faceRaw: '1000000000000', cls: 'qc-t2', fusableTo: 'T3', fuseFeeA9: '50', fuseRaw: '50000000000', artPath: 'assets/quest-cards/t2-red.jpg' },
-  T3: { tier: 'T3', zh: 'T3 石墨黑卡', en: 'T3 Graphite', faceA9: '10,000', faceRaw: '10000000000000', cls: 'qc-t3', fusableTo: null, fuseFeeA9: null, fuseRaw: null, artPath: 'assets/quest-cards/t3-graphite.jpg' },
-  T4: { tier: 'T4', zh: 'T4 熔金卡', en: 'T4 Molten Gold', faceA9: '100,000', faceRaw: '100000000000000', cls: 'qc-t4', fusableTo: null, fuseFeeA9: null, fuseRaw: null, artPath: 'assets/quest-cards/t4-gold.jpg' },
-  T5: { tier: 'T5', zh: 'T5 幻彩透明卡', en: 'T5 Phantom Clear', faceA9: '1,000,000', faceRaw: '1000000000000000', cls: 'qc-t5', fusableTo: null, fuseFeeA9: null, fuseRaw: null, artPath: 'assets/quest-cards/t5-phantom.jpg' },
+  T1: { tier: 'T1', zh: 'T1 白卡', en: 'T1 White', faceA9: '100', faceRaw: '100000000000', cls: 'qc-t1', fusableTo: 'T2', fuseCount: 10, fuseFeeA9: '5', fuseRaw: '5000000000', artPath: 'assets/quest-cards/t1-white.jpg' },
+  T2: { tier: 'T2', zh: 'T2 红卡', en: 'T2 Red', faceA9: '1,000', faceRaw: '1000000000000', cls: 'qc-t2', fusableTo: 'T3', fuseCount: 15, fuseFeeA9: '20', fuseRaw: '20000000000', artPath: 'assets/quest-cards/t2-red.jpg' },
+  T3: { tier: 'T3', zh: 'T3 石墨黑卡', en: 'T3 Graphite', faceA9: '10,000', faceRaw: '10000000000000', cls: 'qc-t3', fusableTo: 'T4', fuseCount: 20, fuseFeeA9: '200', fuseRaw: '200000000000', artPath: 'assets/quest-cards/t3-graphite.jpg' },
+  T4: { tier: 'T4', zh: 'T4 熔金卡', en: 'T4 Molten Gold', faceA9: '100,000', faceRaw: '100000000000000', cls: 'qc-t4', fusableTo: 'T5', fuseCount: 25, fuseFeeA9: '1,000', fuseRaw: '1000000000000', artPath: 'assets/quest-cards/t4-gold.jpg' },
+  T5: { tier: 'T5', zh: 'T5 幻彩透明卡', en: 'T5 Phantom Clear', faceA9: '1,000,000', faceRaw: '1000000000000000', cls: 'qc-t5', fusableTo: null, fuseCount: null, fuseFeeA9: null, fuseRaw: null, artPath: 'assets/quest-cards/t5-phantom.jpg' },
 });
 
 export const QUEST_CARD_TIERS_LIST = Object.freeze(['T1', 'T2', 'T3', 'T4', 'T5']);
@@ -184,7 +184,7 @@ function feeBreakdownHtml(listing, teamWallet = null) {
       <div><dt>${L('挂单价', 'Ask price')}</dt><dd class="q-num">${escapeHtml(formatRoundA9(split.gross))} A9</dd></div>
       <div><dt>${escapeHtml(split.sellerPct)}% ${L('直达卖家', 'to seller')}</dt><dd class="q-num">${escapeHtml(formatRoundA9(split.seller))} A9</dd></div>
       <div><dt>${escapeHtml(split.feePct)}% ${L('团队钱包服务费', 'team wallet fee')}</dt><dd class="q-num">${escapeHtml(formatRoundA9(split.team))} A9</dd></div>
-      <div><dt>${L('买方 Gas', 'Buyer gas')}</dt><dd>${L('买方自付（TON 网络）', 'Paid by buyer (TON network)')}</dd></div>
+      <div><dt>${L('买方 Gas', 'Buyer gas')}</dt><dd>${L('买方自付（GRAM 网络费）', 'Paid by buyer (GRAM network fee)')}</dd></div>
     </dl>
     <div class="qc-fee-wallet">${L('团队钱包', 'Team wallet')}: <code>${escapeHtml(walletDisplay)}</code></div>
   `;
@@ -994,11 +994,11 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
   void load();
 }
 
-/** 4. 宝箱 Tab 第三子页：11 合 1 合成台（仅前 3 档可合成，T4/T5 锁死导流） */
+/** 4. 宝箱 Tab 第三子页：四级阶梯合成台（10/15/20/25 张 + 5/20/200/1,000 A9；绑定新人白卡仅可合绑定 T2） */
 export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMarket = null } = {}) {
   if (!container) return;
   let mine = null;
-  let busyTier = null;
+  let busyKey = null;
   let pendingPayments = [];
 
   const load = async () => {
@@ -1015,37 +1015,47 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
 
   const paint = () => {
     if (!container.isConnected) return;
-    const sum = mine?.summaryByTier || {};
+    const cards = mine?.cards || [];
     const canFuse = isCardFeatureEnabled('fuseEnabled');
 
+    const countTradableFusable = (tier) => cards.filter((c) => c.tier === tier && c.status === 'OWNED' && c.tradable && c.fusable).length;
+    const countBoundNewbieT1 = () => cards.filter((c) => c.tier === 'T1' && c.status === 'OWNED' && !c.tradable && c.fusable && c.sourceKind === 'NEWBIE_FREE').length;
+
     const recipes = [
-      { from: 'T1', to: 'T2', feeA9: '10', have: Number(sum.T1?.fusableOwned || 0) },
-      { from: 'T2', to: 'T3', feeA9: '50', have: Number(sum.T2?.fusableOwned || 0) },
+      { key: 'T1:tradable', from: 'T1', to: 'T2', required: 10, feeA9: '5', bound: false, have: countTradableFusable('T1') },
+      { key: 'T1:bound', from: 'T1', to: 'T2', required: 10, feeA9: '5', bound: true, have: countBoundNewbieT1() },
+      { key: 'T2:tradable', from: 'T2', to: 'T3', required: 15, feeA9: '20', bound: false, have: countTradableFusable('T2') },
+      { key: 'T3:tradable', from: 'T3', to: 'T4', required: 20, feeA9: '200', bound: false, have: countTradableFusable('T3') },
+      { key: 'T4:tradable', from: 'T4', to: 'T5', required: 25, feeA9: '1,000', bound: false, have: countTradableFusable('T4') },
     ];
 
     container.innerHTML = `
       <div class="qc-panel" id="qc-fusion-panel">
         <div class="qc-panel-head">
           <div>
-            <h3>${L('11 合 1 压铸合成台', '11-to-1 Quest Card Forge')}</h3>
-            <p class="q-small q-muted">${L('11 张同级可交易卡 + 少量 A9 合成费（归团队钱包）→ 1 张高一级冲关卡', '11 tradable same-tier cards + small A9 fee (to team wallet) → 1 higher tier')}</p>
+            <h3>${L('阶梯合成台（T1→T5）', 'Stepped Quest Card Forge (T1→T5)')}</h3>
+            <p class="q-small q-muted">${L('10/15/20/25 张同级冲关卡 + 5/20/200/1,000 A9 合成费（归团队钱包，无项目 GRAM 收费）→ 1 张高一级冲关卡', '10/15/20/25 same-tier cards + 5/20/200/1,000 A9 fee (to team wallet, 0 project GRAM fee) → 1 higher tier')}</p>
           </div>
         </div>
 
         <div class="qc-forge-list">
           ${recipes.map((r) => {
-            const ready = r.have >= 11;
+            const ready = r.have >= r.required;
             const fromMeta = QUEST_CARD_TIER_META[r.from];
             const toMeta = QUEST_CARD_TIER_META[r.to];
+            const boundBadge = r.bound ? ` <span class="qc-stamp">${L('绑定 · 不可挂售', 'BOUND · NON-TRADABLE')}</span>` : '';
+            const descLine = r.bound
+              ? L(`新人免费白卡库存 ${r.have} / ${r.required} · 合成费 ${r.feeA9} A9（产出绑定 T2 不可挂售、不可再合 T3，严禁与可交易卡混用）`, `Newbie bound T1 ${r.have} / ${r.required} · Fee ${r.feeA9} A9 (outputs bound T2, non-listable & non-fusable; no mixing with tradable cards)`)
+              : L(`可交易库存 ${r.have} / ${r.required} · 合成费 ${r.feeA9} A9（产出可交易${r.to}）`, `Tradable ${r.have} / ${r.required} · Fee ${r.feeA9} A9 (outputs tradable ${r.to})`);
             return `
-              <div class="qc-forge-card">
+              <div class="qc-forge-card" data-qc-recipe="${r.key}">
                 <div class="qc-forge-row">
                   <div>
-                    <b>11 × ${escapeHtml(L(fromMeta.zh, fromMeta.en))} → 1 × ${escapeHtml(L(toMeta.zh, toMeta.en))}</b>
-                    <div class="q-small q-muted">${L(`可合成库存 ${r.have} / 11 · 合成费 ${r.feeA9} A9`, `Fusable ${r.have} / 11 · Fee ${r.feeA9} A9`)}</div>
+                    <b>${r.required} × ${escapeHtml(L(fromMeta.zh, fromMeta.en))} → 1 × ${escapeHtml(L(toMeta.zh, toMeta.en))}${boundBadge}</b>
+                    <div class="q-small q-muted">${escapeHtml(descLine)}</div>
                   </div>
-                  <button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-fuse="${r.from}" ${!canFuse || !ready || busyTier ? 'disabled' : ''}>
-                    ${busyTier === r.from ? L('压铸中…', 'Forging…') : ready ? L('立即合成', 'Fuse Now') : L(`还差 ${11 - r.have} 张`, `Need ${11 - r.have}`)}
+                  <button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-fuse="${r.from}" data-qc-fuse-bound="${r.bound ? '1' : '0'}" ${!canFuse || !ready || busyKey ? 'disabled' : ''}>
+                    ${busyKey === r.key ? L('压铸中…', 'Forging…') : ready ? L('立即合成', 'Fuse Now') : L(`还差 ${r.required - r.have} 张`, `Need ${r.required - r.have}`)}
                   </button>
                 </div>
               </div>
@@ -1054,19 +1064,19 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
         </div>
 
         ${!config.isDemo && isCardFeatureEnabled('officialCapEnabled') ? ['T4', 'T5'].map((tier) => `
-          <button type="button" class="q-btn q-btn-ghost" data-qc-official-cap="${tier}" ${busyTier ? 'disabled' : ''}>
+          <button type="button" class="q-btn q-btn-ghost" data-qc-official-cap="${tier}" ${busyKey ? 'disabled' : ''}>
             ${L('官方购卡', 'Official card purchase')} · ${tier}
           </button>
         `).join('') : ''}
         ${pendingPayments.map((payment) => `
           <div class="q-notice">
             <span>${L('待核验的冲关卡付款单', 'Quest Card payment awaiting verification')} · ${escapeHtml(payment.tier)} · ${formatRoundA9(payment.amountRaw)} A9</span>
-            <button type="button" class="q-btn q-btn-ghost" data-qc-paid-reverify="${escapeHtml(payment.intentId)}" ${busyTier ? 'disabled' : ''}>${L('再次核验', 'Verify again')}</button>
+            <button type="button" class="q-btn q-btn-ghost" data-qc-paid-reverify="${escapeHtml(payment.intentId)}" ${busyKey ? 'disabled' : ''}>${L('再次核验', 'Verify again')}</button>
           </div>
         `).join('')}
         <div class="qc-forge-lock" id="qc-fusion-t4-t5-lock">
-          <div class="qc-forge-lock-title">${qIcon('lock', 16)} ${L('MAX FUSION · T4 熔金卡 & T5 幻彩透明卡不可合成', 'MAX FUSION · T4 & T5 Cannot Be Fused')}</div>
-          <p class="q-small q-muted">${L('高阶稀缺卡（10万 / 100万额度）无法通过合成产出，仅限宝箱限量掉落或冲关卡交易淘货。', 'Rare T4 (100k) and T5 (1M) Quest Cards cannot be forged — chest drops or Quest Card Trade only.')}</p>
+          <div class="qc-forge-lock-title">${qIcon('info', 16)} ${L('合成与绑定卡说明 · T5 为最高档位', 'Forge & Bound Card Rules · T5 Max Tier')}</div>
+          <p class="q-small q-muted">${L('可交易卡支持 T1→T5 全阶梯合成（不占宝箱稀缺掉落上限）；新人绑定白卡仅可合出绑定 T2（不可挂售、不可再合 T3）；免费助力/预热绑定卡不可合成。网络费与退款均以 GRAM 结算。', 'Tradable cards forge T1→T5 without hitting chest drop caps; newbie bound T1 only forges bound T2 (non-listable, non-fusable); assist/warmup bound cards cannot be forged. Network fees & refunds settle in GRAM.')}</p>
           <div class="q-btn-row" style="margin-top:8px;">
             <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="qc-lock-goto-mall">${L('去开宝箱', 'Open Chests')}</button>
             <button type="button" class="q-btn q-btn-red q-btn-sm q-grow" id="qc-lock-goto-market">${L('去冲关卡交易看底价', 'Check Floor Price in Quest Card Trade')}</button>
@@ -1077,9 +1087,9 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
 
     container.querySelectorAll('[data-qc-official-cap]').forEach((button) => {
       button.onclick = async () => {
-        if (busyTier) return;
+        if (busyKey) return;
         const tier = button.dataset.qcOfficialCap;
-        busyTier = tier;
+        busyKey = `cap:${tier}`;
         paint();
         try {
           const wallet = store.state.user.address || null;
@@ -1092,7 +1102,7 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
             principalText: `${formatRoundA9(payment.amountRaw)} A9`,
             gasText: '0.12 GRAM',
             memo: payment.memo,
-            note: L('该卡绑定账户。', 'This card is bound to your account.'),
+            note: L('该卡绑定账户，不可挂售。', 'This card is bound to your account and non-listable.'),
           });
           if (!accepted) return;
           await tonConnect.sendA9FusionFeeTransfer({
@@ -1108,7 +1118,7 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
         } catch (error) {
           showToast(error.message, 'error');
         } finally {
-          busyTier = null;
+          busyKey = null;
           await load();
         }
       };
@@ -1116,8 +1126,8 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
 
     container.querySelectorAll('[data-qc-paid-reverify]').forEach((button) => {
       button.onclick = async () => {
-        if (busyTier) return;
-        busyTier = 'payment-recovery';
+        if (busyKey) return;
+        busyKey = 'payment-recovery';
         paint();
         try {
           await confirmCardPaymentIntent(button.dataset.qcPaidReverify, store.state.user.address || null);
@@ -1125,7 +1135,7 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
         } catch (error) {
           showToast(error.message, 'error');
         } finally {
-          busyTier = null;
+          busyKey = null;
           await load();
         }
       };
@@ -1139,13 +1149,16 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
     container.querySelectorAll('[data-qc-fuse]').forEach((btn) => {
       btn.onclick = async () => {
         const fromTier = btn.dataset.qcFuse;
-        if (!fromTier || busyTier) return;
+        const isBound = btn.dataset.qcFuseBound === '1';
+        const meta = QUEST_CARD_TIER_META[fromTier];
+        if (!fromTier || !meta?.fuseCount || busyKey) return;
+        const requiredCount = meta.fuseCount;
         const candidates = (mine?.cards || [])
-          .filter((c) => c.tier === fromTier && c.status === 'OWNED' && c.tradable && c.fusable)
-          .slice(0, 11)
+          .filter((c) => c.tier === fromTier && c.status === 'OWNED' && c.fusable && (isBound ? (!c.tradable && c.sourceKind === 'NEWBIE_FREE') : Boolean(c.tradable)))
+          .slice(0, requiredCount)
           .map((c) => c.cardId);
-        if (candidates.length < 11) return;
-        busyTier = fromTier;
+        if (candidates.length < requiredCount) return;
+        busyKey = `${fromTier}:${isBound ? 'bound' : 'tradable'}`;
         paint();
         try {
           let paymentIntent = null;
@@ -1157,18 +1170,20 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
             const wallet = store.state.user.address || null;
             const portfolio = await fetchUserPortfolio(wallet, { fresh: true });
             const userJettonWallet = portfolio?.jettonWallet;
-            const feeRaw = QUEST_CARD_TIER_META[fromTier]?.fuseRaw;
+            const feeRaw = meta.fuseRaw;
             if (!userJettonWallet || !feeRaw) {
               throw new Error(L('缺少 A9 JettonWallet 或合成费配置，请刷新后重试', 'Missing A9 JettonWallet or fusion fee config'));
             }
             const accepted = await tonConnect.confirmBeforeSign({
-              title: L('确认 11 合 1 合成费（签名前核验）', 'Confirm 11-to-1 fusion fee'),
+              title: L(`确认 ${fromTier}→${meta.fusableTo} 阶梯合成费（${requiredCount} 合 1）`, `Confirm ${fromTier}→${meta.fusableTo} Forge Fee (${requiredCount}-to-1)`),
               contractLabel: L('团队钱包 TeamWallet', 'Team wallet'),
               targetAddress: teamWalletAddr,
               principalText: `${formatRoundA9(feeRaw)} A9`,
-              gasText: L('0.12 GRAM 预附 · 钱包发起费另计', '0.12 GRAM attached · wallet sending fee separate'),
+              gasText: L('0.12 GRAM 网络费预附（多退）· 无项目 GRAM 收费', '0.12 GRAM network gas attached (excess refunded) · 0 project GRAM fee'),
               totalText: `${formatRoundA9(feeRaw)} A9 + 0.12 GRAM`,
-              note: L('合成费 100% 归团队钱包；冲关卡交易买单为常规 96% 卖家 / 4% 团队钱包（持折扣券 98%/2%）。', 'Fusion fee goes 100% to team wallet; Quest Card Trade purchases split 96%/4% (or 98%/2% with voucher).'),
+              note: isBound
+                ? L('绑定新人白卡合成产物为绑定 T2，仅可用于冲关锁仓，不可挂售、不可再合成 T3；合成费 100% 归团队钱包。', 'Bound newbie T1 forges a bound T2 for staking only — non-listable and cannot forge to T3. Fee goes 100% to team wallet.')
+                : L('合成费 100% 归团队钱包，产出可交易高阶冲关卡直入金库；剩余网络费以 GRAM 原路退回。', 'Fusion fee goes 100% to team wallet; tradable card goes straight to Vault and excess GRAM gas refunds automatically.'),
               confirmText: L('确认并唤起钱包签名', 'Confirm & Sign in Wallet'),
             });
             if (!accepted) {
@@ -1195,14 +1210,14 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
             { onPending: (n, max) => showToast(L(`链上确认中…（${n}/${max}）`, `Confirming on-chain... (${n}/${max})`), 'info') },
           );
           A9Haptic.success();
-          showToast(L(`合成成功！获得 1 张 ${res?.outputCard?.labelZh || '高阶冲关卡'}`, `Forged 1 × ${res?.outputCard?.labelEn || 'Quest Card'}`));
+          showToast(L(`合成成功！获得 1 张 ${res?.outputCard?.labelZh || '高阶冲关卡'}（直入金库）`, `Forged 1 × ${res?.outputCard?.labelEn || 'Quest Card'} (straight to Vault)`));
           await load();
         } catch (e) {
           A9Haptic.error();
           showToast(e?.message || L('合成失败，请重试', 'Fusion failed'), 'error');
           await load();
         } finally {
-          busyTier = null;
+          busyKey = null;
           paint();
         }
       };
@@ -1253,7 +1268,7 @@ export function mountVaultQuestCardsSection(container, { navigate = null } = {})
                 ${renderQuestCardPill(c, { compact: true })}
                 <div class="qc-vault-acts">
                   <button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-go-stake="${escapeHtml(c.cardId)}">${L('去冲关', 'Use')}</button>
-                  ${c.tradable ? `<button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-sell="${escapeHtml(c.cardId)}" ${!canSell ? 'disabled' : ''}>${L('卖 A9', 'Sell')}</button>` : `<span class="qc-stamp">${L('非卖', 'BOUND')}</span>`}
+                  ${c.tradable ? `<button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-sell="${escapeHtml(c.cardId)}" ${!canSell ? 'disabled' : ''}>${L('去市场卖卡', 'Sell on Market')}</button>` : `<span class="qc-stamp">${L('非卖', 'BOUND')}</span>`}
                 </div>
               </div>
             `).join('')}
