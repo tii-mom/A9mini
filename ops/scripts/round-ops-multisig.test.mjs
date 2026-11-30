@@ -259,6 +259,7 @@ test('TonCenter state adapter decodes v17.1 storage, balances and pending timelo
   const roleBits = '10000000000' + [...role.hash].map(v=>v.toString(2).padStart(8,'0')).join('');
   const pending = await serializeBoc(cellFromBits(roleBits.repeat(3) + (1234567).toString(2).padStart(64,'0')));
   const codeHash = JSON.parse(readFileSync(join(root,'v17/build/RoundController.json'))).hash;
+  let pendingEntry = {type:'cell',value:pending};
   const mock = async(url, request) => {
     assert.equal(new URL(url).host,'testnet.toncenter.com');
     let data;
@@ -267,7 +268,7 @@ test('TonCenter state adapter decodes v17.1 storage, balances and pending timelo
       const {method} = JSON.parse(request.body);
       const numeric = method === 'get_protocol_state' ? [1,0,'10000000000000000000',2,3,0,0,0,0,0] :
         [1,174000,116000,100,200,0,500,0,0,0,0,0,0,0,0,0];
-      data={exit_code:0,stack:method==='get_pending_role_update' ? [{type:'cell',value:pending}] :
+      data={exit_code:0,stack:method==='get_pending_role_update' ? [pendingEntry] :
         numeric.map(value=>({type:'num',value:String(value)}))};
     }
     return {ok:true,json:async()=>data};
@@ -278,5 +279,7 @@ test('TonCenter state adapter decodes v17.1 storage, balances and pending timelo
   assert.equal(s.status,'ACTIVE');
   assert.equal(s.pendingRoleUpdate.executeAfter,1234567);
   assert.equal(s.pendingRoleUpdate.keeper,s.roundOpener);
+  pendingEntry = {type:'list',value:[]};
+  assert.equal((await roundStatus('testnet',rc,mock)).pendingRoleUpdate,null);
   await assert.rejects(roundStatus('testnet-fast',rc,mock),/时序/);
 });

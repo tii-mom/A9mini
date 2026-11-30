@@ -338,7 +338,7 @@ fun main() {
         Assert.fail(format("unexpected RoundController A9 balance before funding: {}", rcBalBefore));
     }
 
-    val rcBal = scripts.isContractDeployed(rcWallet) ? net.runGetMethod<JettonWalletDataReply>(rcWallet, "get_wallet_data").jettonBalance : 0;
+    val rcBal = scripts.isContractDeployed(rcWallet) ? net.runGetMethod<JettonWalletDataReply>(rcWallet, "get_wallet_data").jettonBalance : (0 as coins);
     val treasuryA9After = net.runGetMethod<JettonWalletDataReply>(treasuryWallet, "get_wallet_data").jettonBalance;
     if (rcBal != rcFunding) { Assert.fail("RC funding balance mismatch"); }
     if (rcBal + treasuryA9After > totalSupply) { Assert.fail("supply conservation violated"); }

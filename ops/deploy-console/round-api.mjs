@@ -119,7 +119,8 @@ export async function roundStatus(profile, controller, fetchImpl = fetch) {
   const r = nums(await getter('get_round', [{ type: 'num', value: s[0] }]), 16);
   const [pending] = await getter('get_pending_role_update');
   let pendingRoleUpdate = null;
-  if (pending?.type !== 'null') {
+  const emptyList = pending?.type === 'list' && Array.isArray(pending.value) && pending.value.length === 0;
+  if (pending?.type !== 'null' && !emptyList) {
     requireThat(pending?.type === 'cell', '角色提案状态未知');
     const c = parseBoc(pending.value)[0];
     pendingRoleUpdate = {
