@@ -407,28 +407,6 @@ function syncDemoVaultSummary(state, nowSec = Math.floor(Date.now() / 1000)) {
   state.user.a9Locked = Number(locked) / 1e9;
 }
 
-/** 演示模式邀友奖励模拟领取（不发真实网络订单，不触发钱包签名）。 */
-export function demoFundsClaimPromo(state) {
-  const amountA9 = state.user.promoClaimableA9;
-  if (!(amountA9 > 0)) return { error: state.settings.language === 'en-US' ? 'No claimable rewards' : '暂无可领推广奖励' };
-  const addRaw = demoParseA9ToRaw(amountA9) ?? 0n;
-  state.user.promoClaimableA9 = 0;
-  setDemoAvailableRaw(state.user, demoGetAvailableRaw(state.user) + addRaw);
-  const txHash = demoTxHash('EQP');
-  if (state?.ledger) {
-    state.ledger.unshift({
-      id: `PR-${Date.now().toString().slice(-4)}`,
-      type: '演示邀友奖励领取 (0.06 GRAM 模拟)',
-      source: '演示推广热钱包',
-      amount: `+${amountA9.toLocaleString('en-US')} A9`,
-      status: '演示完成',
-      time: '刚刚',
-      cat: 'promo'
-    });
-  }
-  return { amountA9, txHash, simulated: true };
-}
-
 export function demoFundsStake(state, amount, opts = {}) {
   const amtRaw = (opts?.amountRaw !== undefined && opts?.amountRaw !== null && /^\d+$/.test(String(opts.amountRaw)))
     ? BigInt(String(opts.amountRaw))
@@ -953,27 +931,6 @@ export function demoPredictionBet({ roundId, userId, side, guessSlots, referrerI
   };
 }
 
-export function demoPredictionActivate(userId, walletAddress, state = null) {
-  const u = ensureDemoPredUser(userId);
-  if (!walletAddress) throw new Error('请先连接 TON 钱包');
-  const pending = BigInt(u.pendingActivationRaw || '0');
-  if (pending <= 0n) throw new Error('当前暂无待激活的预言奖励');
-  const nextActivated = BigInt(u.activatedRaw || '0') + pending;
-  u.activatedRaw = nextActivated.toString();
-  u.pendingActivationRaw = '0';
-  if (state) {
-    state.user.promoClaimableA9 += Number(pending) / 1e9;
-    Object.assign(state.prediction, { pendingActivationRaw: '0', activatedRaw: u.activatedRaw });
-  }
-  return {
-    userId: u.userId,
-    walletAddress,
-    activatedDeltaRaw: pending.toString(),
-    pendingActivationRaw: '0',
-    activatedRaw: u.activatedRaw
-  };
-}
-
 export const ROUND_META = {
   R3: { zh: '第 3 轮 · 12H 冲价中', en: 'Round #3 · 12H Push', target: '$0.0046', est: '$0.0048', bars: '6/8', pct: 75 },
   R2: { zh: '第 2 轮 · 已清算', en: 'Round #2 · Paid', target: '$0.0023', est: '$0.0026', bars: '10/8', pct: 100 },
@@ -1033,37 +990,43 @@ export const DEMO_PAID_CHEST_CRIT_TIERS = [
   { key: 'jackpot',  labelZh: '手气爆棚', labelEn: 'Top Roll',       weight: 5,  minRatio: 0.45, maxRatio: 1.0,  isCrit: true }
 ];
 
-function rollDemoPaidChestBonusRaw(maxBoostA9Raw) {
-  const maxBonus = BigInt(String(maxBoostA9Raw || '0'));
-  if (maxBonus <= 0n) return { bonusRaw: 0n, critTier: 'standard', isCrit: false };
-  const rollPct = Math.random() * 100;
-  let acc = 0;
-  let chosen = DEMO_PAID_CHEST_CRIT_TIERS[0];
-  for (const t of DEMO_PAID_CHEST_CRIT_TIERS) {
-    acc += t.weight;
-    if (rollPct < acc) {
-      chosen = t;
-      break;
-    }
-  }
-  const ratio = chosen.minRatio + Math.random() * (chosen.maxRatio - chosen.minRatio);
-  const ratioBps = Math.max(0, Math.min(10000, Math.round(ratio * 10000)));
-  const maxWholeA9 = maxBonus / 1_000_000_000n;
-  const bonusRaw = maxWholeA9 > 0n ? ((maxWholeA9 * BigInt(ratioBps)) / 10000n) * 1_000_000_000n : (maxBonus * BigInt(ratioBps)) / 10000n;
-  return { bonusRaw, critTier: chosen.key, isCrit: chosen.isCrit };
-}
+// Mirror the Worker drop table in the isolated Demo module. The parity test checks all six SKUs.
+const DEMO_PAID_CHEST_DROPS = {
+  chest_bronze: { guaranteed: [{ tier: 'T2', count: 1 }, { tier: 'T1', count: 2 }], bonusDrops: [{ tier: 'T2', count: 1, baseProbBps: 500 }] },
+  chest_silver: { guaranteed: [{ tier: 'T2', count: 6 }], bonusDrops: [{ tier: 'T3', count: 1, baseProbBps: 1200 }] },
+  chest_gold: {
+    guaranteed: [{ tier: 'T3', count: 1 }, { tier: 'T2', count: 4 }],
+    bonusDrops: [{ tier: 'T3', count: 1, baseProbBps: 1500 }, { tier: 'T4', count: 1, baseProbBps: 100 }],
+  },
+  chest_platinum: { guaranteed: [{ tier: 'T3', count: 3 }], bonusDrops: [{ tier: 'T4', count: 1, baseProbBps: 800 }] },
+  chest_diamond: { guaranteed: [{ tier: 'T4', count: 1 }, { tier: 'T3', count: 5 }], bonusDrops: [{ tier: 'T5', count: 1, baseProbBps: 500 }] },
+  chest_legendary: { guaranteed: [{ tier: 'T4', count: 5 }], bonusDrops: [{ tier: 'T5', count: 1, baseProbBps: 3500 }] },
+};
 
 export const DEMO_CHEST_SKUS = [
-  { skuId: 'chest_bronze',    tier: 'bronze',    zh: '青铜宝箱', en: 'Bronze Chest',    priceGram: '0.99',  deliveryFeeGram: '0.06', totalPayGram: '1.05',   baseA9: 1500,    maxA9: 1500,    maxBoostPct: 0, maxBoostA9: 0, guaranteedCardsZh: '1×T2 + 2×T1', guaranteedCardsEn: '1×T2 + 2×T1', rareDropZh: '5% 额外 T2', rareDropEn: '5% extra T2', requiredAssists: 0 },
-  { skuId: 'chest_silver',    tier: 'silver',    zh: '白银宝箱', en: 'Silver Chest',    priceGram: '4.99',  deliveryFeeGram: '0.06', totalPayGram: '5.05',   baseA9: 8000,    maxA9: 8000,    maxBoostPct: 0, maxBoostA9: 0, guaranteedCardsZh: '6×T2', guaranteedCardsEn: '6×T2', rareDropZh: '12% 额外 T3', rareDropEn: '12% extra T3', requiredAssists: 0 },
-  { skuId: 'chest_gold',      tier: 'gold',      zh: '黄金宝箱', en: 'Gold Chest',      priceGram: '9.99',  deliveryFeeGram: '0.06', totalPayGram: '10.05',  baseA9: 17500,   maxA9: 17500,   maxBoostPct: 0, maxBoostA9: 0, guaranteedCardsZh: '1×T3 + 4×T2', guaranteedCardsEn: '1×T3 + 4×T2', rareDropZh: '15% T3 · 1% T4', rareDropEn: '15% T3 · 1% T4', requiredAssists: 0 },
-  { skuId: 'chest_platinum',  tier: 'platinum',  zh: '白金宝箱', en: 'Platinum Chest',  priceGram: '19.99', deliveryFeeGram: '0.06', totalPayGram: '20.05',  baseA9: 37000,   maxA9: 37000,   maxBoostPct: 0, maxBoostA9: 0, guaranteedCardsZh: '3×T3', guaranteedCardsEn: '3×T3', rareDropZh: '8% 额外 T4', rareDropEn: '8% extra T4', requiredAssists: 0 },
-  { skuId: 'chest_diamond',   tier: 'diamond',   zh: '钻石宝箱', en: 'Diamond Chest',   priceGram: '99.99', deliveryFeeGram: '0.06', totalPayGram: '100.05', baseA9: 195000,  maxA9: 195000,  maxBoostPct: 0, maxBoostA9: 0, guaranteedCardsZh: '1×T4 + 5×T3', guaranteedCardsEn: '1×T4 + 5×T3', rareDropZh: '5% 额外 T5', rareDropEn: '5% extra T5', requiredAssists: 0 },
-  { skuId: 'chest_legendary', tier: 'legendary', zh: '传说宝箱', en: 'Legendary Chest', priceGram: '500',   deliveryFeeGram: '0.06', totalPayGram: '500.06', baseA9: 1025000, maxA9: 1025000, maxBoostPct: 0, maxBoostA9: 0, guaranteedCardsZh: '5×T4', guaranteedCardsEn: '5×T4', rareDropZh: '35% 额外 T5', rareDropEn: '35% extra T5', requiredAssists: 0 }
-];
+  { skuId: 'chest_bronze',    tier: 'bronze',    zh: '青铜宝箱', en: 'Bronze Chest',    priceGram: '0.99',  deliveryFeeGram: '0.06', totalPayGram: '1.05',   baseA9: 1500,    maxA9: 1500,    maxBoostPct: 0, maxBoostA9: 0, requiredAssists: 0 },
+  { skuId: 'chest_silver',    tier: 'silver',    zh: '白银宝箱', en: 'Silver Chest',    priceGram: '4.99',  deliveryFeeGram: '0.06', totalPayGram: '5.05',   baseA9: 8000,    maxA9: 8000,    maxBoostPct: 0, maxBoostA9: 0, requiredAssists: 0 },
+  { skuId: 'chest_gold',      tier: 'gold',      zh: '黄金宝箱', en: 'Gold Chest',      priceGram: '9.99',  deliveryFeeGram: '0.06', totalPayGram: '10.05',  baseA9: 17500,   maxA9: 17500,   maxBoostPct: 0, maxBoostA9: 0, requiredAssists: 0 },
+  { skuId: 'chest_platinum',  tier: 'platinum',  zh: '白金宝箱', en: 'Platinum Chest',  priceGram: '19.99', deliveryFeeGram: '0.06', totalPayGram: '20.05',  baseA9: 37000,   maxA9: 37000,   maxBoostPct: 0, maxBoostA9: 0, requiredAssists: 0 },
+  { skuId: 'chest_diamond',   tier: 'diamond',   zh: '钻石宝箱', en: 'Diamond Chest',   priceGram: '99.99', deliveryFeeGram: '0.06', totalPayGram: '100.05', baseA9: 195000,  maxA9: 195000,  maxBoostPct: 0, maxBoostA9: 0, requiredAssists: 0 },
+  { skuId: 'chest_legendary', tier: 'legendary', zh: '传说宝箱', en: 'Legendary Chest', priceGram: '500',   deliveryFeeGram: '0.06', totalPayGram: '500.06', baseA9: 1025000, maxA9: 1025000, maxBoostPct: 0, maxBoostA9: 0, requiredAssists: 0 }
+].map((sku) => {
+  const { guaranteed, bonusDrops } = DEMO_PAID_CHEST_DROPS[sku.skuId];
+  const guarantee = guaranteed.map(({ tier, count }) => `${count}×${tier}`).join(' + ');
+  const rareDrops = (extra) => bonusDrops.map(({ tier, baseProbBps }) =>
+    `${baseProbBps / 100}% ${bonusDrops.length > 1 ? '' : extra + ' '}${tier}`).join(' · ');
+  return {
+    ...sku,
+    guaranteedCardsZh: guarantee,
+    guaranteedCardsEn: guarantee,
+    rareDropZh: rareDrops('额外'),
+    rareDropEn: rareDrops('extra'),
+  };
+});
 
 const demoChestStore = {
   initialized: false,
+  orderSeq: 0,
   freeChests: [],
   shopChests: [],
   instantOrders: []
@@ -1150,70 +1113,57 @@ export function demoClaimStarterChests() {
   return { created: false, chests: s.freeChests.map((c) => ({ ...c })) };
 }
 
-export function demoBuyChest(state, skuId, _openMode = 'INSTANT', userId = state.user.address) {
+export function demoBuyChest(state, skuId) {
   const pack = DEMO_CHEST_SKUS.find((p) => p.skuId === skuId);
   if (!pack) return { error: '未知宝箱档位' };
-  const price = Number(pack.priceGram);
-  const totalPay = Number(pack.totalPayGram || (price + 0.06).toFixed(2));
-  if (state.user.tonBalance < totalPay) return { error: 'GRAM 余额不足（需含 0.06 GRAM 发币 Gas）' };
-  const baseRaw = BigInt(Math.round(pack.baseA9 * 1e9));
-  const maxRaw = BigInt(Math.round(pack.maxBoostA9 * 1e9));
-  const rolled = rollDemoPaidChestBonusRaw(maxRaw.toString());
-  const bonusA9 = Number(rolled.bonusRaw) / 1e9;
-  const totalA9 = Number((pack.baseA9 + bonusA9).toFixed(2));
+  const totalPay = Number(pack.totalPayGram);
+  if (state.user.tonBalance < totalPay) return { error: 'GRAM 余额不足（需含 0.06 GRAM 配送费）' };
+
+  const chestStore = ensureDemoChests();
+  const orderId = `CM-${++chestStore.orderSeq}`;
+  const { guaranteed, bonusDrops } = DEMO_PAID_CHEST_DROPS[skuId];
+  const roundId = Number(state.round?.currentRound) || 3;
+  const caps = getDemoChestBonusCaps(roundId);
+  const boost = state.round?.inFirst6h ? 1.5 : 1;
+  const extras = bonusDrops.filter(({ tier, count, baseProbBps }) => {
+    if (Math.floor(Math.random() * 10000) >= Math.floor(baseProbBps * boost)) return false;
+    const cap = caps[tier];
+    if (!cap) return true;
+    if (cap.remaining < count) return false;
+    cap.mintedCount += count;
+    cap.remaining -= count;
+    return true;
+  });
+  const rewards = [...guaranteed, ...extras].map((card) => ({ ...card, tradable: true }));
+  const issuedCards = issueDemoChestCards(orderId, 'CHEST', rewards);
+  const baseRaw = BigInt(pack.baseA9) * DEMO_A9_SCALE;
   state.user.tonBalance = Number((state.user.tonBalance - totalPay).toFixed(2));
-  setDemoAvailableRaw(state.user, demoGetAvailableRaw(state.user) + baseRaw + rolled.bonusRaw);
-  if (Number(state.prediction?.pendingActivationRaw) > 0 && state.user.address && userId) {
-    const reward = ensureDemoPredUser(userId);
-    reward.pendingActivationRaw = state.prediction.pendingActivationRaw;
-    if (reward.pendingExpiresAt > Date.now()) {
-      demoPredictionActivate(userId, state.user.address, state);
-    }
-  }
-  const orderId = `CM-${Date.now().toString().slice(-4)}`;
+  setDemoAvailableRaw(state.user, demoGetAvailableRaw(state.user) + baseRaw);
+
   state.market.records.unshift({
     id: orderId,
-    skuId: pack.skuId,
+    skuId,
     ton: totalPay,
-    a9: totalA9,
+    a9: pack.baseA9,
     baseA9: pack.baseA9,
-    bonusA9,
-    totalA9,
+    bonusA9: 0,
+    totalA9: pack.baseA9,
     statusCode: 'COMPLETED',
-    status: '演示合并直发到账',
-    statusEn: 'Demo Direct Payout Credited',
+    status: '演示固定 A9 已到账',
+    statusEn: 'Demo Fixed A9 Credited',
     hash: demoTxHash('EQC'),
-    time: '刚刚'
+    time: '刚刚',
   });
-  const s = ensureDemoChests();
-  s.instantOrders.unshift({ orderId, tier: pack.tier, baseA9Raw: baseRaw.toString(), bonusA9Raw: rolled.bonusRaw.toString() });
-  if (rolled.isCrit) {
-    demoCritFeedItems.unshift({
-      chestId: `ch_demo_${orderId}`,
-      actor: state?.user?.shortAddress || 'UQ...489f',
-      tier: pack.tier,
-      labelZh: pack.zh,
-      labelEn: pack.en,
-      boostA9Raw: rolled.bonusRaw.toString(),
-      maxBoostA9Raw: maxRaw.toString(),
-      totalA9Raw: (baseRaw + rolled.bonusRaw).toString(),
-      critTier: rolled.critTier,
-      ratioBps: maxRaw > 0n ? Number((rolled.bonusRaw * 10000n) / maxRaw) : 0,
-      openedAt: Math.floor(Date.now() / 1000)
-    });
-    if (demoCritFeedItems.length > 15) demoCritFeedItems.length = 15;
-  }
+  chestStore.instantOrders.unshift({ orderId, tier: pack.tier, baseA9Raw: baseRaw.toString(), bonusA9Raw: '0' });
   return {
     orderId,
     pack,
     openMode: 'INSTANT',
     baseA9: pack.baseA9,
-    bonusA9,
-    totalA9,
-    receivedA9: totalA9,
-    critTier: rolled.critTier,
-    isCrit: rolled.isCrit,
-    boostChest: null
+    bonusA9: 0,
+    totalA9: pack.baseA9,
+    receivedA9: pack.baseA9,
+    issuedCards,
   };
 }
 
@@ -1628,10 +1578,10 @@ const demoQuestCardsStore = {
   cards: [],
   listings: [],
   recentTrades: [],
-  supplyCaps: {
+  bonusCapsByRound: new Map([[3, {
     T4: { roundId: 3, tier: 'T4', maxSupply: 80, mintedCount: 54, remaining: 26 },
     T5: { roundId: 3, tier: 'T5', maxSupply: 8, mintedCount: 5, remaining: 3 },
-  },
+  }]]),
   seq: 100,
 };
 
@@ -1678,6 +1628,17 @@ function ensureDemoQuestCards() {
   return demoQuestCardsStore;
 }
 
+function getDemoChestBonusCaps(roundId) {
+  const { bonusCapsByRound } = demoQuestCardsStore;
+  if (!bonusCapsByRound.has(roundId)) {
+    bonusCapsByRound.set(roundId, {
+      T4: { roundId, tier: 'T4', maxSupply: 80, mintedCount: 0, remaining: 80 },
+      T5: { roundId, tier: 'T5', maxSupply: 8, mintedCount: 0, remaining: 8 },
+    });
+  }
+  return bonusCapsByRound.get(roundId);
+}
+
 function issueDemoChestCards(sourceRef, sourceKind, rewards) {
   const store = ensureDemoQuestCards();
   const createdAt = Math.floor(Date.now() / 1000);
@@ -1685,6 +1646,7 @@ function issueDemoChestCards(sourceRef, sourceKind, rewards) {
     const spec = DEMO_QC_TIERS[tier];
     return Array.from({ length: count }, () => ({
       cardId: `qc_demo_${++store.seq}`,
+      serialNo: tier === 'T4' || tier === 'T5' ? store.seq : null,
       tier,
       faceValueRaw: spec.faceValueRaw,
       labelZh: spec.zh,
@@ -1758,7 +1720,7 @@ export function demoClaimNewbieQuestCards() {
   return { claimed: true, alreadyClaimed: false, count: created.length, cards: created.map((c) => ({ ...c })) };
 }
 
-export function demoFuseQuestCards(cardIds) {
+export function demoFuseQuestCards(state, cardIds) {
   const s = ensureDemoQuestCards();
   const ids = [...new Set(Array.isArray(cardIds) ? cardIds : [])];
   if (!ids.length) throw new Error('请选择同级冲关卡参与阶梯合成');
@@ -1780,7 +1742,13 @@ export function demoFuseQuestCards(cardIds) {
       throw new Error('绑定卡仅支持新人免费白卡（NEWBIE_FREE）合成绑定 T2');
     }
   }
+  const availableRaw = demoGetAvailableRaw(state.user);
+  const feeRaw = BigInt(spec.fusionFeeA9Raw);
+  if (availableRaw < feeRaw) {
+    throw new Error(state.settings?.language === 'en-US' ? 'Insufficient A9 for the fusion fee' : 'A9 余额不足以支付合成费');
+  }
   const now = Math.floor(Date.now() / 1000);
+  setDemoAvailableRaw(state.user, availableRaw - feeRaw);
   for (const c of targets) c.status = 'FUSED_BURNED';
   const outSpec = DEMO_QC_TIERS[spec.fusableTo];
   s.seq += 1;
@@ -1806,7 +1774,7 @@ export function demoFuseQuestCards(cardIds) {
   return { outputCard: { ...outCard }, burnedCount: requiredCount, fusionFeeA9Raw: spec.fusionFeeA9Raw };
 }
 
-export function demoQuestCardMarket(tier = null) {
+export function demoQuestCardMarket(tier = null, roundId = 3) {
   const s = ensureDemoQuestCards();
   const openAll = s.listings.filter((l) => l.status === 'OPEN');
   const items = openAll
@@ -1831,7 +1799,7 @@ export function demoQuestCardMarket(tier = null) {
     items: items.map((l) => ({ ...l })),
     floorByTier,
     recentTrades: s.recentTrades.map((r) => ({ ...r })),
-    supplyCaps: { ...s.supplyCaps },
+    supplyCaps: { ...getDemoChestBonusCaps(roundId) },
     teamWalletAddress: 'UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf',
   };
 }

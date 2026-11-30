@@ -2,9 +2,9 @@
  * Tab 4 · 战队（#/team）— A9 Quest 视图层
  *
  * - 复用 share.js（基于 protocolConfig.botHandle）生成邀请链接与 Telegram 原生分享；
- * - 保留队长绑定/核验 TG 群流程（bindTeamGroupTg / verifyTeamGroupTg）与 5,000 A9 创世金库状态；
+ * - 保留队长绑定/核验 TG 群流程（bindTeamGroupTg / verifyTeamGroupTg）与队长建队奖励状态；
  * - 对接 fetchMyChests（5 阶免费任务宝箱，受 chestMall.openEnabled 门控）、fetchPromoBalance、
- *   fetchMyStakeReferrals（好友通关 8% 返佣明细）、fetchRoundAirdropDraws（每关 100,000 A9 空投公示）；
+ *   fetchMyStakeReferrals（通关返佣明细）、fetchRoundAirdropDraws（空投公示）；
  * - 推广额度图使用静态协议配额，任务进度使用服务端已知数据。
  */
 
@@ -429,8 +429,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             const isDone = status === 'OPENED' || status === 'CLAIMED';
             const chestId = ch.chestId || ch.id || '';
             const isReady = Boolean(chestId && (status === 'READY' || ch.canOpen === true));
-            const rewardRaw = ch.baseA9Raw ?? ch.rewardA9Raw;
-            const rewardText = formatQuestCardReward(ch.rewardCards) || (rewardRaw == null ? fmtExactA9(ch.rewardA9) : formatRoundA9(rewardRaw));
+            const rewardText = formatQuestCardReward(ch.rewardCards) || L('冲关卡奖励待同步', 'Card reward awaiting sync');
             const curA = finiteOrNull(ch.currentAssists);
             const reqA = finiteOrNull(ch.requiredAssists);
             const minVolGram = rawToA9(ch.minVolumeNano) ?? finiteOrNull(ch.minVolumeGram);

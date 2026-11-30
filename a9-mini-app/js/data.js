@@ -1444,7 +1444,7 @@ export async function fetchChestById(chestId) {
   return request(ENDPOINTS.chestDetail(chestId));
 }
 
-/** 宝箱助力：连接已激活 TON 钱包为好友助力，立得可秒开的 200 A9 新手青铜宝箱 */
+/** 宝箱助力：连接已激活 TON 钱包为好友助力，立得可秒开的新手青铜宝箱（2 张绑定 T1） */
 export async function assistChestById(chestId, walletAddress = null) {
   if (config.isDemo) {
     const demo = await loadDemoModule();
@@ -1579,7 +1579,7 @@ export async function claimNewbieQuestCards() {
   return request(ENDPOINTS.cardsClaimNewbie, { method: 'POST', body: {} });
 }
 
-/** 冲关卡：11 合 1 合成升级（仅前 3 档：T1→T2 / T2→T3，T4/T5 不可合成） */
+/** 创建冲关卡阶梯合成或官方购卡付款单。 */
 export function createCardPaymentIntent({ kind, tier, cardIds, walletAddress }) {
   assertFundsAllowedInMode();
   return request(ENDPOINTS.cardPaymentIntents, { method: 'POST', body: { kind, tier, cardIds, walletAddress } });
@@ -1596,7 +1596,8 @@ export function confirmCardPaymentIntent(intentId, walletAddress) {
 export async function fuseQuestCards({ cardIds, walletAddress = null, fusionFeeTxHash = null, fusionFeeMemo = null }) {
   if (config.isDemo) {
     const demo = await loadDemoModule();
-    return demo.demoFuseQuestCards(cardIds);
+    const { store } = await import('./store.js');
+    return demo.demoFuseQuestCards(store.state, cardIds);
   }
   assertFundsAllowedInMode();
   return request(ENDPOINTS.cardsFuse, { method: 'POST', body: { cardIds, walletAddress, fusionFeeTxHash, fusionFeeMemo } });
@@ -1640,7 +1641,8 @@ export async function verifyQuestCardStakeIntent({ intentId, stakeTxHash, onchai
 export async function fetchQuestCardMarket({ tier = null, roundId = null } = {}) {
   if (config.isDemo) {
     const demo = await loadDemoModule();
-    return demo.demoQuestCardMarket(tier);
+    const { store } = await import('./store.js');
+    return demo.demoQuestCardMarket(tier, Number(store.state.round?.currentRound) || 3);
   }
   return request(ENDPOINTS.marketListings(tier, roundId), { fresh: true });
 }

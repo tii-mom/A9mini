@@ -73,7 +73,7 @@ test('M2 · 3卡槽额度汇总与新人免费白卡单轮限插1张校验', asy
   assert.equal(badTwoFree.errorCode, 'NEWBIE_SLOT_LIMIT');
 });
 
-test('M2 · Demo 冲关卡全闭环：领20张非卖白卡、11合1合成（禁T3→T4）、冲关卡交易挂单与A9购卡', async () => {
+test('M2 · Demo 冲关卡全闭环：领20张非卖白卡、付费阶梯合成、冲关卡交易挂单与A9购卡', async () => {
   setupDemoDom();
   const {
     demoClaimNewbieQuestCards,
@@ -93,9 +93,22 @@ test('M2 · Demo 冲关卡全闭环：领20张非卖白卡、11合1合成（禁T
   const mine1 = demoQuestCardsMine();
   const fusableT1 = mine1.cards.filter((c) => c.tier === 'T1' && c.tradable && c.fusable).slice(0, 10).map((c) => c.cardId);
   assert.equal(fusableT1.length, 10);
-  const fused = demoFuseQuestCards(fusableT1);
+  const state = { user: { a9Available: 4 }, settings: { language: 'en-US' } };
+  assert.throws(() => demoFuseQuestCards(state, fusableT1), /Insufficient A9/);
+  assert.equal(demoQuestCardsMine().cards.length, mine1.cards.length);
+  assert.equal(state.user.a9Available, 4);
+
+  state.user.a9Available = 10;
+  const fused = demoFuseQuestCards(state, fusableT1);
   assert.equal(fused.outputCard.tier, 'T2');
   assert.equal(fused.burnedCount, 10);
+  assert.equal(state.user.a9Available, 5);
+
+  const bound = demoFuseQuestCards(state, nb.cards.slice(0, 10).map((c) => c.cardId));
+  assert.equal(bound.outputCard.sourceKind, 'FUSION');
+  assert.equal(bound.outputCard.tradable, false);
+  assert.equal(bound.outputCard.fusable, false);
+  assert.equal(state.user.a9Available, 0);
 
   // Market list & buy
   const tradableT2 = demoQuestCardsMine().cards.find((c) => c.tier === 'T2' && c.tradable);
@@ -110,7 +123,7 @@ test('M2 · Demo 冲关卡全闭环：领20张非卖白卡、11合1合成（禁T
   assert.equal(bought.card.tier, 'T4');
 });
 
-test('M3 · 3卡槽超限拦截、T3禁合T4与宝箱三分区路由兼容', async () => {
+test('M3 · 3卡槽超限拦截、拒绝不存在的卡、宝箱三分区路由兼容', async () => {
   setupDemoDom();
   const { evaluateInsertedQuestCards } = await import('./quest/quest-cards-ui.js');
   const A9 = 1_000_000_000n;
@@ -125,7 +138,7 @@ test('M3 · 3卡槽超限拦截、T3禁合T4与宝箱三分区路由兼容', asy
 
   const { demoFuseQuestCards } = await import('./demo-data.js');
   assert.throws(
-    () => demoFuseQuestCards(['qc_demo_t3_1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7', 'x8', 'x9', 'x10', 'x11']),
+    () => demoFuseQuestCards({ user: {} }, ['qc_demo_t3_1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7', 'x8', 'x9', 'x10', 'x11']),
     /部分冲关卡不存在|不可向上合成/,
   );
 
@@ -181,13 +194,13 @@ test('M3 · 冲关卡交易三子标签、藏品详情弹层与零禁用术语',
 
   for (const token of [
     'data-qc-trade-tab="hall"', 'data-qc-trade-tab="list"', 'data-qc-trade-tab="orders"',
-    '交易大厅', '我要寄售', '我的订单',
+    '买卡', '卖卡', '订单',
     '本轮限量余量', 'qc-floor-strip', 'qc-cover',
   ]) {
     assert.ok(root.innerHTML.includes(token), `market panel must render ${token}`);
   }
   const uiSrc = readFileSync(new URL('./quest/quest-cards-ui.js', import.meta.url), 'utf8');
-  for (const label of ['Trade Hall', 'List a Card', 'My Orders', 'Quest Card Trade']) {
+  for (const label of ['Buy', 'Sell', 'Orders', 'Quest Card Trade']) {
     assert.ok(uiSrc.includes(label), `Quest Card Trade UI must define ${label}`);
   }
   assert.ok(typeof detailEls[0].onclick === 'function', 'listing card must open detail sheet');

@@ -449,7 +449,7 @@ export function mountStakeCardSlots(container, { inputEl, onSlotsChanged = null,
         const hasNewbie = slots.some((c) => c?.sourceKind === 'NEWBIE_FREE');
         if (!avail.length) {
           showToast(hasNewbie
-            ? L('新人免费白卡单轮限插 1 张，其余卡槽请使用可交易冲关卡', 'Max 1 free white card per round; use tradable cards for remaining slots')
+            ? L('新人免费白卡单轮限插 1 张。其他符合条件的卡（含绑定 T2）可占普通槽。', 'One free newbie T1 per round. Other eligible cards, including bound T2, can use the remaining slots.')
             : L('暂无可用冲关卡，可去宝箱或冲关卡交易获取', 'No available Quest Cards; check Chest Mall or Quest Card Trade'), 'amber');
           return;
         }
@@ -786,9 +786,9 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
           <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-market-refresh">${qIcon('refresh', 14)}</button>
         </div>
         <div class="qc-trade-subtabs" role="tablist">
-          <button type="button" class="qc-subtab ${activeTradeTab === 'hall' ? 'is-active' : ''}" data-qc-trade-tab="hall">${L('交易大厅', 'Trade Hall')}</button>
-          <button type="button" class="qc-subtab ${activeTradeTab === 'list' ? 'is-active' : ''}" data-qc-trade-tab="list">${L('我要寄售', 'List a Card')}</button>
-          <button type="button" class="qc-subtab ${activeTradeTab === 'orders' ? 'is-active' : ''}" data-qc-trade-tab="orders">${L('我的订单', 'My Orders')}</button>
+          <button type="button" class="qc-subtab ${activeTradeTab === 'hall' ? 'is-active' : ''}" data-qc-trade-tab="hall">${L('买卡', 'Buy')}</button>
+          <button type="button" class="qc-subtab ${activeTradeTab === 'list' ? 'is-active' : ''}" data-qc-trade-tab="list">${L('卖卡', 'Sell')}</button>
+          <button type="button" class="qc-subtab ${activeTradeTab === 'orders' ? 'is-active' : ''}" data-qc-trade-tab="orders">${L('订单', 'Orders')}</button>
         </div>
         ${pendingBannerHtml}
         ${isLive && !canTrade() ? `
@@ -1111,7 +1111,7 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
           <p class="q-small q-muted">${L('可交易卡支持 T1→T5 全阶梯合成（不占宝箱稀缺掉落上限）；新人绑定白卡仅可合出绑定 T2（不可挂售、不可再合 T3）；免费助力/预热绑定卡不可合成。网络费与退款均以 GRAM 结算。', 'Tradable cards forge T1→T5 without hitting chest drop caps; newbie bound T1 only forges bound T2 (non-listable, non-fusable); assist/warmup bound cards cannot be forged. Network fees & refunds settle in GRAM.')}</p>
           <div class="q-btn-row" style="margin-top:8px;">
             <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="qc-lock-goto-mall">${L('去开宝箱', 'Open Chests')}</button>
-            <button type="button" class="q-btn q-btn-red q-btn-sm q-grow" id="qc-lock-goto-market">${L('去冲关卡交易看底价', 'Check Floor Price in Quest Card Trade')}</button>
+            <button type="button" class="q-btn q-btn-red q-btn-sm q-grow" id="qc-lock-goto-market">${L('去交易', 'Open Trade')}</button>
           </div>
         </div>
       </div>

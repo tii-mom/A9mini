@@ -392,3 +392,98 @@ test('Vault looks up an authenticated legacy claim by ID without creating an ord
   assert.deepEqual(out.calls, [{ path: '/api/promo/claim/abcdef123456', method: 'GET' }]);
   assert.equal(out.signatures, 0);
 });
+
+
+test('invite details show card rewards and keep the historical promo balance read-only', () => {
+  const out = runAlignScenario({ mode: 'live', lang: 'zh' }, `
+    const { store } = await import(JS_URL + '/store.js');
+    const { renderInviteShare } = await import(JS_URL + '/pages/team.js');
+    const wallet = '0:' + '11'.repeat(32);
+    store.update((s) => { s.user.connected = true; s.user.address = wallet; });
+    globalThis.fetch = async (url, init = {}) => {
+      fetchCalls.push({ url: String(url), method: init.method || 'GET' });
+      const isPromo = String(url).includes('/api/promo/balance/');
+      return { ok: true, status: 200, async json() {
+        return { ok: true, data: isPromo ? { claimableRaw: '2812500000', totalClaimedRaw: '1000000000' } : {} };
+      }};
+    };
+    const root = makeRoot();
+    const originalQuery = root.querySelector.bind(root);
+    root.querySelector = (sel) => ['#btn-dl-poster', '#btn-copy-pitch', '#btn-tg-share'].includes(sel) ? makeRoot() : originalQuery(sel);
+    renderInviteShare(root);
+    await new Promise((r) => setTimeout(r, 60));
+    console.log(JSON.stringify({ html: root.innerHTML, promoReads: fetchCalls.filter((c) => c.url.includes('/api/promo/')) }));
+  `);
+  assert.match(out.html, /推广返佣发放冲关卡/);
+  assert.match(out.html, /href="#\/rewards">去金库查看冲关卡/);
+  assert.match(out.html, /历史推广余额（只读）/);
+  assert.match(out.html, /2\.8125 A9/);
+  assert.doesNotMatch(out.html, /推广可领余额|去金库领取/);
+  assert.equal(out.promoReads.length, 1);
+  assert.equal(out.promoReads[0].method, 'GET');
+});
+
+test('live mall with an unavailable catalog does not promise old A9 bonuses', () => {
+  const out = runAlignScenario({ mode: 'live', lang: 'zh' }, `
+    const { store } = await import(JS_URL + '/store.js');
+    const { renderChestView } = await import(JS_URL + '/quest/chest-view.js');
+    store.update((s) => { s.round.chestMall = { skus: [], openEnabled: true }; });
+    const root = makeRoot();
+    renderChestView(root, () => {});
+    await new Promise((r) => setTimeout(r, 40));
+    console.log(JSON.stringify(root.innerHTML));
+  `);
+  assert.match(out, /宝箱商品配置待同步/);
+  assert.match(out, /id="q-chest-retry"/);
+  assert.doesNotMatch(out, /随机加赠|data-pick-sku=/);
+});
+
+test('Demo purchases match the six Worker SKUs and mint cards without changing historical rewards', async () => {
+  const { CHEST_MALL_CATALOG } = await import('../../worker/src/chest-engine.mjs');
+  const { CHEST_QUEST_CARD_DROPS } = await import('../../worker/src/quest-card-engine.mjs');
+  const out = runAlignScenario({ mode: 'demo', lang: 'zh' }, `
+    const { store } = await import(JS_URL + '/store.js');
+    const { DEMO_CHEST_SKUS, demoBuyChest, demoGetAvailableRaw, demoQuestCardsMine, demoQuestCardMarket } = await import(JS_URL + '/demo-data.js');
+    await store.ensureDemoReady();
+    const state = store.state;
+    state.user.tonBalance = 5000;
+    const promoBefore = state.user.promoClaimableA9;
+    const pendingBefore = state.prediction.pendingActivationRaw;
+    Math.random = () => 0.9999;
+    const buys = DEMO_CHEST_SKUS.map((sku) => {
+      const before = demoGetAvailableRaw(state.user);
+      const receipt = demoBuyChest(state, sku.skuId);
+      const cards = demoQuestCardsMine().cards.filter((c) => c.sourceRef === receipt.orderId);
+      return {
+        skuId: sku.skuId, sku, orderId: receipt.orderId, cards,
+        walletDelta: (demoGetAvailableRaw(state.user) - before).toString(),
+        receiptCards: receipt.issuedCards,
+      };
+    });
+    state.round.currentRound = 3;
+    Math.random = () => 0;
+    const legend = Array.from({ length: 4 }, () => demoBuyChest(state, 'chest_legendary'));
+    console.log(JSON.stringify({
+      buys,
+      promoUnchanged: promoBefore === state.user.promoClaimableA9 && pendingBefore === state.prediction.pendingActivationRaw,
+      legend: legend.map((r) => r.issuedCards.map((c) => c.tier)),
+      t5Remaining: demoQuestCardMarket().supplyCaps.T5.remaining,
+    }));
+  `);
+  assert.equal(out.buys.length, 6);
+  assert.equal(new Set(out.buys.map((buy) => buy.orderId)).size, 6);
+  for (const buy of out.buys) {
+    const spec = CHEST_MALL_CATALOG[buy.skuId];
+    assert.equal(buy.sku.totalPayGram, spec.totalPayGram);
+    assert.equal(buy.sku.guaranteedCardsZh, spec.guaranteedCardsZh);
+    assert.equal(buy.walletDelta, spec.baseA9Raw);
+    const expected = CHEST_QUEST_CARD_DROPS[buy.skuId].guaranteed.flatMap(({ tier, count }) => Array(count).fill(tier));
+    assert.deepEqual(buy.cards.map((card) => card.tier), expected);
+    assert.deepEqual(buy.cards.map((card) => card.cardId), buy.receiptCards.map((card) => card.cardId));
+    assert(buy.cards.every((card) => card.tradable && (card.tier !== 'T4' || Number.isInteger(card.serialNo))));
+  }
+  assert.equal(out.promoUnchanged, true);
+  assert.deepEqual(out.legend.map((cards) => cards.filter((tier) => tier === 'T5').length), [1, 1, 1, 0]);
+  assert(out.legend.every((cards) => cards.filter((tier) => tier === 'T4').length === 5));
+  assert.equal(out.t5Remaining, 0);
+});

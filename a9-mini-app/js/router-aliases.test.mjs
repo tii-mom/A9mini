@@ -125,8 +125,8 @@ test('5a: unified bilingual titles & retired legacy names removed from user-visi
   assert.deepEqual(ROUTES.filter(r => r.shell === 'tab').map(r => r.path), ['/round', '/rewards', '/market', '/team']);
   assert.equal(titleByPath('/rewards', 'zh-CN'), '金库');
   assert.equal(titleByPath('/rewards', 'en-US'), 'Vault');
-  assert.equal(titleByPath('/market', 'zh-CN'), '宝箱');
-  assert.equal(titleByPath('/market', 'en-US'), 'Chest');
+  assert.equal(titleByPath('/market', 'zh-CN'), '市场');
+  assert.equal(titleByPath('/market', 'en-US'), 'Market');
   assert.equal(titleByPath('/team', 'zh-CN'), '战队');
   assert.equal(titleByPath('/team', 'en-US'), 'Squad');
   assert.equal(titleByPath('/profile', 'zh-CN'), '我的');

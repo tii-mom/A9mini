@@ -29,7 +29,7 @@ const simDrawerEl = document.getElementById('sim-drawer');
 const TABS = [
   { key: 'round',     path: '/round',           ic: 'navRound', labelKey: 'tab_round' },
   { key: 'rewards',   path: '/rewards',         ic: 'navVault', labelKey: 'tab_vault' },
-  { key: 'market',    path: '/market',          ic: 'chest',    labelKey: 'tab_market' },
+  { key: 'market',    path: '/market',          ic: 'navMarket',    labelKey: 'tab_market' },
   { key: 'team',      path: '/team',            ic: 'navTeam',  labelKey: 'tab_team' }
 ];
 
@@ -380,8 +380,8 @@ function renderTabBar(route) {
     `).join('');
   }
 
-  const { user, prediction } = store.state;
-  const hasPendingClaim = (Number(user?.a9Claimable) || 0) > 0 || (Number(prediction?.pendingActivationRaw) || 0) > 0;
+  const { user } = store.state;
+  const hasPendingClaim = (Number(user?.a9Claimable) || 0) > 0;
   const vaultBadge = tabbarEl.querySelector('#vault-tab-badge');
   if (vaultBadge) vaultBadge.classList.toggle('hidden', !hasPendingClaim);
 

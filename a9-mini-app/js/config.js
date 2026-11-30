@@ -123,7 +123,7 @@ export const V15_SOURCE = Object.freeze({
   protocolVersion: 'v17',
   contractsDir: 'A9mini/v17/',
   workerDir: 'A9mini/worker/',
-  spec: '4 合约极简架构（标准零魔改 TEP-74 Jetton + O(1) 涨价解锁 RoundController + StakeTicket）+ 0 合约推广热钱包（0.06 GRAM）',
+  spec: '4 合约极简架构（标准零魔改 TEP-74 Jetton + O(1) 涨价解锁 RoundController + StakeTicket）+ 宝箱商城固定 A9 直发与推广冲关卡奖励',
   note: 'v17.0 涨价解锁已锁定为唯一主网基准；live 资金入口默认关闭并限制非信任 API URL 覆盖。'
 });
 

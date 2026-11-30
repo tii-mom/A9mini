@@ -2,7 +2,7 @@ import { peekDemoModule } from '../demo-loader.js';
 /**
  * 战队与推广页（5e 精简重构）
  * - 首屏 ≤ 4 块、全页 ≤ 8 块；无行情条（.sw-battle-strip）、无废按钮（群广播未开放）、无卡片套卡片
- * - 概况卡（含队长创世金库 5,000 A9 进度）+ 唯一邀请主按钮（弹出合并海报与战报的分享面板）
+ * - 概况卡（含队长建队冲关卡发放进度）+ 唯一邀请主按钮（弹出合并海报与战报的分享面板）
  * - 返佣一行汇总（直链 #/rewards 我的奖励）+ 我的排名一行（成员榜默认折叠，无自循环链接）
  */
 
@@ -1238,6 +1238,7 @@ export function renderInviteShare(root) {
   let livePromo = null;
   let livePromoErr = null;
   let promoLoading = !config.isDemo && Boolean(user.address);
+  let promoRequestSeq = 0;
 
   const buildScenarioPitch = (tpl) => {
     const r = store.state.round || {};
@@ -1275,19 +1276,26 @@ export function renderInviteShare(root) {
     }).catch(() => {});
   }
 
-  const loadLivePromo = async () => {
+  const loadLivePromo = async ({ fresh = false } = {}) => {
     if (config.isDemo) return;
     const wallet = store.state.user.address;
     if (!wallet) return;
+    const seq = ++promoRequestSeq;
+    const isCurrent = () => root.isConnected && seq === promoRequestSeq && wallet === store.state.user.address;
     promoLoading = true;
+    if (fresh) paint();
     try {
-      livePromo = await fetchPromoBalance(wallet);
+      const balance = await fetchPromoBalance(wallet, { fresh });
+      if (!isCurrent()) return;
+      livePromo = balance;
       livePromoErr = null;
-    } catch (e) {
-      livePromoErr = e?.message || L('暂无法读取推广余额', 'Promo balance unavailable');
+    } catch (error) {
+      if (!isCurrent()) return;
+      livePromo = null;
+      livePromoErr = error?.message || L('暂无法读取历史推广余额', 'Historical promo balance unavailable');
     }
     promoLoading = false;
-    if (root.isConnected) paint();
+    paint();
   };
 
   const paint = () => {
@@ -1297,16 +1305,15 @@ export function renderInviteShare(root) {
     root.innerHTML = `
       <div class="col-gap anim-page-enter" id="team-invite-page">
         <section class="card card-hero col-gap">
-          <span class="num-xs text-muted">${L('推广可领余额', 'Claimable referral balance')}</span>
-          <div class="sw-asset-main">${displayClaimable === '—' ? (promoLoading ? '…' : '—') : `${displayClaimable.slice(0, -3)} <span class="sw-asset-main-unit">A9</span>`}</div>
-          <div class="num-xs text-muted team-invite-paid">${L('累计已领', 'Total claimed')} <b class="mono">${displayClaimed}</b></div>
-          ${!config.isDemo && livePromoErr ? `<div class="sw-menu-error" role="alert"><span>${escapeHtml(livePromoErr)}</span><button type="button" class="sw-retry-link" id="btn-promo-retry">${L('重试', 'Retry')}</button></div>` : ''}
-          <a class="sw-menu-row" href="#/rewards" style="padding:10px 0 0;border-top:1px solid var(--card-border);">
-            <div class="sw-menu-left">
-              <span class="sw-menu-title">${L('去金库领取', 'Claim in Vault')}</span>
-            </div>
-            <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
-          </a>
+          <strong>${L('推广返佣发放冲关卡', 'Referrals earn Quest Cards')}</strong>
+          <p class="num-xs text-sec">${L('发放后可在金库查看。可交易卡可用于冲关锁仓，也可在市场卖出。', 'View issued cards in Vault. Tradable cards can be used to stake or sold on the Market.')}</p>
+          <a class="btn btn-secondary" href="#/rewards">${L('去金库查看冲关卡', 'View Quest Cards in Vault')}</a>
+          ${user.address ? `<details class="q-details" id="team-invite-legacy-promo" ${root.querySelector('#team-invite-legacy-promo')?.open ? 'open' : ''}>
+            <summary>${L('历史推广余额（只读）', 'Historical promo balance (read-only)')}</summary>
+            <div class="num-xs text-muted">${L('历史余额', 'Historical balance')} <b class="mono">${promoLoading ? '…' : escapeHtml(displayClaimable)}</b></div>
+            <div class="num-xs text-muted">${L('历史累计已领', 'Historical total claimed')} <b class="mono">${escapeHtml(displayClaimed)}</b></div>
+            ${livePromoErr ? `<div class="sw-menu-error" role="alert"><span>${escapeHtml(livePromoErr)}</span><button type="button" class="sw-retry-link" id="btn-promo-retry">${L('重试', 'Retry')}</button></div>` : ''}
+          </details>` : ''}
         </section>
 
         <div>
@@ -1370,7 +1377,7 @@ export function renderInviteShare(root) {
     `;
 
     const promoRetryBtn = root.querySelector('#btn-promo-retry');
-    if (promoRetryBtn) promoRetryBtn.onclick = () => loadLivePromo();
+    if (promoRetryBtn) promoRetryBtn.onclick = () => loadLivePromo({ fresh: true });
     mountTeamStakeReferrals(root, { inInvitePage: true });
 
     const canvas = root.querySelector('#a9-poster-canvas');

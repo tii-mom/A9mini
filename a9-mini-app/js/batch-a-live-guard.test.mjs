@@ -1711,7 +1711,9 @@ test('P2-3: demo-data.js is lazy-loaded only in Demo mode with failure retry, co
       const stakeCert = store.stakeTon(200);
       const validStakeDeducted = store.state.user.a9Available === balBeforeStake - 200;
       const buyRes = store.buyInternalMarket(5);
+      const beforePromo = store.state.user.promoClaimableA9;
       const promoRes = store.claimPromoDemo();
+      const promoUnchanged = store.state.user.promoClaimableA9 === beforePromo;
 
       store.reset();
       const afterReset = {
@@ -1732,7 +1734,8 @@ test('P2-3: demo-data.js is lazy-loaded only in Demo mode with failure retry, co
           staked: Boolean(stakeCert && stakeCert.id),
           validStakeDeducted,
           bought: Boolean(buyRes && !buyRes.error),
-          promoClaimed: Boolean(promoRes && !promoRes.error),
+          promoRetired: Boolean(promoRes?.error),
+          promoUnchanged,
         },
         afterReset,
       }));
@@ -1767,7 +1770,8 @@ test('P2-3: demo-data.js is lazy-loaded only in Demo mode with failure retry, co
   assert.equal(demoOut.postOps.staked, true);
   assert.equal(demoOut.postOps.validStakeDeducted, true);
   assert.equal(demoOut.postOps.bought, true);
-  assert.equal(demoOut.postOps.promoClaimed, true);
+  assert.equal(demoOut.postOps.promoRetired, true);
+  assert.equal(demoOut.postOps.promoUnchanged, true);
 
   assert.equal(demoOut.afterReset.demoReady, true);
   assert.equal(demoOut.afterReset.connected, true);
@@ -2540,11 +2544,11 @@ test('Phase 2: Option B in-drawer 2-step slide confirmation (zero nested modals)
   const appSrc = readFileSync(join(JS_DIR, 'app.js'), 'utf8');
   const indexHtml = readFileSync(join(miniAppDir, 'index.html'), 'utf8');
 
-  // 1) Verify TABS order in app.js: round -> rewards -> market -> team (B3: 冲关 / 金库 / 宝箱 / 战队)
+  // 1) Verify TABS order in app.js: round -> rewards -> market -> team (B3: 冲关 / 金库 / 市场 / 战队)
   const tabsBlockMatch = appSrc.match(/const\s+TABS\s*=\s*\[([\s\S]*?)\];/);
   assert.ok(tabsBlockMatch, 'TABS array must exist in app.js');
   const tabKeys = [...tabsBlockMatch[1].matchAll(/key:\s*'([^']+)'/g)].map((m) => m[1]);
-  assert.deepEqual(tabKeys, ['round', 'rewards', 'market', 'team'], 'TABS order must follow 冲关 → 金库 → 宝箱 → 战队');
+  assert.deepEqual(tabKeys, ['round', 'rewards', 'market', 'team'], 'TABS order must follow 冲关 → 金库 → 市场 → 战队');
 
   // 2) Verify static #app-tabbar order in index.html: #/round -> #/rewards -> #/market -> #/team
   const navMatch = indexHtml.match(/<nav[^>]*id="app-tabbar"[\s\S]*?<\/nav>/);

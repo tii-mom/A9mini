@@ -1,25 +1,71 @@
-# A9mini `worker/` — v15 状态索引与推广热钱包自动发币服务
+# A9 Worker、冲关卡与宝箱商城出账
 
-对应 **A9 Protocol v15（4 合约 + 0 合约推广热钱包）**，零外部 npm 依赖，同时兼容本地 Node.js 调试与 Cloudflare Worker / D1 部署。
+Cloudflare Worker / D1 提供 v17 轮次读取、Telegram `initData` 与 `ton_proof` 身份验证、宝箱商城、冲关卡、集市及推广发卡接口。API 使用 `{ ok, data, ts }` 或 `{ ok: false, error }` 信封。小程序统一通过 `a9-mini-app/js/data.js` 读取。
 
-## 核心能力
+本页描述仓库实现。生产环境启用、远程 D1 迁移、密钥注入及真实签名仍按分波次授权执行。
 
-1. **v15 链上状态读取与 API 适配（`src/v15-indexer.mjs` + `src/api.mjs`）**
-   - 统一返回 `{ ok: true, data, ts }` / `{ ok: false, error: { code, message } }` 信封，直接对接 `a9-mini-app/js/data.js`。
-   - 完整暴露 v15 状态：无固定 10 轮上限、剩余 70 亿奖池与 `carryRaw`、三档阶梯解锁（`immediateBps` / `lockedSlices` / `unlockedSlices` / `burnedSlices`）、90 天停滞计时与 30 天兜底终局。
-2. **推广奖励 0 合约热钱包自费 Gas 引擎（`src/promo-hotwallet.mjs`）**
-   - 用户点击领取 → 调用 `POST /api/promo/intent` 生成唯一单号与备注 `claim:<claimId>`，要求用户向推广热钱包转 **`0.06 TON`**。
-   - 监听服务验证入账交易（`finality=finalized`、收款地址匹配、实收 `>= 0.06 TON`、备注精确匹配且未重放）→ 状态流转至 `FEE_CONFIRMED`。
-   - 热钱包发送标准 TEP-74 `AskToTransfer` 把 A9 打给用户，且强制将 `sendExcessesTo` 设为**推广热钱包自己**，单笔净耗 `0.015~0.045 TON`，项目方 0 Gas 成本。
+## 宝箱商城与历史推广账本
 
-## 本地运行与测试
+- 只有 `presale_hot_wallet` 承担项目方自动出账。六档付费箱（`0.99–500 GRAM`）的固定 A9 直发买家钱包，保底冲关卡和额外抽中的冲关卡入金库。配送费为 `0.06 GRAM`，异常或逾期退款沿用商城流程。
+- `src/payout-daemon.mjs` 使用 `A9_PRESALE_HOT_WALLET_ADDRESS`、持久账本和 TonCenter 启动。执行模式另需明确配置商城签名钱包、A9 JettonMaster 及既有执行确认。旧推广热钱包配置无法启动推广扫描或出账。
+- 老客户端调用 `POST /api/promo/intent` 或 `POST /api/prediction/activate` 通过鉴权后收到 `410 PROMO_A9_RETIRED`。`GET /api/promo/balance/:wallet` 与 `GET /api/promo/claim/:id` 继续提供当前绑定钱包的历史账目。旧单响应标为 `payable: false`，没有付款地址。
+
+## 推广冲关卡
+
+推广卡直接发入金库。可交易卡可在市场卖出，所有用于冲关的卡只提供入场额度，用户自备 A9 本金及链上网络费。
+
+| 付费宝箱 | 箱价 | 邀请人所得（可交易） |
+| --- | ---: | --- |
+| 青铜 | 0.99 GRAM | 2×T1 |
+| 白银 | 4.99 GRAM | 1×T2 |
+| 黄金 | 9.99 GRAM | 2×T2 |
+| 白金 | 19.99 GRAM | 4×T2 |
+| 钻石 | 99.99 GRAM | 2×T3 |
+| 传说 | 500 GRAM | 1×T4 |
+
+| 免费助力箱 | 条件 | 奖励 |
+| --- | --- | --- |
+| 青铜 | 0 助力 | 2×T1，绑定 |
+| 白银 | 2 助力 | 5×T1，绑定 |
+| 黄金 | 10 助力、30 GRAM 商城流水 | 2×T2，可交易 |
+| 白金 | 60 助力、300 GRAM 商城流水、50 人认证群 | 8×T2，可交易 |
+| 钻石 | 300 助力、2,000 GRAM 商城流水、200 人认证群 | 2×T3，可交易 |
+
+- 队长在群核验及队员条件满足后可获 `3×T2` 可交易卡。预热宝箱默认按 2 至 5 位有效好友发 `2×T1` 至 `5×T1` 绑定卡，以该轮配置为准。
+- 通关返佣根据好友当轮真实锁仓额发可交易卡。按 `100,000 A9 → 1×T3`、`10,000 A9 → 1×T2`、`1,000 A9 → 1×T1` 从高到低分档。单个邀请人单轮最多 300 张 T1 等值（T2 等于 10 张 T1，T3 等于 100 张 T1）。
+- 普通轮次空投发 `1×T2`，大奖发 `1×T3`，均可交易。12H 预言的猜中和首次猜错保底均为 `1×T1` 绑定卡。通关返佣与轮次空投主网写入入口继续返回 `503 V17_CHAIN_SETTLEMENT_UNAVAILABLE`，等待链上终局校验入口独立验收。
+- 未能解析收卡人 Telegram 身份的通关返佣和轮次空投记为 `PENDING_BIND`，绑定对应钱包后经 `GET /api/cards/mine` 认领至金库。
+- `quest_card_promo_quotas` 按渠道和卡档限制发行。额度用尽时拒绝发卡。保底宝箱掉卡与购箱返佣分别使用 `quest_card_chest_jobs` 和 `quest_card_promo_jobs`，订单变为 `COMPLETED` 时由 D1 触发器写入任务。返佣按渠道和订单号去重，任务可补跑，通知与卡片均以实际发放结果为准。
+
+## 合成、锁仓与集市
+
+| 合成 | 同档卡片 | A9 合成费 |
+| --- | ---: | ---: |
+| T1 → T2 | 10 | 5 A9 |
+| T2 → T3 | 15 | 20 A9 |
+| T3 → T4 | 20 | 200 A9 |
+| T4 → T5 | 25 | 1,000 A9 |
+
+服务端通过 `/api/config` 的 `questCards.fusionRecipes` 下发配方。合成费转入团队钱包，用户承担链上网络费。链上核验的备注为 `fuse:T[1-4]:<时间戳>`。旧 11 合 1 付款单按建单时的配方核销。每轮 T4 的 80 张与 T5 的 8 张限额只用于宝箱额外掉落，合成及保底掉卡均可分配稀缺卡编号。
+
+新人免费 20 张 T1 可以合出最多 2 张绑定 T2。输入卡必须同档且同为可交易或同为绑定。绑定合出的 T2 无法出售、无法继续合成，锁仓需自备 `1,000 A9`，占单轮 3 个总槽之一。单轮 1 张免费白卡的限制只统计 `NEWBIE_FREE` 来源。市场常规手续费为成交金额的 `4%`，符合条件的折扣券可将其降至 `2%`。
+
+## D1 迁移与私人告警
+
+- 已有库先核对迁移记录，再顺序补至 `0025_promo_to_quest_cards_v2.sql`。这次迁移增加发卡额度与任务、通关返佣上限、告警状态及合成配方快照字段，并回填切换前已完成订单的待发返佣。已记账或状态不明的旧返佣保留历史记录供核查。
+- 空库可用 `migrations/0001…0025` 顺序初始化。本地测试也可用 `schema.sql` 建空库并校验表和触发器一致。生产环境以已应用迁移记录为依据。
+- 私人 Telegram 告警使用 `A9_ADMIN_ALERT_TG_ID` 与 `A9_BOT_TOKEN`。未配置目标 ID 时保持静默。Worker 每分钟巡检守护进程是否超过 3 分钟未刷新心跳、商城热钱包可用库存和探测状态、商城订单或发卡任务的 `NEEDS_REVIEW` 队列、活跃轮次是否达到 `stakeCloseAt + observationSeconds`。
+- 库存默认低水位为 `0.10 GRAM` 和 `2,500 A9`，可通过 `A9_HOT_WALLET_MIN_GRAM_NANO` 与 `A9_PRESALE_MIN_A9_RAW` 配置。D1 记录告警状态，同类异常每 30 分钟最多提醒一次，恢复时提醒一次。结算提醒按轮去重，由本地控制台人工发起结算。
+
+## 本地验证
+
+在仓库根目录执行。
 
 ```bash
-cd /Users/yu1/Desktop/A9mini/worker
-
-# 1. 运行全套单元测试
-node tests/worker.test.mjs
-
-# 2. 启动本地 API 服务（默认 127.0.0.1:8799，供 a9-mini-app/?mode=live 直连）
-node src/server.mjs
+node --test worker/tests/*.test.mjs
+bun test worker/tests/
+node --test worker/tests/promo-to-quest-cards-v2.test.mjs
+(cd worker && node src/server.mjs)
 ```
+
+本地 Node 服务可用于调试读接口。持久账本、发卡原子性和迁移应以 Worker / D1 测试通过为准。

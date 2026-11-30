@@ -8,6 +8,7 @@ const PATHS = {
   navRound: '<circle cx="12" cy="12" r="8.5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="2"/><path d="M12 7.8V12L15 14" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>',
   navTeam: '<path d="M5 5.2H19V14.4L12 19.8L5 14.4V5.2Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9.2 12.6L10.3 9.2L12 11L13.7 9.2L14.8 12.6H9.2Z" fill="currentColor" stroke="none"/>',
   navVault: '<rect x="4" y="7.8" width="16" height="12.4" rx="3.4" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="2"/><path d="M8.5 7.8V6.2C8.5 5 9.4 4.2 10.6 4.2H13.4C14.6 4.2 15.5 5 15.5 6.2V7.8" stroke="currentColor" stroke-width="2"/><rect x="10.2" y="12" width="3.6" height="4" rx="1.1" fill="currentColor" stroke="none"/>',
+  navMarket: '<path d="M5 10v10h14V10M9 20v-6h6v6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="2"/><path d="M5 4h14l2 5a3 3 0 0 1-5 1.5 3 3 0 0 1-4 0 3 3 0 0 1-4 0A3 3 0 0 1 3 9l2-5Z" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="2"/>',
 
   chart: '<path d="M3 3v18h18"/><path d="M7 14v3"/><path d="M11 10v7"/><path d="M15 7v10"/><path d="M19 4v13"/>',
   candles: '<path d="M7 4v16"/><rect x="5" y="8" width="4" height="7" rx="1"/><path d="M17 4v16"/><rect x="15" y="10" width="4" height="6" rx="1"/>',

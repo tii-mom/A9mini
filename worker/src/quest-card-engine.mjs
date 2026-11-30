@@ -1188,7 +1188,7 @@ export class QuestCardEngine {
       }
     }
     if (usedFreeSlots + freeCount > MAX_NEWBIE_FREE_SLOTS_PER_ROUND) {
-      throw new QuestCardError('NEWBIE_SLOT_LIMIT', `新人免费白卡单轮最多插入 ${MAX_NEWBIE_FREE_SLOTS_PER_ROUND} 张，其余卡槽请使用可交易冲关卡`, 400);
+      throw new QuestCardError('NEWBIE_SLOT_LIMIT', `新人免费白卡单轮最多插入 ${MAX_NEWBIE_FREE_SLOTS_PER_ROUND} 张，其他符合条件的卡（含绑定 T2）可占普通槽`, 400);
     }
 
     for (const c of cards) {

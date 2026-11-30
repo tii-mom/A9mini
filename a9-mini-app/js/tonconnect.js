@@ -832,7 +832,7 @@ class A9TonConnect {
     return await this._sendDirectLiveTx(tx, 'demo_a9_market_transfer');
   }
 
-  /** 11 合 1 合成费：单笔 A9 Jetton Transfer 至团队钱包，demo 返回模拟回执。 */
+  /** 阶梯合成费：单笔 A9 Jetton Transfer 至团队钱包，demo 返回模拟回执。 */
   async sendA9FusionFeeTransfer({
     userJettonWallet,
     teamWallet,

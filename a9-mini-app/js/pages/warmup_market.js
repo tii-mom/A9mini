@@ -24,7 +24,7 @@ import {
  *   optional A9 intent tier, Bot opening reminder, and per-round WARMUP_ROUND viral chest
  *   (2 valid active-wallet friends = 300 A9 base, up to 5 = 900 A9 max -> PENDING_VAULT).
  * - Paid Chest Mall: 6 fixed integer SKUs (0.99 / 4.99 / 9.99 / 19.99 / 99.99 / 500 GRAM).
- * - Free Chests: 5-tier ladder — Bronze Starter (200 A9, 0-assist instant) -> Silver -> Gold -> Platinum -> Diamond.
+ * - Free Chests: 5-tier ladder — Bronze Starter (2 bound T1 cards, no assists required) -> Silver -> Gold -> Platinum -> Diamond.
  * - Live mode stays strictly read-only on purchase/chest-open actions unless store.fundsEnabled.
  */
 
@@ -45,6 +45,7 @@ import {
   describePresaleOrderStatus,
   getOrderSettlementMeta,
   showFreeChestReward,
+  openQuestChestTheater,
   validatePresaleOrdersPayload,
   classifyOrdersLoadError,
 } from '../quest/chest-view.js';
@@ -1076,7 +1077,7 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
         }
         if (config.isDemo) {
           const demo = peekDemoModule();
-          const res = demo ? demo.demoBuyChest(store.state, selectedSkuId, 'INSTANT', getEffectiveUserId(store.state.user)) : { error: L('演示数据尚未就绪，请重试', 'Demo data not ready, please retry') };
+          const res = demo ? demo.demoBuyChest(store.state, selectedSkuId) : { error: L('演示数据尚未就绪，请重试', 'Demo data not ready, please retry') };
           if (res.error) {
             A9Haptic.error();
             showToast(res.error, 'error');
@@ -1084,15 +1085,13 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
           }
           A9Haptic.success();
           burstParticles(buyBtn);
-          openChestCelebrationModal({
+          openQuestChestTheater({
             tier: resolveChestTier(res.pack || selectedSkuId),
             title: L(res.pack?.zh || '宝箱', res.pack?.en || 'Chest'),
             baseA9: res.baseA9,
-            bonusA9: res.bonusA9,
-            totalA9: res.totalA9,
-            openedCount: 1,
-            critCount: (res.isCrit || res.critTier === 'bonus' || res.critTier === 'high' || res.critTier === 'lucky' || res.critTier === 'jackpot' || res.critTier === 'legendary') ? 1 : 0,
-            legendaryCount: (res.critTier === 'jackpot' || res.critTier === 'legendary') ? 1 : 0,
+            cardReward: formatQuestCardReward(res.issuedCards),
+            showWalletPayout: true,
+            note: L('固定 A9 已模拟到账，冲关卡已加入演示金库。', 'Fixed A9 was credited in Demo. Quest Cards are in your Demo Vault.'),
           });
           loadChests();
           return;
