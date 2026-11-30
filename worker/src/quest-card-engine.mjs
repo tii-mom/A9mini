@@ -1,7 +1,7 @@
-// A9 Protocol — Quest Card (冲关卡) & A9-Priced Secondary Market Engine (v2.0 Finalized Spec).
+// A9 Protocol — Quest Card (冲关卡) & A9-Priced Secondary Market Engine (v2.1 Hardened).
 //
 // Design invariants (Zero changes to locked TON v17.0 contracts):
-//   - Quest Cards are non-principal entry-pass cartridges (user brings own A9 principal + self-paid GRAM gas).
+//   - Quest Cards are non-principal entry-pass cards (user brings own A9 principal + self-paid GRAM gas).
 //   - 5 decimal tiers (10x steps): T1 (100), T2 (1,000), T3 (10,000 MAX FUSION), T4 (100,000), T5 (1,000,000).
 //   - Per-round 3-slot limit per wallet/user; newbie free white cards (20x T1) are non-tradable, non-fusable,
 //     bound to Telegram user_id, and capped at 1 slot per round.
@@ -10,6 +10,8 @@
 //   - Secondary market: A9-priced P2P exchange inside Chest tab. 4% fee (2% with 3-slot discount voucher)
 //     paid directly to teamWallet in a single dual-message TON Connect tx (0 project Gas).
 //   - Pessimistic 3-minute backend lock (frontend shows 2-minute countdown for 60s broadcast buffer).
+//   - Hardened replay protection (quest_card_used_tx_hashes), voucher freeze on lock, payment-submitted
+//     expiry guard, partial-payment reconciliation, stake intent TTL/cancel, and persistent chest drop plans.
 
 import { addressKey } from './ton-address.mjs';
 import { randomHex } from './auth.mjs';
@@ -25,6 +27,7 @@ export const MARKET_DEFAULT_FEE_BPS = 400; // 4% -> teamWallet
 export const MARKET_DISCOUNT_FEE_BPS = 200; // 2% with 3-slot discount voucher
 export const MARKET_LOCK_TTL_SEC = 180; // 3-min backend lock
 export const MARKET_FRONTEND_COUNTDOWN_SEC = 120; // 2-min frontend countdown (60s chain buffer)
+export const STAKE_INTENT_TTL_SEC = 900; // 15-min stake intent TTL before auto-release
 export const MIN_LISTING_PRICE_RAW = 1n * A9_RAW; // >= 1 A9
 
 export const DEFAULT_TEAM_WALLET = 'UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf';
@@ -34,7 +37,7 @@ export const QUEST_CARD_TIERS = Object.freeze({
     tier: 'T1',
     rank: 1,
     zh: 'T1 白卡',
-    en: 'T1 White Cartridge',
+    en: 'T1 White Pass Card',
     faceValueA9: '100',
     faceValueRaw: String(100n * A9_RAW),
     fusableTo: 'T2',
@@ -46,7 +49,7 @@ export const QUEST_CARD_TIERS = Object.freeze({
     tier: 'T2',
     rank: 2,
     zh: 'T2 红卡',
-    en: 'T2 Red Cartridge',
+    en: 'T2 Red Pass Card',
     faceValueA9: '1000',
     faceValueRaw: String(1_000n * A9_RAW),
     fusableTo: 'T3',
@@ -58,7 +61,7 @@ export const QUEST_CARD_TIERS = Object.freeze({
     tier: 'T3',
     rank: 3,
     zh: 'T3 石墨黑卡',
-    en: 'T3 Graphite Cartridge',
+    en: 'T3 Graphite Pass Card',
     faceValueA9: '10000',
     faceValueRaw: String(10_000n * A9_RAW),
     fusableTo: null, // MAX FUSION: T4 & T5 cannot be fused
@@ -70,7 +73,7 @@ export const QUEST_CARD_TIERS = Object.freeze({
     tier: 'T4',
     rank: 4,
     zh: 'T4 熔金卡',
-    en: 'T4 Molten Gold Cartridge',
+    en: 'T4 Molten Gold Pass Card',
     faceValueA9: '100000',
     faceValueRaw: String(100_000n * A9_RAW),
     fusableTo: null,
@@ -82,7 +85,7 @@ export const QUEST_CARD_TIERS = Object.freeze({
     tier: 'T5',
     rank: 5,
     zh: 'T5 幻彩透明卡',
-    en: 'T5 Phantom Clear Cartridge',
+    en: 'T5 Phantom Pass Card',
     faceValueA9: '1000000',
     faceValueRaw: String(1_000_000n * A9_RAW),
     fusableTo: null,
@@ -131,10 +134,11 @@ export const DEFAULT_ROUND_SUPPLY_CAPS = Object.freeze({
 });
 
 export class QuestCardError extends Error {
-  constructor(code, message, status = 400) {
+  constructor(code, message, status = 400, extra = null) {
     super(message);
     this.code = code;
     this.status = status;
+    if (extra && typeof extra === 'object') Object.assign(this, extra);
   }
 }
 
@@ -142,6 +146,10 @@ export function normalizeTier(tier) {
   const t = String(tier || '').trim().toUpperCase();
   if (!QUEST_CARD_TIERS[t]) throw new QuestCardError('INVALID_TIER', `unsupported quest card tier: ${tier}`, 400);
   return t;
+}
+
+export function normalizeTxHashKey(hash) {
+  return String(hash || '').trim().toLowerCase();
 }
 
 export function parsePositiveBigInt(val, fieldName = 'amount') {
@@ -165,7 +173,7 @@ export function computeMarketSplit(askA9Raw, feeBps = MARKET_DEFAULT_FEE_BPS) {
   };
 }
 
-function secureRandomBps(randomFn = null) {
+export function secureRandomBps(randomFn = null) {
   if (typeof randomFn === 'function') {
     const r = Number(randomFn());
     if (!Number.isFinite(r)) return 0;
@@ -174,6 +182,29 @@ function secureRandomBps(randomFn = null) {
   const buf = new Uint32Array(1);
   globalThis.crypto.getRandomValues(buf);
   return Math.floor((buf[0] / 0x100000000) * 10000);
+}
+
+export function buildChestDropPlanSlots({ skuId, inFirst6h = false, roundId = null, randomFn = null }) {
+  const spec = CHEST_QUEST_CARD_DROPS[String(skuId || '').trim()];
+  if (!spec) throw new QuestCardError('UNKNOWN_SKU', `unknown chest skuId: ${skuId}`, 400);
+  const slots = [];
+  let idx = 0;
+  for (const item of spec.guaranteed) {
+    for (let i = 0; i < item.count; i += 1) {
+      slots.push({ slotIndex: idx, tier: item.tier, isBonus: false, roundId, enforceSupplyCap: false });
+      idx += 1;
+    }
+  }
+  for (const drop of spec.bonusDrops) {
+    const probBps = inFirst6h ? Math.min(10000, Math.floor((drop.baseProbBps * 3) / 2)) : drop.baseProbBps;
+    if (secureRandomBps(randomFn) < probBps) {
+      for (let i = 0; i < drop.count; i += 1) {
+        slots.push({ slotIndex: idx, tier: drop.tier, isBonus: true, roundId, enforceSupplyCap: true });
+        idx += 1;
+      }
+    }
+  }
+  return slots;
 }
 
 export function formatCardRecord(c) {
@@ -221,6 +252,12 @@ export function formatListingRecord(l) {
     orderMemo: l.orderMemo || null,
     lockUntil: l.lockUntil ? Number(l.lockUntil) : null,
     buyTxHash: l.buyTxHash || null,
+    feeTxHash: l.feeTxHash || null,
+    appliedVoucherId: l.appliedVoucherId || null,
+    lockedRoundId: l.lockedRoundId ? Number(l.lockedRoundId) : null,
+    lockedAt: l.lockedAt ? Number(l.lockedAt) : null,
+    paymentSubmitted: Boolean(l.paymentSubmitted),
+    reconcileStatus: l.reconcileStatus || null,
     sellerNetA9Raw: l.sellerNetA9Raw ? String(l.sellerNetA9Raw) : null,
     teamFeeA9Raw: l.teamFeeA9Raw ? String(l.teamFeeA9Raw) : null,
     createdAt: Number(l.createdAt || 0),
@@ -228,18 +265,91 @@ export function formatListingRecord(l) {
   };
 }
 
+/**
+ * 链上实单核验门禁（Batch 2 加固版）：
+ * - requireOnchainVerification 下强制核验器可用并严格核验；
+ * - RPC 故障 503、双笔单边到账 409 PARTIAL_PAYMENT_DETECTED（携带 matchedTransfers 供对账）、未确认 409 ONCHAIN_TX_PENDING；
+ * - 返回 { txHash, feeTxHash, txHashes, matchedTransfers }，每笔真实链上哈希均参与防重放。
+ */
+export async function requireOnchainTransfers({ verifier, required, senderAddress, expectedTransfers, minUtime = 0 }) {
+  if (!required) return null;
+  if (!verifier || typeof verifier !== 'function') {
+    throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上核验器未配置，实盘环境拒绝放行', 503);
+  }
+  let res;
+  try {
+    res = await verifier({ senderAddress, expectedTransfers, minUtime });
+  } catch (e) {
+    throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', `链上核验 RPC 故障: ${e?.message || e}`, 503);
+  }
+  if (res?.rpcError) throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上核验 RPC 故障，请稍后重试', 503);
+  if (!res?.verified) {
+    if (res?.partialMatch || (Number(res?.matchedCount || 0) > 0 && expectedTransfers.length > 1)) {
+      throw new QuestCardError(
+        'PARTIAL_PAYMENT_DETECTED',
+        '检测到双笔付款仅部分到账，订单已进入对账保护状态，请勿重复支付',
+        409,
+        { matchedTransfers: res.matchedTransfers || [], txHashes: res.txHashes || [], matchedCount: Number(res.matchedCount || 0) },
+      );
+    }
+    throw new QuestCardError('ONCHAIN_TX_PENDING', '链上 A9 实单转账尚未确认，请稍后重试', 409);
+  }
+  const matchedList = Array.isArray(res.matchedTransfers) ? res.matchedTransfers : [];
+  const txHash = String(res.txHash || matchedList[0]?.txHash || '').trim();
+  if (!txHash) throw new QuestCardError('ONCHAIN_TX_PENDING', '链上核验未返回真实交易哈希，请稍后重试', 409);
+  const feeTxHash = matchedList[1]?.txHash ? String(matchedList[1].txHash).trim() : null;
+  const txHashes = [...new Set([
+    txHash,
+    ...(Array.isArray(res.txHashes) ? res.txHashes : []),
+    ...matchedList.map((m) => m?.txHash),
+  ].map((h) => String(h || '').trim()).filter(Boolean))];
+  return { txHash, feeTxHash, txHashes, matchedTransfers: matchedList };
+}
+
 export class QuestCardEngine {
-  constructor({ teamWalletAddress = DEFAULT_TEAM_WALLET } = {}) {
-    this.teamWalletAddress = teamWalletAddress;
-    this.teamWalletKey = addressKey(teamWalletAddress);
+  constructor({ teamWalletAddress = DEFAULT_TEAM_WALLET, onchainTransferVerifier = null, requireOnchainVerification = false } = {}) {
+    this.teamWalletAddress = teamWalletAddress ? String(teamWalletAddress).trim() : null;
+    this.teamWalletKey = this.teamWalletAddress ? addressKey(this.teamWalletAddress) : null;
+    this.onchainTransferVerifier = onchainTransferVerifier;
+    this.requireOnchainVerification = Boolean(requireOnchainVerification);
     this.cards = new Map();
     this.newbieClaims = new Map();
     this.listings = new Map();
     this.stakeIntents = new Map();
     this.discountVouchers = new Map(); // `${userId}:${roundId}` -> record
     this.supplyCaps = new Map(); // `${roundId}:${tier}` -> { maxSupply, mintedCount }
+    this.usedTxHashes = new Map(); // txHashLower -> { purpose, refId, createdAt }
+    this.chestDropPlans = new Map(); // orderId -> [{ slotIndex, tier, isBonus, roundId, enforceSupplyCap, status, cardId }]
     this.serialCounters = { T4: 0, T5: 0 };
     this.events = [];
+  }
+
+  _requireTeamWallet() {
+    if (!this.teamWalletAddress) {
+      throw new QuestCardError('TEAM_WALLET_NOT_CONFIGURED', '团队收款钱包未配置，拒绝执行资金操作', 503);
+    }
+    return this.teamWalletAddress;
+  }
+
+  _assertAndClaimTxHashes(hashes, purpose, refId, nowSec) {
+    const clean = [...new Set((Array.isArray(hashes) ? hashes : [hashes]).map(normalizeTxHashKey).filter(Boolean))];
+    for (const key of clean) {
+      if (this.usedTxHashes.has(key)) {
+        throw new QuestCardError('TX_HASH_ALREADY_USED', '该链上交易哈希已被使用，拒绝重放', 409);
+      }
+    }
+    for (const key of clean) {
+      this.usedTxHashes.set(key, { purpose, refId: String(refId), createdAt: nowSec });
+    }
+  }
+
+  _assertTxHashesUnused(hashes) {
+    const clean = [...new Set((Array.isArray(hashes) ? hashes : [hashes]).map(normalizeTxHashKey).filter(Boolean))];
+    for (const key of clean) {
+      if (this.usedTxHashes.has(key)) {
+        throw new QuestCardError('TX_HASH_ALREADY_USED', '该链上交易哈希已被使用，拒绝重放', 409);
+      }
+    }
   }
 
   _logEvent(eventType, cardId, actorUserId, detail, nowSec) {
@@ -261,16 +371,68 @@ export class QuestCardEngine {
 
   _releaseExpiredLocks(nowSec) {
     for (const l of this.listings.values()) {
-      if (l.status === 'LOCKED' && l.lockUntil && nowSec >= l.lockUntil) {
+      // 已提交付款或处于对账中的锁单绝不因超时自动释放给其他买家
+      if (l.status === 'LOCKED' && l.lockUntil && nowSec >= l.lockUntil && !l.paymentSubmitted && !l.reconcileStatus) {
+        if (l.appliedVoucherId) {
+          for (const v of this.discountVouchers.values()) {
+            if (v.voucherId === l.appliedVoucherId && v.status === 'LOCKED') {
+              v.status = 'AVAILABLE';
+              v.usedListingId = null;
+              v.updatedAt = nowSec;
+            }
+          }
+        }
         l.status = 'OPEN';
         l.buyerUserId = null;
         l.buyerWalletKey = null;
         l.buyerWalletAddress = null;
         l.orderMemo = null;
         l.lockUntil = null;
+        l.appliedVoucherId = null;
+        l.lockedRoundId = null;
+        l.lockedAt = null;
+        l.feeBps = MARKET_DEFAULT_FEE_BPS;
+        l.sellerNetA9Raw = null;
+        l.teamFeeA9Raw = null;
         l.updatedAt = nowSec;
       }
     }
+  }
+
+  _releaseExpiredStakeIntents(nowSec) {
+    for (const it of this.stakeIntents.values()) {
+      if (it.status === 'PENDING' && it.expiresAt && nowSec >= it.expiresAt) {
+        it.status = 'EXPIRED';
+        it.updatedAt = nowSec;
+        for (const cid of it.cardIds) {
+          const c = this.cards.get(cid);
+          if (c && c.status === 'LOCKED_IN_ROUND') {
+            c.status = 'OWNED';
+            c.lockedRoundId = null;
+            c.updatedAt = nowSec;
+          }
+        }
+      }
+    }
+  }
+
+  async hasActiveObligations({ userId, walletAddress = null }, nowSec = Math.floor(Date.now() / 1000)) {
+    this._releaseExpiredLocks(nowSec);
+    this._releaseExpiredStakeIntents(nowSec);
+    const uid = String(userId || '').trim();
+    const wKey = walletAddress ? addressKey(walletAddress) : null;
+    const reasons = [];
+    for (const l of this.listings.values()) {
+      const isParty = l.sellerUserId === uid || l.buyerUserId === uid || (wKey && (l.sellerWalletKey === wKey || l.buyerWalletKey === wKey));
+      if (!isParty) continue;
+      if (l.status === 'OPEN' || l.status === 'LOCKED') reasons.push(`listing:${l.listingId}:${l.status}`);
+      else if (l.reconcileStatus) reasons.push(`listing:${l.listingId}:${l.reconcileStatus}`);
+    }
+    for (const it of this.stakeIntents.values()) {
+      const isParty = it.userId === uid || (wKey && it.walletKey === wKey);
+      if (isParty && it.status === 'PENDING') reasons.push(`stake_intent:${it.intentId}:PENDING`);
+    }
+    return { active: reasons.length > 0, reasons };
   }
 
   async getRoundSupplyStatus(roundId) {
@@ -385,48 +547,59 @@ export class QuestCardEngine {
     { userId, walletAddress = null, skuId, orderId, roundId = null, inFirst6h = false, randomFn = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
-    const spec = CHEST_QUEST_CARD_DROPS[String(skuId || '').trim()];
-    if (!spec) throw new QuestCardError('UNKNOWN_SKU', `unknown chest skuId: ${skuId}`, 400);
     const uid = String(userId || '').trim();
     const oid = String(orderId || '').trim();
     if (!uid || !oid) throw new QuestCardError('BAD_REQUEST', 'userId and orderId required', 400);
 
-    // Idempotent per orderId
-    const existing = [...this.cards.values()].filter((c) => c.sourceKind === 'CHEST' && c.sourceRef === oid);
-    if (existing.length > 0) {
-      return { minted: false, cards: existing.map(formatCardRecord), rareDropped: existing.some((c) => c.tier === 'T4' || c.tier === 'T5') };
+    // 持久化掉落计划：同一 orderId 只掷一次稀有掉落，半单失败重跑只补发未完成的 PLANNED 槽位
+    let plan = this.chestDropPlans.get(oid);
+    if (!plan) {
+      const slots = buildChestDropPlanSlots({ skuId, inFirst6h, roundId, randomFn });
+      plan = slots.map((s) => ({ ...s, status: 'PLANNED', cardId: null }));
+      this.chestDropPlans.set(oid, plan);
     }
 
-    const minted = [];
-    for (const item of spec.guaranteed) {
-      for (let i = 0; i < item.count; i += 1) {
-        const card = await this.mintCard(
-          { userId: uid, walletAddress, tier: item.tier, tradable: true, sourceKind: 'CHEST', sourceRef: oid, roundId, enforceSupplyCap: false },
-          nowSec,
-        );
-        if (card) minted.push(card);
+    let newlyMinted = 0;
+    for (const slot of plan) {
+      if (slot.status !== 'PLANNED') continue;
+      const card = await this.mintCard(
+        {
+          userId: uid,
+          walletAddress,
+          tier: slot.tier,
+          tradable: true,
+          sourceKind: 'CHEST',
+          sourceRef: oid,
+          roundId: slot.roundId,
+          enforceSupplyCap: slot.enforceSupplyCap,
+        },
+        nowSec,
+      );
+      if (card) {
+        slot.status = 'MINTED';
+        slot.cardId = card.cardId;
+        newlyMinted += 1;
+      } else {
+        slot.status = 'SKIPPED_CAP';
       }
     }
-    for (const drop of spec.bonusDrops) {
-      const probBps = inFirst6h ? Math.min(10000, Math.floor((drop.baseProbBps * 3) / 2)) : drop.baseProbBps;
-      if (secureRandomBps(randomFn) < probBps) {
-        for (let i = 0; i < drop.count; i += 1) {
-          const card = await this.mintCard(
-            { userId: uid, walletAddress, tier: drop.tier, tradable: true, sourceKind: 'CHEST', sourceRef: oid, roundId, enforceSupplyCap: true },
-            nowSec,
-          );
-          if (card) minted.push(card);
-        }
-      }
-    }
+
+    const cards = plan
+      .filter((s) => s.status === 'MINTED' && s.cardId)
+      .map((s) => this.cards.get(s.cardId))
+      .filter(Boolean)
+      .map(formatCardRecord);
     return {
-      minted: true,
-      cards: minted,
-      rareDropped: minted.some((c) => c.tier === 'T4' || c.tier === 'T5'),
+      minted: newlyMinted > 0,
+      newlyMintedCount: newlyMinted,
+      cards,
+      rareDropped: cards.some((c) => c.tier === 'T4' || c.tier === 'T5'),
     };
   }
 
-  async listUserCards(userId, { status = null, tier = null } = {}) {
+  async listUserCards(userId, { status = null, tier = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+    this._releaseExpiredLocks(nowSec);
+    this._releaseExpiredStakeIntents(nowSec);
     const uid = String(userId || '').trim();
     const items = [...this.cards.values()]
       .filter((c) => c.ownerUserId === uid)
@@ -446,20 +619,30 @@ export class QuestCardEngine {
       };
     }
     const vouchers = [...this.discountVouchers.values()].filter((v) => v.userId === uid && v.status === 'AVAILABLE');
+    const pendingStakeIntents = [...this.stakeIntents.values()]
+      .filter((it) => it.userId === uid && it.status === 'PENDING')
+      .map((it) => ({ ...it }));
     return {
       cards: items,
       summaryByTier,
       newbieClaimed: this.newbieClaims.has(uid),
       discountVouchers: vouchers,
+      pendingStakeIntents,
     };
   }
 
   async fuseCards(
-    { userId, walletAddress, cardIds, fusionFeeTxHash = null },
+    { userId, walletAddress, cardIds, fusionFeeTxHash = null, fusionFeeMemo = null, minUtime = 0 },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
+    const teamWallet = this._requireTeamWallet();
     const uid = String(userId || '').trim();
     if (!uid || !walletAddress) throw new QuestCardError('BAD_REQUEST', 'userId and walletAddress required', 400);
+    if (this.requireOnchainVerification) {
+      if (!fusionFeeMemo || !/^fuse:T[12]:\d+$/.test(String(fusionFeeMemo))) {
+        throw new QuestCardError('FUSION_MEMO_INVALID', '合成费 memo 缺失或格式错误（须为 fuse:T1|T2:<ts>）', 400);
+      }
+    }
     const ids = [...new Set((Array.isArray(cardIds) ? cardIds : []).map((x) => String(x || '').trim()).filter(Boolean))];
     if (ids.length !== FUSION_INPUT_COUNT) {
       throw new QuestCardError('FUSION_COUNT_INVALID', `11合1合成需要正好 ${FUSION_INPUT_COUNT} 张同级可交易冲关卡`, 400);
@@ -481,6 +664,26 @@ export class QuestCardEngine {
       if (!c.tradable || !c.fusable) throw new QuestCardError('CARD_NOT_FUSABLE', '新人免费白卡或绑定卡不可参与合成', 400);
     }
 
+    let verifiedFusionTxHash = null;
+    if (this.requireOnchainVerification) {
+      const proof = await requireOnchainTransfers({
+        verifier: this.onchainTransferVerifier,
+        required: true,
+        senderAddress: walletAddress,
+        expectedTransfers: [{ destination: teamWallet, minAmountRaw: spec.fusionFeeA9Raw, memo: fusionFeeMemo }],
+        minUtime,
+      });
+      verifiedFusionTxHash = proof.txHash;
+      this._assertTxHashesUnused(proof.txHashes);
+    } else if (fusionFeeTxHash) {
+      this._assertTxHashesUnused([fusionFeeTxHash]);
+    }
+
+    const effectiveTxHash = verifiedFusionTxHash || fusionFeeTxHash || null;
+    if (effectiveTxHash) {
+      this._assertAndClaimTxHashes([effectiveTxHash], 'FUSE', ids[0], nowSec);
+    }
+
     for (const c of targets) {
       c.status = 'FUSED_BURNED';
       c.updatedAt = nowSec;
@@ -492,7 +695,7 @@ export class QuestCardEngine {
         tier: spec.fusableTo,
         tradable: true,
         sourceKind: 'FUSION',
-        sourceRef: fusionFeeTxHash || ids[0],
+        sourceRef: effectiveTxHash || ids[0],
       },
       nowSec,
     );
@@ -505,8 +708,8 @@ export class QuestCardEngine {
         toTier: spec.fusableTo,
         burnedCardIds: ids,
         fusionFeeA9Raw: spec.fusionFeeA9Raw,
-        teamWalletAddress: this.teamWalletAddress,
-        fusionFeeTxHash: fusionFeeTxHash || null,
+        teamWalletAddress: teamWallet,
+        fusionFeeTxHash: effectiveTxHash,
       },
       nowSec,
     );
@@ -514,14 +717,15 @@ export class QuestCardEngine {
       outputCard: output,
       burnedCount: FUSION_INPUT_COUNT,
       fusionFeeA9Raw: spec.fusionFeeA9Raw,
-      teamWalletAddress: this.teamWalletAddress,
+      teamWalletAddress: teamWallet,
     };
   }
 
   async createStakeIntent(
-    { userId, walletAddress, roundId, cardIds },
+    { userId, walletAddress, roundId, cardIds, baselineStakeRaw = '0' },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
+    this._releaseExpiredStakeIntents(nowSec);
     const uid = String(userId || '').trim();
     const rId = Number(roundId);
     if (!uid || !walletAddress || !Number.isInteger(rId) || rId < 1) {
@@ -533,7 +737,6 @@ export class QuestCardEngine {
       throw new QuestCardError('SLOT_LIMIT_EXCEEDED', `单轮最多插入 ${MAX_SLOTS_PER_ROUND} 张冲关卡`, 400);
     }
 
-    // Count cards already locked/verified in this round by this user OR wallet
     let usedSlots = 0;
     let usedFreeSlots = 0;
     for (const intent of this.stakeIntents.values()) {
@@ -574,6 +777,7 @@ export class QuestCardEngine {
       c.updatedAt = nowSec;
     }
 
+    const safeBaseline = /^\d+$/.test(String(baselineStakeRaw || '0')) ? String(baselineStakeRaw) : '0';
     const intent = {
       intentId: `qsi_${randomHex(6)}`,
       roundId: rId,
@@ -585,6 +789,8 @@ export class QuestCardEngine {
       freeCardCount: freeCount,
       highestTier,
       totalFaceRaw: totalFace.toString(),
+      baselineStakeRaw: safeBaseline,
+      expiresAt: nowSec + STAKE_INTENT_TTL_SEC,
       stakeTxHash: null,
       cardVerified: false,
       status: 'PENDING',
@@ -592,31 +798,85 @@ export class QuestCardEngine {
       updatedAt: nowSec,
     };
     this.stakeIntents.set(intent.intentId, intent);
-    this._logEvent('STAKE_INTENT', ids[0], uid, { intentId: intent.intentId, roundId: rId, cardIds: ids, totalFaceRaw: intent.totalFaceRaw }, nowSec);
+    this._logEvent('STAKE_INTENT', ids[0], uid, { intentId: intent.intentId, roundId: rId, cardIds: ids, totalFaceRaw: intent.totalFaceRaw, expiresAt: intent.expiresAt }, nowSec);
     return { ...intent, requiredStakeA9Raw: intent.totalFaceRaw, totalSlotsUsedInRound: usedSlots + ids.length };
   }
 
+  async cancelStakeIntent({ intentId, userId }, nowSec = Math.floor(Date.now() / 1000)) {
+    this._releaseExpiredStakeIntents(nowSec);
+    const intent = this.stakeIntents.get(String(intentId || '').trim());
+    if (!intent) throw new QuestCardError('INTENT_NOT_FOUND', '未找到对应插卡预登记记录', 404);
+    if (userId && intent.userId !== String(userId)) throw new QuestCardError('FORBIDDEN', '无权取消他人的插卡预登记', 403);
+    if (intent.status === 'CANCELLED' || intent.status === 'EXPIRED') {
+      return { ...intent, alreadyCancelled: true };
+    }
+    if (intent.status !== 'PENDING') throw new QuestCardError('INVALID_STATE', `intent is ${intent.status}`, 409);
+
+    intent.status = 'CANCELLED';
+    intent.updatedAt = nowSec;
+    for (const cid of intent.cardIds) {
+      const c = this.cards.get(cid);
+      if (c && c.status === 'LOCKED_IN_ROUND') {
+        c.status = 'OWNED';
+        c.lockedRoundId = null;
+        c.updatedAt = nowSec;
+      }
+    }
+    this._logEvent('STAKE_INTENT_CANCEL', intent.cardIds[0], intent.userId, { intentId: intent.intentId }, nowSec);
+    return { ...intent, alreadyCancelled: false };
+  }
+
   async verifyStakeIntent(
-    { intentId, userId, stakeTxHash, onchainStakeRaw },
+    { intentId, userId, stakeTxHash, onchainStakeRaw, userReader = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
+    this._releaseExpiredStakeIntents(nowSec);
     const intent = this.stakeIntents.get(String(intentId || '').trim());
     if (!intent) throw new QuestCardError('INTENT_NOT_FOUND', '未找到对应插卡预登记记录', 404);
     if (userId && intent.userId !== String(userId)) throw new QuestCardError('FORBIDDEN', '无权核销他人的插卡记录', 403);
     if (intent.status === 'VERIFIED') return { ...intent, alreadyVerified: true, grantedDiscountVoucher: null };
     if (intent.status !== 'PENDING') throw new QuestCardError('INVALID_STATE', `intent is ${intent.status}`, 409);
 
-    const paid = parsePositiveBigInt(onchainStakeRaw, 'onchainStakeRaw');
-    if (paid < BigInt(intent.totalFaceRaw)) {
-      throw new QuestCardError('STAKE_AMOUNT_MISMATCH', '链上锁仓金额小于所选冲关卡总额度', 400);
-    }
-    if (!String(stakeTxHash || '').trim()) {
+    const txHashClean = String(stakeTxHash || '').trim();
+    if (!txHashClean) {
       throw new QuestCardError('TX_HASH_REQUIRED', 'stakeTxHash required', 400);
     }
 
+    if (this.requireOnchainVerification) {
+      if (typeof userReader !== 'function') {
+        throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上锁仓凭证读取器未配置，拒绝核销', 503);
+      }
+      let portfolio;
+      try {
+        portfolio = await userReader(intent.walletAddress, {
+          fromRound: intent.roundId,
+          toRound: intent.roundId,
+          roundIds: [intent.roundId],
+        });
+      } catch (e) {
+        throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', `链上锁仓凭证读取失败: ${e?.message || e}`, 503);
+      }
+      if (!portfolio?.ticketsAvailable) {
+        throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上锁仓凭证不可用，请稍后重试', 503);
+      }
+      const ticket = (portfolio.tickets || []).find((t) => Number(t.roundId) === intent.roundId);
+      const chainPrincipal = BigInt(String(ticket?.amountRaw ?? ticket?.principalRaw ?? '0'));
+      const requiredTotal = BigInt(intent.baselineStakeRaw || '0') + BigInt(intent.totalFaceRaw);
+      if (chainPrincipal < requiredTotal) {
+        throw new QuestCardError('ONCHAIN_TX_PENDING', '链上本轮锁仓金额尚未达到插卡所需额度，请稍后重试', 409);
+      }
+    } else {
+      const paid = parsePositiveBigInt(onchainStakeRaw, 'onchainStakeRaw');
+      if (paid < BigInt(intent.totalFaceRaw)) {
+        throw new QuestCardError('STAKE_AMOUNT_MISMATCH', '链上锁仓金额小于所选冲关卡总额度', 400);
+      }
+    }
+
+    this._assertAndClaimTxHashes([txHashClean], 'STAKE_VERIFY', intent.intentId, nowSec);
+
     intent.status = 'VERIFIED';
     intent.cardVerified = true;
-    intent.stakeTxHash = String(stakeTxHash).trim();
+    intent.stakeTxHash = txHashClean;
     intent.updatedAt = nowSec;
     for (const cid of intent.cardIds) {
       const c = this.cards.get(cid);
@@ -707,6 +967,12 @@ export class QuestCardEngine {
       orderMemo: null,
       lockUntil: null,
       buyTxHash: null,
+      feeTxHash: null,
+      appliedVoucherId: null,
+      lockedRoundId: null,
+      lockedAt: null,
+      paymentSubmitted: false,
+      reconcileStatus: null,
       sellerNetA9Raw: null,
       teamFeeA9Raw: null,
       createdAt: nowSec,
@@ -758,33 +1024,34 @@ export class QuestCardEngine {
     return formatListingRecord(listing);
   }
 
-  async listUserMarketOrders({ userId, status = null, limit = 50 } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  async listUserMarketOrders({ userId, status = null, limit = 50, offset = 0 } = {}, nowSec = Math.floor(Date.now() / 1000)) {
     this._releaseExpiredLocks(nowSec);
     const uid = String(userId || '').trim();
     const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
+    const safeOffset = Math.max(0, Math.min(Number.MAX_SAFE_INTEGER - 101, Math.floor(Number(offset) || 0)));
     const items = [...this.listings.values()]
       .filter((l) => l.sellerUserId === uid || l.buyerUserId === uid)
       .filter((l) => (!status ? true : l.status === status))
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .slice(0, safeLimit)
+      .sort((a, b) => b.createdAt - a.createdAt || b.listingId.localeCompare(a.listingId))
+      .slice(safeOffset, safeOffset + safeLimit + 1)
       .map((l) => ({ ...formatListingRecord(l), role: l.sellerUserId === uid ? 'seller' : 'buyer' }));
-    return { items };
+    return { items: items.slice(0, safeLimit), nextOffset: items.length > safeLimit ? safeOffset + safeLimit : null };
   }
 
-  async listMarketListings({ tier = null, limit = 50, roundId = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  async listMarketListings({ tier = null, limit = 50, offset = 0, roundId = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
     this._releaseExpiredLocks(nowSec);
     const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
+    const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
     const filterTier = tier ? normalizeTier(tier) : null;
     const openAll = [...this.listings.values()].filter((l) => l.status === 'OPEN');
-    const filtered = openAll
+    const sorted = openAll
       .filter((l) => (!filterTier ? true : l.tier === filterTier))
       .sort((a, b) => {
         const diff = BigInt(a.askA9Raw) - BigInt(b.askA9Raw);
         if (diff !== 0n) return diff < 0n ? -1 : 1;
         return a.createdAt - b.createdAt;
-      })
-      .slice(0, safeLimit)
-      .map(formatListingRecord);
+      });
+    const filtered = sorted.slice(safeOffset, safeOffset + safeLimit).map(formatListingRecord);
 
     const floorByTier = {};
     for (const t of TIER_ORDER) {
@@ -812,13 +1079,23 @@ export class QuestCardEngine {
         filledAt: l.updatedAt,
       }));
     const supplyCaps = roundId ? await this.getRoundSupplyStatus(roundId) : null;
-    return { items: filtered, floorByTier, recentTrades, supplyCaps, teamWalletAddress: this.teamWalletAddress };
+    return {
+      items: filtered,
+      totalOpen: sorted.length,
+      limit: safeLimit,
+      offset: safeOffset,
+      floorByTier,
+      recentTrades,
+      supplyCaps,
+      teamWalletAddress: this.teamWalletAddress,
+    };
   }
 
   async lockListingForBuy(
     { listingId, buyerUserId, buyerWalletAddress, currentRoundId = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
+    const teamWallet = this._requireTeamWallet();
     this._releaseExpiredLocks(nowSec);
     const uid = String(buyerUserId || '').trim();
     if (!uid || !buyerWalletAddress) throw new QuestCardError('BAD_REQUEST', 'buyerUserId and buyerWalletAddress required', 400);
@@ -837,6 +1114,9 @@ export class QuestCardEngine {
       const vKey = `${uid}:${Number(currentRoundId)}`;
       const voucher = this.discountVouchers.get(vKey);
       if (voucher && voucher.status === 'AVAILABLE') {
+        voucher.status = 'LOCKED';
+        voucher.usedListingId = listing.listingId;
+        voucher.updatedAt = nowSec;
         feeBps = voucher.feeBps;
         appliedVoucherId = voucher.voucherId;
       }
@@ -852,10 +1132,15 @@ export class QuestCardEngine {
     listing.feeBps = split.feeBps;
     listing.sellerNetA9Raw = split.sellerNetA9Raw;
     listing.teamFeeA9Raw = split.teamFeeA9Raw;
+    listing.appliedVoucherId = appliedVoucherId;
+    listing.lockedRoundId = currentRoundId ? Number(currentRoundId) : null;
+    listing.lockedAt = nowSec;
+    listing.paymentSubmitted = false;
+    listing.reconcileStatus = null;
     listing.lockUntil = nowSec + MARKET_LOCK_TTL_SEC;
     listing.updatedAt = nowSec;
 
-    this._logEvent('LOCK', listing.cardId, uid, { listingId: listing.listingId, memo, lockUntil: listing.lockUntil, feeBps: split.feeBps }, nowSec);
+    this._logEvent('LOCK', listing.cardId, uid, { listingId: listing.listingId, memo, lockUntil: listing.lockUntil, feeBps: split.feeBps, appliedVoucherId }, nowSec);
     return {
       listing: formatListingRecord(listing),
       appliedVoucherId,
@@ -864,43 +1149,95 @@ export class QuestCardEngine {
       dualTransferPlan: {
         memo,
         sellerTransfer: { to: listing.sellerWalletAddress, a9AmountRaw: split.sellerNetA9Raw, memo },
-        teamFeeTransfer: { to: this.teamWalletAddress, a9AmountRaw: split.teamFeeA9Raw, memo },
+        teamFeeTransfer: { to: teamWallet, a9AmountRaw: split.teamFeeA9Raw, memo },
       },
     };
   }
 
   async confirmListingTrade(
-    { listingId, buyerUserId, txHash, sellerPaidA9Raw, teamFeePaidA9Raw, memo, currentRoundId = null },
+    { listingId, buyerUserId, txHash, sellerPaidA9Raw, teamFeePaidA9Raw, memo, paymentSubmitted = false },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
+    const teamWallet = this._requireTeamWallet();
     const listing = this.listings.get(String(listingId || '').trim());
     if (!listing) throw new QuestCardError('LISTING_NOT_FOUND', '未找到对应挂单', 404);
     if (listing.status === 'FILLED') return { listing: formatListingRecord(listing), alreadyFilled: true };
 
     const uid = String(buyerUserId || '').trim();
     if (listing.status !== 'LOCKED' || listing.buyerUserId !== uid) {
-      // Late payment after lock expiry -> record into refund_queue audit
       this._logEvent('REFUND_QUEUE', listing.cardId, uid, { listingId: listing.listingId, txHash, reason: 'LOCK_EXPIRED_OR_NOT_OWNER', sellerPaidA9Raw, teamFeePaidA9Raw }, nowSec);
       throw new QuestCardError('LOCK_EXPIRED', '锁单已超时失效，该笔支付已记入异常核对队列', 409);
     }
-    if (listing.lockUntil && nowSec > listing.lockUntil) {
+    const alreadySubmitted = Boolean(listing.paymentSubmitted);
+    if (listing.lockUntil && nowSec > listing.lockUntil && !alreadySubmitted) {
       this._releaseExpiredLocks(nowSec);
       this._logEvent('REFUND_QUEUE', listing.cardId, uid, { listingId: listing.listingId, txHash, reason: 'LOCK_EXPIRED_AT_CONFIRM', sellerPaidA9Raw, teamFeePaidA9Raw }, nowSec);
       throw new QuestCardError('LOCK_EXPIRED', '锁单已超时失效，该笔支付已记入异常核对队列', 409);
     }
-    if (!String(txHash || '').trim() || String(memo || '').trim() !== listing.orderMemo) {
-      throw new QuestCardError('PAYMENT_MEMO_MISMATCH', '交易哈希或支付备注不匹配', 400);
+    if (String(memo || '').trim() !== listing.orderMemo) {
+      throw new QuestCardError('PAYMENT_MEMO_MISMATCH', '支付备注不匹配', 400);
     }
 
-    const sPaid = parsePositiveBigInt(sellerPaidA9Raw, 'sellerPaidA9Raw');
-    const tPaid = BigInt(String(teamFeePaidA9Raw ?? '0'));
-    if (sPaid < BigInt(listing.sellerNetA9Raw) || tPaid < BigInt(listing.teamFeeA9Raw)) {
-      this._logEvent('REFUND_QUEUE', listing.cardId, uid, { listingId: listing.listingId, txHash, reason: 'UNDERPAID', sellerPaidA9Raw, teamFeePaidA9Raw }, nowSec);
-      throw new QuestCardError('PAYMENT_UNDERPAID', '实付 A9 金额不足，已记入异常核对队列', 400);
+    if (paymentSubmitted && !listing.paymentSubmitted) {
+      listing.paymentSubmitted = true;
+      listing.updatedAt = nowSec;
     }
+
+    let realTxHash = null;
+    let feeTxHash = null;
+    let txHashesToClaim = [];
+    if (this.requireOnchainVerification) {
+      if (txHash) this._assertTxHashesUnused([txHash]);
+      let proof;
+      try {
+        proof = await requireOnchainTransfers({
+          verifier: this.onchainTransferVerifier,
+          required: true,
+          senderAddress: listing.buyerWalletAddress,
+          expectedTransfers: [
+            { destination: listing.sellerWalletAddress, minAmountRaw: listing.sellerNetA9Raw, memo: listing.orderMemo },
+            { destination: teamWallet, minAmountRaw: listing.teamFeeA9Raw, memo: listing.orderMemo },
+          ],
+          minUtime: listing.lockedAt || listing.createdAt,
+        });
+      } catch (e) {
+        if (e?.code === 'PARTIAL_PAYMENT_DETECTED') {
+          listing.paymentSubmitted = true;
+          listing.reconcileStatus = 'PARTIAL_PAYMENT';
+          listing.updatedAt = nowSec;
+          this._logEvent('PARTIAL_PAYMENT_RECONCILE', listing.cardId, uid, {
+            listingId: listing.listingId,
+            matchedTransfers: e.matchedTransfers || [],
+            txHashes: e.txHashes || [],
+          }, nowSec);
+        } else if (e?.code === 'ONCHAIN_TX_PENDING' && paymentSubmitted) {
+          listing.paymentSubmitted = true;
+          listing.updatedAt = nowSec;
+        }
+        throw e;
+      }
+      realTxHash = proof.txHash;
+      feeTxHash = proof.feeTxHash || proof.txHash;
+      txHashesToClaim = proof.txHashes;
+    } else {
+      if (!String(txHash || '').trim()) throw new QuestCardError('TX_HASH_REQUIRED', 'txHash required', 400);
+      const sPaid = parsePositiveBigInt(sellerPaidA9Raw, 'sellerPaidA9Raw');
+      const tPaid = BigInt(String(teamFeePaidA9Raw ?? '0'));
+      if (sPaid < BigInt(listing.sellerNetA9Raw) || tPaid < BigInt(listing.teamFeeA9Raw)) {
+        this._logEvent('REFUND_QUEUE', listing.cardId, uid, { listingId: listing.listingId, txHash, reason: 'UNDERPAID', sellerPaidA9Raw, teamFeePaidA9Raw }, nowSec);
+        throw new QuestCardError('PAYMENT_UNDERPAID', '实付 A9 金额不足，已记入异常核对队列', 400);
+      }
+      realTxHash = String(txHash).trim();
+      feeTxHash = realTxHash;
+      txHashesToClaim = [realTxHash];
+    }
+
+    this._assertAndClaimTxHashes(txHashesToClaim, 'MARKET_FILL', listing.listingId, nowSec);
 
     listing.status = 'FILLED';
-    listing.buyTxHash = String(txHash).trim();
+    listing.buyTxHash = realTxHash;
+    listing.feeTxHash = feeTxHash;
+    listing.reconcileStatus = null;
     listing.updatedAt = nowSec;
     const card = this.cards.get(listing.cardId);
     if (card) {
@@ -909,33 +1246,57 @@ export class QuestCardEngine {
       card.status = 'OWNED';
       card.updatedAt = nowSec;
     }
-    if (currentRoundId && listing.feeBps === MARKET_DISCOUNT_FEE_BPS) {
-      const vKey = `${uid}:${Number(currentRoundId)}`;
-      const voucher = this.discountVouchers.get(vKey);
-      if (voucher && voucher.status === 'AVAILABLE') {
-        voucher.status = 'USED';
-        voucher.usedListingId = listing.listingId;
-        voucher.updatedAt = nowSec;
+    // 消费锁单时冻结的专属折扣券（跨轮确认也严格按锁单快照执行）
+    if (listing.appliedVoucherId) {
+      for (const v of this.discountVouchers.values()) {
+        if (v.voucherId === listing.appliedVoucherId && (v.status === 'LOCKED' || v.status === 'AVAILABLE')) {
+          v.status = 'USED';
+          v.usedListingId = listing.listingId;
+          v.updatedAt = nowSec;
+        }
       }
     }
-    this._logEvent('FILL', listing.cardId, uid, { listingId: listing.listingId, txHash: listing.buyTxHash, askA9Raw: listing.askA9Raw, teamFeeA9Raw: listing.teamFeeA9Raw }, nowSec);
+    this._logEvent('FILL', listing.cardId, uid, { listingId: listing.listingId, txHash: listing.buyTxHash, feeTxHash: listing.feeTxHash, askA9Raw: listing.askA9Raw, teamFeeA9Raw: listing.teamFeeA9Raw }, nowSec);
     return { listing: formatListingRecord(listing), card: formatCardRecord(card), alreadyFilled: false };
   }
 
   async buyOfficialCapCard(
-    { userId, walletAddress, tier, txHash, paidA9Raw },
+    { userId, walletAddress, tier, txHash, paidA9Raw, memo = null, minUtime = 0 },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
+    const teamWallet = this._requireTeamWallet();
     const t = normalizeTier(tier);
     const spec = QUEST_CARD_TIERS[t];
     if (!spec.officialCapPriceRaw) {
       throw new QuestCardError('CAP_VALVE_UNAVAILABLE', `${t} 无官方封顶价兜底通道，请直接在集市购买`, 400);
     }
-    const paid = parsePositiveBigInt(paidA9Raw, 'paidA9Raw');
-    if (paid < BigInt(spec.officialCapPriceRaw)) {
-      throw new QuestCardError('PAYMENT_UNDERPAID', `官方封顶价需支付 ${spec.officialCapPriceRaw} raw A9`, 400);
+
+    let realTxHash = null;
+    let paidStr = spec.officialCapPriceRaw;
+    if (this.requireOnchainVerification) {
+      if (!memo || !new RegExp(`^cap:${t}:\\d+$`).test(String(memo).trim())) {
+        throw new QuestCardError('CAP_MEMO_INVALID', `官方封顶购卡 memo 缺失或格式错误（须为 cap:${t}:<ts>）`, 400);
+      }
+      if (txHash) this._assertTxHashesUnused([txHash]);
+      const proof = await requireOnchainTransfers({
+        verifier: this.onchainTransferVerifier,
+        required: true,
+        senderAddress: walletAddress,
+        expectedTransfers: [{ destination: teamWallet, minAmountRaw: spec.officialCapPriceRaw, memo: String(memo).trim() }],
+        minUtime,
+      });
+      realTxHash = proof.txHash;
+      this._assertAndClaimTxHashes(proof.txHashes, 'OFFICIAL_CAP', `${userId}:${t}`, nowSec);
+    } else {
+      const paid = parsePositiveBigInt(paidA9Raw, 'paidA9Raw');
+      if (paid < BigInt(spec.officialCapPriceRaw)) {
+        throw new QuestCardError('PAYMENT_UNDERPAID', `官方封顶价需支付 ${spec.officialCapPriceRaw} raw A9`, 400);
+      }
+      if (!String(txHash || '').trim()) throw new QuestCardError('TX_HASH_REQUIRED', 'txHash required', 400);
+      realTxHash = String(txHash).trim();
+      paidStr = paid.toString();
+      this._assertAndClaimTxHashes([realTxHash], 'OFFICIAL_CAP', `${userId}:${t}`, nowSec);
     }
-    if (!String(txHash || '').trim()) throw new QuestCardError('TX_HASH_REQUIRED', 'txHash required', 400);
 
     const card = await this.mintCard(
       {
@@ -945,11 +1306,11 @@ export class QuestCardEngine {
         tradable: false, // Official cap card is strictly bound & non-tradable
         fusable: false,
         sourceKind: 'OFFICIAL_CAP',
-        sourceRef: String(txHash).trim(),
+        sourceRef: realTxHash,
       },
       nowSec,
     );
-    this._logEvent('OFFICIAL_CAP', card.cardId, userId, { tier: t, txHash, paidA9Raw: paid.toString(), teamWalletAddress: this.teamWalletAddress }, nowSec);
-    return { card, paidA9Raw: paid.toString(), teamWalletAddress: this.teamWalletAddress };
+    this._logEvent('OFFICIAL_CAP', card.cardId, userId, { tier: t, txHash: realTxHash, paidA9Raw: paidStr, teamWalletAddress: teamWallet }, nowSec);
+    return { card, paidA9Raw: paidStr, teamWalletAddress: teamWallet };
   }
 }

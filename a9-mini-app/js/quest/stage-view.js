@@ -34,6 +34,10 @@ import {
   cancelWarmup,
   fetchRoundReport,
   createHistoricalRoundLoader,
+  createQuestCardStakeIntent,
+  prepareQuestCardStakeSigning,
+  verifyQuestCardStakeIntent,
+  cancelQuestCardStakeIntent,
 } from '../data.js';
 import { openRoundReportShareSheet, formatShareSnapshotTime } from '../share.js';
 import {
@@ -555,8 +559,17 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
 
     const inp = document.getElementById('q-stake-input');
     const slider = document.getElementById('q-stake-slider');
+    let selectedCardSlots = [];
     const slotsHost = document.getElementById('qc-stake-slots-host');
-    if (slotsHost) mountStakeCardSlots(slotsHost, { inputEl: inp, navigate });
+    if (slotsHost) {
+      mountStakeCardSlots(slotsHost, {
+        inputEl: inp,
+        navigate,
+        onSlotsChanged: (res) => {
+          selectedCardSlots = Array.isArray(res?.slots) ? res.slots : [];
+        },
+      });
+    }
     const errEl = document.getElementById('q-stake-err');
     const submitBtn = document.getElementById('q-stake-submit');
     const winValEl = document.getElementById('q-oc-win-val');
@@ -892,12 +905,25 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             throw new Error(L('持仓票据或钱包信息已变化，请刷新后重新确认', 'Ticket or wallet state changed; refresh and confirm again.'));
           }
           userJettonWallet = postJettonWallet;
+          const cardIdsToLock = selectedCardSlots.map((card) => card?.cardId).filter(Boolean);
+          if (!store.state.round?.protocolConfig?.questCards?.stakeEnabled || cardIdsToLock.length < 1 || cardIdsToLock.length > 3) {
+            throw new Error(L('选好 1–3 张可用冲关卡后再锁仓', 'Select 1–3 available Quest Cards before locking.'));
+          }
+          const intentRes = await createQuestCardStakeIntent({ roundId, cardIds: cardIdsToLock, walletAddress: wallet });
+          const createdIntentId = intentRes?.intentId;
+          if (!createdIntentId || BigInt(intentRes.requiredStakeA9Raw ?? '0') !== BigInt(amountA9Raw)) {
+            if (createdIntentId) await cancelQuestCardStakeIntent(createdIntentId).catch(() => {});
+            throw new Error(L('锁仓金额与冲关卡不一致，请重新选卡', 'The lock amount does not match the selected cards.'));
+          }
+          const signing = await prepareQuestCardStakeSigning(createdIntentId, wallet);
           await tonConnect.sendV15StakeA9({
             userJettonWallet,
             roundController,
             userAddress: wallet,
             amountA9Raw,
             roundId,
+            queryId: BigInt(intentRes.stakeQueryId),
+            expiresAt: signing.expiresAt,
           });
           A9Haptic.success();
           const tx = pendingTxManager.start({
@@ -919,7 +945,19 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
               }
               return false;
             },
-            onConfirmed: () => {
+            onConfirmed: async () => {
+              if (createdIntentId) {
+                try {
+                  await verifyQuestCardStakeIntent({
+                    intentId: createdIntentId,
+                    stakeTxHash: null,
+                    onchainStakeRaw: amountA9Raw,
+                    walletAddress: wallet,
+                  });
+                } catch (_) {
+                  // 核销网络瞬态失败时，服务端 PENDING 预登记单支持售后再次核销
+                }
+              }
               showToast(L('锁仓已确认上链！', 'Lock confirmed on-chain!'));
               paint();
             },
@@ -928,6 +966,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         } catch (e) {
           A9Haptic.error();
           showToast(e?.message || L('发起锁仓失败，请重试', 'Lock transaction failed'), 'error');
+          if (submitBtn.isConnected) syncPreview();
         }
       };
     }

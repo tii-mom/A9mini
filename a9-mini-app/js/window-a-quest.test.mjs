@@ -353,11 +353,11 @@ test('A2: First lock defaults to 100 A9 (even with 48,200 balance); 321 A9 persi
     assert.equal(loseValEl.textContent, '退 288.9 A9');
     assert.equal(loseSubEl.textContent, '止损销毁 32.1 A9');
 
-    // 6. User reviews updated 321 A9 Standard bill and re-confirms -> exactly 1 send
+    // 6. User reviews the revised bill. Live signing requires a card intent.
     let secondConfirmSpec = null;
     tonConnect.confirmBeforeSign = async (spec) => { secondConfirmSpec = spec; return true; };
     await submitBtn.onclick();
-    assert.equal(sendCalls, 1, 'After re-confirming updated bill, sends once');
+    assert.equal(sendCalls, 0, 'Reconfirming a manual amount cannot send a transaction');
     assert.equal(secondConfirmSpec.principalText, '321 A9');
     assert.match(secondConfirmSpec.note, /未通关退 288\.9 A9 \/ 销毁 32\.1 A9/);
 

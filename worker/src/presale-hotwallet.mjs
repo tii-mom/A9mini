@@ -213,6 +213,48 @@ function newQueryId() {
   return (n > 0n ? n : 1n).toString();
 }
 
+export async function retryPaidChestCardJobs({ db, questCardEngine, nowSec, limit = 10 }) {
+  const result = await db.prepare(
+    `SELECT jobs.order_id, jobs.completed_at, orders.tg_user_id, orders.wallet_key,
+            orders.wallet_address, orders.sku_id, orders.ton_nano
+     FROM quest_card_chest_jobs jobs JOIN presale_orders orders USING (order_id)
+     WHERE jobs.status = 'PENDING' AND jobs.next_attempt_at <= ? AND orders.status = 'COMPLETED'
+     ORDER BY jobs.next_attempt_at, jobs.order_id LIMIT ?`,
+  ).bind(nowSec, Math.min(50, Math.max(1, Math.floor(Number(limit) || 10)))).all();
+  for (const job of result?.results || []) {
+    let status = 'DONE';
+    let errorCode = null;
+    try {
+      const skuId = job.sku_id || CHEST_MALL_NANO_TO_SKU[String(job.ton_nano)] || null;
+      if (skuId) {
+        // Use the order completion time, never the retry time, to select the round and early window.
+        const round = await db.prepare(
+          `SELECT round_id, stake_open_at, stake_close_at, early_window_seconds FROM rounds_cache
+           WHERE stake_open_at > 0 AND stake_open_at <= ?
+           ORDER BY stake_open_at DESC, round_id DESC LIMIT 1`,
+        ).bind(job.completed_at).first();
+        if (!round) throw new PresaleError('CHEST_ROUND_UNAVAILABLE', 'Order completion round is unavailable', 503);
+        const inFirst6h = job.completed_at < Math.min(round.stake_close_at, round.stake_open_at + round.early_window_seconds);
+        await questCardEngine.mintChestCards({
+          userId: job.tg_user_id || job.wallet_key || job.wallet_address,
+          walletAddress: job.wallet_address,
+          skuId,
+          orderId: job.order_id,
+          roundId: round.round_id,
+          inFirst6h,
+        }, nowSec);
+      }
+    } catch (error) {
+      errorCode = error?.code || 'CHEST_JOB_ERROR';
+      status = ['CHEST_RECONCILIATION_REQUIRED', 'UNKNOWN_SKU'].includes(errorCode) ? 'NEEDS_REVIEW' : 'PENDING';
+    }
+    await db.prepare(
+      `UPDATE quest_card_chest_jobs SET status = ?, last_error = ?, next_attempt_at = ?
+       WHERE order_id = ? AND status = 'PENDING'`,
+    ).bind(status, errorCode, status === 'PENDING' ? nowSec + 60 : nowSec, job.order_id).run();
+  }
+}
+
 export class PresaleEngine {
   constructor({
     repo,
@@ -991,11 +1033,10 @@ export class PresaleEngine {
         if (amountRaw > 0n) credit = { orderId: order.orderId, referrer: order.referrerId, amountRaw: amountRaw.toString(), status: 'PENDING', createdAt: nowSec, updatedAt: nowSec };
       }
       await this.repo.completeA9(p.payoutId, p.orderId, txHash, credit, nowSec);
-      // 付费宝箱订单 COMPLETED 后自动铸 Quest Card；铸卡失败只告警，绝不回滚已确认的 A9 发币状态。
-      if (order && this.questCardEngine && typeof this.questCardEngine.mintChestCards === 'function' && !this.mintedChestOrderIds.has(order.orderId)) {
+      // 付费宝箱订单 COMPLETED 后自动铸 Quest Card；依赖持久化掉落计划幂等，失败时允许重跑补齐。
+      if (order && !this.repo.db && this.questCardEngine && typeof this.questCardEngine.mintChestCards === 'function' && !this.mintedChestOrderIds.has(order.orderId)) {
         const completedOrder = await this.repo.getOrder(order.orderId);
         if (completedOrder?.status === PRESALE_STATUS.COMPLETED) {
-          this.mintedChestOrderIds.add(order.orderId);
           try {
             const skuId = order.skuId || CHEST_MALL_NANO_TO_SKU[String(order.tonNano ?? '')] || null;
             let roundId = null;
@@ -1017,6 +1058,7 @@ export class PresaleEngine {
                 },
                 nowSec,
               );
+              this.mintedChestOrderIds.add(order.orderId);
             }
           } catch (e) {
             const msg = String(e?.message || e).slice(0, 300);
@@ -1312,13 +1354,19 @@ export class PresaleEngine {
           }
         }
         let verified = false;
+        let lookupError = false;
         try {
           const check = typeof questCardEngine?.isWalletCardVerifiedForRound === 'function'
             ? await questCardEngine.isWalletCardVerifiedForRound(refereeWallet, rId > 0 ? rId : null)
             : null;
           verified = check?.verified === true;
         } catch {
-          verified = false;
+          lookupError = true;
+        }
+        if (lookupError) {
+          // 瞬态查询故障保持 PENDING，下一周期重试，绝不误判为永久跳过
+          s.deferred += 1;
+          continue;
         }
         if (!verified) {
           await this.repo.patchCredit(c.orderId, { status: 'SKIPPED_CARD_UNVERIFIED', cardVerified: 0, updatedAt: nowSec });

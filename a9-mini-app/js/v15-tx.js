@@ -432,10 +432,11 @@ export function buildV15StakeTx({
   queryId = BigInt(Date.now()),
   protocolVersion = 'v17',
   network = null,
+  expiresAt = null,
 }) {
   assertValidBasechainAddress(userJettonWallet, 'userJettonWallet', network);
   return {
-    validUntil: resolveValidUntil(null),
+    validUntil: resolveValidUntil(expiresAt),
     messages: [
       {
         address: userJettonWallet,
@@ -517,6 +518,7 @@ export function buildDualA9MarketTransferTx({
   userAddress,
   queryId = BigInt(Date.now()),
   network = null,
+  expiresAt = null,
 }) {
   assertValidBasechainAddress(userJettonWallet, 'userJettonWallet', network);
   assertValidBasechainAddress(sellerAddress, 'sellerAddress', network);
@@ -531,7 +533,7 @@ export function buildDualA9MarketTransferTx({
     payload: encodeJettonTransferWithMemoBoc({ ...shared, destination, amountA9Raw }),
   });
   return {
-    validUntil: resolveValidUntil(null),
+    validUntil: resolveValidUntil(expiresAt),
     messages: [
       message(sellerAddress, sellerA9Raw),
       message(teamWallet, teamFeeA9Raw),
@@ -548,6 +550,7 @@ export function buildA9FusionFeeTx({
   userAddress,
   queryId = BigInt(Date.now()),
   network = null,
+  expiresAt = null,
 }) {
   assertValidBasechainAddress(userJettonWallet, 'userJettonWallet', network);
   assertValidBasechainAddress(teamWallet, 'teamWallet', network);

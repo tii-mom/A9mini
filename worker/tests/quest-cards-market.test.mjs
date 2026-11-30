@@ -12,6 +12,8 @@ import {
   A9_RAW,
 } from '../src/quest-card-engine.mjs';
 import { D1QuestCardEngine } from '../src/d1-quest-card-store.mjs';
+import { TonCenterClient } from '../src/toncenter.mjs';
+import { addressKey } from '../src/ton-address.mjs';
 import { PresaleHotWalletEngine } from '../src/presale-hotwallet.mjs';
 import { PromoHotWalletEngine } from '../src/promo-hotwallet.mjs';
 import { createApiRouter } from '../src/api.mjs';
@@ -275,6 +277,266 @@ for (const backend of ['memory', 'd1']) {
   });
 }
 
+// docs/28 · 可控链上核验器：state=confirmed 才返回真实 txHash；pending/rpc 模拟未确认与 RPC 故障。
+function makeOnchainVerifier({ state = 'confirmed', txHash = '0xdocs28realhash', calls = [] } = {}) {
+  const ctrl = { state, txHash, calls };
+  const verifier = async (args) => {
+    ctrl.calls.push(args);
+    if (ctrl.state === 'rpc') return { verified: false, rpcError: true, reason: 'V3_UNAVAILABLE: mock' };
+    if (ctrl.state !== 'confirmed') {
+      return { verified: false, pending: true, matchedCount: 0, reason: 'ONCHAIN_TRANSFER_NOT_FOUND' };
+    }
+    return {
+      verified: true,
+      txHash: ctrl.txHash,
+      matchedTransfers: args.expectedTransfers.map(() => ({ txHash: ctrl.txHash })),
+    };
+  };
+  ctrl.verifier = verifier;
+  return { verifier, ctrl };
+}
+
+for (const backend of ['memory', 'd1']) {
+  const makeVerifiedEngine = (ctrl) => {
+    const opts = { requireOnchainVerification: true, onchainTransferVerifier: ctrl.verifier };
+    if (backend === 'd1') return new D1QuestCardEngine({ db: createSqliteD1(MIGRATIONS), ...opts });
+    return new QuestCardEngine(opts);
+  };
+
+  await test(`[${backend}] docs/28 · confirmListingTrade fails closed on fake hash / partial chain payment / RPC, writes real txHash and blocks replay`, async () => {
+    const chain = makeOnchainVerifier({ state: 'pending', txHash: '0xdocs28dualreal1' });
+    const engine = makeVerifiedEngine(chain.ctrl);
+    const ask = String(100n * A9_RAW);
+    const card = await engine.mintCard({ userId: '6101', walletAddress: W_SELLER, tier: 'T3', tradable: true, sourceKind: 'CHEST' }, 10000);
+    const listing = await engine.createListing({ userId: '6101', walletAddress: W_SELLER, cardId: card.cardId, askA9Raw: ask }, 10001);
+    const lock = await engine.lockListingForBuy({ listingId: listing.listingId, buyerUserId: '6102', buyerWalletAddress: W_BUYER1 }, 10002);
+    const plan = lock.dualTransferPlan;
+
+    // 前端伪造 hash + 链上未确认：拒绝且锁单不释放。
+    await assert.rejects(
+      () => engine.confirmListingTrade({
+        listingId: listing.listingId,
+        buyerUserId: '6102',
+        txHash: 'tx_fake_dual_1',
+        sellerPaidA9Raw: plan.sellerTransfer.a9AmountRaw,
+        teamFeePaidA9Raw: plan.teamFeeTransfer.a9AmountRaw,
+        memo: plan.memo,
+      }, 10010),
+      { code: 'ONCHAIN_TX_PENDING', status: 409 },
+    );
+    assert.equal((await engine.listUserMarketOrders({ userId: '6102', status: 'LOCKED' }, 10011)).items.length, 1);
+    assert.equal(chain.ctrl.calls.length, 1);
+    assert.equal(chain.ctrl.calls[0].senderAddress, W_BUYER1);
+    assert.equal(chain.ctrl.calls[0].expectedTransfers.length, 2);
+    assert.equal(chain.ctrl.calls[0].expectedTransfers[0].destination, W_SELLER);
+    assert.equal(chain.ctrl.calls[0].expectedTransfers[0].minAmountRaw, String(96n * A9_RAW));
+    assert.equal(chain.ctrl.calls[0].expectedTransfers[0].memo, plan.memo);
+    assert.equal(chain.ctrl.calls[0].expectedTransfers[1].destination, DEFAULT_TEAM_WALLET);
+    assert.equal(chain.ctrl.calls[0].expectedTransfers[1].minAmountRaw, String(4n * A9_RAW));
+    assert.equal(chain.ctrl.calls[0].expectedTransfers[1].memo, plan.memo);
+
+    // 只收到卖家 96% / memo 不符：即使前端自报足额，也绝不入账。
+    chain.ctrl.state = 'partial';
+    await assert.rejects(
+      () => engine.confirmListingTrade({
+        listingId: listing.listingId,
+        buyerUserId: '6102',
+        txHash: null,
+        sellerPaidA9Raw: String(1_000n * A9_RAW),
+        teamFeePaidA9Raw: String(1_000n * A9_RAW),
+        memo: plan.memo,
+      }, 10012),
+      { code: 'ONCHAIN_TX_PENDING', status: 409 },
+    );
+    assert.equal((await engine.listUserMarketOrders({ userId: '6102', status: 'LOCKED' }, 10013)).items.length, 1);
+
+    chain.ctrl.state = 'rpc';
+    await assert.rejects(
+      () => engine.confirmListingTrade({
+        listingId: listing.listingId,
+        buyerUserId: '6102',
+        txHash: null,
+        sellerPaidA9Raw: '1',
+        teamFeePaidA9Raw: '1',
+        memo: plan.memo,
+      }, 10014),
+      { code: 'ONCHAIN_VERIFIER_UNAVAILABLE', status: 503 },
+    );
+
+    // 两笔链上实单确认：以真实 txHash 落库，完全忽略前端自报金额。
+    chain.ctrl.state = 'confirmed';
+    const filled = await engine.confirmListingTrade({
+      listingId: listing.listingId,
+      buyerUserId: '6102',
+      txHash: 'tx_fake_dual_1',
+      sellerPaidA9Raw: '1',
+      teamFeePaidA9Raw: '0',
+      memo: plan.memo,
+    }, 10020);
+    assert.equal(filled.listing.status, 'FILLED');
+    assert.equal(filled.listing.buyTxHash, '0xdocs28dualreal1');
+    assert.equal(filled.card.ownerUserId, '6102');
+
+    // 同一真实 txHash 重放到第二笔挂单：拒绝，第二笔保持 LOCKED。
+    const card2 = await engine.mintCard({ userId: '6101', walletAddress: W_SELLER, tier: 'T3', tradable: true, sourceKind: 'CHEST' }, 10030);
+    const listing2 = await engine.createListing({ userId: '6101', walletAddress: W_SELLER, cardId: card2.cardId, askA9Raw: ask }, 10031);
+    const lock2 = await engine.lockListingForBuy({ listingId: listing2.listingId, buyerUserId: '6103', buyerWalletAddress: W_BUYER2 }, 10032);
+    await assert.rejects(
+      () => engine.confirmListingTrade({
+        listingId: listing2.listingId,
+        buyerUserId: '6103',
+        txHash: 'tx_fake_dual_2',
+        sellerPaidA9Raw: lock2.dualTransferPlan.sellerTransfer.a9AmountRaw,
+        teamFeePaidA9Raw: lock2.dualTransferPlan.teamFeeTransfer.a9AmountRaw,
+        memo: lock2.dualTransferPlan.memo,
+      }, 10033),
+      { code: 'TX_HASH_ALREADY_USED', status: 409 },
+    );
+    assert.equal((await engine.listUserMarketOrders({ userId: '6103', status: 'LOCKED' }, 10034)).items.length, 1);
+  });
+
+  await test(`[${backend}] docs/28 · fuseCards requires real on-chain fee, keeps 11 cards on pending and blocks txHash replay`, async () => {
+    const chain = makeOnchainVerifier({ state: 'pending', txHash: '0xdocs28fusereal1' });
+    const engine = makeVerifiedEngine(chain.ctrl);
+    const mint11 = async (prefix, baseTs) => {
+      const ids = [];
+      for (let i = 0; i < FUSION_INPUT_COUNT; i += 1) {
+        const c = await engine.mintCard(
+          { userId: '6201', walletAddress: W_SELLER, tier: 'T1', tradable: true, sourceKind: 'CHEST' },
+          baseTs + i,
+        );
+        ids.push(c.cardId);
+      }
+      return ids;
+    };
+    const ids = await mint11('a', 11000);
+    const memo = 'fuse:T1:1700000000';
+
+    await assert.rejects(
+      () => engine.fuseCards({ userId: '6201', walletAddress: W_SELLER, cardIds: ids, fusionFeeMemo: null }, 11100),
+      { code: 'FUSION_MEMO_INVALID' },
+    );
+    assert.equal(chain.ctrl.calls.length, 0);
+
+    await assert.rejects(
+      () => engine.fuseCards({ userId: '6201', walletAddress: W_SELLER, cardIds: ids, fusionFeeTxHash: 'tx_fake_fuse', fusionFeeMemo: memo }, 11101),
+      { code: 'ONCHAIN_TX_PENDING', status: 409 },
+    );
+    assert.equal(chain.ctrl.calls.length, 1);
+    assert.deepEqual(chain.ctrl.calls[0].expectedTransfers, [{ destination: DEFAULT_TEAM_WALLET, minAmountRaw: QUEST_CARD_TIERS.T1.fusionFeeA9Raw, memo }]);
+    assert.equal((await engine.listUserCards('6201', { status: 'OWNED', tier: 'T1' }, 11102)).cards.length, FUSION_INPUT_COUNT);
+
+    chain.ctrl.state = 'confirmed';
+    const fused = await engine.fuseCards({ userId: '6201', walletAddress: W_SELLER, cardIds: ids, fusionFeeTxHash: 'tx_fake_fuse', fusionFeeMemo: memo }, 11103);
+    assert.equal(fused.burnedCount, FUSION_INPUT_COUNT);
+    assert.equal(fused.outputCard.tier, 'T2');
+    assert.equal(fused.outputCard.sourceRef, '0xdocs28fusereal1');
+
+    const ids2 = await mint11('b', 11200);
+    await assert.rejects(
+      () => engine.fuseCards({ userId: '6201', walletAddress: W_SELLER, cardIds: ids2, fusionFeeTxHash: 'tx_fake_fuse_2', fusionFeeMemo: 'fuse:T1:1700000001' }, 11300),
+      { code: 'TX_HASH_ALREADY_USED', status: 409 },
+    );
+    assert.equal((await engine.listUserCards('6201', { status: 'OWNED', tier: 'T1' }, 11301)).cards.length, FUSION_INPUT_COUNT);
+  });
+}
+
+await test('Market no-payment proof requires a fresh block and contiguous finalized history', async () => {
+  const account = addressKey(W_BUYER1);
+  const blockHash = 'ab'.repeat(32);
+  const headHash = 'cd'.repeat(32);
+  const previousHash = 'ef'.repeat(32);
+  const client = new TonCenterClient({ apiBase: 'https://fixture.invalid' });
+  let coveredThrough = 1201;
+  client._request = async (path) => path.startsWith('/getBlockHeader')
+    ? { ok: true, result: { id: { root_hash: blockHash }, gen_utime: coveredThrough } }
+    : { ok: true, result: { last_transaction_id: { lt: '20', hash: headHash }, block_id: { workchain: 0, shard: '-9223372036854775808', seqno: 4, root_hash: blockHash } } };
+  const latest = { account, lt: '20', hash: headHash, now: 1050, mc_block_seqno: 5, out_msgs: [], prev_trans_lt: '10', prev_trans_hash: previousHash };
+  const oldest = { account, lt: '10', hash: previousHash, now: 900, mc_block_seqno: 4, out_msgs: [] };
+  let transactions = [latest, oldest];
+  client._requestV3 = async () => ({ transactions });
+  const verify = () => client.verifyMarketNoPayment({ senderAddress: W_BUYER1, minUtime: 1000, expiresAt: 1200 });
+  assert.deepEqual(await verify(), { state: 'FINAL_NO_PAYMENT', coveredThrough });
+  coveredThrough = 1200;
+  assert.equal((await verify()).state, 'PENDING');
+  coveredThrough = 1201;
+  transactions = [oldest];
+  assert.equal((await verify()).state, 'PENDING');
+  transactions = [{ ...latest, out_msgs: [{}] }, oldest];
+  assert.equal((await verify()).state, 'PENDING');
+});
+
+await test('TonCenterClient.verifyA9JettonTransfers: strict v3 dual-transfer match, underpaid/memo mismatch and RPC 500 all fail closed', async () => {
+  const memo = 'mkt:docs28:1';
+  const row = (overrides = {}) => ({
+    query_id: 1,
+    source: W_BUYER1,
+    destination: W_SELLER,
+    amount: String(960n * A9_RAW),
+    transaction_hash: '0xdocs28dualhash',
+    transaction_now: 6000,
+    forward_payload: { decoded: { type: 'text', comment: memo } },
+    ...overrides,
+  });
+  const makeClient = (rows, status = 200) => new TonCenterClient({
+    apiBase: 'https://rpc.example.invalid/api/v2',
+    v3ApiBase: 'https://rpc.example.invalid/api/v3',
+    apiKey: 'mock-key',
+    fetchImpl: async () => ({
+      ok: status === 200,
+      status,
+      json: async () => ({ ok: true, jetton_transfers: rows }),
+    }),
+    minIntervalMs: 0,
+    maxRetries: 0,
+  });
+  const expected = [
+    { destination: W_SELLER, minAmountRaw: String(960n * A9_RAW), memo },
+    { destination: DEFAULT_TEAM_WALLET, minAmountRaw: String(40n * A9_RAW), memo },
+  ];
+  const verify = (client) => client.verifyA9JettonTransfers({
+    senderAddress: W_BUYER1,
+    jettonMasterAddress: HOT_WALLET,
+    expectedTransfers: expected,
+    minUtime: 5000,
+  });
+
+  const ok = await verify(makeClient([
+    row(),
+    row({ query_id: 2, transaction_hash: '0xdocs28feehash', destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW) }),
+  ]));
+  assert.equal(ok.verified, true);
+  assert.equal(ok.txHash, '0xdocs28dualhash');
+  assert.equal(ok.matchedTransfers.length, 2);
+  const duplicate = await verify(makeClient([
+    row(), row({ destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW) }),
+  ]));
+  assert.equal(duplicate.matchedCount, 1);
+  assert.equal(duplicate.verified, false);
+
+
+  const underpaid = await verify(makeClient([
+    row({ amount: String(959n * A9_RAW) }),
+    row({ query_id: 2, transaction_hash: '0xdocs28feehash', destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW) }),
+  ]));
+  assert.equal(underpaid.verified, false);
+  assert.equal(underpaid.pending, true);
+  assert.equal(underpaid.reason, 'ONCHAIN_TRANSFER_NOT_FOUND');
+  assert.equal(underpaid.matchedCount, 1);
+
+  const badMemo = await verify(makeClient([
+    row(),
+    row({ query_id: 2, transaction_hash: '0xdocs28feehash', destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW), forward_payload: { decoded: { type: 'text', comment: 'mkt:other' } } }),
+  ]));
+  assert.equal(badMemo.verified, false);
+  assert.equal(badMemo.matchedCount, 1);
+
+  const rpc = await verify(makeClient([], 500));
+  assert.equal(rpc.verified, false);
+  assert.equal(rpc.rpcError, true);
+  assert.match(rpc.reason, /V3_UNAVAILABLE/);
+});
+
 await test('API Router integration: /api/config exposes questCards, /api/cards/* & /api/market/* work end-to-end with TG auth', async () => {
   const db = createSqliteD1(MIGRATIONS);
   const qce = new D1QuestCardEngine({ db });
@@ -283,7 +545,14 @@ await test('API Router integration: /api/config exposes questCards, /api/cards/*
   await identityStore.bindVerifiedWallet('7002', W_BUYER1, 5000);
 
   const router = createApiRouter({
-    env: { A9_BOT_TOKEN: BOT_TOKEN },
+    env: {
+      A9_BOT_TOKEN: BOT_TOKEN,
+      A9_PILOT_MODE: 'public',
+      A9_CARD_MARKET_ENABLED: '1',
+      A9_CARD_FUSE_ENABLED: '1',
+      A9_CARD_OFFICIAL_CAP_ENABLED: '1',
+      A9_CARD_STAKE_ENABLED: '1',
+    },
     stateStore: emptyStateStore,
     questCardEngine: qce,
     identityStore,
@@ -292,8 +561,19 @@ await test('API Router integration: /api/config exposes questCards, /api/cards/*
   const cfg = await router({ method: 'GET', pathname: '/api/config', nowSec: 5001 });
   assert.equal(cfg.status, 200);
   assert.equal(cfg.body.data.questCards.enabled, true);
+  assert.equal(cfg.body.data.questCards.marketEnabled, true);
+  assert.equal(cfg.body.data.questCards.fuseEnabled, true);
+  assert.equal(cfg.body.data.questCards.officialCapEnabled, true);
+  assert.equal(cfg.body.data.questCards.stakeEnabled, true);
   assert.equal(cfg.body.data.questCards.fusionInputCount, 11);
   assert.equal(cfg.body.data.questCards.maxSlotsPerRound, 3);
+  // docs/28 术语收口：五档英文名必须是 Pass Card，配置树零 Cartridge 残留。
+  assert.deepEqual(Object.keys(cfg.body.data.questCards.tiers), ['T1', 'T2', 'T3', 'T4', 'T5']);
+  assert.deepEqual(
+    Object.values(cfg.body.data.questCards.tiers).map((t) => t.en),
+    ['T1 White Pass Card', 'T2 Red Pass Card', 'T3 Graphite Pass Card', 'T4 Molten Gold Pass Card', 'T5 Phantom Pass Card'],
+  );
+  assert.doesNotMatch(JSON.stringify(cfg.body.data.questCards), /Cartridge/i);
 
   const hdrSeller = await tgHeaders(7001, { nowSec: 5005 });
   const hdrBuyer = await tgHeaders(7002, { nowSec: 5005 });
@@ -472,6 +752,519 @@ await test('card_verified opt-in gate: unverified referee is marked card_verifie
   assert.equal(credited.credited, 1);
   assert.equal((await presale.getReferralCredit(creditedOrder.orderId)).status, 'CREDITED');
   assert.equal((await promo.getBalance(W_BUYER2)).claimableRaw, String(90n * A9_RAW));
+});
+
+await test('Batch 1 Gate Matrix: closed switches block new fund writes with 0 DB mutations, enforce pilot allowlist, and preserve read + after-sales recovery', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  const qce = new D1QuestCardEngine({ db });
+  const identityStore = new MemoryIdentityStore();
+  await identityStore.bindVerifiedWallet('9101', W_SELLER, 15000);
+  await identityStore.bindVerifiedWallet('9102', W_BUYER1, 15000);
+  await identityStore.bindVerifiedWallet('9103', W_BUYER2, 15000);
+
+  const hdrSeller = await tgHeaders(9101, { nowSec: 15010 });
+  const hdrBuyer = await tgHeaders(9102, { nowSec: 15010 });
+  const hdrOutsider = await tgHeaders(9103, { nowSec: 15010 });
+
+  // Pre-mint cards while switches are closed
+  const t1Cards = [];
+  for (let i = 0; i < 11; i += 1) {
+    t1Cards.push(await qce.mintCard({ userId: '9101', walletAddress: W_SELLER, tier: 'T1', tradable: true, sourceKind: 'CHEST' }, 15001 + i));
+  }
+  const t2Open = await qce.mintCard({ userId: '9101', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 15020);
+  const t2Locked = await qce.mintCard({ userId: '9101', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 15021);
+  const t2Stake = await qce.mintCard({ userId: '9101', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 15022);
+
+  // 1) All switches CLOSED (default "0")
+  const closedRouter = createApiRouter({
+    env: {
+      A9_BOT_TOKEN: BOT_TOKEN,
+      A9_PILOT_MODE: 'public',
+      A9_CARD_MARKET_ENABLED: '0',
+      A9_CARD_FUSE_ENABLED: '0',
+      A9_CARD_OFFICIAL_CAP_ENABLED: '0',
+      A9_CARD_STAKE_ENABLED: '0',
+    },
+    stateStore: emptyStateStore,
+    questCardEngine: qce,
+    identityStore,
+  });
+
+  const cfgClosed = await closedRouter({ method: 'GET', pathname: '/api/config', nowSec: 15025 });
+  assert.equal(cfgClosed.body.data.questCards.marketEnabled, false);
+  assert.equal(cfgClosed.body.data.questCards.fuseEnabled, false);
+  assert.equal(cfgClosed.body.data.questCards.officialCapEnabled, false);
+  assert.equal(cfgClosed.body.data.questCards.stakeEnabled, false);
+
+  // All new fund-write endpoints fail closed with 403 and 0 DB writes
+  const rFuse = await closedRouter({ method: 'POST', pathname: '/api/cards/fuse', headers: hdrSeller, body: { cardIds: t1Cards.map((c) => c.cardId) }, nowSec: 15026 });
+  assert.equal(rFuse.status, 403);
+  assert.equal(rFuse.body.error.code, 'CARD_FUSE_DISABLED');
+
+  const rStake = await closedRouter({ method: 'POST', pathname: '/api/cards/stake-intent', headers: hdrSeller, body: { roundId: 5, cardIds: [t2Stake.cardId] }, nowSec: 15026 });
+  assert.equal(rStake.status, 403);
+  assert.equal(rStake.body.error.code, 'CARD_STAKE_DISABLED');
+
+  const rList = await closedRouter({ method: 'POST', pathname: '/api/market/listings', headers: hdrSeller, body: { cardId: t2Open.cardId, askA9Raw: String(100n * A9_RAW) }, nowSec: 15026 });
+  assert.equal(rList.status, 403);
+  assert.equal(rList.body.error.code, 'CARD_MARKET_DISABLED');
+
+  const rCap = await closedRouter({ method: 'POST', pathname: '/api/market/official-cap', headers: hdrBuyer, body: { tier: 'T4', txHash: 'tx_x', paidA9Raw: QUEST_CARD_TIERS.T4.officialCapPriceRaw }, nowSec: 15026 });
+  assert.equal(rCap.status, 403);
+  assert.equal(rCap.body.error.code, 'OFFICIAL_CAP_DISABLED');
+
+  // Verify 0 DB writes occurred for listings / stake_intents
+  const listingCount = await db.prepare('SELECT COUNT(*) AS cnt FROM quest_card_listings').first();
+  const intentCount = await db.prepare('SELECT COUNT(*) AS cnt FROM quest_card_stake_intents').first();
+  assert.equal(Number(listingCount.cnt), 0);
+  assert.equal(Number(intentCount.cnt), 0);
+
+  // Free newbie claim & read endpoints still work while closed
+  const rNewbie = await closedRouter({ method: 'POST', pathname: '/api/cards/claim-newbie', headers: hdrBuyer, body: {}, nowSec: 15027 });
+  assert.equal(rNewbie.status, 200);
+  const rMine = await closedRouter({ method: 'GET', pathname: '/api/cards/mine', headers: hdrSeller, nowSec: 15027 });
+  assert.equal(rMine.status, 200);
+
+  // 2) Open with allowlist pilot -> outsider blocked, allowlisted users succeed
+  const pilotRouter = createApiRouter({
+    env: {
+      A9_BOT_TOKEN: BOT_TOKEN,
+      A9_PILOT_MODE: 'allowlist',
+      A9_PILOT_ALLOWLIST_TG_IDS: '9101,9102',
+      A9_CARD_MARKET_ENABLED: '1',
+      A9_CARD_FUSE_ENABLED: '1',
+      A9_CARD_OFFICIAL_CAP_ENABLED: '1',
+      A9_CARD_STAKE_ENABLED: '1',
+    },
+    stateStore: emptyStateStore,
+    questCardEngine: qce,
+    identityStore,
+  });
+
+  const outsiderCap = await pilotRouter({ method: 'POST', pathname: '/api/market/official-cap', headers: hdrOutsider, body: { tier: 'T4', txHash: 'tx_o', paidA9Raw: QUEST_CARD_TIERS.T4.officialCapPriceRaw }, nowSec: 15028 });
+  assert.equal(outsiderCap.status, 403);
+  assert.equal(outsiderCap.body.error.code, 'PILOT_ACCESS_DENIED');
+
+  // Allowlisted users create 2 listings, lock 1, and create 1 stake intent
+  const openL = await pilotRouter({ method: 'POST', pathname: '/api/market/listings', headers: hdrSeller, body: { cardId: t2Open.cardId, askA9Raw: String(100n * A9_RAW) }, nowSec: 15030 });
+  const lockedL = await pilotRouter({ method: 'POST', pathname: '/api/market/listings', headers: hdrSeller, body: { cardId: t2Locked.cardId, askA9Raw: String(100n * A9_RAW) }, nowSec: 15030 });
+  assert.equal(openL.status, 200);
+  assert.equal(lockedL.status, 200);
+  const lockRes = await pilotRouter({ method: 'POST', pathname: `/api/market/listings/${lockedL.body.data.listingId}/lock`, headers: hdrBuyer, body: {}, nowSec: 15031 });
+  assert.equal(lockRes.status, 200);
+  const stakeIntentRes = await pilotRouter({ method: 'POST', pathname: '/api/cards/stake-intent', headers: hdrSeller, body: { roundId: 5, cardIds: [t2Stake.cardId] }, nowSec: 15031 });
+  assert.equal(stakeIntentRes.status, 200);
+
+  // 3) Now CLOSE switches again -> verify after-sales still work while new lock/reprice are blocked
+  const closedReprice = await closedRouter({ method: 'PATCH', pathname: `/api/market/listings/${openL.body.data.listingId}`, headers: hdrSeller, body: { askA9Raw: String(150n * A9_RAW) }, nowSec: 15032 });
+  assert.equal(closedReprice.status, 403);
+  assert.equal(closedReprice.body.error.code, 'CARD_MARKET_DISABLED');
+
+  const closedLock = await closedRouter({ method: 'POST', pathname: `/api/market/listings/${openL.body.data.listingId}/lock`, headers: hdrBuyer, body: {}, nowSec: 15032 });
+  assert.equal(closedLock.status, 403);
+  assert.equal(closedLock.body.error.code, 'CARD_MARKET_DISABLED');
+
+  // Existing orders queryable
+  const closedOrders = await closedRouter({ method: 'GET', pathname: '/api/market/orders/mine', headers: hdrBuyer, nowSec: 15033 });
+  assert.equal(closedOrders.status, 200);
+  assert.equal(closedOrders.body.data.items.length, 1);
+
+  // Buyer can still confirm already-locked order after market shutdown
+  const plan = lockRes.body.data.dualTransferPlan;
+  const closedConfirm = await closedRouter({
+    method: 'POST',
+    pathname: `/api/market/listings/${lockedL.body.data.listingId}/confirm`,
+    headers: hdrBuyer,
+    body: { txHash: 'tx_after_close_1', sellerPaidA9Raw: plan.sellerTransfer.a9AmountRaw, teamFeePaidA9Raw: plan.teamFeeTransfer.a9AmountRaw, memo: plan.memo },
+    nowSec: 15034,
+  });
+  assert.equal(closedConfirm.status, 200);
+  assert.equal(closedConfirm.body.data.listing.status, 'FILLED');
+
+  // Seller can still cancel existing OPEN listing after market shutdown
+  const closedCancel = await closedRouter({ method: 'DELETE', pathname: `/api/market/listings/${openL.body.data.listingId}`, headers: hdrSeller, nowSec: 15035 });
+  assert.equal(closedCancel.status, 200);
+  assert.equal(closedCancel.body.data.status, 'CANCELLED');
+
+  // Existing PENDING stake intent can still be verified after stake gate shutdown
+  const closedStakeVerify = await closedRouter({
+    method: 'POST',
+    pathname: '/api/cards/stake-verify',
+    headers: hdrSeller,
+    body: { intentId: stakeIntentRes.body.data.intentId, stakeTxHash: 'tx_stake_after_close', onchainStakeRaw: QUEST_CARD_TIERS.T2.faceValueRaw },
+    nowSec: 15036,
+  });
+  assert.equal(closedStakeVerify.status, 200);
+  assert.equal(closedStakeVerify.body.data.status, 'VERIFIED');
+
+  // 4) Null teamWalletAddress constructs safely without throwing & fails closed on fund ops
+  const noTeamMem = new QuestCardEngine({ teamWalletAddress: null });
+  const noTeamD1 = new D1QuestCardEngine({ db, teamWalletAddress: null });
+  assert.equal(noTeamMem.teamWalletAddress, null);
+  assert.equal(noTeamD1.teamWalletAddress, null);
+  await assert.rejects(
+    () => noTeamD1.buyOfficialCapCard({ userId: '9101', walletAddress: W_SELLER, tier: 'T4', txHash: 'tx_nt', paidA9Raw: QUEST_CARD_TIERS.T4.officialCapPriceRaw }, 15040),
+    { code: 'TEAM_WALLET_NOT_CONFIGURED', status: 503 },
+  );
+});
+
+await test('Batch 2 On-Chain Credentials, 1-to-1 Transfer Consumption, Dual-Hash Replay & D1 Single-Batch Atomicity', async () => {
+  // 1) 1-to-1 transfer consumption in TonCenterClient: single transfer cannot satisfy two identical legs
+  const dupMemo = 'mkt:dup:1';
+  const singleRow = {
+    query_id: 1,
+    source: W_BUYER1,
+    destination: DEFAULT_TEAM_WALLET,
+    amount: String(50n * A9_RAW),
+    transaction_hash: '0xsingleleg',
+    transaction_now: 6000,
+    forward_payload: { decoded: { type: 'text', comment: dupMemo } },
+  };
+  const client1to1 = new TonCenterClient({
+    apiBase: 'https://rpc.example.invalid/api/v2',
+    v3ApiBase: 'https://rpc.example.invalid/api/v3',
+    apiKey: 'mock-key',
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, jetton_transfers: [singleRow] }) }),
+    minIntervalMs: 0,
+    maxRetries: 0,
+  });
+  const res1to1 = await client1to1.verifyA9JettonTransfers({
+    senderAddress: W_BUYER1,
+    jettonMasterAddress: HOT_WALLET,
+    expectedTransfers: [
+      { destination: DEFAULT_TEAM_WALLET, minAmountRaw: String(40n * A9_RAW), memo: dupMemo },
+      { destination: DEFAULT_TEAM_WALLET, minAmountRaw: String(40n * A9_RAW), memo: dupMemo },
+    ],
+    minUtime: 5000,
+  });
+  assert.equal(res1to1.verified, false);
+  assert.equal(res1to1.matchedCount, 1);
+  assert.equal(res1to1.partialMatch, true);
+
+  // 2) Dual-hash replay protection (distinct seller txHash + team fee txHash) & Official Cap + Stake Verify on-chain checks in D1
+  const db = createSqliteD1(MIGRATIONS);
+  let verifyMode = 'dual_distinct';
+  const verifier = async ({ expectedTransfers }) => {
+    if (verifyMode === 'dual_distinct') {
+      return {
+        verified: true,
+        txHash: '0xseller_leg_hash_1',
+        txHashes: ['0xseller_leg_hash_1', '0xfee_leg_hash_1'],
+        matchedTransfers: [
+          { index: 0, txHash: '0xseller_leg_hash_1', destination: expectedTransfers[0].destination, amountRaw: expectedTransfers[0].minAmountRaw },
+          { index: 1, txHash: '0xfee_leg_hash_1', destination: expectedTransfers[1].destination, amountRaw: expectedTransfers[1].minAmountRaw },
+        ],
+      };
+    }
+    if (verifyMode === 'replay_fee_hash') {
+      return { verified: true, txHash: '0xfee_leg_hash_1', txHashes: ['0xfee_leg_hash_1'], matchedTransfers: [{ txHash: '0xfee_leg_hash_1' }] };
+    }
+    if (verifyMode === 'cap_confirmed') {
+      return { verified: true, txHash: '0xcap_real_hash_1', txHashes: ['0xcap_real_hash_1'], matchedTransfers: [{ txHash: '0xcap_real_hash_1' }] };
+    }
+    return { verified: false, pending: true, matchedCount: 0 };
+  };
+  const qce = new D1QuestCardEngine({ db, requireOnchainVerification: true, onchainTransferVerifier: verifier });
+  const c1 = await qce.mintCard({ userId: '2001', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 20000);
+  const l1 = await qce.createListing({ userId: '2001', walletAddress: W_SELLER, cardId: c1.cardId, askA9Raw: String(100n * A9_RAW) }, 20001);
+  const lk1 = await qce.lockListingForBuy({ listingId: l1.listingId, buyerUserId: '2002', buyerWalletAddress: W_BUYER1 }, 20002);
+  const f1 = await qce.confirmListingTrade({ listingId: l1.listingId, buyerUserId: '2002', memo: lk1.dualTransferPlan.memo }, 20005);
+  assert.equal(f1.listing.buyTxHash, '0xseller_leg_hash_1');
+  assert.equal(f1.listing.feeTxHash, '0xfee_leg_hash_1');
+
+  // Replaying feeTxHash on buyOfficialCapCard MUST be rejected
+  verifyMode = 'replay_fee_hash';
+  await assert.rejects(
+    () => qce.buyOfficialCapCard({ userId: '2002', walletAddress: W_BUYER1, tier: 'T4', memo: 'cap:T4:20010' }, 20010),
+    { code: 'TX_HASH_ALREADY_USED', status: 409 },
+  );
+
+  // Valid Official Cap purchase with real on-chain proof succeeds, then replay fails
+  verifyMode = 'cap_confirmed';
+  const capOk = await qce.buyOfficialCapCard({ userId: '2002', walletAddress: W_BUYER1, tier: 'T4', memo: 'cap:T4:20011' }, 20011);
+  assert.equal(capOk.card.sourceRef, '0xcap_real_hash_1');
+  assert.equal(capOk.card.tradable, false);
+  await assert.rejects(
+    () => qce.buyOfficialCapCard({ userId: '2002', walletAddress: W_BUYER1, tier: 'T4', memo: 'cap:T4:20012' }, 20012),
+    { code: 'TX_HASH_ALREADY_USED', status: 409 },
+  );
+
+  const stIntent = await qce.createStakeIntent({ userId: '2002', walletAddress: W_BUYER1, roundId: 5, cardIds: [c1.cardId] }, 20020);
+  const checkStake = () => qce.verifyStakeIntent({
+    intentId: stIntent.intentId, userId: '2002', stakeTxHash: 'client-hint',
+    userReader: async () => ({ ticketsAvailable: true, tickets: [{ roundId: 5, amountRaw: '999999999999999' }] }),
+  }, 20022);
+  await assert.rejects(checkStake, { code: 'ONCHAIN_VERIFIER_UNAVAILABLE' });
+  qce.stakeDepositVerifier = async () => ({ verified: false });
+  await assert.rejects(checkStake, { code: 'STAKE_NOT_PREPARED' });
+  await qce.prepareStakeSigning({ intentId: stIntent.intentId, userId: '2002', walletAddress: W_BUYER1 }, 20021);
+  await assert.rejects(() => qce.cancelStakeIntent({ intentId: stIntent.intentId, userId: '2002' }, 20022), { code: 'INVALID_STATE' });
+  await assert.rejects(checkStake, { code: 'ONCHAIN_TX_PENDING' });
+  qce.stakeDepositVerifier = async (intent) => {
+    assert.equal(intent.intentId, stIntent.intentId);
+    assert.equal(intent.amountRaw, stIntent.totalFaceRaw);
+    return { verified: true, txHash: 'canonical-stake-event' };
+  };
+  await qce.reconcilePreparedStakes(21500);
+  const stOk = await checkStake();
+  assert.equal(stOk.status, 'VERIFIED');
+  assert.equal(stOk.stakeTxHash, 'canonical-stake-event');
+
+  // 3) D1 Single-Batch Atomicity: concurrent fuseCards on overlapping set rolls back loser completely
+  const dbFuse = createSqliteD1(MIGRATIONS);
+  const qceFuse = new D1QuestCardEngine({ db: dbFuse });
+  const t1s = [];
+  for (let i = 0; i < 12; i += 1) {
+    t1s.push(await qceFuse.mintCard({ userId: '2050', walletAddress: W_SELLER, tier: 'T1', tradable: true, sourceKind: 'CHEST' }, 20050 + i));
+  }
+  const fuseRace = await Promise.allSettled([
+    qceFuse.fuseCards({ userId: '2050', walletAddress: W_SELLER, cardIds: t1s.slice(0, 11).map((c) => c.cardId), fusionFeeTxHash: 'tx_fuse_race_a' }, 20100),
+    qceFuse.fuseCards({ userId: '2050', walletAddress: W_SELLER, cardIds: t1s.slice(1, 12).map((c) => c.cardId), fusionFeeTxHash: 'tx_fuse_race_b' }, 20100),
+  ]);
+  assert.equal(fuseRace.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(fuseRace.filter((r) => r.status === 'rejected').length, 1);
+  const remainingT1 = await qceFuse.listUserCards('2050', { status: 'OWNED', tier: 'T1' }, 20101);
+  const mintedT2 = await qceFuse.listUserCards('2050', { status: 'OWNED', tier: 'T2' }, 20101);
+  assert.equal(remainingT1.cards.length, 1, 'loser fusion must not partially burn the 12th card');
+  assert.equal(mintedT2.cards.length, 1);
+});
+
+await test('Batch 3 Recovery: voucher freeze & cross-round confirm, paymentSubmitted guard, partial payment reconcile, stake TTL/cancel, half-chest recovery & SQL pagination', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  let chainState = 'pending';
+  const verifier = async ({ expectedTransfers }) => {
+    if (chainState === 'partial') {
+      return {
+        verified: false,
+        pending: true,
+        partialMatch: true,
+        matchedCount: 1,
+        matchedTransfers: [{ index: 0, txHash: '0xpartial_seller_only', destination: expectedTransfers[0].destination, amountRaw: expectedTransfers[0].minAmountRaw }],
+        txHashes: ['0xpartial_seller_only'],
+      };
+    }
+    if (chainState === 'confirmed') {
+      return {
+        verified: true,
+        txHash: '0xcross_round_seller',
+        txHashes: ['0xcross_round_seller', '0xcross_round_fee'],
+        matchedTransfers: [
+          { index: 0, txHash: '0xcross_round_seller' },
+          { index: 1, txHash: '0xcross_round_fee' },
+        ],
+      };
+    }
+    return { verified: false, pending: true, matchedCount: 0, matchedTransfers: [], txHashes: [] };
+  };
+  const qce = new D1QuestCardEngine({ db, requireOnchainVerification: true, onchainTransferVerifier: verifier });
+
+  await db.prepare(
+    "INSERT INTO quest_card_discount_vouchers (voucher_id, user_id, valid_round_id, fee_bps, status, used_listing_id, created_at, updated_at) VALUES ('v_r6', '3002', 6, 200, 'AVAILABLE', NULL, 30000, 30000)",
+  ).run();
+
+  const cA = await qce.mintCard({ userId: '3001', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 30001);
+  const cB = await qce.mintCard({ userId: '3001', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 30002);
+  const lA = await qce.createListing({ userId: '3001', walletAddress: W_SELLER, cardId: cA.cardId, askA9Raw: String(100n * A9_RAW) }, 30003);
+  const lB = await qce.createListing({ userId: '3001', walletAddress: W_SELLER, cardId: cB.cardId, askA9Raw: String(200n * A9_RAW) }, 30004);
+
+  const lkA = await qce.lockListingForBuy({ listingId: lA.listingId, buyerUserId: '3002', buyerWalletAddress: W_BUYER1, currentRoundId: 6 }, 30010);
+  assert.equal(lkA.listing.feeBps, MARKET_DISCOUNT_FEE_BPS);
+  assert.equal(lkA.appliedVoucherId, 'v_r6');
+  const lkB = await qce.lockListingForBuy({ listingId: lB.listingId, buyerUserId: '3002', buyerWalletAddress: W_BUYER1, currentRoundId: 6 }, 30011);
+  assert.equal(lkB.listing.feeBps, MARKET_DEFAULT_FEE_BPS);
+  assert.equal(lkB.appliedVoucherId, null);
+
+  // Expire A without paymentSubmitted -> A returns to OPEN and voucher returns to AVAILABLE
+  const afterExp = await qce.listMarketListings({ tier: 'T2' }, 30010 + MARKET_LOCK_TTL_SEC + 5);
+  assert.equal(afterExp.items.length, 2);
+  const vBack = await db.prepare("SELECT status FROM quest_card_discount_vouchers WHERE voucher_id = 'v_r6'").first();
+  assert.equal(vBack.status, 'AVAILABLE');
+
+  // Persist the payment attempt before opening the wallet, then simulate losing the client callback.
+  const lkA2 = await qce.lockListingForBuy({ listingId: lA.listingId, buyerUserId: '3002', buyerWalletAddress: W_BUYER1, currentRoundId: 6 }, 30300);
+  assert.equal(lkA2.appliedVoucherId, 'v_r6');
+  const paymentAttempt = { listingId: lA.listingId, buyerUserId: '3002', walletAddress: W_BUYER1, memo: lkA2.dualTransferPlan.memo };
+  await assert.rejects(() => qce.prepareListingPayment({ ...paymentAttempt, walletAddress: W_BUYER2 }, 30310), { code: 'PAYMENT_NOT_PREPARABLE' });
+  assert.equal((await qce.prepareListingPayment(paymentAttempt, 30310)).prepared, true);
+  await assert.rejects(() => qce.prepareListingPayment(paymentAttempt, 30311), { code: 'PAYMENT_NOT_PREPARABLE' });
+  const listAfterTimeout = await qce.listMarketListings({ tier: 'T2' }, 30300 + MARKET_LOCK_TTL_SEC + 60);
+  assert.equal(listAfterTimeout.items.find((x) => x.listingId === lA.listingId), undefined);
+
+  // Confirm across round rollover (round 7) -> succeeds using frozen 2% fee & marks voucher USED
+  chainState = 'confirmed';
+  assert.deepEqual(await qce.reconcileExpiredMarketPayments(30300 + MARKET_LOCK_TTL_SEC + 69), [{ listingId: lA.listingId, status: 'FILLED' }]);
+  const crossFilled = await qce.confirmListingTrade({ listingId: lA.listingId, buyerUserId: '3002', memo: lkA2.dualTransferPlan.memo, currentRoundId: 7 }, 30300 + MARKET_LOCK_TTL_SEC + 70);
+  assert.equal(crossFilled.listing.status, 'FILLED');
+  assert.equal(crossFilled.listing.feeBps, MARKET_DISCOUNT_FEE_BPS);
+  const vUsed = await db.prepare("SELECT status, used_listing_id FROM quest_card_discount_vouchers WHERE voucher_id = 'v_r6'").first();
+  assert.equal(vUsed.status, 'USED');
+  assert.equal(vUsed.used_listing_id, lA.listingId);
+
+  // Partial payment detection on B -> sets reconcileStatus='PARTIAL_PAYMENT', card not transferred
+  const lkB2 = await qce.lockListingForBuy({ listingId: lB.listingId, buyerUserId: '3002', buyerWalletAddress: W_BUYER1, currentRoundId: 7 }, 30600);
+  chainState = 'partial';
+  await assert.rejects(
+    () => qce.confirmListingTrade({ listingId: lB.listingId, buyerUserId: '3002', memo: lkB2.dualTransferPlan.memo, paymentSubmitted: true }, 30610),
+    { code: 'PARTIAL_PAYMENT_DETECTED', status: 409 },
+  );
+  const bRow = await db.prepare('SELECT status, payment_submitted, reconcile_status FROM quest_card_listings WHERE listing_id = ?').bind(lB.listingId).first();
+  assert.equal(bRow.status, 'LOCKED');
+  assert.equal(Number(bRow.payment_submitted), 1);
+  assert.equal(bRow.reconcile_status, 'PARTIAL_PAYMENT');
+
+  // An empty scan is provisional until the verifier proves coverage through the deadline.
+  const cUnpaid = await qce.mintCard({ userId: '3001', walletAddress: W_SELLER, tier: 'T2' }, 30612);
+  const lUnpaid = await qce.createListing({ userId: '3001', walletAddress: W_SELLER, cardId: cUnpaid.cardId, askA9Raw: String(100n * A9_RAW) }, 30613);
+  const unpaid = await qce.lockListingForBuy({ listingId: lUnpaid.listingId, buyerUserId: '3003', buyerWalletAddress: W_BUYER2 }, 30614);
+  await qce.prepareListingPayment({ listingId: lUnpaid.listingId, buyerUserId: '3003', walletAddress: W_BUYER2, memo: unpaid.dualTransferPlan.memo }, 30615);
+  chainState = 'pending';
+  const deadline = unpaid.listing.lockUntil;
+  const provisional = await qce.reconcileExpiredMarketPayments(deadline + 1, {
+    verifyNoPayment: async () => ({ state: 'FINAL_NO_PAYMENT', coveredThrough: deadline - 1 }),
+  });
+  assert.equal(provisional.find((order) => order.listingId === lUnpaid.listingId)?.status, 'ONCHAIN_TX_PENDING');
+  // Keep the partially paid order pending while running a separate completed scan for the unpaid order.
+  await db.prepare("UPDATE quest_card_listings SET updated_at = ? WHERE listing_id = ?").bind(deadline + 2, lB.listingId).run();
+  const reconciled = await qce.reconcileExpiredMarketPayments(deadline + 2, {
+    limit: 1,
+    verifyNoPayment: async () => ({ state: 'FINAL_NO_PAYMENT', coveredThrough: deadline }),
+  });
+  assert.deepEqual(reconciled, [{ listingId: lUnpaid.listingId, status: 'RELEASED' }]);
+  assert.equal((await db.prepare('SELECT status FROM quest_card_listings WHERE listing_id = ?').bind(lB.listingId).first()).status, 'LOCKED');
+
+  // Active obligations block wallet unbind/rebind
+  const ob = await qce.hasActiveObligations({ userId: '3002', walletAddress: W_BUYER1 }, 30615);
+  assert.equal(ob.active, true);
+
+  // Stake intent cancel & TTL expiry release cards back to OWNED
+  const cStake = await qce.mintCard({ userId: '3005', walletAddress: W_BUYER2, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 31000);
+  const si1 = await qce.createStakeIntent({ userId: '3005', walletAddress: W_BUYER2, roundId: 7, cardIds: [cStake.cardId] }, 31001);
+  await qce.cancelStakeIntent({ intentId: si1.intentId, userId: '3005' }, 31005);
+  assert.equal((await qce.listUserCards('3005', { status: 'OWNED' }, 31006)).cards.length, 1);
+
+  const si2 = await qce.createStakeIntent({ userId: '3005', walletAddress: W_BUYER2, roundId: 7, cardIds: [cStake.cardId] }, 31010);
+  const afterTtl = await qce.listUserCards('3005', { status: 'OWNED' }, 31010 + 905);
+  assert.equal(afterTtl.cards.length, 1);
+  const si2Row = await db.prepare('SELECT status FROM quest_card_stake_intents WHERE intent_id = ?').bind(si2.intentId).first();
+  assert.equal(si2Row.status, 'EXPIRED');
+
+  // Half-minted chest drop plan recovery without re-rolling rare T5 drop
+  await db.batch([
+    db.prepare("INSERT INTO quest_card_chest_drop_plans (order_id, slot_index, user_id, wallet_key, sku_id, tier, is_bonus, round_id, enforce_supply_cap, status, card_id, created_at, updated_at) VALUES ('ord_half_1', 0, '3009', NULL, 'chest_legendary', 'T4', 0, 7, 0, 'MINTED', 'qc_pre_0', 32000, 32000)"),
+    db.prepare("INSERT INTO quest_card_chest_drop_plans (order_id, slot_index, user_id, wallet_key, sku_id, tier, is_bonus, round_id, enforce_supply_cap, status, card_id, created_at, updated_at) VALUES ('ord_half_1', 1, '3009', NULL, 'chest_legendary', 'T4', 0, 7, 0, 'PLANNED', NULL, 32000, 32000)"),
+    db.prepare("INSERT INTO quest_card_chest_drop_plans (order_id, slot_index, user_id, wallet_key, sku_id, tier, is_bonus, round_id, enforce_supply_cap, status, card_id, created_at, updated_at) VALUES ('ord_half_1', 2, '3009', NULL, 'chest_legendary', 'T5', 1, 7, 1, 'PLANNED', NULL, 32000, 32000)"),
+    db.prepare("INSERT INTO quest_cards (card_id, serial_no, owner_user_id, owner_wallet_key, tier, face_value_raw, tradable, fusable, source_kind, source_ref, status, locked_round_id, created_at, updated_at) VALUES ('qc_pre_0', 100, '3009', NULL, 'T4', '100000000000000', 1, 0, 'CHEST', 'ord_half_1', 'OWNED', NULL, 32000, 32000)"),
+  ]);
+  const recover = () => qce.mintChestCards({ userId: '3009', walletAddress: W_BUYER2, skuId: 'chest_legendary', orderId: 'ord_half_1', roundId: 7, randomFn: () => 0.99 }, 32010);
+  const results = await Promise.all([recover(), recover()]);
+  assert.equal(results.reduce((total, result) => total + result.newlyMintedCount, 0), 2);
+  const recovered = await recover();
+  assert.equal(recovered.newlyMintedCount, 0);
+  assert.equal(recovered.cards.length, 3);
+  assert.equal(recovered.cards.filter((c) => c.tier === 'T5').length, 1);
+
+  // Batch 5 SQL indexed pagination & floor aggregation
+  const dbPage = createSqliteD1(MIGRATIONS);
+  const qcePage = new D1QuestCardEngine({ db: dbPage });
+  for (let i = 0; i < 8; i += 1) {
+    const c = await qcePage.mintCard({ userId: '4001', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 40000 + i);
+    const price = BigInt((8 - i) * 10) * A9_RAW;
+    await qcePage.createListing({ userId: '4001', walletAddress: W_SELLER, cardId: c.cardId, askA9Raw: price.toString() }, 40100 + i);
+  }
+  const p1 = await qcePage.listMarketListings({ tier: 'T2', limit: 3, offset: 0 }, 40200);
+  const p2 = await qcePage.listMarketListings({ tier: 'T2', limit: 3, offset: 3 }, 40200);
+  assert.equal(p1.totalOpen, 8);
+  assert.equal(p1.floorByTier.T2.floorA9Raw, String(10n * A9_RAW));
+  assert.deepEqual(p1.items.map((x) => x.askA9Raw), [String(10n * A9_RAW), String(20n * A9_RAW), String(30n * A9_RAW)]);
+  assert.deepEqual(p2.items.map((x) => x.askA9Raw), [String(40n * A9_RAW), String(50n * A9_RAW), String(60n * A9_RAW)]);
+  const largePrices = ['9223372036854775809', '9223372036854775808'];
+  for (const askA9Raw of largePrices) {
+    const card = await qcePage.mintCard({ userId: '4001', tier: 'T3' }, 40210);
+    await qcePage.createListing({ userId: '4001', walletAddress: W_SELLER, cardId: card.cardId, askA9Raw }, 40211);
+  }
+  const firstOrders = await qcePage.listUserMarketOrders({ userId: '4001', limit: 4 }, 40212);
+  const nextOrders = await qcePage.listUserMarketOrders({ userId: '4001', limit: 4, offset: firstOrders.nextOffset }, 40212);
+  assert.equal(firstOrders.nextOffset, 4);
+  assert.equal(new Set([...firstOrders.items, ...nextOrders.items].map((order) => order.listingId)).size, 8);
+  for (const [table, key] of [['quest_cards', 'card_id'], ['quest_card_listings', 'listing_id'], ['quest_card_stake_intents', 'intent_id'], ['quest_card_events', 'event_id']]) {
+    const row = await db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE ${key} IS NULL`).first();
+    assert.equal(row.count, 0);
+  }
+  const large = await qcePage.listMarketListings({ tier: 'T3' }, 40212);
+  assert.deepEqual(large.items.map((item) => item.askA9Raw), [...largePrices].reverse());
+  assert.equal(large.floorByTier.T3.floorA9Raw, largePrices[1]);
+
+});
+
+await test('Durable card payment intents reserve fusion inputs and recover fulfillment across processes', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  let paid = false;
+  const expectedMemos = new Set();
+  const options = {
+    db,
+    requireOnchainVerification: true,
+    onchainTransferVerifier: async ({ expectedTransfers }) => {
+      const payment = expectedTransfers[0];
+      assert.equal(payment.destination, DEFAULT_TEAM_WALLET);
+      assert.ok(expectedMemos.has(payment.memo));
+      return paid ? { verified: true, txHash: `chain:${payment.memo}` } : { verified: false };
+    },
+  };
+  const engine = new D1QuestCardEngine(options);
+  const userId = '7031';
+  const walletAddress = W_BUYER1;
+  const cardIds = [];
+  for (let i = 0; i < 11; i += 1) {
+    cardIds.push((await engine.mintCard({ userId, walletAddress, tier: 'T1' }, 1000 + i)).cardId);
+  }
+  const fusion = await engine.createPaidCardIntent({ userId, walletAddress, kind: 'FUSE', cardIds }, 1020);
+  expectedMemos.add(fusion.memo);
+  await assert.rejects(
+    () => engine.createPaidCardIntent({ userId, walletAddress, kind: 'FUSE', cardIds }, 1021),
+    { code: 'CARD_NOT_AVAILABLE' },
+  );
+  const cap = await engine.createPaidCardIntent({ userId, walletAddress, kind: 'OFFICIAL_CAP', tier: 'T4' }, 1022);
+  expectedMemos.add(cap.memo);
+  const restarted = new D1QuestCardEngine(options);
+  assert.equal((await restarted.listPaidCardIntents(userId)).items.length, 2);
+  const fusionOrder = { intentId: fusion.intentId, userId, walletAddress };
+  await assert.rejects(
+    () => restarted.confirmPaidCardIntent({ ...fusionOrder, walletAddress: W_BUYER2 }, 1023),
+    { code: 'INTENT_NOT_FOUND' },
+  );
+  await assert.rejects(
+    () => restarted.confirmPaidCardIntent(fusionOrder, 1024),
+    { code: 'ONCHAIN_TX_PENDING' },
+  );
+  paid = true;
+  const [first, repeated] = await Promise.all([
+    restarted.confirmPaidCardIntent(fusionOrder, 1025),
+    restarted.confirmPaidCardIntent(fusionOrder, 1025),
+  ]);
+  assert.equal(first.outputCard.cardId, repeated.outputCard.cardId);
+  assert.equal(first.outputCard.tier, 'T2');
+  const capCard = await restarted.confirmPaidCardIntent({ ...fusionOrder, intentId: cap.intentId }, 1026);
+  assert.equal(capCard.card.tradable, false);
+  assert.equal(capCard.card.tier, 'T4');
+  assert.equal((await restarted.listPaidCardIntents(userId)).items.length, 0);
+
+  const unpaidInputs = [];
+  for (let i = 0; i < 11; i += 1) {
+    unpaidInputs.push((await restarted.mintCard({ userId, walletAddress, tier: 'T1' }, 1050 + i)).cardId);
+  }
+  const unpaid = await restarted.createPaidCardIntent({ userId, walletAddress, kind: 'FUSE', cardIds: unpaidInputs }, 1070);
+  expectedMemos.add(unpaid.memo);
+  paid = false;
+  await restarted.reconcileExpiredPaidCardIntents(1371, async () => ({ state: 'PENDING' }));
+  assert.equal((await restarted.listPaidCardIntents(userId)).items.length, 1);
+  await restarted.reconcileExpiredPaidCardIntents(1372, async (query) => {
+    assert.equal(query.expiresAt, 1370);
+    return { state: 'FINAL_NO_PAYMENT', coveredThrough: 1371 };
+  });
+  const owner = await restarted.listUserCards(userId, { status: 'OWNED', tier: 'T1' });
+  assert.equal(owner.cards.length, 11);
+  assert.equal((await restarted.listPaidCardIntents(userId)).items.length, 0);
+
 });
 
 console.log(`All ${passed} A9 Quest Cards & Secondary Market tests passed.`);

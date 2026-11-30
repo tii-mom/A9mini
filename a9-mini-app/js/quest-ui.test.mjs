@@ -976,9 +976,9 @@ test('docs/18 #2 [P1]: Crossing First-6H cutoff while final confirm modal is ope
     assert.equal(loseSubEl.textContent, '止损销毁 1,000 A9');
     assert.match(byId.get('modal-root').innerHTML, /id="q-stake-phase-badge">普通 10% 止损/);
 
-    // Re-confirm after reviewing updated bill succeeds once
+    // Re-confirming the bill still requires a server-issued card intent
     await submitBtn.onclick();
-    assert.equal(liveSendCalls, 1, 'Calls sendV15StakeA9 once after user re-confirms updated bill');
+    assert.equal(liveSendCalls, 0, 'Without a valid card intent the wallet is never called');
     pendingTxManager.clear?.();
     liveRoot.isConnected = false;
 

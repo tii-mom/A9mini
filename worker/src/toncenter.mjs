@@ -680,6 +680,157 @@ export class TonCenterClient {
     return raw.replace(/^0x/i, '').toLowerCase();
   }
 
+  /** Prove the buyer wallet emitted no messages during the market payment window. */
+  async verifyMarketNoPayment({ senderAddress, minUtime, expiresAt }) {
+    const pending = { state: 'PENDING' };
+    if (!senderAddress || !Number.isSafeInteger(minUtime) || minUtime <= 0
+        || !Number.isSafeInteger(expiresAt) || expiresAt <= minUtime) return pending;
+    const account = addressKey(senderAddress);
+    const state = await this._request(`/getAddressInformation?${new URLSearchParams({ address: senderAddress })}`);
+    const head = state?.result?.last_transaction_id;
+    const block = state?.result?.block_id;
+    if (state?.ok !== true || !head || !block?.root_hash || String(block.shard || '') === '') return pending;
+
+    const blockHash = TonCenterClient.normalizeTxHashHex(block.root_hash);
+    if (!/^[a-f0-9]{64}$/.test(blockHash || '')) return pending;
+    const blockParams = new URLSearchParams({ workchain: block.workchain, shard: block.shard, seqno: block.seqno });
+    const header = await this._request(`/getBlockHeader?${blockParams}`);
+    const coveredThrough = Number(header?.result?.gen_utime);
+    if (header?.ok !== true
+        || TonCenterClient.normalizeTxHashHex(header.result?.id?.root_hash) !== blockHash
+        || !Number.isSafeInteger(coveredThrough) || coveredThrough <= expiresAt) return pending;
+
+    let lt = String(head.lt);
+    let hash = TonCenterClient.normalizeTxHashHex(head.hash);
+    const limit = 40;
+    for (let page = 0; page < 3; page += 1) {
+      if (!/^[1-9]\d*$/.test(lt) || !/^[a-f0-9]{64}$/.test(hash || '')) return pending;
+      const params = new URLSearchParams({ account: senderAddress, end_lt: lt, limit: String(limit), sort: 'desc' });
+      const body = await this._requestV3(`/transactions?${params}`);
+      if (body?.error || !Array.isArray(body?.transactions) || !body.transactions.length || body.transactions.length > limit) return pending;
+      for (const tx of body.transactions) {
+        if (addressKey(tx.account) !== account || String(tx.lt) !== lt
+            || TonCenterClient.normalizeTxHashHex(tx.hash) !== hash
+            || !Number.isSafeInteger(tx.now) || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0
+            || !Array.isArray(tx.out_msgs)) return pending;
+        if (tx.now < minUtime - 60) return { state: 'FINAL_NO_PAYMENT', coveredThrough };
+        // Any outgoing message could correspond to payment or an in-flight wallet action.
+        if (tx.out_msgs.length) return pending;
+        const previousLt = String(tx.prev_trans_lt);
+        if (previousLt === '0') return { state: 'FINAL_NO_PAYMENT', coveredThrough };
+        if (!/^[1-9]\d*$/.test(previousLt) || BigInt(previousLt) >= BigInt(lt)) return pending;
+        lt = previousLt;
+        hash = TonCenterClient.normalizeTxHashHex(tx.prev_trans_hash);
+      }
+    }
+    return pending;
+  }
+
+  /**
+   * 链上 A9 Jetton Transfer 实单核验器（Batch 2 加固版）：
+   * - 通过 v3 /jetton/transfers 分页扫描已确认（非 aborted / bounced / incomplete）的 A9 出账；
+   * - 1-to-1 消费：同一条链上转账记录最多只能匹配 1 笔 expectedTransfers，杜绝一笔复用；
+   * - 返回每笔命中的真实 txHash 与 partialMatch 标记（便于上层识别双笔直付中的单边到账并进入对账）；
+   * - RPC 故障必须返回 rpcError，交由上层 fail-closed 返 503，绝不静默放行前端自报金额。
+   */
+  async verifyA9JettonTransfers({ senderAddress, jettonMasterAddress = null, expectedTransfers = [], minUtime = 0, limit = 50, maxPages = 3 } = {}) {
+    if (!senderAddress || !Array.isArray(expectedTransfers) || !expectedTransfers.length) {
+      return { verified: false, pending: true, reason: 'INVALID_VERIFY_REQUEST', matchedCount: 0, matchedTransfers: [] };
+    }
+    const pageSize = Math.min(Math.max(1, Math.floor(Number(limit) || 50)), 100);
+    const pagesToScan = Math.min(Math.max(1, Math.floor(Number(maxPages) || 3)), 5);
+    const useAscPagination = Number(minUtime) > 0;
+    const allTransfers = [];
+    for (let page = 0; page < pagesToScan; page += 1) {
+      const params = new URLSearchParams({
+        owner_address: senderAddress,
+        direction: 'out',
+        sort: useAscPagination ? 'asc' : 'desc',
+        limit: String(pageSize),
+      });
+      if (page > 0) params.set('offset', String(page * pageSize));
+      if (jettonMasterAddress) params.set('jetton_master', jettonMasterAddress);
+      if (useAscPagination) params.set('start_utime', String(Math.floor(Number(minUtime))));
+      let body;
+      try {
+        body = await this._requestV3(`/jetton/transfers?${params.toString()}`, { method: 'GET' });
+      } catch (e) {
+        return { verified: false, rpcError: true, reason: `V3_UNAVAILABLE: ${e?.message || e}` };
+      }
+      const transfers = payoutPage(body, 'jetton_transfers', pageSize);
+      if (!transfers) return { verified: false, rpcError: true, reason: 'V3_INVALID_TRANSFER_PAGE' };
+      allTransfers.push(...transfers);
+      if (transfers.length < pageSize || !useAscPagination) break;
+    }
+
+    const senderKey = addressKey(senderAddress);
+    const matched = new Map(); // expected index -> { index, txHash, destination, amountRaw, utime }
+    const usedTransferHashes = new Set(); // 防止分页重复返回同一笔转账
+    for (let tIdx = 0; tIdx < allTransfers.length; tIdx += 1) {
+      const tr = allTransfers[tIdx];
+      if (tr.transaction_aborted === true || tr.aborted === true || tr.bounced === true || tr.trace_incomplete === true) continue;
+      // 必须显式携带 source，禁止用 senderAddress 兜底伪造命中。
+      if (!tr.source || addressKey(tr.source) !== senderKey) continue;
+      const utime = Number(tr.transaction_now || tr.utime || 0);
+      if (Number(minUtime) > 0 && utime < Number(minUtime)) continue;
+      // 只认真实链上 transaction_hash，绝不回退 trace_id 等弱标识。
+      const txHash = tr.transaction_hash || null;
+      const txKey = TonCenterClient.normalizeTxHashHex(txHash);
+      if (!txKey || usedTransferHashes.has(txKey)) continue;
+      const destKey = addressKey(tr.destination || '');
+      let amountBig;
+      try { amountBig = BigInt(tr.amount || 0); } catch { continue; }
+      const comments = [
+        tr.decoded_payload?.decoded?.comment,
+        tr.decoded_payload?.comment,
+        tr.forward_payload?.decoded?.comment,
+        tr.forward_payload?.comment,
+        tr.comment,
+      ]
+        .filter((v) => typeof v === 'string')
+        .map((v) => v.trim());
+      for (let i = 0; i < expectedTransfers.length; i += 1) {
+        if (matched.has(i)) continue;
+        const item = expectedTransfers[i] || {};
+        let minBig;
+        try { minBig = BigInt(item.minAmountRaw || 0); } catch { continue; }
+        if (destKey !== addressKey(item.destination || '')) continue;
+        if (amountBig < minBig) continue;
+        if (!item.memo || !comments.includes(String(item.memo).trim())) continue;
+        matched.set(i, {
+          index: i,
+          txHash: String(txHash),
+          destination: String(tr.destination || item.destination || ''),
+          amountRaw: amountBig.toString(),
+          utime,
+        });
+        usedTransferHashes.add(txKey);
+        break; // 1-to-1 消费：单条链上记录绝不同时匹配多笔预期转账
+      }
+    }
+    const matchedCount = matched.size;
+    const matchedTransfers = expectedTransfers.map((_, i) => matched.get(i) || null).filter(Boolean);
+    const txHashes = [...new Set(matchedTransfers.map((m) => m.txHash))];
+    if (matchedCount < expectedTransfers.length) {
+      return {
+        verified: false,
+        pending: true,
+        partialMatch: matchedCount > 0,
+        reason: 'ONCHAIN_TRANSFER_NOT_FOUND',
+        matchedCount,
+        matchedTransfers,
+        txHashes,
+      };
+    }
+    return {
+      verified: true,
+      txHash: matched.get(0).txHash,
+      txHashes,
+      matchedCount,
+      matchedTransfers: expectedTransfers.map((_, i) => matched.get(i)),
+    };
+  }
+
   /**
    * 基于 TonCenter v3 下游真实链上执行结果的出账终局核验器（彻底消除外层 out_msgs 假确认）：
    * - kind === 'A9'：使用 start_utime + sort=asc 受限分页查询 v3 /jetton/transfers，避免高并发挤出窗口；
@@ -869,6 +1020,43 @@ export class TonCenterClient {
       throw new Error('Indexed JettonWallet inventory is not at the current account head');
     }
     return { jettonWallet, walletLt, a9BalanceRaw: wallet.balance, balanceAvailable: true };
+  }
+
+  async verifyQuestCardStake(roundController, { intentId, walletAddress, roundId, amountRaw, createdAt }) {
+    if (!/^qsi_[a-f0-9]{12}$/.test(intentId) || !roundController || !walletAddress) return { verified: false };
+    const queryId = BigInt(`0x${intentId.slice(4)}`);
+    const ticket = await this.fetchUserTicket(roundController, walletAddress, roundId);
+    const ticketKey = addressKey(ticket?.ticketAddress || '');
+    if (!ticketKey || Number(ticket.roundId) !== Number(roundId)) return { verified: false };
+
+    const limit = 50;
+    for (let page = 0; page < 4; page += 1) {
+      const params = new URLSearchParams({
+        account: ticket.ticketAddress, start_utime: String(createdAt), sort: 'asc',
+        limit: String(limit), offset: String(page * limit),
+      });
+      const body = await this._requestV3(`/transactions?${params}`);
+      if (!Array.isArray(body?.transactions) || body.error) throw new Error('Stake ticket transaction index unavailable');
+      for (const tx of body.transactions) {
+        if (addressKey(tx.account || '') !== ticketKey || addressKey(tx.in_msg?.source || '') !== addressKey(roundController)
+          || tx.description?.aborted !== false || tx.description?.compute_ph?.success !== true
+          || tx.description?.action?.success !== true || tx.in_msg.bounced !== false
+          || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0 || !(tx.now >= createdAt)) continue;
+        let cell;
+        try {
+          [cell] = parseBoc(tx.in_msg.message_content?.body);
+        } catch {
+          continue;
+        }
+        if (cell?.bits !== 193 || cell.readBits(0, 32) !== 0x52540301n
+          || cell.readBits(32, 64) !== queryId || cell.readBits(96, 32) !== BigInt(roundId)
+          || cell.readBits(128, 64) !== BigInt(amountRaw)) continue;
+        const txHash = TonCenterClient.normalizeTxHashHex(tx.hash);
+        if (/^[a-f0-9]{64}$/.test(txHash || '')) return { verified: true, txHash };
+      }
+      if (body.transactions.length < limit) break;
+    }
+    return { verified: false };
   }
 
   /** Resolve a payout's exact, successful sender-side debit on this JettonWallet. */

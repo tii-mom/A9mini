@@ -412,6 +412,9 @@ export function createApiRouter({
         base.questCards = {
           enabled: Boolean(questCardEngine),
           marketEnabled: env.A9_CARD_MARKET_ENABLED === '1',
+          fuseEnabled: env.A9_CARD_FUSE_ENABLED === '1',
+          officialCapEnabled: env.A9_CARD_OFFICIAL_CAP_ENABLED === '1',
+          stakeEnabled: env.A9_CARD_STAKE_ENABLED === '1',
           tiers: QUEST_CARD_TIERS,
           chestDrops: CHEST_QUEST_CARD_DROPS,
           newbieFreeCount: NEWBIE_FREE_CARD_COUNT,
@@ -757,6 +760,17 @@ export function createApiRouter({
           ) {
             return err('PENDING_CLAIM_ACTIVE', 'cannot initiate wallet rebind while a promo claim is in progress', 409);
           }
+          if (
+            existingBinding &&
+            addressKey(address) !== existingBinding.walletKey &&
+            questCardEngine &&
+            typeof questCardEngine.hasActiveObligations === 'function'
+          ) {
+            const ob = await questCardEngine.hasActiveObligations({ userId: id.telegramUserId, walletAddress: existingBinding.walletAddress }, nowSec);
+            if (ob?.active) {
+              return err('QUEST_CARD_OBLIGATION_ACTIVE', '当前存在在途冲关卡挂单、锁单或插卡预登记，请先完成或撤单后再换绑钱包', 409);
+            }
+          }
           const res = await identityStore.bindVerifiedWallet(id.telegramUserId, address, nowSec);
           if (socialStore && typeof socialStore.syncWarmupWalletForUser === 'function') {
             try {
@@ -812,6 +826,12 @@ export function createApiRouter({
               : false;
             if (claimable > 0n || hasPending) {
               return err('PROMO_BALANCE_UNCLAIMED', 'please claim your pending promo balance before unbinding wallet', 409);
+            }
+          }
+          if (questCardEngine && typeof questCardEngine.hasActiveObligations === 'function') {
+            const ob = await questCardEngine.hasActiveObligations({ userId: id.telegramUserId, walletAddress: cur.walletAddress }, nowSec);
+            if (ob?.active) {
+              return err('QUEST_CARD_OBLIGATION_ACTIVE', '当前存在在途冲关卡挂单、锁单或插卡预登记，请先完成或撤单后再解绑钱包', 409);
             }
           }
           await identityStore.unbindWallet(id.telegramUserId);
@@ -2099,53 +2119,156 @@ export function createApiRouter({
         return ok(await questCardEngine.listUserCards(id.telegramUserId, { status: query.status || null, tier: query.tier || null }));
       }
 
+      if (pathname === '/api/cards/payment-intents' && method === 'GET') {
+        if (!questCardEngine?.listPaidCardIntents) return err('QUEST_CARDS_DISABLED', '付款单查询不可用', 503);
+        const { telegramUserId } = await auth.telegram();
+        return ok(await questCardEngine.listPaidCardIntents(telegramUserId));
+      }
+
+      if (pathname === '/api/cards/payment-intents' && method === 'POST') {
+        if (!questCardEngine?.createPaidCardIntent || !questCardEngine.requireOnchainVerification || !questCardEngine.onchainTransferVerifier) {
+          return err('QUEST_CARDS_DISABLED', '付款单链上核验未配置', 503);
+        }
+        const kind = body?.kind;
+        if (kind !== 'FUSE' && kind !== 'OFFICIAL_CAP') return err('BAD_REQUEST', '未知的冲关卡付款类型', 400);
+        const gate = kind === 'FUSE' ? 'A9_CARD_FUSE_ENABLED' : 'A9_CARD_OFFICIAL_CAP_ENABLED';
+        if (env[gate] !== '1') return err('CARD_PAYMENT_DISABLED', '当前付款通道暂未开放', 403);
+        const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        if (!pilotAllows(env, identity.telegramUserId)) return pilotDenied();
+        return ok(await questCardEngine.createPaidCardIntent({
+          userId: identity.telegramUserId, walletAddress, kind, tier: body?.tier, cardIds: body?.cardIds,
+        }, nowSec));
+      }
+
+      const paidCardConfirm = method === 'POST' && pathname.match(/^\/api\/cards\/payment-intents\/(qpi_[a-f0-9]+)\/confirm$/);
+      if (paidCardConfirm) {
+        if (!questCardEngine?.confirmPaidCardIntent) return err('QUEST_CARDS_DISABLED', '付款核验不可用', 503);
+        const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        return ok(await questCardEngine.confirmPaidCardIntent({
+          intentId: paidCardConfirm[1], userId: identity.telegramUserId, walletAddress,
+        }, nowSec));
+      }
+
       if (method === 'POST' && pathname === '/api/cards/fuse') {
         if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        if (env.A9_CARD_FUSE_ENABLED !== '1') return err('CARD_FUSE_DISABLED', '当前冲关卡付费合成暂未开放', 403);
         const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        if (!pilotAllows(env, identity.telegramUserId)) return pilotDenied();
+        if (questCardEngine.requireOnchainVerification) {
+          return err('PAYMENT_INTENT_REQUIRED', '请先创建付款单，再按原单核验', 409);
+        }
         return ok(await questCardEngine.fuseCards({
           userId: identity.telegramUserId,
           walletAddress,
           cardIds: body?.cardIds,
           fusionFeeTxHash: body?.fusionFeeTxHash || null,
+          fusionFeeMemo: body?.fusionFeeMemo || null,
         }, nowSec));
       }
 
       if (method === 'POST' && pathname === '/api/cards/stake-intent') {
         if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        if (env.A9_CARD_STAKE_ENABLED !== '1') return err('CARD_STAKE_DISABLED', '当前冲关卡插卡锁仓通道暂未开放', 403);
         const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
-        const roundId = body?.roundId ? Number(body.roundId) : Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
+        if (!pilotAllows(env, identity.telegramUserId)) return pilotDenied();
+        const serverRoundId = Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
+        const requestedRoundId = body?.roundId !== undefined && body?.roundId !== null ? Number(body.roundId) : 0;
+        if (serverRoundId > 0 && requestedRoundId > 0 && requestedRoundId !== serverRoundId) {
+          return err('ROUND_MISMATCH', `仅允许在服务端当前轮次 #${serverRoundId} 进行插卡预登记`, 409);
+        }
+        const strictVerification = questCardEngine.requireOnchainVerification;
+        if (strictVerification && !questCardEngine.stakeDepositVerifier) {
+          return err('ONCHAIN_VERIFIER_UNAVAILABLE', '本次锁仓入账核验未配置', 503);
+        }
+        if (strictVerification && (serverRoundId <= 0 || !userReader)) {
+          return err('STAKE_STATE_UNAVAILABLE', '当前轮次或锁仓票据不可用，请稍后重试', 503);
+        }
+        const roundId = serverRoundId > 0 ? serverRoundId : requestedRoundId;
+        if (strictVerification) {
+          const current = stateStore?.getRound?.(roundId)?.round;
+          if (Number(current?.status) !== 1 || !current.stakeOpenAt || nowSec < Number(current.stakeOpenAt)
+              || !current.stakeCloseAt || nowSec >= Number(current.stakeCloseAt)) {
+            return err('STAKE_ROUND_CLOSED', '当前轮次未开放锁仓', 409);
+          }
+        }
+        let baselineStakeRaw = '0';
+        if (userReader && roundId > 0) {
+          try {
+            const portfolio = await userReader(walletAddress, { fromRound: roundId, toRound: roundId, roundIds: [roundId] });
+            const curTicket = (portfolio?.tickets || []).find((t) => Number(t.roundId) === roundId);
+            const amount = String(curTicket ? curTicket.amountRaw ?? curTicket.principalRaw ?? '' : '0');
+            if (!portfolio?.ticketsAvailable || !/^\d+$/.test(amount)) {
+              if (strictVerification) return err('STAKE_STATE_UNAVAILABLE', '无法确认现有锁仓金额，请稍后重试', 503);
+            } else {
+              baselineStakeRaw = amount;
+            }
+          } catch (_) {
+            if (strictVerification) return err('STAKE_STATE_UNAVAILABLE', '无法读取锁仓票据，请稍后重试', 503);
+          }
+        }
         return ok(await questCardEngine.createStakeIntent({
           userId: identity.telegramUserId,
           walletAddress,
           roundId,
           cardIds: body?.cardIds,
+          baselineStakeRaw,
         }, nowSec));
       }
 
+      const stakePrepareMatch = method === 'POST' && pathname.match(/^\/api\/cards\/stake-intent\/([^/]+)\/signing-prepare$/);
+      if (stakePrepareMatch) {
+        if (env.A9_CARD_STAKE_ENABLED !== '1') return err('CARD_STAKE_DISABLED', '当前冲关卡插卡锁仓通道暂未开放', 403);
+        if (!questCardEngine?.stakeDepositVerifier || typeof questCardEngine.prepareStakeSigning !== 'function') {
+          return err('ONCHAIN_VERIFIER_UNAVAILABLE', '本次锁仓入账核验未配置', 503);
+        }
+        const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        if (!pilotAllows(env, identity.telegramUserId)) return pilotDenied();
+        return ok(await questCardEngine.prepareStakeSigning({
+          intentId: decodeURIComponent(stakePrepareMatch[1]), userId: identity.telegramUserId, walletAddress,
+        }, nowSec));
+      }
+
+      const stakeCancelMatch = method === 'POST' && pathname.match(/^\/api\/cards\/stake-intent\/([^/]+)\/cancel$/);
+      if (stakeCancelMatch) {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const id = await auth.telegram();
+        return ok(await questCardEngine.cancelStakeIntent({
+          intentId: decodeURIComponent(stakeCancelMatch[1]),
+          userId: id.telegramUserId,
+        }, nowSec));
+      }
+
+      // 售后核销：即使插卡新入口关闸，已有 PENDING 预登记单仍允许核销完成或释放
       if (method === 'POST' && pathname === '/api/cards/stake-verify') {
         if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        const { identity } = await auth.wallet(body?.walletAddress || null);
+        const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
         return ok(await questCardEngine.verifyStakeIntent({
           intentId: body?.intentId,
           userId: identity.telegramUserId,
+          walletAddress,
           stakeTxHash: body?.stakeTxHash,
           onchainStakeRaw: body?.onchainStakeRaw,
+          userReader,
         }, nowSec));
       }
 
       if (method === 'GET' && pathname === '/api/market/listings') {
         if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        const curRoundId = query.roundId ? Number(query.roundId) : Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
+        const serverRoundId = Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
+        const curRoundId = serverRoundId > 0 ? serverRoundId : (query.roundId ? Number(query.roundId) : 0);
         return ok(await questCardEngine.listMarketListings({
           tier: query.tier || null,
           limit: query.limit ? Number(query.limit) : 50,
+          offset: query.offset ? Number(query.offset) : 0,
           roundId: curRoundId > 0 ? curRoundId : null,
         }, nowSec));
       }
 
       if (method === 'POST' && pathname === '/api/market/listings') {
         if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        if (env.A9_CARD_MARKET_ENABLED !== '1') return err('CARD_MARKET_DISABLED', '当前冲关卡二级交易市场暂未开放', 403);
         const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        if (!pilotAllows(env, identity.telegramUserId)) return pilotDenied();
         return ok(await questCardEngine.createListing({
           userId: identity.telegramUserId,
           walletAddress,
@@ -2154,6 +2277,7 @@ export function createApiRouter({
         }, nowSec));
       }
 
+      // 售后撤单：即使市场关闸，已上架 OPEN 挂单仍允许卖家撤回
       const marketCancelMatch = (method === 'DELETE' && pathname.match(/^\/api\/market\/listings\/([^/]+)$/)) ||
         (method === 'POST' && pathname.match(/^\/api\/market\/listings\/([^/]+)\/cancel$/));
       if (marketCancelMatch) {
@@ -2165,7 +2289,9 @@ export function createApiRouter({
       const marketRepriceMatch = method === 'PATCH' && pathname.match(/^\/api\/market\/listings\/([^/]+)$/);
       if (marketRepriceMatch) {
         if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        if (env.A9_CARD_MARKET_ENABLED !== '1') return err('CARD_MARKET_DISABLED', '当前冲关卡二级交易市场暂未开放', 403);
         const id = await auth.telegram();
+        if (!pilotAllows(env, id.telegramUserId)) return pilotDenied();
         return ok(await questCardEngine.updateListingPrice({
           userId: id.telegramUserId,
           listingId: decodeURIComponent(marketRepriceMatch[1]),
@@ -2179,6 +2305,7 @@ export function createApiRouter({
         return ok(await questCardEngine.listUserMarketOrders({
           userId: id.telegramUserId,
           status: query.status || null,
+          offset: query.offset ? Number(query.offset) : 0,
           limit: query.limit ? Number(query.limit) : 50,
         }, nowSec));
       }
@@ -2186,8 +2313,11 @@ export function createApiRouter({
       const marketLockMatch = method === 'POST' && pathname.match(/^\/api\/market\/listings\/([^/]+)\/lock$/);
       if (marketLockMatch) {
         if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        if (env.A9_CARD_MARKET_ENABLED !== '1') return err('CARD_MARKET_DISABLED', '当前冲关卡二级交易市场暂未开放', 403);
         const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
-        const curRoundId = body?.roundId ? Number(body.roundId) : Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
+        if (!pilotAllows(env, identity.telegramUserId)) return pilotDenied();
+        const serverRoundId = Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
+        const curRoundId = serverRoundId > 0 ? serverRoundId : (body?.roundId ? Number(body.roundId) : 0);
         return ok(await questCardEngine.lockListingForBuy({
           listingId: decodeURIComponent(marketLockMatch[1]),
           buyerUserId: identity.telegramUserId,
@@ -2196,11 +2326,29 @@ export function createApiRouter({
         }, nowSec));
       }
 
+      const paymentPrepareMatch = method === 'POST' && pathname.match(/^\/api\/market\/listings\/([^/]+)\/payment-prepare$/);
+      if (paymentPrepareMatch) {
+        if (env.A9_CARD_MARKET_ENABLED !== '1') return err('CARD_MARKET_DISABLED', '当前冲关卡市场暂未开放', 403);
+        if (typeof questCardEngine?.prepareListingPayment !== 'function') {
+          return err('QUEST_CARDS_DISABLED', '订单付款准备不可用', 503);
+        }
+        const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        if (!pilotAllows(env, identity.telegramUserId)) return pilotDenied();
+        return ok(await questCardEngine.prepareListingPayment({
+          listingId: decodeURIComponent(paymentPrepareMatch[1]),
+          buyerUserId: identity.telegramUserId,
+          walletAddress,
+          memo: body?.memo,
+        }, nowSec));
+      }
+
+      // 售后确认：即使市场关闸，关闸前已锁单/已付款的买家仍可提交原付款凭据核对与履约
       const marketConfirmMatch = method === 'POST' && pathname.match(/^\/api\/market\/listings\/([^/]+)\/confirm$/);
       if (marketConfirmMatch) {
         if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
         const { identity } = await auth.wallet(body?.walletAddress || null);
-        const curRoundId = body?.roundId ? Number(body.roundId) : Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
+        const serverRoundId = Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
+        const curRoundId = serverRoundId > 0 ? serverRoundId : (body?.roundId ? Number(body.roundId) : 0);
         return ok(await questCardEngine.confirmListingTrade({
           listingId: decodeURIComponent(marketConfirmMatch[1]),
           buyerUserId: identity.telegramUserId,
@@ -2208,19 +2356,26 @@ export function createApiRouter({
           sellerPaidA9Raw: body?.sellerPaidA9Raw,
           teamFeePaidA9Raw: body?.teamFeePaidA9Raw,
           memo: body?.memo,
+          paymentSubmitted: Boolean(body?.paymentSubmitted),
           currentRoundId: curRoundId > 0 ? curRoundId : null,
         }, nowSec));
       }
 
       if (method === 'POST' && pathname === '/api/market/official-cap') {
         if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        if (env.A9_CARD_OFFICIAL_CAP_ENABLED !== '1') return err('OFFICIAL_CAP_DISABLED', '当前官方封顶价购卡通道暂未开放', 403);
         const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        if (!pilotAllows(env, identity.telegramUserId)) return pilotDenied();
+        if (questCardEngine.requireOnchainVerification) {
+          return err('PAYMENT_INTENT_REQUIRED', '请先创建付款单，再按原单核验', 409);
+        }
         return ok(await questCardEngine.buyOfficialCapCard({
           userId: identity.telegramUserId,
           walletAddress,
           tier: body?.tier,
           txHash: body?.txHash,
           paidA9Raw: body?.paidA9Raw,
+          memo: body?.memo || null,
         }, nowSec));
       }
 

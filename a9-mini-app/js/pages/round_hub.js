@@ -7,19 +7,11 @@ import {
   formatRoundA9,
   PROTOCOL_SPECS,
   fetchUserPortfolio,
-  stakeTicketAmount,
   fetchRoundAirdropDraws,
   rawToA9,
   serverNowMs,
 } from '../data.js';
 
-function formatExactA9FromRaw(raw) {
-  const v = BigInt(String(raw || '0'));
-  const whole = v / 1_000_000_000n;
-  const frac = String(v % 1_000_000_000n).padStart(9, '0').replace(/0+$/, '');
-  const wholeStr = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return frac ? `${wholeStr}.${frac}` : wholeStr;
-}
 import { A9Haptic, A9TMA, isReducedMotion } from '../tma.js';
 import { A9Audio } from '../audio.js';
 import { escapeHtml, formatNum, showToast, copyText, openChoiceSheet, openModal, closeModal } from '../components.js';
@@ -28,7 +20,6 @@ import { icon } from '../icons.js';
 import { L } from '../i18n.js';
 import { tonConnect } from '../tonconnect.js';
 import { deriveRoundUiState } from '../round-state.js';
-import { pendingTxManager } from '../tx-ux.js';
 import { openXShareSheet, buildTmaDeepLink, getShareRef } from '../share.js';
 import {
   renderParticipation,
@@ -779,8 +770,8 @@ export function renderParticipateConfirm(root, navigate) {
             </div>
             <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
           </a>
-          <a class="sw-menu-row" href="#/round">
-            <div class="sw-menu-left"><span class="sw-menu-title">${L('返回闯关', 'Back to Quest')}</span></div>
+          <a class="sw-menu-row" href="#/round?action=stake">
+            <div class="sw-menu-left"><span class="sw-menu-title">${L('前往冲关页查看插卡锁仓', 'View Quest Card locking')}</span></div>
             <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
           </a>
         </div>
@@ -984,271 +975,18 @@ export function renderParticipateConfirm(root, navigate) {
   initSlider();
 }
 
-/**
- * Live 实盘 A9 Jetton 锁仓确认页（仅在 config.liveFundsEnabled === true 时激活）。
- * 严格按 v17.0 合约口径锁仓 A9 Jetton（附 0.30 GRAM Gas），绝不把 GRAM 当锁仓本金。
- */
 function renderLiveStakeConfirm(root, navigate) {
-  const round = store.state.round;
-  const cfg = round.protocolConfig || {};
-  const roundController = cfg.contracts?.roundController || null;
-  const minStakeRaw = BigInt(String(cfg.minStakeRaw || '100000000000'));
-  const minStakeA9 = Number(minStakeRaw / 1_000_000_000n) || 100;
-  const protocolVer = cfg.stakeProtocolVersion || (cfg.protocolVersion === 'v17' ? 'v17' : config.stakeProtocolVersion || 'v17');
-  const protocolBadge = protocolVer === 'v17' ? 'V17.0' : String(protocolVer || 'v17').toUpperCase();
-
-  const amtParam = parseConfirmAmtParam();
-  let portfolio = null;
-  let loadError = null;
-  let amountA9 = amtParam !== null ? Math.max(minStakeA9, amtParam) : minStakeA9;
-  let riskAgreed = false;
-  let submitting = false;
-
-  const parseA9InputToRaw = (val) => {
-    const s = String(val ?? '').trim();
-    if (!/^\d+(?:\.\d{1,9})?$/.test(s)) return null;
-    const [whole, frac = ''] = s.split('.');
-    return BigInt(whole) * 1_000_000_000n + BigInt(frac.padEnd(9, '0'));
+  root.innerHTML = `
+    <section class="card card-hero col-gap">
+      <h2 class="card-title">${L('冲关卡插卡锁仓已升级至主冲关页', 'Quest Card locking has moved to the main Quest page')}</h2>
+      <p>${L('在冲关页选择冲关卡，锁仓需自备等额 A9 和 GRAM 手续费。', 'Select Quest Cards on the Quest page. Bring matching A9 and GRAM for network fees.')}</p>
+      <a class="btn btn-primary" href="#/round?action=stake" id="btn-go-card-stake">${L('前往冲关页选卡', 'Select Cards on Quest')}</a>
+    </section>`;
+  const link = root.querySelector('#btn-go-card-stake');
+  if (link) link.onclick = (event) => {
+    event.preventDefault();
+    navigate('/round?action=stake');
   };
-
-  const paint = () => {
-    const { user } = store.state;
-    const balA9 = portfolio?.balanceAvailable && portfolio?.a9BalanceRaw !== null
-      ? rawToA9(portfolio.a9BalanceRaw)
-      : null;
-    const jw = portfolio?.jettonWallet || null;
-    const txLocked = pendingTxManager.isLocked('stake');
-    const isStakeOpen = deriveRoundUiState({ detail: round, user, serverNowMs: serverNowMs() }).stage === 'stake';
-    const canSubmit = Boolean(
-      user.connected && user.address && roundController && round.currentRound && isStakeOpen && !submitting && !txLocked,
-    );
-
-    root.innerHTML = `
-      <div class="col-gap anim-page-enter">
-        <div class="card card-hero">
-          <div class="row-between" style="margin-bottom:10px;">
-            <span class="chip chip-gold">${L(`第 ${round.currentRound ?? '—'} 轮 · ${protocolBadge}`, `Round ${round.currentRound ?? '—'} · ${protocolBadge}`)}</span>
-            <span class="num-xs text-sec">${L('可用 A9 余额', 'Available A9')}: ${balA9 === null ? L('未获取', 'Unavailable') : `${formatNum(balA9, 2)} A9`}</span>
-          </div>
-          <div class="input-box">
-            <input id="live-stake-a9-input" type="number" min="${minStakeA9}" step="1" value="${amountA9}" aria-label="${L('锁仓 A9 数量', 'Lock A9 amount')}" />
-            <span class="caps text-sec">A9</span>
-          </div>
-          <div class="grid-4" style="margin-top:8px;">
-            <button class="quick-btn" data-live-amt="${minStakeA9}" type="button">${formatNum(minStakeA9)}</button>
-            <button class="quick-btn" data-live-amt="1000" type="button">1,000</button>
-            <button class="quick-btn" data-live-amt="5000" type="button">5,000</button>
-            <button class="quick-btn" data-live-amt="max" type="button">MAX</button>
-          </div>
-          ${loadError ? `<div class="num-xs text-red" style="margin-top:8px;">${escapeHtml(loadError)}</div>` : ''}
-        </div>
-
-        ${balA9 !== null && balA9 < minStakeA9 ? `
-          <div class="sub-tile row-between" style="border-color:var(--gold-border);gap:8px;">
-            <span class="num-xs text-sec">${L(`当前可用 A9 不足 ${formatNum(minStakeA9)}（还差 ${formatNum(Math.ceil(minStakeA9 - balA9))} A9）`, `Need ${formatNum(Math.ceil(minStakeA9 - balA9))} more A9 for ${formatNum(minStakeA9)} minimum`)}</span>
-            <a class="btn btn-secondary btn-sm" href="#/market" style="white-space:nowrap;">${L('宝箱补足', 'Get A9')} ›</a>
-          </div>
-        ` : ''}
-
-        ${renderStakeSummaryCardHtml({ amountA9, round, prefix: 'live', minStakeA9, roundController })}
-
-        ${!store.fundsEnabled ? `
-          <div class="card" id="live-readonly-stake-notice" style="border-color:var(--gold-border);">
-            <div class="row-start" style="font-weight:600;margin-bottom:4px;">${icon('shieldAlert', 15, 'text-gold')} ${L('真实只读模式 · 暂未开放锁仓签名', 'Live Read-Only · Locking Disabled')}</div>
-            <div class="num-xs text-sec" style="line-height:1.5;margin-bottom:8px;">${L('真实只读模式 · 暂不发起签名或扣款。', 'Live read-only · no signature or transfer.')}</div>
-          </div>
-        ` : ''}
-
-        <div class="risk-check ${riskAgreed ? 'checked' : ''}" id="live-risk-row" role="checkbox" aria-checked="${riskAgreed}" tabindex="0">
-          <span class="risk-box" id="live-risk-box">${riskAgreed ? icon('check', 12) : ''}</span>
-          <span>${L('已知晓：锁仓附带 0.30 GRAM Gas；未达 8/12 时段永不爆仓 · 自动止损（头矿 6H 退 95% / 普通退 90%）。', 'I understand: +0.30 GRAM gas; < 8/12 uses No Liquidation · Auto Stop-Loss (95% First 6H / 90% late).')}</span>
-        </div>
-
-        ${!store.fundsEnabled
-          ? `<button class="btn btn-secondary" id="btn-live-stake-readonly" type="button" disabled>${icon('lock', 15)} ${L('真实模式只读 · 暂未开放锁仓', 'Read-Only Mode · Locking Disabled')}</button>`
-          : !user.connected
-            ? `<button class="btn btn-primary" id="btn-live-connect" type="button">${icon('wallet', 15)} ${L('先连接非托管 TON 钱包', 'Connect TON Wallet First')}</button>`
-            : `<button class="btn btn-primary" id="btn-live-stake-submit" type="button" ${!canSubmit ? 'disabled' : ''}>${icon(txLocked ? 'clock' : 'bolt', 16)} ${submitting ? L('等待钱包签名…', 'Awaiting Signature…') : txLocked ? L('锁仓确认中（防重锁）', 'Lock Confirming…') : L(`签名锁仓 ${formatNum(amountA9)} A9（+ 0.30 GRAM Gas）`, `Sign & Lock ${formatNum(amountA9)} A9 (+ 0.30 GRAM Gas)`)}</button>`}
-        <button class="btn btn-secondary" data-nav="/round" type="button">${icon('arrowLeft', 15)} ${L('返回轮次详情', 'Back to Round')}</button>
-      </div>
-    `;
-
-    const summaryCard = root.querySelector('#live-stake-summary-card');
-    const inputEl = root.querySelector('#live-stake-a9-input');
-    if (inputEl) {
-      inputEl.oninput = (e) => {
-        amountA9 = Math.max(0, Number(e.target.value) || 0);
-        updateStakeSummaryCardDom(summaryCard, { amountA9, round, minStakeA9 });
-        const btn = root.querySelector('#btn-live-stake-submit');
-        if (btn && !submitting && !pendingTxManager.isLocked('stake')) {
-          btn.innerHTML = `${icon('bolt', 16)} ${L(`签名锁仓 ${formatNum(amountA9)} A9（+ 0.30 GRAM Gas）`, `Sign & Lock ${formatNum(amountA9)} A9 (+ 0.30 GRAM Gas)`)}`;
-        }
-      };
-    }
-    root.querySelectorAll('[data-live-amt]').forEach((b) => {
-      b.onclick = () => {
-        A9Haptic.light();
-        const v = b.dataset.liveAmt === 'max'
-          ? (balA9 !== null ? Math.floor(balA9) : minStakeA9)
-          : Number(b.dataset.liveAmt);
-        amountA9 = Math.max(minStakeA9, v);
-        if (inputEl) inputEl.value = amountA9;
-        updateStakeSummaryCardDom(summaryCard, { amountA9, round, minStakeA9 });
-        const btn = root.querySelector('#btn-live-stake-submit');
-        if (btn && !submitting && !pendingTxManager.isLocked('stake')) {
-          btn.innerHTML = `${icon('bolt', 16)} ${L(`签名锁仓 ${formatNum(amountA9)} A9（+ 0.30 GRAM Gas）`, `Sign & Lock ${formatNum(amountA9)} A9 (+ 0.30 GRAM Gas)`)}`;
-        }
-      };
-    });
-    const rRow = root.querySelector('#live-risk-row');
-    if (rRow) {
-      rRow.onclick = () => { A9Haptic.tick(); riskAgreed = !riskAgreed; paint(); };
-    }
-    const connBtn = root.querySelector('#btn-live-connect');
-    if (connBtn) connBtn.onclick = () => tonConnect.openConnectModal(() => loadPortfolio());
-
-    const submitBtn = root.querySelector('#btn-live-stake-submit');
-    if (submitBtn) {
-      submitBtn.onclick = async () => {
-        if (submitting || pendingTxManager.isLocked('stake')) {
-          showToast(L('已有锁仓交易在链上确认中，请勿重复提交', 'Lock transaction already confirming'), 'amber');
-          return;
-        }
-        A9Haptic.light();
-        if (!riskAgreed) {
-          showToast(L('请先勾选链上风险提示确认', 'Confirm on-chain risk notice first'), 'amber');
-          return;
-        }
-        const rawAmt = parseA9InputToRaw(inputEl?.value ?? amountA9);
-        if (!rawAmt || rawAmt < minStakeRaw) {
-          showToast(L(`锁仓数量不得低于 ${formatNum(minStakeA9)} A9`, `Minimum lock is ${formatNum(minStakeA9)} A9`), 'error');
-          return;
-        }
-        const nowSec = Math.floor(serverNowMs() / 1000);
-        if (round.stakingEnabled === false || (Number(round.stakeCloseAt || 0) > 0 && nowSec >= Number(round.stakeCloseAt))) {
-          showToast(L('本轮 24H 锁仓窗口已封盘，已拦截签名以防白耗 Gas', '24H Lock window closed; signature blocked to save gas'), 'amber');
-          return;
-        }
-        try {
-          tonConnect.assertWalletReadyForLiveTx();
-        } catch (guardErr) {
-          showToast(guardErr?.message || L('请检查钱包连接与网络状态', 'Check wallet connection and network'), 'error');
-          return;
-        }
-        const exactAmtText = formatExactA9FromRaw(rawAmt);
-        let insufficientReason = '';
-        if (!jw) {
-          insufficientReason = L('尚未检测到你的 A9 JettonWallet（需先持有 A9）', 'A9 JettonWallet not found (hold A9 first)');
-        } else if (portfolio?.balanceAvailable && portfolio?.a9BalanceRaw !== null && rawAmt > BigInt(portfolio.a9BalanceRaw)) {
-          insufficientReason = L(`链上 A9 余额不足（可用 ${formatExactA9FromRaw(portfolio.a9BalanceRaw)} A9，需 ${exactAmtText} A9）`, `Insufficient on-chain A9 (${formatExactA9FromRaw(portfolio.a9BalanceRaw)} available, ${exactAmtText} needed)`);
-        }
-
-        const confirmed = await tonConnect.confirmBeforeSign({
-          title: L('确认锁仓交易（签名前核验）', 'Confirm On-Chain Lock'),
-          contractLabel: L('目标合约 RoundController', 'Target RoundController'),
-          targetAddress: roundController,
-          principalText: `${exactAmtText} A9`,
-          gasText: `0.30 GRAM (${L('预附 · 钱包发起费另计', 'attached · wallet sending fee separate')})`,
-          totalText: `${exactAmtText} A9 + 0.30 GRAM`,
-          note: L(`第 ${round.currentRound} 轮 · 未通关时，按链上入账时间判定退回 95%（头矿 6H）或 90%（普通）。封盘前提前解押退 85%。`, `Round #${round.currentRound} · If the round misses, confirmed entry time determines a 95% (first 6H) or 90% (standard) refund. Early exits before sealing return 85%.`),
-          insufficientReason,
-          confirmText: L('确认并唤起钱包签名', 'Confirm & Sign in Wallet'),
-        });
-        if (!confirmed) return;
-
-        const wallet = user.address;
-        const roundId = Number(round.currentRound);
-        const range = { fromRound: roundId, toRound: roundId };
-        submitting = true;
-        paint();
-        let sheet;
-        try {
-          const before = await fetchUserPortfolio(wallet, range);
-          const prevTicketAmtRaw = stakeTicketAmount(before, roundId);
-          if (prevTicketAmtRaw === null || wallet !== store.state.user.address ||
-              roundId !== Number(store.state.round.currentRound) || before.jettonWallet !== jw) {
-            throw new Error(L('票据或钱包信息已变化，请刷新后重试', 'Ticket or wallet changed. Refresh and retry.'));
-          }
-          sheet = openTransactionSheet(amountA9, () => navigate('/profile'), { assetSymbol: 'A9', gasNote: ' (+ 0.30 GRAM Gas)' });
-          await tonConnect.sendV15StakeA9({
-            userJettonWallet: jw,
-            roundController,
-            userAddress: wallet,
-            amountA9Raw: rawAmt.toString(),
-            roundId,
-            protocolVersion: protocolVer,
-          });
-          A9Audio.confirm();
-          A9Haptic.success();
-          sheet.done(
-            L('锁仓交易已提交链上', 'Lock Transaction Broadcast'),
-            L('请等待区块确认后在「我的 → 记录」核对闯关凭证', 'Check your Quest Pass in Me after block confirmation'),
-          );
-          const pendingTx = pendingTxManager.start({
-            kind: 'stake',
-            title: `第 ${round.currentRound} 轮锁仓`,
-            titleEn: `Round #${round.currentRound} Lock`,
-            amountText: `${exactAmtText} A9`,
-            explorerAddress: roundController,
-            targetRoute: '/claim',
-            maxAttempts: 12,
-          });
-          pendingTxManager.pollUntilConfirmed({
-            txId: pendingTx?.id,
-            intervalMs: 4000,
-            maxAttempts: 12,
-            checkFn: async () => {
-              const next = await fetchUserPortfolio(wallet, range);
-              if (stakeTicketAmount(next, roundId) === prevTicketAmtRaw + rawAmt) {
-                portfolio = next;
-                return {
-                  confirmed: true,
-                  detail: '闯关凭证已更新到账，可在「我的奖励」核验。',
-                  detailEn: 'Quest Pass updated on-chain; check My Rewards.',
-                };
-              }
-              return false;
-            },
-            onConfirmed: () => {
-              showToast(L('锁仓已上链确认！闯关凭证已更新', 'Lock confirmed on-chain! Quest Pass updated.'));
-              if (root.isConnected) paint();
-            },
-            onTimeout: () => {
-              showToast(L('区块确认耗时较长，可点击顶部状态条 Tonviewer 核验', 'Taking longer; verify finality on Tonviewer'), 'amber');
-              if (root.isConnected) paint();
-            },
-          });
-        } catch (e) {
-          A9Audio.error();
-          if (!sheet) showToast(e?.message || L('读取票据失败', 'Ticket unavailable'), 'error');
-          else sheet.done(L('签名取消或失败 · 未扣款', 'Cancelled or Failed · No Funds Spent'), e?.message || L('请稍后重试', 'Please retry'), 'error');
-        } finally {
-          submitting = false;
-          if (root.isConnected) paint();
-        }
-      };
-    }
-  };
-
-  const loadPortfolio = async () => {
-    const addr = store.state.user.address;
-    if (!addr) { paint(); return; }
-    try {
-      portfolio = await fetchUserPortfolio(addr);
-      const balA9 = portfolio?.balanceAvailable && portfolio?.a9BalanceRaw !== null ? rawToA9(portfolio.a9BalanceRaw) : null;
-      if (amtParam !== null && balA9 !== null && Number.isFinite(balA9)) {
-        const maxWhole = Math.floor(balA9);
-        amountA9 = maxWhole >= minStakeA9 ? Math.min(amountA9, maxWhole) : minStakeA9;
-      }
-      loadError = !portfolio?.jettonWallet ? L('尚未检测到你的 A9 JettonWallet（需先持有 A9）', 'A9 JettonWallet not found (hold A9 first)') : null;
-    } catch (e) {
-      loadError = e?.message || L('读取链上 A9 余额失败，请重试', 'Failed to load on-chain A9 balance');
-    }
-    if (root.isConnected) paint();
-  };
-
-  paint();
-  loadPortfolio();
 }
 
 export function renderParticipateSuccess(root, navigate, certId) {

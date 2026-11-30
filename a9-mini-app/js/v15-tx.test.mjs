@@ -225,6 +225,7 @@ test('Quest Card Trade dual transfer and fusion fee builders bind exact 96%/4% j
   const teamWallet = '0:' + 'cc'.repeat(32);
   const userAddress = '0:' + 'dd'.repeat(32);
   const memo = 'A9MKT:qcl_test_01:7f3a91c2';
+  const expiresAt = Math.floor(Date.now() / 1000) + 120;
   const dual = buildDualA9MarketTransferTx({
     userJettonWallet,
     sellerAddress,
@@ -235,7 +236,9 @@ test('Quest Card Trade dual transfer and fusion fee builders bind exact 96%/4% j
     userAddress,
     queryId: 424242n,
     network: 'mainnet',
+    expiresAt,
   });
+  assert.equal(dual.validUntil, expiresAt - 30);
   assert.equal(dual.messages.length, 2);
   const first = decodeJettonTransferBoc(dual.messages[0].payload);
   const second = decodeJettonTransferBoc(dual.messages[1].payload);

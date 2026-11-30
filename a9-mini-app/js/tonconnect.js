@@ -771,17 +771,19 @@ class A9TonConnect {
     }
   }
 
-  /** 生成实盘签名回执哈希（与钱包 boc 分离，便于前端提交服务端确认）。 */
-  _makeLiveTxHash() {
+  /** 生成客户端提示 ID（仅用于本地日志/展示，绝不作为服务端入账凭证）。 */
+  _makeClientHintId() {
     const rand = Math.random().toString(16).slice(2, 10).padEnd(8, '0');
-    return `live_${Date.now().toString(16)}_${rand}`;
+    return `client_${Date.now().toString(16)}_${rand}`;
   }
 
   /**
    * 冲关卡交易 / 合成费专用直发通道：
    * - 绝不走 _dispatch 的 presale/promo payment intent 校验与白名单；
    * - 仍复用实盘总闸、SDK、网络、ton_proof 与绑定钱包一致性复验；
-   * - 调用方必须先行 confirmBeforeSign，签名前由用户确认 96%/4% 与 memo。
+   * - 调用方必须先行 confirmBeforeSign，签名前由用户确认 96%/4% 与 memo；
+   * - Live 签名成功只保留 boc 与客户端提示 ID；真实 txHash 由后端 TonCenter 链上核验回填，
+   *   前端不再伪造 live_* 哈希作为入账凭证。
    */
   async _sendDirectLiveTx(tx, action) {
     this.assertWalletReadyForLiveTx();
@@ -799,7 +801,8 @@ class A9TonConnect {
       return {
         simulated: false,
         boc: res?.boc || null,
-        txHash: this._makeLiveTxHash(),
+        txHash: null,
+        clientHintId: this._makeClientHintId(),
         action,
       };
     } catch (e) {
@@ -825,10 +828,11 @@ class A9TonConnect {
     userAddress,
     queryId = BigInt(Date.now()),
     network = null,
+    expiresAt,
   } = {}) {
     if (config.isDemo) return (await loadDemoModule()).demoWalletSendResult('demo_a9_market_transfer');
     if (!liveFundsReady()) throw createFundsDisabledError();
-    if (!userJettonWallet || !sellerAddress || !sellerA9Raw || !teamWallet || !teamFeeA9Raw || !memo || !userAddress) {
+    if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0 || !userJettonWallet || !sellerAddress || !sellerA9Raw || !teamWallet || !teamFeeA9Raw || !memo || !userAddress) {
       const err = new Error(L('双消息支付参数不完整，请刷新后重试', 'Incomplete dual-transfer intent; please refresh'));
       err.code = 'BAD_MARKET_TRANSFER_INTENT';
       throw err;
@@ -836,7 +840,7 @@ class A9TonConnect {
     this.assertWalletReadyForLiveTx();
     const tx = buildDualA9MarketTransferTx({
       userJettonWallet, sellerAddress, sellerA9Raw, teamWallet, teamFeeA9Raw, memo, userAddress, queryId,
-      network: network || this.getExpectedNetwork(),
+      network: network || this.getExpectedNetwork(), expiresAt,
     });
     return await this._sendDirectLiveTx(tx, 'demo_a9_market_transfer');
   }
@@ -850,6 +854,7 @@ class A9TonConnect {
     userAddress,
     queryId = BigInt(Date.now()),
     network = null,
+    expiresAt = null,
   } = {}) {
     if (config.isDemo) return (await loadDemoModule()).demoWalletSendResult('demo_a9_fusion_fee');
     if (!liveFundsReady()) throw createFundsDisabledError();
@@ -880,7 +885,7 @@ class A9TonConnect {
   }
 
   /** v16 质押 A9 Jetton（demo 返回模拟回执；live 仅在 liveFundsEnabled=true 时真实签名）。 */
-  async sendV15StakeA9({ userJettonWallet, roundController, userAddress, amountA9Raw, roundId, queryId = BigInt(Date.now()), protocolVersion = null }) {
+  async sendV15StakeA9({ userJettonWallet, roundController, userAddress, amountA9Raw, roundId, queryId = BigInt(Date.now()), protocolVersion = null, expiresAt = null }) {
     if (config.isDemo) return (await loadDemoModule()).demoWalletSendResult('demo_v15_stake');
     if (!liveFundsReady()) throw createFundsDisabledError();
     if (!userJettonWallet || !roundController || !userAddress) {
@@ -896,7 +901,7 @@ class A9TonConnect {
       || 'v17';
     return await this._dispatch(buildV15StakeTx({
       userJettonWallet, roundController, userAddress, amountA9Raw, roundId, queryId,
-      protocolVersion: resolvedVersion,
+      protocolVersion: resolvedVersion, expiresAt,
       network: this.getExpectedNetwork(),
     }), 'demo_v15_stake');
   }

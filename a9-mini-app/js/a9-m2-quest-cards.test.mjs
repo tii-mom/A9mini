@@ -8,6 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 function setupDemoDom(lang = 'zh-CN') {
@@ -205,4 +207,259 @@ test('M3 · 冲关卡交易三子标签、藏品详情弹层与零禁用术语',
     assert.doesNotMatch(src, bannedZh, `${file} contains banned Chinese term`);
     assert.doesNotMatch(src, bannedEn, `${file} contains banned English term`);
   }
+});
+
+test('docs/28 · Live 回执不再提交伪 hash，fuse memo / 409 短重试 / Pass Card 术语契约完整', async () => {
+  const jsDir = fileURLToPath(new URL('.', import.meta.url));
+  const repoDir = fileURLToPath(new URL('../..', import.meta.url));
+  const tonSrc = readFileSync(join(jsDir, 'tonconnect.js'), 'utf8');
+  const dataSrc = readFileSync(join(jsDir, 'data.js'), 'utf8');
+  const uiSrc = readFileSync(join(jsDir, 'quest', 'quest-cards-ui.js'), 'utf8');
+  const engineSrc = readFileSync(join(repoDir, 'worker', 'src', 'quest-card-engine.mjs'), 'utf8');
+
+  // Live 签名只保留 boc 与客户端提示 ID；真实 txHash 由后端链上核验回填。
+  assert.ok(tonSrc.includes('_makeClientHintId'), 'tonconnect must expose client hint id helper');
+  assert.ok(!tonSrc.includes('_makeLiveTxHash'), 'tonconnect must not generate fake live tx hashes');
+  assert.doesNotMatch(tonSrc, /`live_\$\{/, 'tonconnect must not template live_* hashes');
+  assert.ok(tonSrc.includes('txHash: null'), 'live receipt must leave txHash empty');
+  assert.ok(tonSrc.includes('clientHintId: this._makeClientHintId()'), 'live receipt must mark clientHintId');
+  assert.ok(tonSrc.includes('boc: res?.boc || null'), 'live receipt must preserve signed boc');
+
+  // 前端提交合成费 memo；链上 409 短重试；不再把伪 hash 当作入账凭证。
+  assert.ok(dataSrc.includes('fuseQuestCards({ cardIds, walletAddress = null, fusionFeeTxHash = null, fusionFeeMemo = null })'));
+  assert.ok(dataSrc.includes('fusionFeeMemo'));
+  assert.ok(uiSrc.includes('retryOnchainPending'));
+  assert.ok(uiSrc.includes('ONCHAIN_TX_PENDING'));
+  assert.ok(uiSrc.includes('memo: paymentIntent.memo'));
+  assert.ok(uiSrc.includes('confirmCardPaymentIntent(paymentIntent.intentId'));
+  assert.ok(!uiSrc.includes('未取得钱包交易哈希'), 'UI must not require client tx hash');
+  assert.ok(!uiSrc.includes('未取得合成费交易哈希'), 'UI must not require client fusion fee hash');
+
+  for (const en of [
+    'T1 White Pass Card',
+    'T2 Red Pass Card',
+    'T3 Graphite Pass Card',
+    'T4 Molten Gold Pass Card',
+    'T5 Phantom Pass Card',
+  ]) {
+    assert.ok(engineSrc.includes(`en: '${en}'`), `engine must expose ${en}`);
+  }
+  const bannedEn = new RegExp(String.fromCharCode(0x43, 0x61, 0x72, 0x74, 0x72, 0x69, 0x64, 0x67), 'i');
+  assert.doesNotMatch(engineSrc, bannedEn);
+});
+
+test('Batch 4 · 订单契约归一化、零内联 onerror (CSP)、动态团队地址与主冲关页插卡核销闭环', async () => {
+  setupDemoDom();
+  const { normalizeMarketOrder } = await import('./data.js');
+  const { resolveTeamWalletAddress } = await import('./quest/quest-cards-ui.js');
+  const jsDir = fileURLToPath(new URL('.', import.meta.url));
+  const uiSrc = readFileSync(join(jsDir, 'quest', 'quest-cards-ui.js'), 'utf8');
+  const stageSrc = readFileSync(join(jsDir, 'quest', 'stage-view.js'), 'utf8');
+
+  // 1) Demo (buy/sell, orderId, expiresAt) 与 Live (buyer/seller, listingId, lockUntil) 统一归一化
+  const demoBuy = normalizeMarketOrder({ orderId: 'o1', role: 'buy', expiresAt: 1700000120, status: 'LOCKED' });
+  assert.equal(demoBuy.role, 'buyer');
+  assert.equal(demoBuy.listingId, 'o1');
+  assert.equal(demoBuy.lockUntil, 1700000120);
+  const liveSell = normalizeMarketOrder({ listingId: 'l2', role: 'seller', lockUntil: 1700000180, status: 'OPEN', feeBps: 200, paymentSubmitted: 1, reconcileStatus: 'PARTIAL_PAYMENT' });
+  assert.equal(liveSell.role, 'seller');
+  assert.equal(liveSell.orderId, 'l2');
+  assert.equal(liveSell.feeBps, 200);
+  assert.equal(liveSell.paymentSubmitted, true);
+  assert.equal(liveSell.reconcileStatus, 'PARTIAL_PAYMENT');
+
+  // 2) Demo 模式下 resolveTeamWalletAddress 返回市场下发或演示兜底地址
+  assert.equal(resolveTeamWalletAddress({ teamWalletAddress: 'UQ_TEST_TEAM' }), 'UQ_TEST_TEAM');
+  assert.ok(resolveTeamWalletAddress(null));
+
+  // 3) 零内联 onerror 属性（严格 CSP 兼容）
+  assert.doesNotMatch(uiSrc, /onerror\s*=/i, 'quest-cards-ui.js must not use inline onerror attributes');
+  assert.ok(uiSrc.includes('bindCardImageFallbacks'), 'must bind JS image fallback listeners');
+
+  // 4) 「再次核验」按钮与原单恢复逻辑只调用 confirmQuestCardListing，绝不重新唤起签名
+  assert.ok(uiSrc.includes('reverifyExistingOrder'));
+  assert.ok(uiSrc.includes('data-qc-reverify'));
+  assert.ok(uiSrc.includes('paymentSubmitted: true'));
+
+  // 5) stage-view.js 完整接入选卡 -> 预登记 -> 拒签取消 -> 链上确认后核销
+  assert.ok(stageSrc.includes('onSlotsChanged'));
+  assert.ok(stageSrc.includes('createQuestCardStakeIntent'));
+  assert.ok(stageSrc.includes('cancelQuestCardStakeIntent'));
+  assert.ok(stageSrc.includes('verifyQuestCardStakeIntent'));
+});
+
+const liveFixtureOrigin = 'https://a9-fixture.invalid';
+const appPath = fileURLToPath(new URL('../', import.meta.url));
+
+async function withLiveBrowser(t, run) {
+  const require = createRequire(import.meta.url);
+  let playwright;
+  try {
+    playwright = require('playwright');
+  } catch {
+    playwright = require(process.env.A9_PLAYWRIGHT_MODULE || join(homedir(),
+      '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));
+  }
+  const browser = await playwright.chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(4000);
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== liveFixtureOrigin) return route.abort();
+    if (url.pathname === '/') {
+      return route.fulfill({ contentType: 'text/html', body: '<main id="app"></main><div id="modal-root" class="hidden"></div><div id="toast-container"></div>' });
+    }
+    if (!url.pathname.startsWith('/js/')) return route.abort();
+    return route.fulfill({ path: join(appPath, url.pathname), contentType: 'text/javascript' });
+  });
+  await page.goto(liveFixtureOrigin);
+  await page.evaluate(async () => {
+    window.__A9_CONFIG__ = { mode: 'live', network: 'testnet', apiBase: location.origin, liveFundsEnabled: true };
+    const { store } = await import('/js/store.js');
+    const { tonConnect } = await import('/js/tonconnect.js');
+    const { A9TMA } = await import('/js/tma.js');
+    A9TMA.getRawInitData = () => 'fixture';
+    const now = Math.floor(Date.now() / 1000);
+    const wallet = '0:' + '1'.repeat(64);
+    const jettonWallet = '0:' + '2'.repeat(64);
+    const recipient = '0:' + '3'.repeat(64);
+    const raw = '100000000000';
+    const card = { cardId: 'c1', tier: 'T1', faceValueRaw: raw, status: 'OWNED', tradable: true };
+    const listing = { listingId: 'l1', tier: 'T1', status: 'OPEN', askA9Raw: raw, feeBps: 400 };
+    const calls = [];
+    const fixture = { store, calls, confirmedStake: false, verifyBuy: false, confirmations: 0 };
+    window.fixture = fixture;
+    store.update((s) => {
+      s.user.connected = true;
+      s.user.address = wallet;
+      Object.assign(s.round, {
+        currentRound: 7, rawState: 'STAKING_OPEN', stakeOpenAt: now - 60,
+        earlyCloseAt: now + 1000, stakeCloseAt: now + 10000,
+        stakingEnabled: true, stale: false, detailStale: false, detailLoading: false,
+        protocolConfig: { contracts: { roundController: recipient }, questCards: { stakeEnabled: true, marketEnabled: true } },
+      });
+    });
+    tonConnect.confirmBeforeSign = async () => { fixture.confirmations += 1; return true; };
+    tonConnect.sendV15StakeA9 = async (args) => {
+      calls.push(['stake-wallet', String(args.queryId), args.expiresAt]);
+      fixture.confirmedStake = true;
+    };
+    tonConnect.sendDualA9MarketTransfer = async (args) => {
+      calls.push(['market-wallet', args.memo, args.expiresAt]);
+      return {};
+    };
+    const { pendingTxManager } = await import('/js/tx-ux.js');
+    pendingTxManager.pollUntilConfirmed = async ({ checkFn, onConfirmed }) => {
+      if ((await checkFn()).confirmed) await onConfirmed();
+    };
+    const timer = window.setTimeout.bind(window);
+    window.setTimeout = (fn, delay, ...args) => timer(fn, delay === 4000 ? 1 : delay, ...args);
+    window.fetch = async (input, options) => {
+      const path = new URL(input, location.href).pathname;
+      const payload = options?.body ? JSON.parse(options.body) : null;
+      const ok = (data) => Response.json({ ok: true, data, ts: Date.now() });
+      if (path.startsWith('/api/user/')) return ok({
+        balanceAvailable: true, ticketsAvailable: true, a9BalanceRaw: '48200000000000', jettonWallet,
+        tickets: fixture.confirmedStake ? [{ roundId: 7, amountRaw: raw }] : [],
+      });
+      if (path === '/api/cards/mine') return ok({ cards: [card] });
+      if (path === '/api/cards/stake-intent') {
+        calls.push(['stake-intent', payload.cardIds, payload.roundId]);
+        return ok({ intentId: 'qsi_fixture', requiredStakeA9Raw: raw, stakeQueryId: '555' });
+      }
+      if (path === '/api/cards/stake-intent/qsi_fixture/signing-prepare') {
+        calls.push(['stake-prepare', payload.walletAddress]);
+        return ok({ expiresAt: now + 120 });
+      }
+      if (path === '/api/cards/stake-verify') {
+        calls.push(['stake-verify', payload.intentId]);
+        return ok({ status: 'VERIFIED' });
+      }
+      if (path === '/api/market/listings') return ok({ items: [listing], teamWalletAddress: recipient });
+      if (path === '/api/market/listings/l1/lock') {
+        calls.push(['market-lock']);
+        return ok({ listing, dualTransferPlan: {
+          memo: 'order-memo',
+          sellerTransfer: { to: recipient, a9AmountRaw: '96000000000' },
+          teamFeeTransfer: { to: wallet, a9AmountRaw: '4000000000' },
+        } });
+      }
+      if (path === '/api/market/listings/l1/payment-prepare') {
+        calls.push(['market-prepare', payload.memo]);
+        return ok({ expiresAt: now + 120 });
+      }
+      if (path === '/api/market/listings/l1/confirm') {
+        calls.push(['market-verify', payload.memo]);
+        if (fixture.verifyBuy) return ok({ listing: { ...listing, status: 'FILLED' } });
+        return Response.json({ ok: false, error: { code: 'ONCHAIN_TX_PENDING', message: 'Pending' } }, { status: 409 });
+      }
+      return ok({});
+    };
+  });
+  try {
+    await run(page);
+  } catch (error) {
+    const diagnostic = await page.evaluate(() => ({
+      calls: window.fixture?.calls,
+      visibleText: document.body.innerText.slice(-1600),
+    }));
+    throw new Error(JSON.stringify(diagnostic), { cause: error });
+  }
+}
+
+test('Live DOM · selected cards use the server query ID and no-card or closed gate never sends', async (t) => {
+  await withLiveBrowser(t, async (page) => {
+    await page.evaluate(async () => {
+      const { renderParticipateConfirm } = await import('/js/pages/round_hub.js');
+      renderParticipateConfirm(document.querySelector('#app'), (path) => { fixture.legacyDestination = path; });
+    });
+    assert.equal(await page.locator('#app input').count(), 0);
+    await page.locator('#btn-go-card-stake').click();
+    assert.equal(await page.evaluate(() => fixture.legacyDestination), '/round?action=stake');
+    assert.equal(await page.evaluate(() => fixture.confirmations), 0);
+    await page.evaluate(async () => {
+      const { renderStageView } = await import('/js/quest/stage-view.js');
+      renderStageView(document.querySelector('#app'), () => {});
+    });
+    await page.locator('#q-open-stake').click();
+    await page.locator('#q-stake-submit').click();
+    await page.waitForFunction(() => fixture.confirmations === 1 && document.querySelector('#q-stake-submit')?.disabled === false);
+    assert.deepEqual(await page.evaluate(() => fixture.calls), []);
+    await page.locator('[data-qc-slot="0"]').click();
+    await page.evaluate(() => { fixture.store.state.round.protocolConfig.questCards.stakeEnabled = false; });
+    await page.locator('#q-stake-submit').click();
+    await page.waitForFunction(() => fixture.confirmations === 2 && document.querySelector('#q-stake-submit')?.disabled === false);
+    assert.deepEqual(await page.evaluate(() => fixture.calls), []);
+    await page.evaluate(() => { fixture.store.state.round.protocolConfig.questCards.stakeEnabled = true; });
+    await page.locator('#q-stake-submit').click();
+    await page.waitForFunction(() => fixture.calls.some(([kind]) => kind === 'stake-verify'));
+    const calls = await page.evaluate(() => fixture.calls);
+    assert.deepEqual(calls.map(([kind]) => kind), ['stake-intent', 'stake-prepare', 'stake-wallet', 'stake-verify']);
+    assert.deepEqual(calls[0], ['stake-intent', ['c1'], 7]);
+    assert.equal(calls[2][1], '555');
+    assert.ok(Number.isSafeInteger(calls[2][2]));
+    assert.deepEqual(calls[3], ['stake-verify', 'qsi_fixture']);
+  });
+});
+
+test('Live DOM · pending market order can be verified again without a second wallet send', async (t) => {
+  await withLiveBrowser(t, async (page) => {
+    await page.evaluate(async () => {
+      const { mountQuestCardMarketPanel } = await import('/js/quest/quest-cards-ui.js');
+      mountQuestCardMarketPanel(document.querySelector('#app'));
+    });
+    await page.locator('[data-qc-detail="l1"]').click();
+    await page.locator('#qc-buy-now').click();
+    await page.locator('#qc-banner-reverify').waitFor();
+    const before = await page.evaluate(() => fixture.calls);
+    assert.deepEqual(before.slice(0, 3).map(([kind]) => kind), ['market-lock', 'market-prepare', 'market-wallet']);
+    assert.equal(before.filter(([kind]) => kind === 'market-verify').length, 4);
+    await page.evaluate(() => { fixture.verifyBuy = true; });
+    await page.locator('#qc-banner-reverify').click();
+    await page.locator('#qc-banner-reverify').waitFor({ state: 'detached' });
+    const after = await page.evaluate(() => fixture.calls);
+    assert.deepEqual(after.slice(before.length), [['market-verify', 'order-memo']]);
+    assert.equal(after.filter(([kind]) => kind === 'market-wallet').length, 1);
+  });
 });

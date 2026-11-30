@@ -103,6 +103,8 @@ export const ENDPOINTS = Object.freeze({
   cardsMine: '/api/cards/mine',
   cardsFuse: '/api/cards/fuse',
   cardsStakeIntent: '/api/cards/stake-intent',
+  cardsStakeIntentPrepare: (id) => `/api/cards/stake-intent/${encodeURIComponent(id)}/signing-prepare`,
+  cardsStakeIntentCancel: (id) => `/api/cards/stake-intent/${encodeURIComponent(id)}/cancel`,
   cardsStakeVerify: '/api/cards/stake-verify',
   marketListings: (tier = null, roundId = null) => {
     const qs = new URLSearchParams();
@@ -114,9 +116,12 @@ export const ENDPOINTS = Object.freeze({
   marketListingCancel: (id) => `/api/market/listings/${encodeURIComponent(id)}/cancel`,
   marketListingPrice: (id) => `/api/market/listings/${encodeURIComponent(id)}`,
   marketListingLock: (id) => `/api/market/listings/${encodeURIComponent(id)}/lock`,
+  marketListingPaymentPrepare: (id) => `/api/market/listings/${encodeURIComponent(id)}/payment-prepare`,
   marketListingConfirm: (id) => `/api/market/listings/${encodeURIComponent(id)}/confirm`,
   marketUserOrders: '/api/market/orders/mine',
   marketOfficialCap: '/api/market/official-cap',
+  cardPaymentIntents: '/api/cards/payment-intents',
+  cardPaymentConfirm: (id) => `/api/cards/payment-intents/${encodeURIComponent(id)}/confirm`,
 });
 
 const INTERNAL_ERROR_PATTERN = /PRODUCTION_CONFIG|D1_|A9_DB|KV_|R2_|ENV\.|wrangler|sqlite|stack|at\s+\S+\s*\(|binding|round_controller|jetton_master|hot_wallet|worker\/src\/|node_modules|TypeError|ReferenceError|SyntaxError|ECONNREFUSED|ENOTFOUND|SQLITE_|CF-RAY/i;
@@ -1576,13 +1581,26 @@ export async function claimNewbieQuestCards() {
 }
 
 /** 冲关卡：11 合 1 合成升级（仅前 3 档：T1→T2 / T2→T3，T4/T5 不可合成） */
-export async function fuseQuestCards({ cardIds, walletAddress = null, fusionFeeTxHash = null }) {
+export function createCardPaymentIntent({ kind, tier, cardIds, walletAddress }) {
+  assertFundsAllowedInMode();
+  return request(ENDPOINTS.cardPaymentIntents, { method: 'POST', body: { kind, tier, cardIds, walletAddress } });
+}
+
+export function listCardPaymentIntents() {
+  return request(ENDPOINTS.cardPaymentIntents, { fresh: true });
+}
+
+export function confirmCardPaymentIntent(intentId, walletAddress) {
+  return request(ENDPOINTS.cardPaymentConfirm(intentId), { method: 'POST', body: { walletAddress } });
+}
+
+export async function fuseQuestCards({ cardIds, walletAddress = null, fusionFeeTxHash = null, fusionFeeMemo = null }) {
   if (config.isDemo) {
     const demo = await loadDemoModule();
     return demo.demoFuseQuestCards(cardIds);
   }
   assertFundsAllowedInMode();
-  return request(ENDPOINTS.cardsFuse, { method: 'POST', body: { cardIds, walletAddress, fusionFeeTxHash } });
+  return request(ENDPOINTS.cardsFuse, { method: 'POST', body: { cardIds, walletAddress, fusionFeeTxHash, fusionFeeMemo } });
 }
 
 /** 冲关卡：单轮 3 卡槽插卡预登记 */
@@ -1593,6 +1611,30 @@ export async function createQuestCardStakeIntent({ roundId, cardIds, walletAddre
   }
   assertFundsAllowedInMode();
   return request(ENDPOINTS.cardsStakeIntent, { method: 'POST', body: { roundId, cardIds, walletAddress } });
+}
+
+export async function prepareQuestCardStakeSigning(intentId, walletAddress) {
+  assertFundsAllowedInMode();
+  return request(ENDPOINTS.cardsStakeIntentPrepare(intentId), { method: 'POST', body: { walletAddress } });
+}
+
+/** 冲关卡：取消未核销的插卡预登记（钱包拒签或用户取消时立即释放卡槽） */
+export async function cancelQuestCardStakeIntent(intentId) {
+  if (config.isDemo) {
+    return { intentId, status: 'CANCELLED', alreadyCancelled: false };
+  }
+  return request(ENDPOINTS.cardsStakeIntentCancel(intentId), { method: 'POST', body: {} });
+}
+
+/** 冲关卡：链上锁仓确认后核销插卡预登记（售后核验，不依赖新入口开关） */
+export async function verifyQuestCardStakeIntent({ intentId, stakeTxHash, onchainStakeRaw, walletAddress = null }) {
+  if (config.isDemo) {
+    return { intentId, status: 'VERIFIED', cardVerified: true, grantedDiscountVoucher: null };
+  }
+  return request(ENDPOINTS.cardsStakeVerify, {
+    method: 'POST',
+    body: { intentId, stakeTxHash, onchainStakeRaw, walletAddress },
+  });
 }
 
 /** 冲关卡交易：公开只读挂单列表、地板价、余量与成交跑马灯 */
@@ -1614,7 +1656,7 @@ export async function createQuestCardListing({ cardId, askA9Raw, walletAddress =
   return request(ENDPOINTS.marketListings(), { method: 'POST', body: { cardId, askA9Raw, walletAddress } });
 }
 
-/** 冲关卡交易：撤单 */
+/** 冲关卡交易：撤单（售后允许在关闸后继续撤回已上架 OPEN 挂单） */
 export async function cancelQuestCardListing(listingId) {
   if (config.isDemo) {
     const demo = await loadDemoModule();
@@ -1633,17 +1675,42 @@ export async function updateQuestCardListingPrice(listingId, { askA9Raw }) {
   return request(ENDPOINTS.marketListingPrice(listingId), { method: 'PATCH', body: { askA9Raw } });
 }
 
-/** 冲关卡交易：我的买单/卖单（按 role=all|buy|sell 过滤）。 */
-export async function listMarketUserOrders({ status = null, limit = 50 } = {}) {
+/** 统一规范化 Demo/Live 订单字段（role: 'buyer' | 'seller', listingId, lockUntil, feeBps, paymentSubmitted, reconcileStatus） */
+export function normalizeMarketOrder(o) {
+  if (!o || typeof o !== 'object') return null;
+  const rawRole = String(o.role || '').toLowerCase();
+  const role = (rawRole === 'buyer' || rawRole === 'buy') ? 'buyer' : 'seller';
+  const listingId = o.listingId || o.orderId || '';
+  const lockUntil = o.lockUntil ?? o.expiresAt ?? null;
+  return {
+    ...o,
+    listingId,
+    orderId: o.orderId || listingId,
+    role,
+    lockUntil: lockUntil ? Number(lockUntil) : null,
+    expiresAt: lockUntil ? Number(lockUntil) : null,
+    feeBps: Number(o.feeBps || 400),
+    paymentSubmitted: Boolean(o.paymentSubmitted),
+    reconcileStatus: o.reconcileStatus || null,
+  };
+}
+
+/** 冲关卡交易：我的买单/卖单（Demo/Live 统一契约）。 */
+export async function listMarketUserOrders({ status = null, limit = 50, offset = 0 } = {}) {
+  let raw;
   if (config.isDemo) {
     const demo = await loadDemoModule();
-    return demo.demoMarketUserOrders({ role: 'all', status, limit });
+    raw = demo.demoMarketUserOrders({ role: 'all', status, limit });
+  } else {
+    const qs = new URLSearchParams();
+    if (status) qs.set('status', String(status));
+    if (limit !== null && limit !== undefined) qs.set('limit', String(limit));
+    if (offset > 0) qs.set('offset', String(offset));
+    const q = qs.toString();
+    raw = await request(`${ENDPOINTS.marketUserOrders}${q ? `?${q}` : ''}`, { fresh: true });
   }
-  const qs = new URLSearchParams();
-  if (status) qs.set('status', String(status));
-  if (limit !== null && limit !== undefined) qs.set('limit', String(limit));
-  const q = qs.toString();
-  return request(`${ENDPOINTS.marketUserOrders}${q ? `?${q}` : ''}`, { fresh: true });
+  const list = Array.isArray(raw) ? raw : (raw?.items || []);
+  return { items: list.map(normalizeMarketOrder).filter(Boolean), nextOffset: raw?.nextOffset ?? null };
 }
 
 /** 冲关卡交易：3 分钟原子锁单（前端显示 2 分钟倒计时，返回双消息直付方案） */
@@ -1657,11 +1724,18 @@ export async function lockQuestCardListing(listingId, { walletAddress = null, ro
   return request(ENDPOINTS.marketListingLock(listingId), { method: 'POST', body: { walletAddress, roundId } });
 }
 
-/** 冲关卡交易：确认双消息 A9 支付到账并过户 */
-export async function confirmQuestCardListing(listingId, { txHash, sellerPaidA9Raw, teamFeePaidA9Raw, memo, walletAddress = null, roundId = null }) {
+export async function prepareQuestCardListingPayment(listingId, { memo, walletAddress }) {
   assertFundsAllowedInMode();
+  return request(ENDPOINTS.marketListingPaymentPrepare(listingId), {
+    method: 'POST',
+    body: { memo, walletAddress },
+  });
+}
+
+/** 冲关卡交易：确认双消息 A9 支付到账并过户（支持关闸后对既有原单再次核验） */
+export async function confirmQuestCardListing(listingId, { txHash = null, sellerPaidA9Raw = null, teamFeePaidA9Raw = null, memo, walletAddress = null, roundId = null, paymentSubmitted = false }) {
   return request(ENDPOINTS.marketListingConfirm(listingId), {
     method: 'POST',
-    body: { txHash, sellerPaidA9Raw, teamFeePaidA9Raw, memo, walletAddress, roundId },
+    body: { txHash, sellerPaidA9Raw, teamFeePaidA9Raw, memo, walletAddress, roundId, paymentSubmitted: Boolean(paymentSubmitted) },
   });
 }

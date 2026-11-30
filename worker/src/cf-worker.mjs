@@ -3,7 +3,7 @@
 import { createApiRouter } from './api.mjs';
 import { TonCenterClient } from './toncenter.mjs';
 import { PromoHotWalletEngine } from './promo-hotwallet.mjs';
-import { PresaleHotWalletEngine } from './presale-hotwallet.mjs';
+import { PresaleHotWalletEngine, retryPaidChestCardJobs } from './presale-hotwallet.mjs';
 import { SocialStore } from './social-store.mjs';
 import { PredictionEngine, ProgressionEngine } from './growth-engine.mjs';
 import { ChestEngine } from './chest-engine.mjs';
@@ -97,6 +97,9 @@ export function routeNeedsChainState(pathname, request = null, body = null, env 
     pathname.startsWith('/api/warmup/') ||
     pathname.startsWith('/api/admin/warmup/') ||
     pathname === '/api/admin/prediction/settle' ||
+    pathname === '/api/cards/stake-intent' ||
+    pathname === '/api/cards/stake-verify' ||
+    pathname.startsWith('/api/market/listings') ||
     pathname.startsWith('/c/')
   );
 }
@@ -367,6 +370,13 @@ export function validateCandidateEnv(env = {}) {
         missing.push('A9_PUBLIC_ORIGIN|A9_TON_PROOF_DOMAINS');
       }
     }
+    // 若开启任一冲关卡资金通道，必须显式配置团队钱包、TonCenter 与 Bot Token（fail-closed）
+    const anyCardFundOpen = env.A9_CARD_MARKET_ENABLED === '1' || env.A9_CARD_FUSE_ENABLED === '1' || env.A9_CARD_OFFICIAL_CAP_ENABLED === '1' || env.A9_CARD_STAKE_ENABLED === '1';
+    if (anyCardFundOpen) {
+      if (!String(env.A9_TEAM_WALLET_ADDRESS || '').trim()) missing.push('A9_TEAM_WALLET_ADDRESS');
+      if (!String(env.TONCENTER_API_BASE || '').trim()) missing.push('TONCENTER_API_BASE');
+      if (!String(env.A9_BOT_TOKEN || '').trim() && !missing.includes('A9_BOT_TOKEN')) missing.push('A9_BOT_TOKEN');
+    }
     if (missing.length) {
       return { ok: false, missing, code: 'PRODUCTION_CONFIG_INCOMPLETE' };
     }
@@ -377,6 +387,7 @@ export function validateCandidateEnv(env = {}) {
       'A9_ROUND_CONTROLLER_ADDRESS',
       'A9_PROMO_HOT_WALLET_ADDRESS',
       'A9_PRESALE_HOT_WALLET_ADDRESS',
+      'A9_TEAM_WALLET_ADDRESS',
     ]) {
       const val = String(env[addrKey] || '').trim();
       if (!val) continue;
@@ -472,6 +483,7 @@ const RATE_LIMIT_RULES = Object.freeze([
   { method: 'POST', prefix: '/api/cards/', limit: 30, windowSec: 60 },
   { method: 'GET', prefix: '/api/market/', limit: 60, windowSec: 60 },
   { method: 'POST', prefix: '/api/market/', limit: 30, windowSec: 60 },
+  { method: 'PATCH', prefix: '/api/market/', limit: 30, windowSec: 60 },
   { method: 'DELETE', prefix: '/api/market/', limit: 30, windowSec: 60 },
   { method: 'GET', prefix: '/api/v17/', limit: 60, windowSec: 60 },
   { method: 'GET', prefix: '/api/user/', limit: 30, windowSec: 60 },
@@ -556,7 +568,7 @@ export default {
     const query = Object.fromEntries(url.searchParams.entries());
     const headers = Object.fromEntries(request.headers.entries());
     let body = null;
-    if (request.method === 'POST') {
+    if (request.method === 'POST' || request.method === 'PATCH') {
       try { body = await request.json(); } catch { body = {}; }
     }
 
@@ -684,9 +696,28 @@ export default {
     const predictionEngine = hasD1 ? new D1PredictionEngine({ db: env.DB, ...predOpts }) : memPredictionEngine;
     const progressionEngine = hasD1 ? new D1ProgressionEngine({ db: env.DB }) : memProgressionEngine;
     const chestEngine = hasD1 ? new D1ChestEngine({ db: env.DB, budgetLedger }) : memChestEngine;
+    // 阶段 5 硬闭环：实盘/测试网环境强制链上实单核验，绑定独立 A9 JettonMaster；
+    // 本地单测（默认无 TONCENTER_API_BASE / 非 production|candidate）保持 Memory 兼容默认关闭。
+    const requireOnchainVerification = env.A9_ENVIRONMENT === 'production'
+      || env.A9_ENVIRONMENT === 'candidate'
+      || Boolean(env.TONCENTER_API_BASE && env.A9_JETTON_MASTER_ADDRESS);
+    const onchainTransferVerifier = (tc && jmAddr)
+      ? (args) => tc.verifyA9JettonTransfers({ ...args, jettonMasterAddress: jmAddr })
+      : null;
+    // 严格部署环境（production/candidate/mainnet）禁止静默回落到默认主网团队钱包地址
+    const configuredTeamWallet = String(env.A9_TEAM_WALLET_ADDRESS || '').trim() || (isStrictDeployEnv(env) ? null : undefined);
+    const questCardEngineOpts = {
+      teamWalletAddress: configuredTeamWallet,
+      onchainTransferVerifier,
+      stakeDepositVerifier: tc && rcAddr ? (intent) => tc.verifyQuestCardStake(rcAddr, intent) : null,
+      requireOnchainVerification,
+    };
     const questCardEngine = hasD1
-      ? new D1QuestCardEngine({ db: env.DB, teamWalletAddress: env.A9_TEAM_WALLET_ADDRESS || undefined })
-      : memQuestCardEngine;
+      ? new D1QuestCardEngine({ db: env.DB, ...questCardEngineOpts })
+      : (requireOnchainVerification
+        // 实盘/测试网即使意外缺少 D1，也不能回退到默认关闭核验的内存引擎。
+        ? new QuestCardEngine(questCardEngineOpts)
+        : memQuestCardEngine);
     const v17RewardEngine = hasD1 ? new D1V17RewardEngine({ db: env.DB }) : memV17RewardEngine;
     const broadcaster = buildBroadcaster(env, { socialStore, identityStore, hasD1 });
 
@@ -906,6 +937,54 @@ export default {
       testnet: String(env.A9_NETWORK || '').trim().toLowerCase() === 'testnet',
     });
     const hasD1 = Boolean(env.DB);
+    if (hasD1 && (env.A9_CARD_FUSE_ENABLED === '1' || env.A9_CARD_OFFICIAL_CAP_ENABLED === '1')
+        && env.A9_TEAM_WALLET_ADDRESS && env.A9_JETTON_MASTER_ADDRESS) {
+      try {
+        const paidCardEngine = new D1QuestCardEngine({
+          db: env.DB,
+          teamWalletAddress: env.A9_TEAM_WALLET_ADDRESS,
+          requireOnchainVerification: true,
+          onchainTransferVerifier: (args) => tc.verifyA9JettonTransfers({
+            ...args, jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS,
+          }),
+        });
+        await paidCardEngine.reconcileExpiredPaidCardIntents(Math.floor(Date.now() / 1000),
+          (args) => tc.verifyMarketNoPayment(args));
+      } catch (error) {
+        console.error('[a9mini-worker] card payment reconciliation failed:', error?.message || error);
+      }
+    }
+    if (hasD1 && env.A9_CARD_MARKET_ENABLED === '1' && env.A9_TEAM_WALLET_ADDRESS && env.A9_JETTON_MASTER_ADDRESS) {
+      const questCards = new D1QuestCardEngine({
+        db: env.DB,
+        teamWalletAddress: env.A9_TEAM_WALLET_ADDRESS,
+        requireOnchainVerification: true,
+        onchainTransferVerifier: (args) => tc.verifyA9JettonTransfers({
+          ...args,
+          jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS,
+        }),
+      });
+      try {
+        await questCards.reconcileExpiredMarketPayments(Math.floor(Date.now() / 1000), {
+          verifyNoPayment: (args) => tc.verifyMarketNoPayment(args),
+        });
+      } catch (error) {
+        console.error('[a9mini-worker] market reconciliation failed:', error?.message || error);
+      }
+    }
+    if (hasD1 && env.A9_CARD_STAKE_ENABLED === '1') {
+      try {
+        await new D1QuestCardEngine({
+          db: env.DB,
+          requireOnchainVerification: true,
+          stakeDepositVerifier: (intent) => tc.verifyQuestCardStake(env.A9_ROUND_CONTROLLER_ADDRESS, intent),
+        }).reconcilePreparedStakes(Math.floor(Date.now() / 1000), {
+          verifyNoPayment: (args) => tc.verifyMarketNoPayment(args),
+        });
+      } catch (error) {
+        console.error('[a9mini-worker] stake reconciliation failed:', error?.message || error);
+      }
+    }
     const budgetLedger = hasD1 ? new D1PromoBudgetLedger({ db: env.DB }) : memBudgetLedger;
     const identityStore = hasD1 ? new D1IdentityStore({ db: env.DB }) : memIdentityStore;
     const socialStore = hasD1 ? new D1SocialStore({ db: env.DB }) : memSocialStore;
@@ -961,6 +1040,13 @@ export default {
       if (hasD1) await writeRoundsCacheToD1(env.DB, synced, nowSec);
       const cacheKey = `${env.TONCENTER_API_BASE || ''}:${env.A9_ROUND_CONTROLLER_ADDRESS}`;
       memChainCacheByTarget.set(cacheKey, { fetchedAt: nowSec, ps: { dataAvailable: true, ...ps }, rounds: synced });
+      if (hasD1 && env.A9_PRESALE_OPEN === '1') {
+        await retryPaidChestCardJobs({
+          db: env.DB,
+          questCardEngine: new D1QuestCardEngine({ db: env.DB, teamWalletAddress: null }),
+          nowSec,
+        });
+      }
     } catch (e) {
       console.error('[a9mini-v15-worker] scheduled sync error:', e?.message || e);
     } finally {
