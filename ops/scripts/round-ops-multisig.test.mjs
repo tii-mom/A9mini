@@ -12,7 +12,7 @@ const dir = mkdtempSync(join(tmpdir(), 'a9-multisig-'));
 const project = join(dir, 'project');
 const queryId = '18446744073709551615';
 const rcRaw = '0:' + '12'.repeat(32);
-let rc, opener, openerWallet;
+let rc, opener, openerWallet, storageBoc;
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 before(() => {
@@ -49,10 +49,13 @@ before(() => {
       }`));
   writeFileSync(join(project, 'address.tolk'), `import "@tests/helpers"
 import "@acton/io"
-fun main() { val f = setup(); println("FIXTURE_RC={}", f.rc); println("OPENER={}", f.roundOpener); println("JW={}", walletOf(f.master,f.roundOpener)); }`);
+import "@acton/types/transaction"
+import "@acton/emulation/testing"
+fun main() { val f = setup(); val state = testing.getAccountState(f.rc)!.storage.state; assert (state is TlbAccountStateActive) throw 101; println("STORAGE={}", state.stateInit.data!); println("FIXTURE_RC={}", f.rc); println("OPENER={}", f.roundOpener); println("JW={}", walletOf(f.master,f.roundOpener)); }`);
   const address = spawnSync('acton', ['script', 'address.tolk'], { cwd: project, encoding: 'utf8' });
   assert.equal(address.status, 0, address.stdout + address.stderr);
   rc = address.stdout.match(/^FIXTURE_RC=(\S+)/m)[1];
+  storageBoc = Buffer.from(address.stdout.match(/^STORAGE=([0-9a-f]+)$/mi)[1], "hex").toString("base64");
   opener = address.stdout.match(/^OPENER=(\S+)/m)[1];
   openerWallet = address.stdout.match(/^JW=(\S+)/m)[1];
   writeFileSync(join(dir, 'acton'), `#!/bin/sh
@@ -204,4 +207,76 @@ test('settlement archives all 12 source candles under the exported hash', () => 
   const archive = JSON.parse(readFileSync(join(dir, 'testnet', hash + '.json')));
   assert.deepEqual(archive, {roundId:1, targetPriceUsdE8:'174000', candleHash:hash, candles});
   assert.equal(run(args, environment).status, 0);
+});
+
+test('loopback console API enforces origin and units and exports real fork-checked messages', async () => {
+  const {createConsoleServer} = await import('../deploy-console/server.mjs');
+  const {buildProposal} = await import('../deploy-console/round-api.mjs');
+  const profile='testnet', controller=rc;
+  const status=async()=>({currentRoundId:0,poolRemainingRaw:'1',carryRaw:'0',status:'UNOPENED',p0:'116000',totalStakeRaw:'0',roundOpener:opener});
+  const build=input=>buildProposal(input,{
+    status:async()=>({...await status(), ...(input.action.includes('abort') || input.action==='cancel-empty' ? {currentRoundId:1,status:'ACTIVE'} : {})}),
+    exporter:async(args)=>{
+      const r=run(args,{TEST_ACTIVE:input.roundId?'true':'false'});
+      assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout);
+    },
+  });
+  const server=createConsoleServer({build});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const origin='http://127.0.0.1:'+server.address().port;
+  async function post(fields, extra={}) {
+    const res=await fetch(origin+'/api/ops/build-proposal',{method:'POST',headers:{'content-type':'application/json',origin,...extra},
+      body:JSON.stringify({profile,controller,roundId:0,action:'open-round',nextRound:'1',target:'0.00174',...fields})});
+    return [res.status,await res.json()];
+  }
+  try {
+    assert.equal((await post({},{origin:'https://other.invalid'}))[0],403);
+    assert.equal((await post({},{host:'other.invalid',origin:'http://other.invalid'}))[0],403);
+    assert.equal((await post({target:'0.003'}))[0],400);
+    assert.equal((await post({market:'0.004'}))[0],400);
+    const [code,ok]=await post({market:'0.004',override:true});
+    assert.equal(code,200,JSON.stringify(ok));
+    const body=parseBoc(ok.data.proposal.message.payloadBoc)[0];
+    assert.equal(body.readBits(224,128),174000n);
+    for(const [action,op] of [['cancel-empty',0x52540006n],['emergency-abort',0x52540007n]]) {
+      const [status,r]=await post({action,roundId:1});assert.equal(status,200,JSON.stringify(r));
+      assert.equal(parseBoc(r.data.proposal.message.payloadBoc)[0].readBits(0,32),op);
+    }
+    const [top,r]=await post({action:'top-up-pool',reward:'1400000000.000000001',team:'240000000'});
+    assert.equal(top,200,JSON.stringify(r));
+    const [payload]=parseBoc(r.data.proposal.message.payloadBoc)[0].refs;
+    assert.equal(payload.readBits(32,128),1400000000000000001n);
+    assert.equal(payload.readBits(160,128),240000000000000000n);
+  } finally {await new Promise(resolve=>server.close(resolve));}
+});
+
+
+test('TonCenter state adapter decodes v17.1 storage, balances and pending timelock', async () => {
+  const {roundStatus} = await import('../deploy-console/round-api.mjs');
+  const {cellFromBits, serializeBoc} = await import('../../worker/src/ton-cell.mjs');
+  const {parseTonAddress} = await import('../../a9-mini-app/js/v15-tx.js');
+  const role = parseTonAddress(opener);
+  const roleBits = '10000000000' + [...role.hash].map(v=>v.toString(2).padStart(8,'0')).join('');
+  const pending = await serializeBoc(cellFromBits(roleBits.repeat(3) + (1234567).toString(2).padStart(64,'0')));
+  const codeHash = JSON.parse(readFileSync(join(root,'v17/build/RoundController.json'))).hash;
+  const mock = async(url, request) => {
+    assert.equal(new URL(url).host,'testnet.toncenter.com');
+    let data;
+    if (!request.body) data={accounts:[{address:rc,status:'active',code_hash:codeHash,data_boc:storageBoc}]};
+    else {
+      const {method} = JSON.parse(request.body);
+      const numeric = method === 'get_protocol_state' ? [1,0,'10000000000000000000',2,3,0,0,0,0,0] :
+        [1,174000,116000,100,200,0,500,0,0,0,0,0,0,0,0,0];
+      data={exit_code:0,stack:method==='get_pending_role_update' ? [{type:'cell',value:pending}] :
+        numeric.map(value=>({type:'num',value:String(value)}))};
+    }
+    return {ok:true,json:async()=>data};
+  };
+  const s=await roundStatus('testnet',rc,mock);
+  assert.equal(s.poolRemainingRaw,'10000000000000000000');
+  assert.equal(s.totalStakeRaw,'500');
+  assert.equal(s.status,'ACTIVE');
+  assert.equal(s.pendingRoleUpdate.executeAfter,1234567);
+  assert.equal(s.pendingRoleUpdate.keeper,s.roundOpener);
+  await assert.rejects(roundStatus('testnet-fast',rc,mock),/时序/);
 });

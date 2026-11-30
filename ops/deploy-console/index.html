@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>A9 v17.0 涨价解锁 · 主网 5 步部署控制台（零私钥 · 手机扫码）</title>
   <script src="/vendor/tonconnect-ui.min.js" defer></script>
+  <link rel="stylesheet" href="/round.css">
   <style>
     :root {
       --bg: #F4F5F8; --card: #FFFFFF; --tray: #EAECEF; --ink: #16181F; --muted: #5A6070;
@@ -44,6 +45,8 @@
 </head>
 <body>
   <main>
+    <nav class="row tabs" aria-label="控制台视图"><button class="btn btn-red" id="deploy-tab">五步部署</button><button class="btn btn-sec" id="ops-tab">轮次运维（v17.1）</button></nav>
+    <div id="deploy-view">
     <section class="card hero">
       <div class="row">
         <div>
@@ -72,6 +75,21 @@
     <section class="card">
       <h2>实时操作日志</h2>
       <div class="log mono" id="log-box">正在初始化控制台…</div>
+    </section>
+    </div>
+    <section id="ops-view" hidden>
+      <div class="card hero"><div class="row"><h1>轮次运维</h1><span id="network-badge" class="chip green">TESTNET</span></div>
+      <div class="ops-fields"><label>网络<select id="profile"><option>testnet</option><option>testnet-fast</option><option>mainnet</option></select></label>
+      <label>RoundController 地址<input id="controller" autocomplete="off" spellcheck="false"></label></div>
+      <button class="btn btn-sec" id="read-state">读取链上状态</button><p id="read-note" role="status"></p></div>
+      <div class="card"><h2>链上状态</h2><dl id="round-state"></dl></div>
+      <div class="card"><h2>构建运维消息</h2><label>操作<select id="action"></select></label>
+      <div id="op-fields" class="ops-fields"></div><p id="op-note" role="status"></p>
+      <button id="build" class="btn btn-red" disabled>生成未签名预览</button></div>
+      <div class="card" id="proposal" hidden><h2>核对运维消息</h2><dl id="preview"></dl>
+      <details><summary>查看完整 BoC 和多签 JSON</summary><pre id="proposal-json"></pre></details>
+      <div class="row"><button class="btn btn-sec" id="copy">复制多签 JSON</button><button class="btn btn-sec" id="download">下载 JSON</button><button class="btn btn-red" id="sign">手机钱包签发</button></div></div>
+      <p role="status" id="sign-note"></p>
     </section>
   </main>
   <script type="module" src="/console.js"></script>

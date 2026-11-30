@@ -213,6 +213,15 @@ if (args.action === 'open-round') {
     } finally {
       unlinkSync(temp);
     }
+    if (p.network === 'mainnet') {
+      // Preserve the verified evidence required to re-export a mainnet settlement.
+      const fullPath = file + '.evidence';
+      const tempPath = fullPath + '.' + randomUUID();
+      writeFileSync(tempPath, JSON.stringify(parsedCandlesFile), {flag:'wx', mode:0o600});
+      try { linkSync(tempPath, fullPath); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+      finally { unlinkSync(tempPath); }
+    }
     qualified = agg.qualifiedCandles;
     candleHashDec = agg.candleHashDec;
     log(`[round-ops] Aggregated ${p.timing.candleCount} candles: qualified=${qualified}/${p.timing.candleCount}, window=[${agg.windowStart}..${agg.windowEnd}], hash=${agg.candleHashHex}`);

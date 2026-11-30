@@ -1,3 +1,4 @@
+import { setupRoundPanel } from '/round-ui.js';
 import { parseTonAddress } from '/vendor/v15-tx.js';
 
 let bundle = null;
@@ -206,6 +207,7 @@ async function boot() {
   } else {
     log('TON Connect UI SDK 加载失败，请刷新页面。');
   }
+  setupRoundPanel(() => tcUi, canonKey);
   btnConnect.onclick = async () => {
     if (!tcUi) return;
     if (connectedWallet) {

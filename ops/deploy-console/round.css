@@ -1,0 +1,84 @@
+#deploy-view,
+#ops-view {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+#ops-view[hidden],
+#deploy-view[hidden],
+[hidden] {
+  display: none !important;
+}
+.tabs {
+  justify-content: flex-start !important;
+}
+.ops-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 12px;
+  margin: 12px 0;
+}
+#ops-view label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 700;
+}
+#ops-view input,
+#ops-view select {
+  max-width: 100%;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+}
+#ops-view input[type='checkbox'] {
+  width: 20px;
+  min-height: 20px;
+}
+#ops-view dl {
+  display: grid;
+  grid-template-columns: minmax(7em, auto) 1fr;
+  gap: 6px 12px;
+  font-size: 14px;
+}
+#ops-view dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+#ops-view dt {
+  color: var(--muted);
+}
+#ops-view pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+}
+#ops-view .shortcuts {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+#ops-view .shortcuts button {
+  padding: 7px;
+}
+#ops-view details {
+  margin: 12px 0;
+}
+#ops-view.mainnet .hero {
+  border-color: var(--red);
+  background: #fff3f4;
+}
+#ops-view .hero {
+  border-top-color: var(--green);
+}
+#ops-view.mainnet .hero {
+  border-top-color: var(--red);
+}
