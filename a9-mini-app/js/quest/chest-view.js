@@ -39,6 +39,10 @@ import {
   fmtRawGramOrDash,
   openQuestSheet,
 } from './quest-ui.js';
+import {
+  mountQuestCardMarketPanel,
+  mountQuestCardFusionPanel,
+} from './quest-cards-ui.js';
 
 let chestViewSeq = 0;
 const shownCompletedOrders = new Set();
@@ -463,6 +467,11 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
   if (typeof activeTheaterDismiss === 'function') activeTheaterDismiss({ routeLeave: true });
   const isLive = !config.isDemo;
   const fromStake = String(query?.from || '').trim().toLowerCase() === 'stake';
+  const rawTab = String(query?.tab || '').trim().toLowerCase();
+  let activeSubTab = rawTab === 'cards' ? 'cards' : rawTab === 'fuse' ? 'fuse' : 'mall';
+  let marketInitialTier = /^T[1-5]$/.test(String(query?.tier || '').toUpperCase())
+    ? String(query.tier).toUpperCase()
+    : null;
   const goBackToStake = () => {
     A9Haptic.light();
     if (typeof navigate === 'function') navigate('/round?action=stake');
@@ -786,10 +795,13 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     const tier = String(sku.tier || 'gold').toLowerCase();
     const pal = CHEST_TIER_PALETTE[tier] || CHEST_TIER_PALETTE.gold;
     const baseA9 = finiteOrNull(sku.baseA9);
-    const maxBoost = finiteOrNull(sku.maxBoostA9);
-    const maxTotal = baseA9 !== null && maxBoost !== null ? baseA9 + maxBoost : null;
-    const receiptRange = maxTotal === null ? '—' : `${fmtIntOrDash(baseA9)} – ${fmtIntOrDash(maxTotal)} A9`;
-    const evStats = maxTotal === null ? null : computeSkuExpectedStats(sku, state.critTiers);
+    const maxBoost = finiteOrNull(sku.maxBoostA9) ?? 0;
+    const isFixedA9 = !(maxBoost > 0);
+    const maxTotal = baseA9 !== null ? baseA9 + maxBoost : null;
+    const receiptRange = baseA9 === null ? '—' : isFixedA9 ? `${fmtIntOrDash(baseA9)} A9` : `${fmtIntOrDash(baseA9)} – ${fmtIntOrDash(maxTotal)} A9`;
+    const evStats = isFixedA9 || maxTotal === null ? null : computeSkuExpectedStats(sku, state.critTiers);
+    const guaranteedCards = L(sku.guaranteedCardsZh || '', sku.guaranteedCardsEn || '');
+    const rareDropText = L(sku.rareDropZh || '', sku.rareDropEn || '');
     const priceGram = finiteOrNull(sku.priceGram);
     const feeGram = finiteOrNull(sku.deliveryFeeGram ?? PROTOCOL_SPECS.deliveryFeeGram);
     const totalGram = catalogTotalGram(sku, priceGram, feeGram);
@@ -809,8 +821,10 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           ${chestArtSvg(tier, 132)}
         </div>
         <div class="q-grid2" style="margin:12px 0;">
-          <div class="q-stat"><small>${L('保底', 'Guaranteed')}</small><b class="q-num">${fmtIntOrDash(baseA9)}</b>${baseA9 === null ? '' : '<span>A9</span>'}</div>
-          <div class="q-stat"><small>${L('最高可得', 'Maximum')}</small><b class="q-num">${fmtIntOrDash(maxTotal)}</b>${maxTotal === null ? '' : `<span>A9 · +${fmtIntOrDash(maxBoost)}</span>`}</div>
+          <div class="q-stat"><small>${isFixedA9 ? L('固定到账 A9', 'Fixed A9 Payout') : L('保底', 'Guaranteed')}</small><b class="q-num">${fmtIntOrDash(baseA9)}</b>${baseA9 === null ? '' : '<span>A9</span>'}</div>
+          ${isFixedA9
+            ? `<div class="q-stat"><small>${L('附赠冲关卡', 'Quest Cards')}</small><b class="q-num">${escapeHtml(guaranteedCards || L('可交易冲关卡', 'Tradable Cards'))}</b>${rareDropText ? `<span>${escapeHtml(rareDropText)}</span>` : ''}</div>`
+            : `<div class="q-stat"><small>${L('最高可得', 'Maximum')}</small><b class="q-num">${fmtIntOrDash(maxTotal)}</b>${maxTotal === null ? '' : `<span>A9 · +${fmtIntOrDash(maxBoost)}</span>`}</div>`}
         </div>
         <div class="q-kv"><span>${L('箱价', 'Chest Price')}</span><b class="q-num" id="q-buy-chest-price">${priceText ? `${priceText} GRAM` : '—'}</b></div>
         <div class="q-kv"><span>${L('配送费', 'Delivery Gas')}</span><b class="q-num" id="q-buy-delivery-fee">${feeText ? `${feeText} GRAM` : '—'}</b></div>
@@ -826,7 +840,9 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           </details>
         ` : ''}
         <div class="q-foot-note">
-          ${L('保底与随机加赠按 A9 代币数量合并直发钱包（A9 市值随市场波动，另计）；钱包发起费由 TON 网络另行收取，逾期或异常退款固定扣除 0.03 GRAM。', 'Base and bonus are sent together in A9 token units (market value fluctuates separately). Wallet tx fee is paid to TON separately; expired or anomalous refunds deduct 0.03 GRAM.')}
+          ${isFixedA9
+            ? L('固定 A9 额度直发钱包，并同步发放对应保底冲关卡与稀缺卡掉落机会（A9 市值随市场波动，另计）；钱包发起费由 TON 网络另行收取，逾期或异常退款固定扣除 0.03 GRAM。', 'Fixed A9 amount is sent straight to your wallet along with guaranteed Quest Cards and rare card drop chance (market value fluctuates separately). Wallet tx fee is paid separately; expired or anomalous refunds deduct 0.03 GRAM.')
+            : L('保底与随机加赠按 A9 代币数量合并直发钱包（A9 市值随市场波动，另计）；钱包发起费由 TON 网络另行收取，逾期或异常退款固定扣除 0.03 GRAM。', 'Base and bonus are sent together in A9 token units (market value fluctuates separately). Wallet tx fee is paid to TON separately; expired or anomalous refunds deduct 0.03 GRAM.')}
         </div>
         ${blockMsg ? `<div class="q-notice yellow" style="margin-top:10px;">${qIcon('info', 16)}<span>${escapeHtml(blockMsg)}</span></div>` : ''}
       `,
@@ -1243,44 +1259,49 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         </div>
         <button class="q-btn q-btn-ghost q-btn-sm" id="q-chest-retry" type="button">${qIcon('refresh', 15)} ${L('重试同步', 'Retry Sync')}</button>
       </section>
-    ` : `
-      <section aria-label="${L('宝箱档位', 'Chest tiers')}">
-        <div class="q-chest-legend" aria-hidden="true">
-          <span>${L('保底', 'Guaranteed')}</span><span>${L('随机加赠', 'Random bonus')}</span>
-        </div>
+    ` : (() => {
+      const isFixedCatalog = skus.every((s) => !(finiteOrNull(s.maxBoostA9) > 0));
+      return `
+      <section aria-label="${L('宝箱档位', 'Chest tiers')}" data-fixed-a9-catalog="${isFixedCatalog ? '1' : '0'}">
+        ${isFixedCatalog ? '' : `<div class="q-chest-legend" aria-hidden="true"><span>${L('保底', 'Guaranteed')}</span><span>${L('随机加赠', 'Random bonus')}</span></div>`}
         <div class="q-chest-grid">
         ${skus.map((sku) => {
           const tier = String(sku.tier || 'bronze').toLowerCase();
           const pal = CHEST_TIER_PALETTE[tier] || CHEST_TIER_PALETTE.gold;
           const baseA9 = finiteOrNull(sku.baseA9);
-          const maxBoost = finiteOrNull(sku.maxBoostA9);
-          const maxTotal = baseA9 !== null && maxBoost !== null ? baseA9 + maxBoost : null;
+          const maxBoost = finiteOrNull(sku.maxBoostA9) ?? 0;
+          const isFixedSku = !(maxBoost > 0);
+          const maxTotal = baseA9 !== null ? baseA9 + maxBoost : null;
           const priceGramNum = finiteOrNull(sku.priceGram);
           const feeGramNum = finiteOrNull(sku.deliveryFeeGram ?? PROTOCOL_SPECS.deliveryFeeGram);
           const totalGramVal = catalogTotalGram(sku, priceGramNum, feeGramNum);
           const priceGram = formatCatalogGram(priceGramNum);
           const feeGram = formatCatalogGram(feeGramNum, 2);
           const totalGram = formatCatalogGram(totalGramVal, 2);
-          const baseW = maxTotal > 0 && baseA9 >= 0 && maxBoost >= 0 ? Math.round(baseA9 / maxTotal * 100) : null;
+          const baseW = !isFixedSku && maxTotal > 0 && baseA9 >= 0 ? Math.round(baseA9 / maxTotal * 100) : null;
           const title = L(sku.zh || sku.name || tier, sku.en || sku.name || tier);
           const featured = tier === 'legendary';
-          const skuEv = baseW !== null ? computeSkuExpectedStats(sku, state.critTiers) : null;
+          const skuEv = !isFixedSku && baseW !== null ? computeSkuExpectedStats(sku, state.critTiers) : null;
+          const gCards = L(sku.guaranteedCardsZh || '', sku.guaranteedCardsEn || '');
+          const rDrop = L(sku.rareDropZh || '', sku.rareDropEn || '');
           return `
             <button type="button" class="q-chest-card tier-${escapeHtml(tier)}${featured ? ' featured' : ''}" data-pick-sku="${escapeHtml(sku.skuId)}" style="--tcol:${featured ? pal.trim : pal.body};--tsoft:${pal.soft};">
               <span class="q-art">${chestArtSvg(tier, 48)}</span>
               <span class="q-nm">${escapeHtml(title)}</span>
               <span class="q-pr q-num">${totalGram ? `${L('合计', 'Total')} ${totalGram} <small>GRAM</small>` : (priceGram ? `${priceGram} <small>GRAM</small>` : '—')}</span>
               ${priceGram && feeGram ? `<span class="q-per q-num" data-sku-price-split="1">${L(`箱价 ${priceGram} + 配送 ${feeGram}`, `Chest ${priceGram} + Delivery ${feeGram}`)}</span>` : ''}
-              <span class="q-rg q-num">${baseW === null ? '—' : `<span class="q-sr-only">${L('保底到最高', 'Guaranteed to maximum')}</span>${fmtIntOrDash(baseA9)} – ${fmtIntOrDash(maxTotal)} A9`}</span>
-              ${baseW === null ? '' : `<span class="q-range" aria-hidden="true"><i style="width:${baseW}%"></i><em style="left:${baseW}%"></em></span>`}
-              ${skuEv?.valid ? `<span class="q-per q-num">${L(`平均加赠约 <b>${fmtApproxA9(skuEv.approxBonusA9)}</b> A9`, `Avg bonus ~<b>${fmtApproxA9(skuEv.approxBonusA9)}</b> A9`)}</span>` : ''}
+              ${isFixedSku
+                ? `<span class="q-rg q-num" data-fixed-a9="1">${L('固定', 'Fixed')} ${fmtIntOrDash(baseA9)} A9</span>${gCards ? `<span class="q-per">${L('赠卡', 'Cards')}: <b>${escapeHtml(gCards)}</b>${rDrop ? ` · ${escapeHtml(rDrop)}` : ''}</span>` : ''}`
+                : `<span class="q-rg q-num">${baseW === null ? '—' : `<span class="q-sr-only">${L('保底到最高', 'Guaranteed to maximum')}</span>${fmtIntOrDash(baseA9)} – ${fmtIntOrDash(maxTotal)} A9`}</span>${baseW === null ? '' : `<span class="q-range" aria-hidden="true"><i style="width:${baseW}%"></i><em style="left:${baseW}%"></em></span>`}${skuEv?.valid ? `<span class="q-per q-num">${L(`平均加赠约 <b>${fmtApproxA9(skuEv.approxBonusA9)}</b> A9`, `Avg bonus ~<b>${fmtApproxA9(skuEv.approxBonusA9)}</b> A9`)}</span>` : ''}`}
             </button>
           `;
         }).join('')}
         </div>
       </section>
     `;
+    })();
 
+    const isFixedA9Mall = skus.length > 0 && skus.every((s) => !(finiteOrNull(s.maxBoostA9) > 0));
     const oddsSummary = computeChestOddsSummary(state.critTiers);
     const oddsRows = oddsSummary.rows;
     const curWallet = getWalletSnapshot();
@@ -1362,14 +1383,23 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     `;
 
     root.innerHTML = `
-      <div class="q-view" id="quest-chest-view">
+      <div class="q-view" id="quest-chest-view" data-chest-subtab="${escapeHtml(activeSubTab)}">
+        <div class="qc-subtabs" id="q-chest-subtabs" role="tablist" aria-label="${L('宝箱与冲关卡分区', 'Chest & Quest Card Sections')}">
+          <button type="button" class="qc-subtab${activeSubTab === 'mall' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'mall' ? 'true' : 'false'}" data-chest-tab="mall">${L('宝箱商城', 'Chest Mall')}</button>
+          <button type="button" class="qc-subtab${activeSubTab === 'cards' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'cards' ? 'true' : 'false'}" data-chest-tab="cards">${L('冲关卡交易', 'Quest Card Trade')}</button>
+          <button type="button" class="qc-subtab${activeSubTab === 'fuse' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'fuse' ? 'true' : 'false'}" data-chest-tab="fuse">${L('11合1合成', '11-to-1 Forge')}</button>
+        </div>
+        <div id="qc-chest-subtab-host"${activeSubTab === 'mall' ? ' style="display:none;"' : ''}></div>
+        <div id="q-chest-mall-body"${activeSubTab !== 'mall' ? ' style="display:none;"' : ''}>
         <section class="q-mall-hero" id="q-mall-head-card">
           <div class="q-mall-hero-top">
-            <span class="q-chip q-chip-ink">${L('6 档直发', '6 TIERS')}</span>
+            <span class="q-chip q-chip-ink">${isFixedA9Mall ? L('6 档固定直发', '6 FIXED TIERS') : L('6 档直发', '6 TIERS')}</span>
             <a class="q-chip" href="#/rules#audit" style="text-decoration:none;">${qIcon('info', 13)} ${L('链上核验', 'On-chain audit')}</a>
           </div>
           <h2>${L('宝箱商城', 'Chest Mall')}</h2>
-          <p>${L('保底 + 纯区间随机加赠，合并一笔直发钱包（另付 0.06 GRAM 配送费）', 'Guaranteed base + random bonus delivered straight to wallet (+0.06 GRAM delivery)')}</p>
+          <p>${isFixedA9Mall
+            ? L('固定 A9 额度直发钱包 + 保底赠可交易冲关卡（另付 0.06 GRAM 配送费）', 'Fixed A9 delivered straight to wallet + guaranteed Quest Cards (+0.06 GRAM delivery)')
+            : L('保底 + 纯区间随机加赠，合并一笔直发钱包（另付 0.06 GRAM 配送费）', 'Guaranteed base + random bonus delivered straight to wallet (+0.06 GRAM delivery)')}</p>
           <span class="q-art">${chestArtSvg('gold', 78)}</span>
           ${freeBannerHtml}
         </section>
@@ -1419,6 +1449,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           ${ordersBodyHtml}
         </section>
 
+        ${isFixedA9Mall ? '' : `
         <details class="q-card q-history" id="mall-base-receipt-strip" ${root.querySelector('#mall-base-receipt-strip')?.open ? 'open' : ''}>
           <summary class="q-history-summary">
             <span class="q-history-title">${qIcon('dice', 18)} ${L('随机加赠概率', 'Random Bonus Odds')}</span>
@@ -1469,8 +1500,36 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             </div>
           `}
         </details>
+        `}
+        </div>
       </div>
     `;
+
+    const subtabHost = root.querySelector('#qc-chest-subtab-host');
+    const switchSubTab = (nextTab) => {
+      if (nextTab !== 'mall' && nextTab !== 'cards' && nextTab !== 'fuse') return;
+      if (activeSubTab === nextTab) return;
+      activeSubTab = nextTab;
+      A9Haptic.light();
+      paint();
+    };
+    root.querySelectorAll('[data-chest-tab]').forEach((btn) => {
+      btn.onclick = () => {
+        if (btn.dataset.chestTab === 'cards') marketInitialTier = null;
+        switchSubTab(btn.dataset.chestTab);
+      };
+    });
+    if (subtabHost && activeSubTab === 'cards') {
+      void mountQuestCardMarketPanel(subtabHost, { navigate, initialTier: marketInitialTier });
+    } else if (subtabHost && activeSubTab === 'fuse') {
+      void mountQuestCardFusionPanel(subtabHost, {
+        onGoMall: () => switchSubTab('mall'),
+        onGoMarket: () => {
+          marketInitialTier = 'T4';
+          switchSubTab('cards');
+        },
+      });
+    }
 
     const backToStakeBtn = root.querySelector('#q-chest-back-to-stake');
     if (backToStakeBtn) backToStakeBtn.onclick = goBackToStake;

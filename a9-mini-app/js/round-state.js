@@ -461,3 +461,100 @@ export function deriveRoundUiState({ detail = null, user = null, rewards = null,
     earlyCountdownMs,
   };
 }
+
+/**
+ * A3 · 单张票据领取资格派生（结算页与金库共用同一口径）
+ * 按「钱包 → 只读 → 票据状态 → 已领/待核验 → 金额」顺序判定动作，
+ * 杜绝结算页见到票据就写「可领取」而金库另判只读/权限的分叉。
+ * @returns {{kind: string, label: string, labelEn: string, href: string|null}}
+ */
+export function deriveTicketClaimEligibility(ticket = null, { connected = false, fundsEnabled = false } = {}) {
+  const toRaw = (v) => (/^\d+$/.test(String(v ?? '')) ? BigInt(v) : null);
+  if (!connected) {
+    return { kind: 'connect', label: L('连接钱包查看', 'Connect Wallet'), labelEn: 'Connect Wallet', href: null };
+  }
+  if (!ticket) {
+    return { kind: 'no_ticket', label: L('查看历史票据', 'View Past Tickets'), labelEn: 'View Past Tickets', href: '#/rewards' };
+  }
+  if (ticket.pending === true) {
+    return { kind: 'pending', label: L('待核验 · 查看领取明细', 'Verifying · View Claim Details'), labelEn: 'Verifying · View Claim Details', href: '#/rewards' };
+  }
+  if (ticket.exited === true || ticket.forfeited === true) {
+    return { kind: 'receipt', label: L('查看回执', 'View Receipt'), labelEn: 'View Receipt', href: '#/records' };
+  }
+  const claimableRaw = toRaw(ticket.claimableTotalRaw);
+  if (ticket.canClaim !== true || claimableRaw === null || claimableRaw <= 0n) {
+    return { kind: 'detail', label: L('查看领取明细', 'View Claim Details'), labelEn: 'View Claim Details', href: '#/rewards' };
+  }
+  if (!fundsEnabled) {
+    return { kind: 'readonly', label: L('只读 · 查看领取明细', 'Read-Only · View Claim Details'), labelEn: 'Read-Only · View Claim Details', href: '#/rewards' };
+  }
+  return { kind: 'claim', label: L('领取', 'Claim'), labelEn: 'Claim', href: '#/rewards' };
+}
+
+/**
+ * A2 · 战报结果统一派生（Single Source of Truth）
+ * 首页、历史战报与公开分享共用同一份阶段/比分/达标/暂停/结算判定，
+ * 杜绝「未达标结算（SETTLING_FAILURE, 7/12）」被写成「已达 8/12 门槛」。
+ * - 仅当 qualified >= threshold 且处于 settling/charge 才允许「已达门槛」；
+ * - 结算确认中但未达标，明确写「未达门槛 · 待结算」；
+ * - 暂停单独成态；passed/failed/aborted 才是终局结算文案。
+ */
+export function deriveRoundReportStatus(roundView = null, serverNowMs = Date.now()) {
+  const ui = deriveRoundUiState({ detail: roundView, user: null, rewards: null, serverNowMs });
+  const total = Math.max(1, toFiniteNumber(roundView?.protocolConfig?.candleCount) ?? 12);
+  const threshold = Math.max(1, toFiniteNumber(roundView?.minQualifiedCandles) ?? 8);
+  const qualified = toFiniteNumber(roundView?.qualifiedCandles);
+  const hasQ = qualified !== null && Number.isInteger(qualified) && qualified >= 0;
+  const thresholdMet = hasQ && qualified >= threshold;
+  const rawState = String(roundView?.rawState ?? roundView?.state ?? '').trim().toUpperCase();
+  const paused = rawState === 'ORACLE_PAUSED';
+
+  const scoreText = hasQ
+    ? L(`已确认 ${qualified}/${total} 格达标（门槛 ${threshold} 格）`, `${qualified}/${total} slots confirmed (threshold ${threshold})`)
+    : L('达标格数待确认', 'Confirmed slots pending');
+
+  let kind;
+  let statusText;
+  if (ui.stage === 'passed') {
+    kind = 'settled_passed';
+    statusText = L('已结算通关', 'Passed & Settled');
+  } else if (ui.stage === 'failed') {
+    kind = 'settled_failed';
+    statusText = L('已结算未通关（自动止损退本）', 'Missed & Settled (Auto Stop-Loss)');
+  } else if (ui.stage === 'aborted') {
+    kind = 'aborted';
+    statusText = L('异常中止（可退回 100% 本金）', 'Aborted (100% Principal Refundable)');
+  } else if (paused) {
+    kind = 'paused';
+    statusText = L('判定暂停（预言机保护）', 'Paused (Oracle Protection)');
+  } else if (thresholdMet && (ui.stage === 'settling' || ui.stage === 'charge')) {
+    kind = 'threshold_met_unsettled';
+    statusText = L(`已达 ${threshold}/${total} 门槛 · 待链上结算`, `${threshold}/${total} Threshold Met · Awaiting Settlement`);
+  } else if (ui.stage === 'settling') {
+    // A2 核心修复：结算确认中但未达标，严禁写「已达门槛」。
+    kind = 'settling_unmet';
+    statusText = hasQ
+      ? L(`已确认 ${qualified}/${total} 格 · 未达 ${threshold} 格门槛 · 待结算`, `${qualified}/${total} confirmed · below ${threshold} threshold · settling`)
+      : L('等待链上结算确认', 'Awaiting on-chain settlement');
+  } else if (ui.stage === 'charge') {
+    kind = 'charge';
+    statusText = L('12H 冲价进行中', '12H Push Live');
+  } else {
+    kind = 'pending';
+    statusText = ui.badgeLabel || L('待确认', 'Pending');
+  }
+
+  return {
+    kind,
+    statusText,
+    scoreText,
+    stage: ui.stage,
+    qualified: hasQ ? qualified : null,
+    threshold,
+    total,
+    thresholdMet,
+    paused,
+    isTerminal: ui.stage === 'passed' || ui.stage === 'failed' || ui.stage === 'aborted',
+  };
+}

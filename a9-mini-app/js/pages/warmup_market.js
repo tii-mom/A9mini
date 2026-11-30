@@ -14,6 +14,7 @@ import {
   cancelWarmup,
   getEffectiveUserId,
   rawToA9,
+  formatRoundA9,
   loadSnapshot,
   mapRoundView,
 } from '../data.js';
@@ -39,6 +40,13 @@ import { L } from '../i18n.js';
 import { renderChestSvg, resolveChestTier, CHEST_TIER_META } from '../chest-art.js';
 import { openChestUnboxingTheater } from '../chest-theater.js';
 import { buildShareAngles, openXShareSheet, buildOgShareUrl, buildTmaDeepLink, getShareRef } from '../share.js';
+// A4: 旧小票统一复用主商城订单状态 / 结算金额 / 回执口径（Single Source of Truth）。
+import {
+  describePresaleOrderStatus,
+  getOrderSettlementMeta,
+  validatePresaleOrdersPayload,
+  classifyOrdersLoadError,
+} from '../quest/chest-view.js';
 
 const TIER_PRIORITY = ['legendary', 'diamond', 'platinum', 'gold', 'silver', 'bronze'];
 
@@ -1388,6 +1396,17 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
   loadChests();
 }
 
+const liveReceiptCache = { owner: null, orders: null, updatedAt: null };
+let liveReceiptReqSeq = 0;
+
+function fmtReceiptSyncClock(tsMs) {
+  const n = Number(tsMs);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const d = new Date(n);
+  const pad = (v) => String(v).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 export function renderInternalRecords(root) {
   // 根据支付 GRAM 金额或 skuId 推断对应 6 阶宝箱图标
   const inferTierByGram = (gramVal, skuHint = '') => {
@@ -1411,15 +1430,17 @@ export function renderInternalRecords(root) {
     return `<span class="receipt-barcode" aria-hidden="true">${widths.map((w) => `<i style="width:${w}px;"></i>`).join('')}</span>`;
   };
 
-  const renderReceiptTicket = ({ a9Val, gramVal, statusText, chipCls, tone, serial, copyVal, timeText, tier }) => `
-    <article class="nt-receipt-ticket tone-${tone}">
+  // A4: 只有服务端结算核验通过（trustedSettled）才显示绿色 +A9 实发金额；
+  // 退款 / 处理中 / 待核验一律不标注收入，金额显示状态本身，杜绝四舍五入丢失精度。
+  const renderReceiptTicket = ({ amountDisplay, settled, gramVal, statusText, chipCls, tone, serial, copyVal, timeText, tier }) => `
+    <article class="nt-receipt-ticket tone-${tone}" data-receipt-settled="${settled ? '1' : '0'}">
       <div class="receipt-upper">
         <div class="receipt-upper-left">
           <div class="receipt-chest-badge chest-stage-visual tier-${tier}">
             ${renderChestSvg(tier, { size: 36 })}
           </div>
           <div class="receipt-amounts">
-            <div class="receipt-a9-val text-green">+${formatNum(Math.round(a9Val), 0)} A9</div>
+            <div class="receipt-a9-val ${settled ? 'text-green' : 'text-muted'}">${settled ? '+' : ''}${escapeHtml(amountDisplay)}</div>
             <div class="receipt-gram-sub">-${formatNum(gramVal, 2)} GRAM · ${L(CHEST_TIER_META[tier].shortZh, CHEST_TIER_META[tier].shortEn)}</div>
           </div>
         </div>
@@ -1454,42 +1475,83 @@ export function renderInternalRecords(root) {
 
   if (!config.isDemo) {
     const addr = store.state.user.address;
-    let liveOrdersCache = null;
+    if (!addr || liveReceiptCache.owner !== addr) {
+      liveReceiptCache.owner = addr || null;
+      liveReceiptCache.orders = null;
+      liveReceiptCache.updatedAt = null;
+    }
 
-    const statusMap = {
-      PENDING:           ['chip-gold',  'gold',  'pending',   L('待付款', 'Pending')],
-      PENDING_PAYMENT:   ['chip-gold',  'gold',  'pending',   L('待付款', 'Pending')],
-      PAYMENT_CONFIRMED: ['chip-gold',  'gold',  'pending',   L('已收款', 'Paid')],
-      PAYOUT_PENDING:    ['chip-gold',  'gold',  'pending',   L('待发币', 'Queued')],
-      PAYOUT_SENT:       ['chip-gold',  'gold',  'pending',   L('核验中', 'Verifying')],
-      PAYOUT_RETRY:      ['chip-gold',  'gold',  'pending',   L('重试中', 'Retrying')],
-      COMPLETED:         ['chip-green', 'green', 'completed', L('已完成', 'Completed')],
-      REFUND_PENDING:    ['chip-gold',  'gold',  'refund',    L('退款中', 'Refunding')],
-      REFUND_SENT:       ['chip-gold',  'gold',  'refund',    L('退款核验', 'Verifying')],
-      REFUNDED:          ['chip-muted', 'muted', 'refund',    L('已退款', 'Refunded')],
-      PAYMENT_EXCEPTION: ['chip-red',   'rose',  'refund',    L('入账异常', 'Exception')],
-      NEEDS_REVIEW:      ['chip-red',   'rose',  'refund',    L('人工复核', 'Review')],
-      EXPIRED:           ['chip-muted', 'muted', 'refund',    L('已过期', 'Expired')],
-      CANCELLED:         ['chip-muted', 'muted', 'refund',    L('已取消', 'Cancelled')],
+    // A4: 订单分组沿用主商城 describePresaleOrderStatus（unpaid/payout/completed/refund/review/terminal/unknown）
+    const groupToFilter = (group) => {
+      if (group === 'completed') return 'completed';
+      if (group === 'refund' || group === 'review' || group === 'terminal') return 'refund';
+      return 'pending';
+    };
+    const toneByGroup = {
+      unpaid: ['chip-gold', 'gold'],
+      payout: ['chip-gold', 'gold'],
+      completed: ['chip-green', 'green'],
+      refund: ['chip-muted', 'muted'],
+      review: ['chip-red', 'rose'],
+      terminal: ['chip-muted', 'muted'],
+      unknown: ['chip-muted', 'muted'],
     };
 
-    const paintLiveOrders = (orders, note = '') => {
-      const listAll = Array.isArray(orders) ? orders : [];
-      const filtered = activeFilter === 'all'
+    let lastRenderMeta = { status: addr ? 'loading' : 'disconnected', note: '', updatedAt: liveReceiptCache.updatedAt };
+
+    // orders === null 表示尚未查询/读取失败：总数与金额一律显示「—」，绝不把未知显示成 0，也不误显「暂无该状态购箱小票」。
+    const paintLiveOrders = (orders, note = '', { status = 'ready', updatedAt = liveReceiptCache.updatedAt } = {}) => {
+      lastRenderMeta = { status, note, updatedAt };
+      const known = Array.isArray(orders);
+      const listAll = known ? orders : [];
+      const filtered = !known || activeFilter === 'all'
         ? listAll
-        : listAll.filter((o) => (statusMap[o.status]?.[2] || 'pending') === activeFilter);
-      const totalA9 = listAll.reduce((sum, o) => sum + (o.status === 'COMPLETED' ? (rawToA9(o.totalA9Raw ?? o.a9AmountRaw) || 0) : 0), 0);
+        : listAll.filter((o) => groupToFilter(describePresaleOrderStatus(o).group) === activeFilter);
+      // 仅对通过服务端结算金额校验的 COMPLETED 订单用 BigInt 纳币精确累计，避免浮点精度丢失与重复除 1e9。
+      const totalA9Raw = listAll.reduce((sum, o) => {
+        const meta = getOrderSettlementMeta(o, true);
+        if (!meta.trustedSettled || !meta.settlement) return sum;
+        const rawStr = String(meta.settlement.totalA9Raw ?? '');
+        return /^\d+$/.test(rawStr) ? sum + BigInt(rawStr) : sum;
+      }, 0n);
+      const totalA9 = Number(totalA9Raw / 1_000_000_000n);
+      const syncClock = fmtReceiptSyncClock(updatedAt);
+
+      const emptyCardHtml = status === 'disconnected' || !addr ? `
+        <div class="card empty-state" id="rcpt-state-disconnected">
+          ${renderChestSvg('gold', { size: 56 })}
+          <div class="num-sm text-sec" style="font-weight:800;">${L('连接钱包后查看真实小票', 'Connect wallet for live receipts')}</div>
+          <button class="btn btn-primary btn-sm" style="margin-top:4px;" data-nav="/internal/market" type="button">${L('前往宝箱商城', 'Go to Chest Mall')}</button>
+        </div>
+      ` : status === 'loading' && !known ? `
+        <div class="card empty-state" id="rcpt-state-loading">
+          ${renderChestSvg('gold', { size: 56 })}
+          <div class="num-sm text-sec" style="font-weight:800;">${L('正在读取真实订单小票…', 'Loading live receipts…')}</div>
+        </div>
+      ` : status === 'error' && !known ? `
+        <div class="card empty-state" id="rcpt-state-error">
+          ${renderChestSvg('gold', { size: 56 })}
+          <div class="num-sm text-sec" style="font-weight:800;">${escapeHtml(note || L('小票读取失败，暂无法确认订单数量，请重试。', 'Failed to load receipts. Please retry.'))}</div>
+          <button class="btn btn-primary btn-sm" id="btn-rcpt-retry" style="margin-top:6px;" type="button">${L('重试查询', 'Retry')}</button>
+        </div>
+      ` : `
+        <div class="card empty-state" id="rcpt-state-empty">
+          ${renderChestSvg('gold', { size: 56 })}
+          <div class="num-sm text-sec" style="font-weight:800;">${L('暂无该状态购箱小票', 'No receipts in this state')}</div>
+          <button class="btn btn-primary btn-sm" style="margin-top:4px;" data-nav="/internal/market" type="button">${L('前往宝箱商城', 'Go to Chest Mall')}</button>
+        </div>
+      `;
 
       root.innerHTML = `
-        <div class="col-gap anim-page-enter">
+        <div class="col-gap anim-page-enter" data-orders-state="${escapeHtml(status)}" data-orders-wallet="${escapeHtml(addr || '')}" data-orders-updated="${escapeHtml(syncClock)}">
           <section class="receipt-summary-card">
             <div class="receipt-summary-cell">
               <small>${L('小票总数', 'Total Receipts')}</small>
-              <strong>${orders === null ? '—' : formatNum(listAll.length)}</strong>
+              <strong>${known ? formatNum(listAll.length) : '—'}</strong>
             </div>
             <div class="receipt-summary-cell">
               <small>${L('已完成入账 A9', 'Completed A9')}</small>
-              <strong class="text-green">${orders === null ? '—' : formatNum(Math.round(totalA9), 0)}</strong>
+              <strong class="text-green">${known ? formatRoundA9(totalA9Raw.toString()) : '—'}</strong>
             </div>
           </section>
 
@@ -1501,27 +1563,27 @@ export function renderInternalRecords(root) {
             </button>
           </div>
 
-          ${note ? `<div class="num-xs text-muted" style="padding:0 2px;">${escapeHtml(note)}</div>` : ''}
-
-          ${filtered.length === 0 ? `
-            <div class="card empty-state">
-              ${renderChestSvg('gold', { size: 56 })}
-              <div class="num-sm text-sec" style="font-weight:800;">${addr ? L('暂无该状态购箱小票', 'No receipts in this state') : L('连接钱包后查看真实小票', 'Connect wallet for live receipts')}</div>
-              <button class="btn btn-primary btn-sm" style="margin-top:4px;" data-nav="/internal/market" type="button">${L('前往宝箱商城', 'Go to Chest Mall')}</button>
+          ${(note || syncClock) ? `
+            <div class="row-between" style="gap:8px;padding:0 2px;">
+              <div class="num-xs text-muted" id="rcpt-sync-note">${escapeHtml(note ? (syncClock ? `${note} · ${L(`上次更新 ${syncClock}`, `Updated ${syncClock}`)}` : note) : L(`上次更新 ${syncClock}`, `Updated ${syncClock}`))}</div>
+              ${status === 'stale' ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-rcpt-retry">${L('重试', 'Retry')}</button>` : ''}
             </div>
-          ` : `
+          ` : ''}
+
+          ${filtered.length === 0 ? emptyCardHtml : `
             <div class="col-gap">
               ${filtered.map((o) => {
-                const [chipCls, tone, , statusText] = statusMap[o.status] || ['chip-muted', 'muted', 'pending', o.status || '—'];
-                const a9Val = rawToA9(o.totalA9Raw ?? o.a9AmountRaw) || 0;
+                const meta = getOrderSettlementMeta(o, true);
+                const [chipCls, tone] = toneByGroup[meta.displayGroup] || toneByGroup.unknown;
                 const principalGramVal = Number(BigInt(String(o.tonNano || '0'))) / 1e9;
                 const payGramVal = Number(BigInt(String(o.payTonNano || o.tonNano || '0'))) / 1e9;
                 const ts = o.createdAt ? new Date(Number(o.createdAt) * 1000).toLocaleString() : '—';
                 const serial = o.orderId || 'A9-ORD';
                 return renderReceiptTicket({
-                  a9Val,
+                  amountDisplay: meta.amountDisplay,
+                  settled: Boolean(meta.trustedSettled),
                   gramVal: payGramVal,
-                  statusText,
+                  statusText: meta.displayLabel,
                   chipCls,
                   tone,
                   serial,
@@ -1548,6 +1610,9 @@ export function renderInternalRecords(root) {
         </div>
       `;
 
+      const retryBtn = root.querySelector('#btn-rcpt-retry');
+      if (retryBtn) retryBtn.onclick = () => loadLiveOrders(true);
+
       const liveFilterBtn = root.querySelector('#btn-rcpt-filter-sheet');
       if (liveFilterBtn) {
         liveFilterBtn.onclick = () => openChoiceSheet({
@@ -1559,27 +1624,60 @@ export function renderInternalRecords(root) {
             { value: 'pending', icon: 'clock', tone: 'is-amber', label: L('处理中', 'Pending') },
             { value: 'refund', icon: 'shieldAlert', tone: 'is-red', label: L('退款 / 异常', 'Refund / Exception') },
           ],
-          onSelect: (val) => { activeFilter = val; paintLiveOrders(liveOrdersCache, note); },
+          onSelect: (val) => {
+            activeFilter = val;
+            const cached = liveReceiptCache.owner === addr ? liveReceiptCache.orders : null;
+            paintLiveOrders(cached, lastRenderMeta.note, { status: lastRenderMeta.status, updatedAt: lastRenderMeta.updatedAt });
+          },
         });
       }
       bindCopyButtons();
     };
 
+    const loadLiveOrders = (fresh = false) => {
+      const reqSeq = ++liveReceiptReqSeq;
+      const preserved = liveReceiptCache.owner === addr && Array.isArray(liveReceiptCache.orders) ? liveReceiptCache.orders : null;
+      paintLiveOrders(
+        preserved,
+        L('正在读取真实订单小票…', 'Loading live receipts…'),
+        { status: preserved ? 'ready' : 'loading', updatedAt: liveReceiptCache.updatedAt }
+      );
+      fetchPresaleOrders(addr, fresh ? { fresh: true } : undefined)
+        .then((raw) => {
+          if (reqSeq !== liveReceiptReqSeq || !root.isConnected || addr !== store.state.user.address) return;
+          const checked = validatePresaleOrdersPayload(raw);
+          if (!checked.valid) {
+            const keep = liveReceiptCache.owner === addr ? liveReceiptCache.orders : null;
+            const err = classifyOrdersLoadError({ code: 'BAD_RESPONSE', errorKind: checked.errorKind });
+            paintLiveOrders(
+              keep,
+              keep ? `${L(err.zh, err.en)} ${L('当前保留上次成功记录。', 'Showing last successful records.')}` : L(err.zh, err.en),
+              { status: keep ? 'stale' : 'error', updatedAt: liveReceiptCache.updatedAt }
+            );
+            return;
+          }
+          liveReceiptCache.owner = addr;
+          liveReceiptCache.orders = checked.orders;
+          liveReceiptCache.updatedAt = Date.now();
+          paintLiveOrders(checked.orders, '', { status: 'ready', updatedAt: liveReceiptCache.updatedAt });
+        })
+        .catch((e) => {
+          if (reqSeq !== liveReceiptReqSeq || !root.isConnected || addr !== store.state.user.address) return;
+          const keep = liveReceiptCache.owner === addr ? liveReceiptCache.orders : null;
+          const err = classifyOrdersLoadError(e);
+          const note = keep
+            ? `${L(err.zh, err.en)} ${L('当前保留上次成功记录。', 'Showing last successful records.')}`
+            : L(err.zh, err.en);
+          paintLiveOrders(keep, note, { status: keep ? 'stale' : 'error', updatedAt: liveReceiptCache.updatedAt });
+        });
+    };
+
+    // A4: 未查询 / 未连接一律显示「—」而非 0；只有指定钱包成功查询为空才显示 0 笔。
     if (!addr) {
-      liveOrdersCache = [];
-      paintLiveOrders([], L('连接并验证 TON 钱包后自动同步服务端小票', 'Connect & verify wallet to sync receipts'));
+      paintLiveOrders(null, L('连接并验证 TON 钱包后自动同步服务端小票', 'Connect & verify wallet to sync receipts'), { status: 'disconnected', updatedAt: null });
       return;
     }
-    paintLiveOrders(null, L('正在读取真实订单小票…', 'Loading live receipts…'));
-    fetchPresaleOrders(addr)
-      .then((orders) => {
-        liveOrdersCache = Array.isArray(orders) ? orders : [];
-        if (root.isConnected) paintLiveOrders(liveOrdersCache);
-      })
-      .catch((e) => {
-        liveOrdersCache = [];
-        if (root.isConnected) paintLiveOrders([], e?.message || L('小票读取失败，请重试', 'Failed to load receipts'));
-      });
+    loadLiveOrders(false);
     return;
   }
 
@@ -1639,7 +1737,8 @@ export function renderInternalRecords(root) {
                 r.statusEn || (isDone ? 'Demo Filled' : isRefund ? 'Refunded' : 'Pending'),
               );
               return renderReceiptTicket({
-                a9Val: Number(r.a9) || 0,
+                amountDisplay: `${formatNum(Number(r.a9) || 0, 9).replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '')} A9`,
+                settled: isDone,
                 gramVal: Number(r.ton) || 0,
                 statusText,
                 chipCls,

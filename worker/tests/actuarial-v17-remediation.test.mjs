@@ -146,8 +146,8 @@ await test('Reconciliation #1: concurrent orders only allow inventory-covered co
   const nowSec = 10_000;
   const W_REF = W('aa');
 
-  // chest_bronze: base 1,500 A9 + maxBoost 1,000 A9 = 2,500 A9 from presale wallet; 6% ref = 90 A9 from promo wallet.
-  // Presale wallet has 5,000 A9 (covers exactly 2 orders); promo wallet has 500 A9.
+  // chest_bronze: fixed 1,500 A9 direct payout; 6% ref = 90 A9 from promo wallet.
+  // Presale wallet has 5,000 A9 (covers exactly 3 orders); promo wallet has 500 A9.
   const snap2 = makeSnap(nowSec, { presaleA9Raw: 5_000n * A9, promoA9Raw: 500n * A9 });
 
   const results = await Promise.allSettled(
@@ -161,20 +161,20 @@ await test('Reconciliation #1: concurrent orders only allow inventory-covered co
   );
   const okOrders = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
   const failErrs = results.filter((r) => r.status === 'rejected').map((r) => r.reason);
-  assert.equal(okOrders.length, 2, 'exactly 2 concurrent orders covered by 5,000 A9 presale inventory');
-  assert.equal(failErrs.length, 3);
+  assert.equal(okOrders.length, 3, 'exactly 3 concurrent orders covered by 5,000 A9 presale inventory');
+  assert.equal(failErrs.length, 2);
   for (const e of failErrs) assert.equal(e.code, 'HOT_WALLET_LOW_INVENTORY');
 
-  // Verify zero orphan orders and exact presale_promo spent = 2 * (1,000 + 90) = 2,180 A9
+  // Verify zero orphan orders and exact presale_promo spent = 3 * 90 A9 referral = 270 A9
   const cntRow = await db.prepare('SELECT COUNT(*) AS c FROM presale_orders').first();
   const resCntRow = await db.prepare('SELECT COUNT(*) AS c FROM presale_order_reservations').first();
-  assert.equal(Number(cntRow.c), 2);
-  assert.equal(Number(resCntRow.c), 2);
-  assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, String(2_180n * A9));
+  assert.equal(Number(cntRow.c), 3);
+  assert.equal(Number(resCntRow.c), 3);
+  assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, String(270n * A9));
 
-  // Separate promo hot-wallet check: presale wallet has 100,000 A9, promo wallet has 270 A9 total
-  // (already 180 A9 reserved by the 2 orders above -> only 90 A9 left for 1 more referred order).
-  const snapPromoTight = makeSnap(nowSec + 1, { presaleA9Raw: 100_000n * A9, promoA9Raw: 270n * A9 });
+  // Separate promo hot-wallet check: presale wallet has 100,000 A9, promo wallet has 360 A9 total
+  // (already 270 A9 reserved by the 3 orders above -> only 90 A9 left for 1 more referred order).
+  const snapPromoTight = makeSnap(nowSec + 1, { presaleA9Raw: 100_000n * A9, promoA9Raw: 360n * A9 });
   const refRace = await Promise.allSettled([
     presaleEngine.createOrderIntent(W('c1'), null, nowSec + 1, { skuId: 'chest_bronze', referrerId: W_REF, inventorySnapshot: snapPromoTight }),
     presaleEngine.createOrderIntent(W('c2'), null, nowSec + 1, { skuId: 'chest_bronze', referrerId: W_REF, inventorySnapshot: snapPromoTight }),
@@ -218,12 +218,12 @@ await test('Reconciliation #1: concurrent orders only allow inventory-covered co
   await promoEngine.creditReward(W('d1'), 100n * A9, nowSec + 10);
   const claim = await promoEngine.createClaimIntent(W('d1'), nowSec + 11);
   assert.equal(claim.status, 'PENDING_FEE');
-  // Promo outstanding now = 270 A9 (3 reserved referrals) + 100 A9 (claimable_raw, NOT double-counted by PENDING_FEE) = 370 A9.
-  // With promo snapshot = 460 A9 (370 + 90), 1 referred bronze order MUST succeed!
+  // Promo outstanding now = 360 A9 (4 reserved referrals) + 100 A9 (claimable_raw, NOT double-counted by PENDING_FEE) = 460 A9.
+  // With promo snapshot = 560 A9 (460 + 90), 1 referred bronze order MUST succeed!
   const dedupOk = await presaleEngine.createOrderIntent(W('d2'), null, nowSec + 12, {
     skuId: 'chest_bronze',
     referrerId: W_REF,
-    inventorySnapshot: makeSnap(nowSec + 12, { presaleA9Raw: 100_000n * A9, promoA9Raw: 460n * A9 }),
+    inventorySnapshot: makeSnap(nowSec + 12, { presaleA9Raw: 100_000n * A9, promoA9Raw: 560n * A9 }),
   });
   assert.equal(dedupOk.status, 'PENDING_PAYMENT');
 
@@ -240,23 +240,22 @@ await test('Reconciliation #1: concurrent orders only allow inventory-covered co
 // ---------------------------------------------------------------------------
 // 2. Mandatory Reconciliation #2: Critical presale_promo Budget & Reserved 6% Referral
 // ---------------------------------------------------------------------------
-await test('Reconciliation #2: critical presale_promo budget reserves maxBonus+6% referral atomically, releases unused bonus on roll, and credits 6% referral without double-deducting', async () => {
-  // Deterministic roll -> 0.75 hits a non-zero crit tier strictly below maxBoost (4,000 A9)
+await test('Reconciliation #2: critical presale_promo budget reserves fixed payout + 6% referral atomically and credits 6% referral without double-deducting', async () => {
   const { presaleEngine, promoEngine, budgetLedger } = buildD1Stack({
-    budgetOverrides: { presale_promo: String(4_500n * A9) }, // chest_silver needs 4,000 maxBoost + 480 ref = 4,480 A9 (leaves 20 A9)
+    budgetOverrides: { presale_promo: String(500n * A9) }, // chest_silver needs 480 A9 referral (leaves 20 A9)
     randomFn: () => 0.75,
   });
   const W_BUY = W('41');
   const W_REF = W('42');
 
   const ord1 = await presaleEngine.createOrderIntent(W_BUY, null, 20_000, { skuId: 'chest_silver', referrerId: W_REF });
-  assert.equal(ord1.reservedBonusRaw, String(4_000n * A9));
+  assert.equal(ord1.reservedBonusRaw, String(0n * A9));
   assert.equal(ord1.reservedReferralRaw, String(480n * A9));
-  assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, String(4_480n * A9));
+  assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, String(480n * A9));
 
   // Second order rejected BEFORE payment because only 20 A9 remains in presale_promo
   await assert.rejects(
-    () => presaleEngine.createOrderIntent(W('43'), null, 20_001, { skuId: 'chest_bronze' }),
+    () => presaleEngine.createOrderIntent(W('43'), null, 20_001, { skuId: 'chest_silver', referrerId: W_REF }),
     { code: 'PROMO_BUDGET_EXHAUSTED' },
   );
   assert.equal((await presaleEngine.listOrders(W('43'))).length, 0);
@@ -273,18 +272,18 @@ await test('Reconciliation #2: critical presale_promo budget reserves maxBonus+6
   );
   assert.equal(inDup.action, 'REPLAY');
 
-  // Queue payout rolls non-zero bonus and releases unused difference in ONE transaction -> spent = rolledBonus + 480 A9
+  // Queue payout rolls the fixed (zero) bonus in ONE transaction -> spent = referral only
   assert.equal(await presaleEngine.queueConfirmedPayouts(20_010), 1);
   // Restart / retry queueConfirmedPayouts is a no-op and reuses persisted roll
   assert.equal(await presaleEngine.queueConfirmedPayouts(20_011), 0);
   const ordAfterRoll = await presaleEngine.getOrder(ord1.orderId);
   assert.equal(ordAfterRoll.bonusRolled, true);
   const rolledBonus = BigInt(ordAfterRoll.bonusA9Raw);
-  assert.ok(rolledBonus > 0n && rolledBonus < 4_000n * A9, `expected partial non-zero bonus, got ${rolledBonus}`);
+  assert.equal(rolledBonus, 0n);
   const expectedSpentAfterRoll = rolledBonus + 480n * A9;
   assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, expectedSpentAfterRoll.toString());
   const resAfterRoll = await presaleEngine.getOrderReservation(ord1.orderId);
-  assert.equal(resAfterRoll.settledBonusRaw + resAfterRoll.releasedBonusRaw, 4_000n * A9, 'settled + released bonus must equal reserved maxBonus');
+  assert.equal(resAfterRoll.settledBonusRaw + resAfterRoll.releasedBonusRaw, 0n, 'fixed-A9 SKU reserves no random bonus');
 
   // Complete A9 payout -> referral credit becomes PENDING -> processReferralCredits credits 480 A9 WITHOUT double-deducting presale_promo!
   await presaleEngine.processPayouts(20_020, {
@@ -294,14 +293,14 @@ await test('Reconciliation #2: critical presale_promo budget reserves maxBonus+6
   // Even if another order consumes all remaining budget before processReferralCredits runs, promised 480 A9 referral STILL credits!
   const spentBeforeRef = (await budgetLedger.getBucket('presale_promo')).spentRaw;
   assert.equal(spentBeforeRef, expectedSpentAfterRoll.toString());
-  await budgetLedger.reserve('presale_promo', 4_500n * A9 - expectedSpentAfterRoll, 20_021); // Exhaust 100% of remaining budget!
-  assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, String(4_500n * A9));
+  await budgetLedger.reserve('presale_promo', 500n * A9 - expectedSpentAfterRoll, 20_021); // Exhaust 100% of remaining budget!
+  assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, String(500n * A9));
 
   const refOut = await presaleEngine.processReferralCredits(20_025);
   assert.equal(refOut.credited, 1);
   assert.equal(refOut.budgetExhausted, 0);
   assert.equal((await promoEngine.getBalance(W_REF)).claimableRaw, String(480n * A9));
-  assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, String(4_500n * A9), 'promised referral MUST NOT double-deduct presale_promo');
+  assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, String(500n * A9), 'promised referral MUST NOT double-deduct presale_promo');
   const finalRes = await presaleEngine.getOrderReservation(ord1.orderId);
   assert.equal(finalRes.status, 'COMPLETED');
   assert.equal(finalRes.bonusStatus, 'SETTLED');
@@ -850,8 +849,8 @@ await test('Blocker P0 #2: prediction settle timeout after commit keeps 800 A9 v
 await test('Blocker P1 #3: truncated inbound scan skips expiry release; late payment enters automatic refund queue (not ANOMALY)', async () => {
   const { db, presaleEngine, budgetLedger } = buildD1Stack();
   const t0 = 600_000;
-  const ord = await presaleEngine.createOrderIntent(W('f1'), null, t0, { skuId: 'chest_bronze' });
-  assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, String(1_000n * A9));
+  const ord = await presaleEngine.createOrderIntent(W('f1'), null, t0, { skuId: 'chest_bronze', referrerId: W('fref') });
+  assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, String(90n * A9));
 
   // Tick 1: inbound scan is TRUNCATED (reachedCursor: false, truncated: true) after order expiry
   const tLate = ord.expiresAt + 120;
@@ -873,7 +872,7 @@ await test('Blocker P1 #3: truncated inbound scan skips expiry release; late pay
   const s1 = await runnerTrunc.tick(tLate);
   assert.equal(s1.reservationsReleased, undefined, 'truncated scan MUST NOT run releaseExpiredOrRefundedReservations');
   assert.equal((await presaleEngine.getOrder(ord.orderId)).status, 'PENDING_PAYMENT', 'order must remain PENDING_PAYMENT while scan is truncated');
-  assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, String(1_000n * A9), '1,000 A9 reservation must remain locked while scan is truncated');
+  assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, String(90n * A9), '90 A9 referral reservation must remain locked while scan is truncated');
 
   // Tick 2: complete scan delivers the late payment -> MUST queue automatic REFUND (NOT ANOMALY with 0 refunds!)
   const runnerComplete = new PresalePayoutRunner({
@@ -928,18 +927,18 @@ await test('Blocker P1 #3: truncated inbound scan skips expiry release; late pay
 await test('Blocker P1 #4: after 0016 -> 0017 backfill, new orders cannot crowd out pre-0017 paid legacy order; legacy order queues full payout cleanly', async () => {
   const pre = buildD1Stack({
     migrations: PRE_0017_MIGRATIONS,
-    budgetOverrides: { presale_promo: String(1_500n * A9) }, // Only 1,500 A9 total budget: covers 1 legacy bronze (1,000 A9), NOT a second new bronze (1,000 A9)!
+    budgetOverrides: { presale_promo: String(120n * A9) }, // 90 A9 reserved for the legacy order; only 30 A9 left for a new referred bronze!
     randomFn: () => 0.75,
   });
   const tNow = 700_000;
 
-  // Seed pre-0017 paid legacy bronze order (1,500 base + up to 1,000 bonus)
+  // Seed pre-0017 paid legacy bronze order (fixed 1,500 A9 direct payout)
   await pre.db
     .prepare(
       `INSERT INTO presale_orders (order_id, wallet_address, wallet_key, tg_user_id, referrer_id, sku_id, open_mode, ton_nano, a9_amount_raw, bonus_a9_raw, bonus_rolled, memo, status, inbound_tx_hash, refund_ton_nano, expires_at, created_at, updated_at)
-       VALUES ('leg_paid_protect', ?, ?, '901', NULL, 'chest_bronze', 'INSTANT', '990000000', '1500000000000', '0', 0, 'buy:leg_paid_protect', 'PAYMENT_CONFIRMED', 'tx_leg_protect', '0', ?, ?, ?)`,
+       VALUES ('leg_paid_protect', ?, ?, '901', ?, 'chest_bronze', 'INSTANT', '990000000', '1500000000000', '0', 0, 'buy:leg_paid_protect', 'PAYMENT_CONFIRMED', 'tx_leg_protect', '0', ?, ?, ?)`,
     )
-    .bind(W('91'), W('91'), tNow + 1800, tNow - 30, tNow - 10)
+    .bind(W('91'), W('91'), W('9a'), tNow + 1800, tNow - 30, tNow - 10)
     .run();
 
   // Apply both migrations required by the current mall before testing new orders.
@@ -949,11 +948,11 @@ await test('Blocker P1 #4: after 0016 -> 0017 backfill, new orders cannot crowd 
   const rec = await reconcileLegacyPresaleOrders(pre.db, tNow, { budgetLedger: pre.budgetLedger });
   assert.equal(rec.backfilled, 1);
   assert.equal(rec.reservedBudgetCount, 1);
-  assert.equal((await pre.budgetLedger.getBucket('presale_promo')).spentRaw, String(1_000n * A9));
+  assert.equal((await pre.budgetLedger.getBucket('presale_promo')).spentRaw, String(90n * A9));
 
-  // New bronze order needs 1,000 A9 bonus -> only 500 A9 remains -> MUST be rejected BEFORE payment!
+  // New bronze order needs 90 A9 referral budget -> only 30 A9 remains -> MUST be rejected BEFORE payment!
   await assert.rejects(
-    () => pre.presaleEngine.createOrderIntent(W('92'), null, tNow + 1, { skuId: 'chest_bronze' }),
+    () => pre.presaleEngine.createOrderIntent(W('92'), null, tNow + 1, { skuId: 'chest_bronze', referrerId: W('9b') }),
     { code: 'PROMO_BUDGET_EXHAUSTED' },
   );
 
@@ -965,7 +964,7 @@ await test('Blocker P1 #4: after 0016 -> 0017 backfill, new orders cannot crowd 
   assert.equal(legOrder.bonusRolled, true);
   const legPayouts = (await pre.db.prepare("SELECT * FROM presale_payouts WHERE order_id = 'leg_paid_protect' AND kind = 'A9'").all())?.results || [];
   assert.equal(legPayouts.length, 1);
-  assert.ok(BigInt(legPayouts[0].amount) > 1_500n * A9, 'legacy paid order must receive base + rolled bonus payout');
+  assert.equal(BigInt(legPayouts[0].amount), 1_500n * A9, 'legacy paid order must receive its fixed base payout');
 });
 
 // ---------------------------------------------------------------------------
@@ -1046,7 +1045,7 @@ async function exerciseDaemonInventory(dbOverride = null) {
   assert.equal(inv1.presale.ok, true);
   assert.equal(inv1.presale.a9Raw, String(5_000n * A9));
 
-  // Order 1 (chest_bronze, max 2,500 A9) created with daemon snapshot
+  // Order 1 (chest_bronze, fixed 1,500 A9) created with daemon snapshot
   const ord1 = await presaleEngine.createOrderIntent(W('d1'), null, t0 + 1, { skuId: 'chest_bronze', inventorySnapshot: inv1 });
   pendingInboundTxs.push({
     txHash: 'tx-daemon-ord1',
@@ -1063,7 +1062,7 @@ async function exerciseDaemonInventory(dbOverride = null) {
   await daemon.runOnce(t0 + 10);
   // An equal-sized unrelated transfer cannot verify the payout.
   const unrelated = await readHeartbeatInventory();
-  assert.equal(unrelated.presale.a9AvailableRaw, '0');
+  assert.equal(unrelated.presale.a9AvailableRaw, String(1_000n * A9));
   await assert.rejects(
     () => presaleEngine.createOrderIntent(W('d2'), null, t0 + 10, { skuId: 'chest_bronze', inventorySnapshot: unrelated }),
     { code: 'HOT_WALLET_LOW_INVENTORY' },
@@ -1071,7 +1070,7 @@ async function exerciseDaemonInventory(dbOverride = null) {
   debitLts.set(`out-${ord1.orderId}`, '120');
   // A known debit after the sampled account position is still outstanding.
   await daemon.runOnce(t0 + 11);
-  assert.equal((await readHeartbeatInventory()).presale.a9AvailableRaw, '0');
+  assert.equal((await readHeartbeatInventory()).presale.a9AvailableRaw, String(1_000n * A9));
   presaleLt = '120';
   await daemon.runOnce(t0 + 12);
   assert.equal((await presaleEngine.getOrder(ord1.orderId)).status, 'COMPLETED');
@@ -1243,9 +1242,9 @@ await test('Blocker P1 #6: legacy CREDITING & NEEDS_REVIEW referral credits do n
     assert.equal(item.unexplained_raw, String(90n * A9));
   }
 
-  await pre.budgetLedger.setBucketCap('presale_promo', 1_140n * A9, tNow);
+  await pre.budgetLedger.setBucketCap('presale_promo', 200n * A9, tNow);
   await assert.rejects(
-    () => pre.presaleEngine.createOrderIntent(W('cc'), null, tNow + 1, { skuId: 'chest_bronze' }),
+    () => pre.presaleEngine.createOrderIntent(W('cc'), null, tNow + 1, { skuId: 'chest_bronze', referrerId: W('ccref') }),
     { code: 'PROMO_BUDGET_EXHAUSTED' },
   );
   assert.equal((await pre.presaleEngine.listOrders(W('cc'))).length, 0);
@@ -1325,7 +1324,7 @@ await test('Missing 0018 blocks the authenticated mall endpoint before any order
       const request = {
         method: 'POST', pathname: '/api/presale/intent',
         headers: await tgHeaders(tgUserId, { nowSec }),
-        body: { skuId: 'chest_bronze' }, nowSec,
+        body: { skuId: 'chest_bronze', referrerId: W('82'), inventorySnapshot: inventory }, nowSec,
       };
       const countOrders = () => db.prepare('SELECT COUNT(*) AS count FROM presale_orders').first();
       const countReservations = () => db.prepare('SELECT COUNT(*) AS count FROM presale_order_reservations').first();
@@ -1344,7 +1343,7 @@ await test('Missing 0018 blocks the authenticated mall endpoint before any order
       assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
       assert.equal((await countOrders()).count, 1, name);
       assert.equal((await countReservations()).count, 1, name);
-      assert.equal((await stack.budgetLedger.getBucket('presale_promo')).spentRaw, String(1_000n * A9), name);
+      assert.equal((await stack.budgetLedger.getBucket('presale_promo')).spentRaw, String(90n * A9), name);
       console.log('  PASS  [' + name + '] 0017 rejects intent with 503 and zero writes; same router accepts after 0018');
     } finally {
       await database.dispose?.();

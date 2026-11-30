@@ -94,12 +94,12 @@ console.log('Running A9 v16.1 Actuarial & Anti-Abuse Hardening tests (Memory + D
 
 await test('M-4 constants & warmup leaderboard alignment (6% referral, 6-tier integer chest catalog, 5-tier free chests, 300M budget cap)', async () => {
   assert.equal(REFERRAL_BPS, 6n);
-  assert.equal(CHEST_MALL_CATALOG.chest_bronze.maxBoostBps, 6667);
-  assert.equal(CHEST_MALL_CATALOG.chest_silver.maxBoostBps, 5000);
-  assert.equal(CHEST_MALL_CATALOG.chest_gold.maxBoostBps, 4286);
-  assert.equal(CHEST_MALL_CATALOG.chest_platinum.maxBoostBps, 3514);
-  assert.equal(CHEST_MALL_CATALOG.chest_diamond.maxBoostBps, 2821);
-  assert.equal(CHEST_MALL_CATALOG.chest_legendary.maxBoostBps, 2683);
+  assert.equal(CHEST_MALL_CATALOG.chest_bronze.maxBoostBps, 0);
+  assert.equal(CHEST_MALL_CATALOG.chest_silver.maxBoostBps, 0);
+  assert.equal(CHEST_MALL_CATALOG.chest_gold.maxBoostBps, 0);
+  assert.equal(CHEST_MALL_CATALOG.chest_platinum.maxBoostBps, 0);
+  assert.equal(CHEST_MALL_CATALOG.chest_diamond.maxBoostBps, 0);
+  assert.equal(CHEST_MALL_CATALOG.chest_legendary.maxBoostBps, 0);
 
   const totalCritWeight = PAID_CHEST_CRIT_TIERS.reduce((s, t) => s + Number(t.weight || 0), 0);
   assert.equal(totalCritWeight, 100);

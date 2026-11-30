@@ -22,6 +22,19 @@ import { GrowthError, renderOgCardPng, renderOgCardSvg, renderOgLandingHtml } fr
 import { SocialError, parseStartAppParam, createTelegramBotGroupVerifier } from './social-store.mjs';
 import { AuthError, MemoryIdentityStore, allowedProofDomains, createRequestAuth, expectedChainId, verifyTonProof } from './auth.mjs';
 import { V17RewardError } from './v17-rewards.mjs';
+import {
+  QuestCardError,
+  QUEST_CARD_TIERS,
+  CHEST_QUEST_CARD_DROPS,
+  FUSION_INPUT_COUNT,
+  MAX_SLOTS_PER_ROUND,
+  MAX_NEWBIE_FREE_SLOTS_PER_ROUND,
+  NEWBIE_FREE_CARD_COUNT,
+  MARKET_DEFAULT_FEE_BPS,
+  MARKET_DISCOUNT_FEE_BPS,
+  MARKET_LOCK_TTL_SEC,
+  MARKET_FRONTEND_COUNTDOWN_SEC,
+} from './quest-card-engine.mjs';
 import { PredictionConfigError, validateAdminPredictionPoolOverride } from './prediction-config.mjs';
 import { TelegramBroadcaster } from './tg-broadcaster.mjs';
 import { addressKey, normalizeTonAddress } from './ton-address.mjs';
@@ -292,6 +305,7 @@ export function createApiRouter({
   predictionEngine = null,
   progressionEngine = null,
   chestEngine = null,
+  questCardEngine = null,
   budgetLedger = null,
   v17RewardEngine = null,
   userReader = null,
@@ -394,6 +408,21 @@ export function createApiRouter({
           captainFoundingBonusRaw: CAPTAIN_FOUNDING_BONUS_RAW.toString(),
           captainMinTgMembers: CAPTAIN_MIN_TG_MEMBERS,
           captainMinTeamMembers: CAPTAIN_MIN_TEAM_MEMBERS,
+        };
+        base.questCards = {
+          enabled: Boolean(questCardEngine),
+          marketEnabled: env.A9_CARD_MARKET_ENABLED === '1',
+          tiers: QUEST_CARD_TIERS,
+          chestDrops: CHEST_QUEST_CARD_DROPS,
+          newbieFreeCount: NEWBIE_FREE_CARD_COUNT,
+          maxSlotsPerRound: MAX_SLOTS_PER_ROUND,
+          maxNewbieSlotsPerRound: MAX_NEWBIE_FREE_SLOTS_PER_ROUND,
+          fusionInputCount: FUSION_INPUT_COUNT,
+          marketFeeBps: MARKET_DEFAULT_FEE_BPS,
+          marketDiscountFeeBps: MARKET_DISCOUNT_FEE_BPS,
+          marketLockSec: MARKET_LOCK_TTL_SEC,
+          marketFrontendCountdownSec: MARKET_FRONTEND_COUNTDOWN_SEC,
+          teamWalletAddress: questCardEngine?.teamWalletAddress || null,
         };
         return ok(base);
       }
@@ -2054,12 +2083,154 @@ export function createApiRouter({
         return { status: 200, contentType: 'text/html; charset=utf-8', rawBody: html };
       }
 
+      // ---------------------------------------------------------------------
+      // Quest Cards (冲关卡 5-Tier Non-Principal Entry Pass) & A9 Secondary Market
+      // ---------------------------------------------------------------------
+      if (method === 'POST' && pathname === '/api/cards/claim-newbie') {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const id = await auth.telegram();
+        const binding = await identityStore.getBinding(id.telegramUserId, nowSec);
+        return ok(await questCardEngine.claimNewbieCards({ userId: id.telegramUserId, walletAddress: binding?.walletAddress || null }, nowSec));
+      }
+
+      if (method === 'GET' && pathname === '/api/cards/mine') {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const id = await auth.telegram();
+        return ok(await questCardEngine.listUserCards(id.telegramUserId, { status: query.status || null, tier: query.tier || null }));
+      }
+
+      if (method === 'POST' && pathname === '/api/cards/fuse') {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        return ok(await questCardEngine.fuseCards({
+          userId: identity.telegramUserId,
+          walletAddress,
+          cardIds: body?.cardIds,
+          fusionFeeTxHash: body?.fusionFeeTxHash || null,
+        }, nowSec));
+      }
+
+      if (method === 'POST' && pathname === '/api/cards/stake-intent') {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        const roundId = body?.roundId ? Number(body.roundId) : Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
+        return ok(await questCardEngine.createStakeIntent({
+          userId: identity.telegramUserId,
+          walletAddress,
+          roundId,
+          cardIds: body?.cardIds,
+        }, nowSec));
+      }
+
+      if (method === 'POST' && pathname === '/api/cards/stake-verify') {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const { identity } = await auth.wallet(body?.walletAddress || null);
+        return ok(await questCardEngine.verifyStakeIntent({
+          intentId: body?.intentId,
+          userId: identity.telegramUserId,
+          stakeTxHash: body?.stakeTxHash,
+          onchainStakeRaw: body?.onchainStakeRaw,
+        }, nowSec));
+      }
+
+      if (method === 'GET' && pathname === '/api/market/listings') {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const curRoundId = query.roundId ? Number(query.roundId) : Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
+        return ok(await questCardEngine.listMarketListings({
+          tier: query.tier || null,
+          limit: query.limit ? Number(query.limit) : 50,
+          roundId: curRoundId > 0 ? curRoundId : null,
+        }, nowSec));
+      }
+
+      if (method === 'POST' && pathname === '/api/market/listings') {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        return ok(await questCardEngine.createListing({
+          userId: identity.telegramUserId,
+          walletAddress,
+          cardId: body?.cardId,
+          askA9Raw: body?.askA9Raw,
+        }, nowSec));
+      }
+
+      const marketCancelMatch = (method === 'DELETE' && pathname.match(/^\/api\/market\/listings\/([^/]+)$/)) ||
+        (method === 'POST' && pathname.match(/^\/api\/market\/listings\/([^/]+)\/cancel$/));
+      if (marketCancelMatch) {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const id = await auth.telegram();
+        return ok(await questCardEngine.cancelListing({ userId: id.telegramUserId, listingId: decodeURIComponent(marketCancelMatch[1]) }, nowSec));
+      }
+
+      const marketRepriceMatch = method === 'PATCH' && pathname.match(/^\/api\/market\/listings\/([^/]+)$/);
+      if (marketRepriceMatch) {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const id = await auth.telegram();
+        return ok(await questCardEngine.updateListingPrice({
+          userId: id.telegramUserId,
+          listingId: decodeURIComponent(marketRepriceMatch[1]),
+          askA9Raw: body?.askA9Raw,
+        }, nowSec));
+      }
+
+      if (method === 'GET' && pathname === '/api/market/orders/mine') {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const id = await auth.telegram();
+        return ok(await questCardEngine.listUserMarketOrders({
+          userId: id.telegramUserId,
+          status: query.status || null,
+          limit: query.limit ? Number(query.limit) : 50,
+        }, nowSec));
+      }
+
+      const marketLockMatch = method === 'POST' && pathname.match(/^\/api\/market\/listings\/([^/]+)\/lock$/);
+      if (marketLockMatch) {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        const curRoundId = body?.roundId ? Number(body.roundId) : Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
+        return ok(await questCardEngine.lockListingForBuy({
+          listingId: decodeURIComponent(marketLockMatch[1]),
+          buyerUserId: identity.telegramUserId,
+          buyerWalletAddress: walletAddress,
+          currentRoundId: curRoundId > 0 ? curRoundId : null,
+        }, nowSec));
+      }
+
+      const marketConfirmMatch = method === 'POST' && pathname.match(/^\/api\/market\/listings\/([^/]+)\/confirm$/);
+      if (marketConfirmMatch) {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const { identity } = await auth.wallet(body?.walletAddress || null);
+        const curRoundId = body?.roundId ? Number(body.roundId) : Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
+        return ok(await questCardEngine.confirmListingTrade({
+          listingId: decodeURIComponent(marketConfirmMatch[1]),
+          buyerUserId: identity.telegramUserId,
+          txHash: body?.txHash,
+          sellerPaidA9Raw: body?.sellerPaidA9Raw,
+          teamFeePaidA9Raw: body?.teamFeePaidA9Raw,
+          memo: body?.memo,
+          currentRoundId: curRoundId > 0 ? curRoundId : null,
+        }, nowSec));
+      }
+
+      if (method === 'POST' && pathname === '/api/market/official-cap') {
+        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+        const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        return ok(await questCardEngine.buyOfficialCapCard({
+          userId: identity.telegramUserId,
+          walletAddress,
+          tier: body?.tier,
+          txHash: body?.txHash,
+          paidA9Raw: body?.paidA9Raw,
+        }, nowSec));
+      }
+
       return err('NOT_FOUND', `route not found: ${method} ${pathname}`, 404);
     } catch (e) {
       if (e instanceof AuthError) return err(e.code, e.message, e.status || 401);
       if (e instanceof BudgetError) return err(e.code, e.message, e.code === 'PROMO_BUDGET_EXHAUSTED' ? 503 : 400);
       if (e instanceof SocialError) return err(e.code, e.message, e.code === 'NOT_CAPTAIN' ? 403 : 400);
       if (e instanceof ChestError) return err(e.code, e.message, e.code === 'FORBIDDEN' ? 403 : (e.code === 'MIGRATION_0017_REQUIRED' ? 503 : 400));
+      if (e instanceof QuestCardError) return err(e.code, e.message, e.status || 400);
       if (e instanceof PredictionConfigError) {
         return err(e.code, e.message, 400);
       }

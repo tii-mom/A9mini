@@ -233,6 +233,9 @@ export class PresaleEngine {
     socialStore = null,
     identityStore = null,
     chestEngine = null,
+    questCardEngine = null,
+    getCurrentRoundMeta = null,
+    enforceCardVerified = false,
     broadcaster = null,
     budgetLedger = null,
     randomFn = null,
@@ -263,6 +266,10 @@ export class PresaleEngine {
     this.socialStore = socialStore;
     this.identityStore = identityStore;
     this.chestEngine = chestEngine;
+    this.questCardEngine = questCardEngine;
+    this.getCurrentRoundMeta = getCurrentRoundMeta;
+    this.enforceCardVerified = Boolean(enforceCardVerified);
+    this.mintedChestOrderIds = new Set();
     this.broadcaster = broadcaster;
     this.budgetLedger = budgetLedger;
     this.randomFn = randomFn;
@@ -887,6 +894,10 @@ export class PresaleEngine {
           }
         }
         bonusRolled = true;
+      } else if (!bonusRolled && pack) {
+        // 固定额度宝箱（maxBoostA9Raw === '0'）：标记已定额结算，防止旧版 /api/chests/me 重复派生历史补发箱
+        bonusA9Raw = 0n;
+        bonusRolled = true;
       }
       const totalPayoutRaw = baseA9Raw + bonusA9Raw;
       const payout = {
@@ -971,7 +982,7 @@ export class PresaleEngine {
     };
   }
 
-  async _markConfirmed(p, txHash, nowSec) {
+  async _markConfirmed(p, txHash, nowSec, logger = null) {
     if (p.kind === 'A9') {
       const order = await this.repo.getOrder(p.orderId);
       let credit = null;
@@ -980,6 +991,39 @@ export class PresaleEngine {
         if (amountRaw > 0n) credit = { orderId: order.orderId, referrer: order.referrerId, amountRaw: amountRaw.toString(), status: 'PENDING', createdAt: nowSec, updatedAt: nowSec };
       }
       await this.repo.completeA9(p.payoutId, p.orderId, txHash, credit, nowSec);
+      // 付费宝箱订单 COMPLETED 后自动铸 Quest Card；铸卡失败只告警，绝不回滚已确认的 A9 发币状态。
+      if (order && this.questCardEngine && typeof this.questCardEngine.mintChestCards === 'function' && !this.mintedChestOrderIds.has(order.orderId)) {
+        const completedOrder = await this.repo.getOrder(order.orderId);
+        if (completedOrder?.status === PRESALE_STATUS.COMPLETED) {
+          this.mintedChestOrderIds.add(order.orderId);
+          try {
+            const skuId = order.skuId || CHEST_MALL_NANO_TO_SKU[String(order.tonNano ?? '')] || null;
+            let roundId = null;
+            let inFirst6h = false;
+            if (typeof this.getCurrentRoundMeta === 'function') {
+              const meta = await this.getCurrentRoundMeta() || {};
+              roundId = meta.roundId ?? null;
+              inFirst6h = Boolean(meta.inFirst6h);
+            }
+            if (skuId) {
+              await this.questCardEngine.mintChestCards(
+                {
+                  userId: order.tgUserId || order.walletKey || order.walletAddress,
+                  walletAddress: order.walletAddress,
+                  skuId,
+                  orderId: order.orderId,
+                  roundId,
+                  inFirst6h,
+                },
+                nowSec,
+              );
+            }
+          } catch (e) {
+            const msg = String(e?.message || e).slice(0, 300);
+            (logger?.warn || logger?.log || console.warn).call(logger || console, `[presale] quest card auto-mint failed for ${order.orderId}: ${msg}`);
+          }
+        }
+      }
       // 兼容旧版 BOOST 订单（未走合并直发的旧订单才补建 SHOP_BOOST 记录）
       const matchedSku = order?.skuId || CHEST_MALL_NANO_TO_SKU[String(order?.tonNano ?? '')] || null;
       if (order && order.openMode === 'BOOST' && !order.bonusRolled && matchedSku && this.chestEngine && typeof this.chestEngine.createShopBoostChest === 'function') {
@@ -1084,7 +1128,7 @@ export class PresaleEngine {
           }
           const v = await verifier(p);
           if (v?.state === 'CONFIRMED') {
-            await this._markConfirmed(p, v.txHash || p.txHash, nowSec);
+            await this._markConfirmed(p, v.txHash || p.txHash, nowSec, logger);
             s.confirmed += 1;
             continue;
           }
@@ -1168,7 +1212,7 @@ export class PresaleEngine {
           if (justBroadcast && typeof verifier === 'function') {
             const v = await verifier(p);
             if (v?.state === 'CONFIRMED') {
-              await this._markConfirmed(p, v.txHash || p.txHash, nowSec);
+              await this._markConfirmed(p, v.txHash || p.txHash, nowSec, logger);
               s.confirmed += 1;
             } else {
               s.waiting += 1;
@@ -1185,7 +1229,7 @@ export class PresaleEngine {
           }
           const v = await verifier(p);
           if (v?.state === 'CONFIRMED') {
-            await this._markConfirmed(p, v.txHash || p.txHash, nowSec);
+            await this._markConfirmed(p, v.txHash || p.txHash, nowSec, logger);
             s.confirmed += 1;
           } else if (v?.state === 'FAILED') {
             await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: false, lastError: 'on-chain transfer failed' }, nowSec);
@@ -1207,9 +1251,18 @@ export class PresaleEngine {
   /** Book referral rewards for COMPLETED orders exactly once (stale CREDITING goes to NEEDS_REVIEW, never double-credits). */
   async processReferralCredits(
     nowSec = Math.floor(Date.now() / 1000),
-    { promoEngine = this.promoEngine, identityStore = this.identityStore, budgetLedger = this.budgetLedger, creditingStaleSec = 0 } = {},
+    {
+      promoEngine = this.promoEngine,
+      identityStore = this.identityStore,
+      budgetLedger = this.budgetLedger,
+      creditingStaleSec = 0,
+      questCardEngine = this.questCardEngine,
+      enforceCardVerified = this.enforceCardVerified,
+      getCurrentRoundMeta = this.getCurrentRoundMeta,
+      roundId = null,
+    } = {},
   ) {
-    const s = { credited: 0, deferred: 0, review: 0, budgetExhausted: 0 };
+    const s = { credited: 0, deferred: 0, review: 0, budgetExhausted: 0, cardUnverified: 0 };
     for (const c of await this.repo.listCredits('CREDITING')) {
       const age = nowSec - Number(c.updatedAt || 0);
       if (creditingStaleSec > 0 && age < creditingStaleSec) continue;
@@ -1243,6 +1296,37 @@ export class PresaleEngine {
           continue;
         }
       }
+
+      // card_verified gate (opt-in): only gates off-chain referral A9 credit, never v17 on-chain
+      // principal / main prize-pool settlement. Default off keeps legacy behavior unchanged.
+      if (enforceCardVerified) {
+        const creditOrder = typeof this.repo.getOrder === 'function' ? await this.repo.getOrder(c.orderId) : null;
+        const refereeWallet = creditOrder?.walletAddress || creditOrder?.walletKey || null;
+        let rId = Number(creditOrder?.roundId ?? roundId ?? 0);
+        if (!Number.isInteger(rId) || rId <= 0) {
+          try {
+            const meta = typeof getCurrentRoundMeta === 'function' ? (await getCurrentRoundMeta() || {}) : {};
+            rId = Number(meta.roundId || 0);
+          } catch {
+            rId = 0;
+          }
+        }
+        let verified = false;
+        try {
+          const check = typeof questCardEngine?.isWalletCardVerifiedForRound === 'function'
+            ? await questCardEngine.isWalletCardVerifiedForRound(refereeWallet, rId > 0 ? rId : null)
+            : null;
+          verified = check?.verified === true;
+        } catch {
+          verified = false;
+        }
+        if (!verified) {
+          await this.repo.patchCredit(c.orderId, { status: 'SKIPPED_CARD_UNVERIFIED', cardVerified: 0, updatedAt: nowSec });
+          s.cardUnverified += 1;
+          continue;
+        }
+      }
+
       if (!(await this.repo.claimCredit(c.orderId, 'PENDING', 'CREDITING', nowSec))) continue;
       const resRow = typeof this.repo.getReservation === 'function' ? await this.repo.getReservation(c.orderId) : null;
       const preReserved = Boolean(

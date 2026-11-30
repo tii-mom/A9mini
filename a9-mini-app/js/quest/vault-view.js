@@ -40,6 +40,7 @@ import {
   fmtRawGramOrDash,
   openQuestSheet,
 } from './quest-ui.js';
+import { mountVaultQuestCardsSection } from './quest-cards-ui.js';
 
 let vaultViewSeq = 0;
 
@@ -1015,6 +1016,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
           })()}
         </section>
 
+        <section class="q-card" id="q-vault-quest-cards-card"></section>
+
         <section class="q-card" id="q-promo-vault-card">
           <div class="q-card-h">
             <h3>${qIcon('gift', 18)} ${L('推广与待激活余额', 'Promo & Pending Rewards')}</h3>
@@ -1148,8 +1151,10 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         const updateTicker = (raw) => {
           const parts = vaultTickerParts(raw);
           if (!parts) return;
+          // A3: 「现在可领」单一展示源——LCD 与概览条共用同一整数，逐秒插值同步刷新，避免两处口径分叉。
           pulseEl(root.querySelector('#q-vault-int'), parts.whole);
           pulseEl(root.querySelector('#q-vault-dec'), parts.fraction);
+          pulseEl(root.querySelector('#q-vault-strip-claimable'), formatRoundA9(raw));
         };
         if (isLive) {
           const raw = d.tickets.reduce((sum, t) => sum + vestingDeltaRaw(t, now), BigInt(d.claimableRaw));
@@ -1170,6 +1175,9 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         updateTicker(totalRaw);
       }, 1000);
     }
+
+    const vaultCardsHost = root.querySelector('#q-vault-quest-cards-card');
+    if (vaultCardsHost) mountVaultQuestCardsSection(vaultCardsHost, { navigate: _navigate });
 
     const connBtn = root.querySelector('#q-vault-connect');
     if (connBtn) connBtn.onclick = () => tonConnect.openConnectModal(() => renderVaultView(root, _navigate, _param, query));

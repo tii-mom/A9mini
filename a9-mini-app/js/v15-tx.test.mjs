@@ -13,6 +13,10 @@ import {
   buildV17EarlyExitTx,
   buildV15PromoFeeTx,
   buildV15PresaleTx,
+  buildDualA9MarketTransferTx,
+  buildA9FusionFeeTx,
+  decodeJettonTransferBoc,
+  canonicalTonAddress,
   V15_GAS,
 } from './v15-tx.js';
 
@@ -213,6 +217,61 @@ test('wave 2 messages bind the full payable amount, destination and exact order 
   assert.deepEqual(sale.messages, [{ address: payTo, amount: '1050000000', payload: encodeTextCommentBoc('buy:order1') }]);
   assert.deepEqual(promo.messages, [{ address: payTo, amount: '60000000', payload: encodeTextCommentBoc('claim:abc') }]);
   assert.notEqual(promo.messages[0].payload, encodeTextCommentBoc('claim:abcd'));
+});
+
+test('Quest Card Trade dual transfer and fusion fee builders bind exact 96%/4% jetton amounts, destinations and memo', () => {
+  const userJettonWallet = '0:' + 'aa'.repeat(32);
+  const sellerAddress = '0:' + 'bb'.repeat(32);
+  const teamWallet = '0:' + 'cc'.repeat(32);
+  const userAddress = '0:' + 'dd'.repeat(32);
+  const memo = 'A9MKT:qcl_test_01:7f3a91c2';
+  const dual = buildDualA9MarketTransferTx({
+    userJettonWallet,
+    sellerAddress,
+    sellerA9Raw: '960000000000',
+    teamWallet,
+    teamFeeA9Raw: '40000000000',
+    memo,
+    userAddress,
+    queryId: 424242n,
+    network: 'mainnet',
+  });
+  assert.equal(dual.messages.length, 2);
+  const first = decodeJettonTransferBoc(dual.messages[0].payload);
+  const second = decodeJettonTransferBoc(dual.messages[1].payload);
+  assert.equal(first.destination, canonicalTonAddress(sellerAddress));
+  assert.equal(first.amountA9Raw, '960000000000');
+  assert.equal(first.memo, memo);
+  assert.equal(first.queryId, '424242');
+  assert.equal(second.destination, canonicalTonAddress(teamWallet));
+  assert.equal(second.amountA9Raw, '40000000000');
+  assert.equal(second.memo, memo);
+  assert.equal(second.responseDestination, canonicalTonAddress(userAddress));
+  for (const msg of dual.messages) assert.equal(msg.address, userJettonWallet);
+
+  const fusionMemo = 'fuse:T1:1732900000';
+  const fusion = buildA9FusionFeeTx({
+    userJettonWallet,
+    teamWallet,
+    fusionFeeA9Raw: '10000000000',
+    memo: fusionMemo,
+    userAddress,
+    queryId: 515151n,
+    network: 'mainnet',
+  });
+  assert.equal(fusion.messages.length, 1);
+  const fee = decodeJettonTransferBoc(fusion.messages[0].payload);
+  assert.equal(fee.destination, canonicalTonAddress(teamWallet));
+  assert.equal(fee.amountA9Raw, '10000000000');
+  assert.equal(fee.memo, fusionMemo);
+  assert.equal(fee.queryId, '515151');
+
+  assert.throws(() => buildDualA9MarketTransferTx({
+    userJettonWallet, sellerAddress, sellerA9Raw: '0', teamWallet, teamFeeA9Raw: '1', memo, userAddress,
+  }), /positive/);
+  assert.throws(() => buildA9FusionFeeTx({
+    userJettonWallet, teamWallet, fusionFeeA9Raw: '1', memo: '', userAddress,
+  }), /memo is required/);
 });
 
 console.log(`All ${passed} v15 frontend tx-builder tests passed.`);

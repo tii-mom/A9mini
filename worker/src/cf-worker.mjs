@@ -8,6 +8,8 @@ import { SocialStore } from './social-store.mjs';
 import { PredictionEngine, ProgressionEngine } from './growth-engine.mjs';
 import { ChestEngine } from './chest-engine.mjs';
 import { D1ChestEngine } from './d1-chest-store.mjs';
+import { QuestCardEngine } from './quest-card-engine.mjs';
+import { D1QuestCardEngine } from './d1-quest-card-store.mjs';
 import { D1PromoStore } from './d1-promo-store.mjs';
 import { D1SocialStore, D1PredictionEngine, D1ProgressionEngine, D1PresaleStore } from './d1-growth-store.mjs';
 import { D1PromoBudgetLedger, MemoryPromoBudgetLedger } from './promo-budget.mjs';
@@ -56,7 +58,7 @@ function corsHeaders(contentType = 'application/json; charset=utf-8', extra = {}
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
     ...(origin ? { 'access-control-allow-origin': origin } : {}),
-    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'access-control-allow-headers': 'content-type, authorization, x-a9-admin-token, x-telegram-init-data, x-idempotency-key',
     ...(origin !== '*' ? { vary: 'Origin' } : {}),
     ...extra,
@@ -273,6 +275,7 @@ async function writeRoundsCacheToD1(db, rounds, nowSec) {
 const memBudgetLedger = new MemoryPromoBudgetLedger();
 const memSocialStore = new SocialStore();
 const memChestEngine = new ChestEngine({ budgetLedger: memBudgetLedger });
+const memQuestCardEngine = new QuestCardEngine();
 const memPredictionEngine = new PredictionEngine({ budgetLedger: memBudgetLedger });
 const memProgressionEngine = new ProgressionEngine();
 const memV17RewardEngine = new V17RewardEngine();
@@ -465,6 +468,11 @@ const RATE_LIMIT_RULES = Object.freeze([
   { method: 'POST', prefix: '/api/chests/starter', limit: 30, windowSec: 60 },
   { method: 'POST', prefix: '/api/chests/open-all', limit: 10, windowSec: 60 },
   { method: 'POST', prefix: '/api/chests/', limit: 30, windowSec: 60 },
+  { method: 'GET', prefix: '/api/cards/', limit: 60, windowSec: 60 },
+  { method: 'POST', prefix: '/api/cards/', limit: 30, windowSec: 60 },
+  { method: 'GET', prefix: '/api/market/', limit: 60, windowSec: 60 },
+  { method: 'POST', prefix: '/api/market/', limit: 30, windowSec: 60 },
+  { method: 'DELETE', prefix: '/api/market/', limit: 30, windowSec: 60 },
   { method: 'GET', prefix: '/api/v17/', limit: 60, windowSec: 60 },
   { method: 'GET', prefix: '/api/user/', limit: 30, windowSec: 60 },
   { method: 'GET', prefix: '/c/img/', limit: 60, windowSec: 60 },
@@ -676,6 +684,9 @@ export default {
     const predictionEngine = hasD1 ? new D1PredictionEngine({ db: env.DB, ...predOpts }) : memPredictionEngine;
     const progressionEngine = hasD1 ? new D1ProgressionEngine({ db: env.DB }) : memProgressionEngine;
     const chestEngine = hasD1 ? new D1ChestEngine({ db: env.DB, budgetLedger }) : memChestEngine;
+    const questCardEngine = hasD1
+      ? new D1QuestCardEngine({ db: env.DB, teamWalletAddress: env.A9_TEAM_WALLET_ADDRESS || undefined })
+      : memQuestCardEngine;
     const v17RewardEngine = hasD1 ? new D1V17RewardEngine({ db: env.DB }) : memV17RewardEngine;
     const broadcaster = buildBroadcaster(env, { socialStore, identityStore, hasD1 });
 
@@ -703,6 +714,20 @@ export default {
       chestEngine,
       budgetLedger,
       broadcaster,
+      questCardEngine,
+      getCurrentRoundMeta: () => {
+        try {
+          const state = stateStore?.getProtocolState?.() || {};
+          const timing = stateStore?.getTiming?.() || {};
+          const rId = Number(state.currentRoundId || 0);
+          return {
+            roundId: rId > 0 ? rId : null,
+            inFirst6h: Boolean(state.inFirst6h ?? timing.inFirst6h ?? false),
+          };
+        } catch {
+          return { roundId: null, inFirst6h: false };
+        }
+      },
     };
     const presaleEngine = presaleHotAddr
       ? (hasD1 ? new D1PresaleStore({ db: env.DB, ...presaleOpts }) : new PresaleHotWalletEngine(presaleOpts))
@@ -821,6 +846,7 @@ export default {
       predictionEngine,
       progressionEngine,
       chestEngine,
+      questCardEngine,
       budgetLedger,
       v17RewardEngine,
       userReader,

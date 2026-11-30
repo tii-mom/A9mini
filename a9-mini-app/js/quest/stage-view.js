@@ -16,7 +16,7 @@ import { escapeHtml, formatNum, showToast, closeModal } from '../components.js';
 import { L } from '../i18n.js';
 import { tonConnect, LIVE_READONLY_REASON } from '../tonconnect.js';
 import { pendingTxManager } from '../tx-ux.js';
-import { deriveRoundUiState } from '../round-state.js';
+import { deriveRoundUiState, deriveTicketClaimEligibility } from '../round-state.js';
 import { hasSeenOnboarding, markOnboardingSeen, renderOnboardingBanner, renderOnboardingCard } from './onboarding.js';
 import {
   PROTOCOL_SPECS,
@@ -44,6 +44,10 @@ import {
   fmtStageCountdown,
   openQuestSheet,
 } from './quest-ui.js';
+import {
+  mountStakeCardSlots,
+  mountNewbieCardPackBanner,
+} from './quest-cards-ui.js';
 
 let stageViewSeq = 0;
 const historicalRoundLoader = createHistoricalRoundLoader(fetchRoundReport);
@@ -289,12 +293,23 @@ export function describeRoundOutcomeSummary(uiStage, r) {
       sub: L('已确认时段保持不变，暂停时段待恢复后继续采集。', 'Confirmed slots remain locked; paused slot resumes once oracle recovers.'),
     };
   }
-  if (uiStage === 'charge' || uiStage === 'settling') {
+  if (uiStage === 'settling') {
+    return {
+      kind: 'settling_below_threshold',
+      heroCls: 'q-hero--ink',
+      badge: L('未达门槛 · 等待结算', 'Below Threshold · Settling'),
+      headline: q !== null
+        ? L(`冲价已结束（${q}/${total}）· 未达 ${minQ}/${total} 门槛 · 等待链上结算`, `Push ended (${q}/${total}) · below ${minQ}/${total} threshold · awaiting settlement`)
+        : L('冲价已结束 · 等待链上结算确认', 'Push ended · awaiting on-chain settlement'),
+      sub: L('12 小时冲价已结束，结果等待链上最终结算凭据确认。', 'The 12-hour push has ended; final outcome awaits on-chain settlement.'),
+    };
+  }
+  if (uiStage === 'charge') {
     const need = q !== null ? Math.max(0, minQ - q) : null;
     return {
       kind: 'in_progress',
       heroCls: 'q-hero--ink',
-      badge: uiStage === 'settling' ? L('等待链上结算', 'Awaiting Settlement') : L(`冲价中 · ${q ?? '—'}/${total}`, `Push Live · ${q ?? '—'}/${total}`),
+      badge: L(`冲价中 · ${q ?? '—'}/${total}`, `Push Live · ${q ?? '—'}/${total}`),
       headline: need !== null && need > 0
         ? L(`已确认 ${q}/${total} 格 · 还差 ${need} 格达标`, `${q}/${total} confirmed · ${need} more needed`)
         : L('等待链上结算确认', 'Awaiting on-chain settlement'),
@@ -310,6 +325,23 @@ export function describeRoundOutcomeSummary(uiStage, r) {
   };
 }
 
+/** A3: 区分未连接 / 读取中 / 读取失败 / 仅扫描部分历史 / 已完整查空 / 已持有票据，仅 verified_empty 可展示「未持有本轮票据」。 */
+export function deriveRoundTicketQueryState({ connected = false, isLive = true, roundId = null, portfolio = null, portfolioStatus = 'ready', ticket = null } = {}) {
+  if (!connected) return 'disconnected';
+  if (ticket) return 'found';
+  if (!isLive) return 'verified_empty';
+  if (portfolioStatus === 'loading' || portfolioStatus === 'idle') return 'loading';
+  if (portfolioStatus === 'error' || !portfolio || portfolio.ticketsAvailable !== true) return 'error';
+  const rid = finiteOrNull(roundId);
+  const scanFrom = finiteOrNull(portfolio.scannedFromRound ?? portfolio.fromRound);
+  const scanTo = finiteOrNull(portfolio.scannedToRound ?? portfolio.toRound);
+  const outOfRange = rid !== null && ((scanFrom !== null && rid < scanFrom) || (scanTo !== null && rid > scanTo));
+  if (outOfRange || portfolio.partialHistory === true || (portfolio.hasMore === true && scanFrom !== null && rid !== null && rid <= scanFrom)) {
+    return 'partial';
+  }
+  return 'verified_empty';
+}
+
 /** 渲染 Tab 1 · 冲关主视图 */
 export function renderStageView(root, navigate, _param = null, query = {}) {
   const seq = ++stageViewSeq;
@@ -323,6 +355,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
   const local = {
     portfolio: null,
     portfolioLoading: false,
+    portfolioStatus: isLive ? 'loading' : 'ready',
+    portfolioError: null,
     warmup: null,
     warmupLoading: false,
     warmupError: null,
@@ -469,6 +503,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           <span id="q-stake-phase-text">${escapeHtml(stakeDeadlineText())}</span>
         </div>
 
+        <div id="qc-stake-slots-host"></div>
+
         <div class="q-amt-box">
           <input id="q-stake-input" inputmode="decimal" autocomplete="off" value="${escapeHtml(readAmount(defaultVal) === null ? String(defaultVal) : formatAmount(readAmount(defaultVal)))}" aria-label="${L('锁仓数量 A9', 'Lock amount A9')}" />
           <span>A9</span>
@@ -519,6 +555,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
 
     const inp = document.getElementById('q-stake-input');
     const slider = document.getElementById('q-stake-slider');
+    const slotsHost = document.getElementById('qc-stake-slots-host');
+    if (slotsHost) mountStakeCardSlots(slotsHost, { inputEl: inp, navigate });
     const errEl = document.getElementById('q-stake-err');
     const submitBtn = document.getElementById('q-stake-submit');
     const winValEl = document.getElementById('q-oc-win-val');
@@ -686,7 +724,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           submitBtn.disabled = true;
           submitBtn.innerHTML = `${qIcon('lock', 18)} ${L('正在核验余额…', 'Checking balance…')}`;
           try {
-            const portfolio = await fetchUserPortfolio(wallet, range);
+            // A1: 签发前必须绕过 8s 短缓存，读取链上最新余额与票据（决定账单与签发）。
+            const portfolio = await fetchUserPortfolio(wallet, { ...range, fresh: true });
             local.portfolio = portfolio;
             baseline = stakeTicketAmount(portfolio, roundId);
             userJettonWallet = portfolio?.jettonWallet || '';
@@ -813,6 +852,46 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           if (!postRound.stakingEnabled || postRound.stale || postRound.detailStale || postRound.detailLoading) {
             throw new Error(L('锁仓条件已更新，请刷新后确认', 'Lock conditions changed. Refresh and confirm again.'));
           }
+          // A1 退修：确认后、调用钱包发送前再次新鲜读取最新余额与票据，余额不足/未知/状态变更/请求失败一律阻止发送（0 次调用）。
+          let postPortfolio;
+          try {
+            postPortfolio = await fetchUserPortfolio(wallet, { ...range, fresh: true });
+          } catch (_) {
+            throw new Error(L('发送前核验余额与票据失败，已取消发起锁仓', 'Failed to re-verify balance and ticket before signing; lock cancelled.'));
+          }
+          if (wallet !== store.state.user.address || roundId !== store.state.round.currentRound || pendingTxManager.isLocked()) {
+            throw new Error(L('钱包、轮次或交易状态已变更，请重新确认', 'Wallet, round, or tx state changed. Please confirm again.'));
+          }
+          const recheckPhase = deriveRoundUiState({ detail: store.state.round, serverNowMs: serverNowMs() });
+          if (recheckPhase.stage !== 'stake' || Boolean(recheckPhase.inFirst6h) !== snapshotFirst6h) {
+            throw new Error(L('锁仓窗口已变化，请重新核对账单后确认', 'Lock window changed; review the updated bill and confirm again.'));
+          }
+          if (!postPortfolio) {
+            throw new Error(L('最新持仓数据不可用，已取消发起锁仓', 'Latest portfolio unavailable; lock cancelled.'));
+          }
+          local.portfolio = postPortfolio;
+          const postAvailStr = String(postPortfolio.a9BalanceRaw ?? '');
+          const availElPost = document.getElementById('q-stake-avail');
+          if (postPortfolio.balanceAvailable === false || !/^\d+$/.test(postAvailStr)) {
+            availRaw = null;
+            if (availElPost) availElPost.textContent = '—';
+            syncPreview();
+            throw new Error(L('最新可用余额未知，已取消发起锁仓', 'Latest available balance unknown; lock cancelled.'));
+          }
+          const postAvailRaw = BigInt(postAvailStr);
+          availRaw = postAvailRaw;
+          if (availElPost) availElPost.textContent = formatRoundA9(postAvailRaw.toString());
+          if (addRaw > postAvailRaw) {
+            syncPreview();
+            throw new Error(L(`最新可用余额不足（当前可用 ${formatRoundA9(postAvailRaw.toString())}），已取消发起锁仓`, `Insufficient latest A9 balance (${formatRoundA9(postAvailRaw.toString())} available); lock cancelled.`));
+          }
+          const postBaseline = stakeTicketAmount(postPortfolio, roundId);
+          const postJettonWallet = postPortfolio.jettonWallet || '';
+          if (postBaseline === null || !postJettonWallet || postBaseline !== baseline) {
+            syncPreview();
+            throw new Error(L('持仓票据或钱包信息已变化，请刷新后重新确认', 'Ticket or wallet state changed; refresh and confirm again.'));
+          }
+          userJettonWallet = postJettonWallet;
           await tonConnect.sendV15StakeA9({
             userJettonWallet,
             roundController,
@@ -832,7 +911,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           pendingTxManager.pollUntilConfirmed({
             txId: tx?.id,
             checkFn: async () => {
-              const pf = await fetchUserPortfolio(wallet, range);
+              // A1: 链上确认轮询必须读最新链上状态，禁止命中 8s 浏览缓存。
+              const pf = await fetchUserPortfolio(wallet, { ...range, fresh: true });
               if (stakeTicketAmount(pf, roundId) === baseline + BigInt(amountA9Raw)) {
                 local.portfolio = pf;
                 return { confirmed: true, detail: '锁仓已链上确认，票据已生效。', detailEn: 'Lock confirmed on-chain.' };
@@ -871,6 +951,22 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     if (!ticket?.ticketAddress) return;
     const r = store.state.round;
     const wallet = store.state.user.address;
+    // A1: 操作前核验——弹层打开即发起一次新鲜票据读取（绕过 8s 浏览缓存）。
+    // 若票据已转待确认/退出/无权限，立即撤销入口并提示；真正签发前在 confirm 里再次核验。
+    if (isLive && wallet) {
+      void fetchUserPortfolio(wallet, { fromRound: ticket.roundId, toRound: ticket.roundId, fresh: true })
+        .then((pf) => {
+          const freshOne = pf?.ticketsAvailable === true && Array.isArray(pf.tickets)
+            ? pf.tickets.find(t => t.ticketAddress === ticket.ticketAddress && finiteOrNull(t.roundId) === finiteOrNull(ticket.roundId))
+            : null;
+          if (!freshOne || freshOne.canEarlyExit !== true || freshOne.pending || freshOne.exited) {
+            showToast(L('票据状态已变化，已取消提前解押', 'Ticket state changed; early exit cancelled.'), 'amber');
+            closeModal();
+            void loadAuxData();
+          }
+        })
+        .catch(() => {});
+    }
     const { calc, principalRaw, refundRaw, burnRaw, consistent } = quoteEarlyExit(ticket, r);
     if (!consistent) {
       showToast(L('票据金额尚未同步，请刷新仓位再试', 'Ticket amounts are out of sync. Refresh your position and try again.'), 'amber');
@@ -954,7 +1050,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           }
           let freshTicket;
           if (isLive) {
-            const pf = await fetchUserPortfolio(wallet, { fromRound: origRoundId, toRound: origRoundId });
+            // A1: 签发前重新核验票据权限与状态，绕过 8s 浏览缓存防止旧票据放行。
+            const pf = await fetchUserPortfolio(wallet, { fromRound: origRoundId, toRound: origRoundId, fresh: true });
             freshTicket = pf?.ticketsAvailable === true && Array.isArray(pf.tickets)
               ? pf.tickets.find(t => t.ticketAddress === origTicketAddr && finiteOrNull(t.roundId) === origRoundId)
               : null;
@@ -998,7 +1095,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           void pendingTxManager.pollUntilConfirmed({
             txId: tx.id,
             checkFn: async () => {
-              const pf = await fetchUserPortfolio(wallet, { fromRound: ticket.roundId, toRound: ticket.roundId });
+              // A1: 提前解押链上确认轮询读最新链上状态。
+              const pf = await fetchUserPortfolio(wallet, { fromRound: ticket.roundId, toRound: ticket.roundId, fresh: true });
               if (pf?.ticketsAvailable !== true || !Array.isArray(pf.tickets)) return false;
               const after = pf.tickets.find(t => t.ticketAddress === ticket.ticketAddress);
               return after ? after.exited === true && !after.pending : BigInt(ticket.amountRaw) > 0n;
@@ -1329,18 +1427,38 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       heroCtaHtml = `<div class="q-hero-note">${qIcon('chart', 17)}<span>${myTicket && /^\d+$/.test(String(myTicket.amountRaw ?? '')) && BigInt(myTicket.amountRaw) > 0n
         ? L(`我的锁仓 ${formatRoundA9(myTicket.amountRaw)}`, `My lock ${formatRoundA9(myTicket.amountRaw)}`)
         : L('参赛已封盘', 'Entries closed')}</span></div>`;
-    } else if (ui.stage === 'passed') {
-      heroCtaHtml = myTicket
-        ? `<div class="q-hero-ctas"><a class="q-btn q-btn-white is-green q-btn-block" href="${ticketVaultHref}">${qIcon('vault', 18)} ${L('前往金库可领取奖励', 'Claimable in Vault')}</a></div>`
-        : `<div class="q-hero-note">${qIcon('trophy', 17)}<span>${L('本轮已结算通关；你未持有本轮票据，可在金库查看历史票据。', 'Stage settled as Passed; you have no ticket for this round.')}</span></div>`;
-    } else if (ui.stage === 'failed') {
-      heroCtaHtml = myTicket
-        ? `<div class="q-hero-ctas"><a class="q-btn q-btn-white q-btn-block" href="${ticketVaultHref}">${qIcon('shield', 18)} ${L('前往金库可领取止损退本', 'Claim Stop-Loss Refund in Vault')}</a></div>`
-        : `<div class="q-hero-note">${qIcon('shield', 17)}<span>${L('本轮未达标已按止损结算；你未持有本轮票据。', 'Stage missed target and settled; you have no ticket for this round.')}</span></div>`;
-    } else if (ui.stage === 'aborted') {
-      heroCtaHtml = myTicket
-        ? `<div class="q-hero-ctas"><a class="q-btn q-btn-white q-btn-block" href="${ticketVaultHref}">${qIcon('shield', 18)} ${L('异常中止 · 可领取 100% 无损退本', 'Aborted · 100% Principal Claimable')}</a></div>`
-        : `<div class="q-hero-note">${qIcon('info', 17)}<span>${L('本轮已异常中止；你未持有本轮票据。', 'Stage aborted; you have no ticket for this round.')}</span></div>`;
+    } else if (ui.stage === 'passed' || ui.stage === 'failed' || ui.stage === 'aborted') {
+      // A3: 区分未连接 / 读取中 / 读取失败 / 部分历史 / 已完整查空 / 已持有票据，仅 verified_empty 才可提示「未持有本轮票据」。
+      const ticketQueryState = deriveRoundTicketQueryState({
+        connected: Boolean(u.connected && u.address),
+        isLive,
+        roundId,
+        portfolio: local.portfolio,
+        portfolioStatus: local.portfolioStatus,
+        ticket: myTicket,
+      });
+      const elig = deriveTicketClaimEligibility(myTicket, {
+        connected: Boolean(u.connected && u.address),
+        fundsEnabled: store.fundsEnabled,
+      });
+      const verifiedEmptyNote = ui.stage === 'passed'
+        ? L('本轮已结算通关；你未持有本轮票据，可在金库查看历史票据。', 'Stage settled as Passed; you have no ticket for this round.')
+        : ui.stage === 'failed'
+          ? L('本轮未达标已按止损结算；你未持有本轮票据。', 'Stage missed target and settled; you have no ticket for this round.')
+          : L('本轮已异常中止；你未持有本轮票据。', 'Stage aborted; you have no ticket for this round.');
+      const statusNoteByState = {
+        loading: L('正在核验你的本轮票据，请稍候…', 'Checking your ticket for this round…'),
+        error: L('本轮票据读取失败，暂无法确认持票状态，请前往金库或刷新重试。', 'Failed to load this round ticket; refresh or check Vault to retry.'),
+        partial: L('当前仅扫描部分历史轮次，暂无法确认本轮是否持票，请前往金库核验。', 'Only partial history scanned; open Vault to verify this round ticket.'),
+        verified_empty: verifiedEmptyNote,
+      };
+      const iconName = elig.kind === 'claim' ? 'vault' : elig.kind === 'receipt' ? 'receipt' : elig.kind === 'connect' ? 'wallet' : 'shield';
+      const isClaimCta = elig.kind === 'claim';
+      heroCtaHtml = ticketQueryState === 'disconnected'
+        ? `<div class="q-hero-note" data-ticket-query-state="disconnected">${qIcon('wallet', 17)}<span>${L('连接钱包查看本轮结算结果', 'Connect wallet to view this round result')}</span></div>`
+        : ticketQueryState === 'found'
+          ? `<div class="q-hero-ctas" data-ticket-query-state="found"><a class="q-btn q-btn-white ${isClaimCta ? 'is-green' : ''} q-btn-block" href="${elig.href || ticketVaultHref}">${qIcon(iconName, 18)} ${escapeHtml(L(elig.label, elig.labelEn))}</a></div>`
+          : `<div class="q-hero-note" data-ticket-query-state="${escapeHtml(ticketQueryState)}">${qIcon(ticketQueryState === 'loading' ? 'clock' : 'info', 17)}<span>${escapeHtml(statusNoteByState[ticketQueryState] || statusNoteByState.error)}</span></div>`;
     }
 
     // 12 面旗（支持点击查看单时段判定均价、目标价与状态）
@@ -1805,6 +1923,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           </div>
         ` : ''}
         ${!local.onboardDismissed ? renderOnboardingBanner({ isLive, fundsEnabled: store.fundsEnabled }) : ''}
+        <div id="qc-stage-newbie-host"></div>
 
         ${isChargePriority ? raceCardHtml : ''}
         ${myPosHtml && !isChargePriority ? myPosHtml : ''}
@@ -1826,6 +1945,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       </div>
     `;
 
+    const newbieHost = root.querySelector('#qc-stage-newbie-host');
+    if (newbieHost) mountNewbieCardPackBanner(newbieHost);
     if (pendingScrollSelector) {
       root.querySelector(pendingScrollSelector)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     }
@@ -1964,6 +2085,16 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const ui = deriveRoundUiState({ detail: r, user: u, serverNowMs: serverNowMs() });
     const needWarmup = ui.stage === 'warmup' || query?.stage === 'warmup';
 
+    if (isLive && reqWallet) {
+      local.portfolioLoading = true;
+      if (!local.portfolio) local.portfolioStatus = 'loading';
+      local.portfolioError = null;
+    } else if (!reqWallet) {
+      local.portfolio = null;
+      local.portfolioLoading = false;
+      local.portfolioStatus = 'idle';
+      local.portfolioError = null;
+    }
     const tasks = [
       (isLive && reqWallet) ? fetchUserPortfolio(reqWallet) : Promise.resolve(null),
       needWarmup ? fetchWarmupCurrent(null) : Promise.resolve(null),
@@ -1974,7 +2105,17 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     if (isLive && reqWallet !== curWallet) return;
     if (reqRound !== store.state.round.currentRound) return;
 
-    if (pfRes.status === 'fulfilled' && pfRes.value) local.portfolio = pfRes.value;
+    if (isLive && reqWallet) {
+      local.portfolioLoading = false;
+      if (pfRes.status === 'fulfilled' && pfRes.value) {
+        local.portfolio = pfRes.value;
+        local.portfolioStatus = 'ready';
+        local.portfolioError = null;
+      } else {
+        local.portfolioStatus = 'error';
+        local.portfolioError = pfRes.status === 'rejected' ? (pfRes.reason?.message || 'LOAD_FAILED') : 'EMPTY_PAYLOAD';
+      }
+    }
     if (needWarmup) {
       if (wuRes.status === 'fulfilled') {
         local.warmup = wuRes.value;

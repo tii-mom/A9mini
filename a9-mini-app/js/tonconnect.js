@@ -13,7 +13,17 @@ import { A9Haptic } from './tma.js';
 import { escapeHtml, showToast, copyText, openModal, closeModal } from './components.js';
 import { icon } from './icons.js';
 import { L } from './i18n.js';
-import { buildV15StakeTx, buildV15ClaimTx, buildV17EarlyExitTx, buildV15PromoFeeTx, buildV15PresaleTx, parseTonAddress, formatTonAddress } from './v15-tx.js';
+import {
+  buildV15StakeTx,
+  buildV15ClaimTx,
+  buildV17EarlyExitTx,
+  buildV15PromoFeeTx,
+  buildV15PresaleTx,
+  buildDualA9MarketTransferTx,
+  buildA9FusionFeeTx,
+  parseTonAddress,
+  formatTonAddress,
+} from './v15-tx.js';
 import { A9TMA as TMA } from './tma.js';
 import { fetchPresaleOrders, fetchPromoClaim, fetchMe, requestTonProofPayload, submitTonProof } from './data.js';
 import { openTxRiskConfirmModal } from './tx-ux.js';
@@ -759,6 +769,101 @@ class A9TonConnect {
       err.code = rejected ? 'USER_REJECTED' : 'WALLET_TX_FAILED';
       throw err;
     }
+  }
+
+  /** 生成实盘签名回执哈希（与钱包 boc 分离，便于前端提交服务端确认）。 */
+  _makeLiveTxHash() {
+    const rand = Math.random().toString(16).slice(2, 10).padEnd(8, '0');
+    return `live_${Date.now().toString(16)}_${rand}`;
+  }
+
+  /**
+   * 冲关卡交易 / 合成费专用直发通道：
+   * - 绝不走 _dispatch 的 presale/promo payment intent 校验与白名单；
+   * - 仍复用实盘总闸、SDK、网络、ton_proof 与绑定钱包一致性复验；
+   * - 调用方必须先行 confirmBeforeSign，签名前由用户确认 96%/4% 与 memo。
+   */
+  async _sendDirectLiveTx(tx, action) {
+    this.assertWalletReadyForLiveTx();
+    const expectedChain = this.getExpectedChainId();
+    const wallet = store.state.user.address;
+    const fromAddr = this.ui?.wallet?.account?.address || wallet || undefined;
+    if (canonicalWalletKey(fromAddr) !== canonicalWalletKey(wallet)) throw invalidPaymentIntent();
+    const outboundTx = {
+      ...tx,
+      ...(expectedChain ? { network: expectedChain } : {}),
+      ...(fromAddr ? { from: fromAddr } : {}),
+    };
+    try {
+      const res = await this.ui.sendTransaction(outboundTx);
+      return {
+        simulated: false,
+        boc: res?.boc || null,
+        txHash: this._makeLiveTxHash(),
+        action,
+      };
+    } catch (e) {
+      const msg = String(e?.message || e || '');
+      const UserRejectsError = window.TON_CONNECT_UI?.UserRejectsError;
+      const rejected = typeof UserRejectsError === 'function' && e instanceof UserRejectsError;
+      const err = new Error(rejected
+        ? L('已在钱包中取消本次签名，未扣款', 'Signature cancelled in wallet; no funds spent')
+        : (msg || L('钱包交易签名失败，请重试', 'Wallet signing failed; please retry')));
+      err.code = rejected ? 'USER_REJECTED' : 'WALLET_TX_FAILED';
+      throw err;
+    }
+  }
+
+  /** 冲关卡交易买单：双消息 A9 Jetton Transfer（96% 卖家 / 4% 团队钱包），demo 返回模拟回执。 */
+  async sendDualA9MarketTransfer({
+    userJettonWallet,
+    sellerAddress,
+    sellerA9Raw,
+    teamWallet,
+    teamFeeA9Raw,
+    memo,
+    userAddress,
+    queryId = BigInt(Date.now()),
+    network = null,
+  } = {}) {
+    if (config.isDemo) return (await loadDemoModule()).demoWalletSendResult('demo_a9_market_transfer');
+    if (!liveFundsReady()) throw createFundsDisabledError();
+    if (!userJettonWallet || !sellerAddress || !sellerA9Raw || !teamWallet || !teamFeeA9Raw || !memo || !userAddress) {
+      const err = new Error(L('双消息支付参数不完整，请刷新后重试', 'Incomplete dual-transfer intent; please refresh'));
+      err.code = 'BAD_MARKET_TRANSFER_INTENT';
+      throw err;
+    }
+    this.assertWalletReadyForLiveTx();
+    const tx = buildDualA9MarketTransferTx({
+      userJettonWallet, sellerAddress, sellerA9Raw, teamWallet, teamFeeA9Raw, memo, userAddress, queryId,
+      network: network || this.getExpectedNetwork(),
+    });
+    return await this._sendDirectLiveTx(tx, 'demo_a9_market_transfer');
+  }
+
+  /** 11 合 1 合成费：单笔 A9 Jetton Transfer 至团队钱包，demo 返回模拟回执。 */
+  async sendA9FusionFeeTransfer({
+    userJettonWallet,
+    teamWallet,
+    fusionFeeA9Raw,
+    memo,
+    userAddress,
+    queryId = BigInt(Date.now()),
+    network = null,
+  } = {}) {
+    if (config.isDemo) return (await loadDemoModule()).demoWalletSendResult('demo_a9_fusion_fee');
+    if (!liveFundsReady()) throw createFundsDisabledError();
+    if (!userJettonWallet || !teamWallet || !fusionFeeA9Raw || !memo || !userAddress) {
+      const err = new Error(L('合成费支付参数不完整，请刷新后重试', 'Incomplete fusion fee intent; please refresh'));
+      err.code = 'BAD_FUSION_FEE_INTENT';
+      throw err;
+    }
+    this.assertWalletReadyForLiveTx();
+    const tx = buildA9FusionFeeTx({
+      userJettonWallet, teamWallet, fusionFeeA9Raw, memo, userAddress, queryId,
+      network: network || this.getExpectedNetwork(),
+    });
+    return await this._sendDirectLiveTx(tx, 'demo_a9_fusion_fee');
   }
 
   /** 旧版演示质押入口（仅 demo 模式允许；live 模式一律强制走 sendV15StakeA9）。 */

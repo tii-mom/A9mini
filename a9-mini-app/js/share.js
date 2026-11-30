@@ -7,7 +7,7 @@
 import { config } from './config.js';
 import { store } from './store.js';
 import { getEffectiveUserId, serverNowMs, formatRoundA9 } from './data.js';
-import { deriveRoundUiState } from './round-state.js';
+import { deriveRoundUiState, deriveRoundReportStatus } from './round-state.js';
 import { A9TMA, A9Haptic } from './tma.js';
 import { escapeHtml, formatNum, showToast, copyText, openModal, closeModal } from './components.js';
 import { icon } from './icons.js';
@@ -414,34 +414,14 @@ export function buildRoundReportSharePayload(roundView, { origin = null, pathnam
     };
   }
   const isDemoCard = Boolean(config.isDemo || roundView.source === 'fixture');
-  const ui = deriveRoundUiState({ detail: roundView, user: null, serverNowMs: serverNowMs() });
-  const total = Number(roundView.protocolConfig?.candleCount) || 12;
-  const minQ = Number(roundView.minQualifiedCandles) || 8;
-  const qualified = Number.isInteger(roundView.qualifiedCandles) ? roundView.qualifiedCandles : null;
+  // A2: 分享、首页、历史战报共用 round-state.js 的统一派生，杜绝 7/12 结算被写成已达 8/12 门槛。
+  const report = deriveRoundReportStatus(roundView, serverNowMs());
+  const total = report.total;
+  const statusText = report.statusText;
+  const scoreText = report.scoreText;
   const targetStr = fmtUsdOrDash(roundView.targetPrice);
   const dataAsOfMs = roundView.settledAt ?? roundView.lastConfirmedCandleAt ?? roundView.lastValidPriceAt ?? roundView.syncedAt ?? null;
   const dataAsOfText = formatShareSnapshotTime(dataAsOfMs) || L('待确认', 'Pending');
-
-  let statusText;
-  if (ui.stage === 'passed') {
-    statusText = L('已结算通关', 'Passed & Settled');
-  } else if (ui.stage === 'failed') {
-    statusText = L('已结算未通关（自动止损退本）', 'Missed & Settled (Auto Stop-Loss)');
-  } else if (ui.stage === 'aborted') {
-    statusText = L('异常中止（可退回 100% 本金）', 'Aborted (100% Principal Refundable)');
-  } else if (ui.stage === 'settling' || (ui.stage === 'charge' && qualified !== null && qualified >= minQ)) {
-    statusText = L(`已达 ${minQ}/${total} 门槛 · 待链上结算`, `${minQ}/${total} Threshold Met · Awaiting Settlement`);
-  } else if (String(roundView.rawState || '').toUpperCase() === 'ORACLE_PAUSED') {
-    statusText = L('判定暂停（预言机保护）', 'Paused (Oracle Protection)');
-  } else if (ui.stage === 'charge') {
-    statusText = L('12H 冲价进行中', '12H Push Live');
-  } else {
-    statusText = ui.badgeLabel || L('待确认', 'Pending');
-  }
-
-  const scoreText = qualified !== null
-    ? L(`已确认 ${qualified}/${total} 格达标（门槛 ${minQ} 格）`, `${qualified}/${total} slots confirmed (threshold ${minQ})`)
-    : L('达标格数待确认', 'Confirmed slots pending');
 
   const startParam = `round_${rid}`;
   const tmaLink = buildTmaDeepLink(startParam);

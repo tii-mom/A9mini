@@ -98,7 +98,25 @@ export const ENDPOINTS = Object.freeze({
   me: '/api/me',
   meNotifications: '/api/me/notifications',
   tonProofPayload: '/api/auth/ton-proof/payload',
-  tonProofVerify: '/api/auth/ton-proof/verify'
+  tonProofVerify: '/api/auth/ton-proof/verify',
+  cardsClaimNewbie: '/api/cards/claim-newbie',
+  cardsMine: '/api/cards/mine',
+  cardsFuse: '/api/cards/fuse',
+  cardsStakeIntent: '/api/cards/stake-intent',
+  cardsStakeVerify: '/api/cards/stake-verify',
+  marketListings: (tier = null, roundId = null) => {
+    const qs = new URLSearchParams();
+    if (tier) qs.set('tier', String(tier));
+    if (roundId) qs.set('roundId', String(roundId));
+    const q = qs.toString();
+    return `/api/market/listings${q ? `?${q}` : ''}`;
+  },
+  marketListingCancel: (id) => `/api/market/listings/${encodeURIComponent(id)}/cancel`,
+  marketListingPrice: (id) => `/api/market/listings/${encodeURIComponent(id)}`,
+  marketListingLock: (id) => `/api/market/listings/${encodeURIComponent(id)}/lock`,
+  marketListingConfirm: (id) => `/api/market/listings/${encodeURIComponent(id)}/confirm`,
+  marketUserOrders: '/api/market/orders/mine',
+  marketOfficialCap: '/api/market/official-cap',
 });
 
 const INTERNAL_ERROR_PATTERN = /PRODUCTION_CONFIG|D1_|A9_DB|KV_|R2_|ENV\.|wrangler|sqlite|stack|at\s+\S+\s*\(|binding|round_controller|jetton_master|hot_wallet|worker\/src\/|node_modules|TypeError|ReferenceError|SyntaxError|ECONNREFUSED|ENOTFOUND|SQLITE_|CF-RAY/i;
@@ -1535,4 +1553,115 @@ export async function fetchRoundAirdropDraws({ roundId = null, limit = 10 } = {}
     return demo.demoRoundAirdropDraws(limit);
   }
   return request(ENDPOINTS.v17AirdropDraws({ roundId, limit }));
+}
+
+/** 冲关卡：查询我的冲关卡资产与按档位统计 */
+export async function fetchMyQuestCards() {
+  if (config.isDemo) {
+    const demo = await loadDemoModule();
+    return demo.demoQuestCardsMine();
+  }
+  if (!A9TMA.getRawInitData()) return null;
+  return request(ENDPOINTS.cardsMine, { fresh: true });
+}
+
+/** 冲关卡：新人免费领取 20 张非卖 T1 白卡（每 TG 账号限领 1 次） */
+export async function claimNewbieQuestCards() {
+  if (config.isDemo) {
+    const demo = await loadDemoModule();
+    return demo.demoClaimNewbieQuestCards();
+  }
+  if (!A9TMA.getRawInitData()) throw new ApiError('IDENTITY_REQUIRED', L('请在 Telegram 小程序内打开以领取新人冲关卡', 'Open inside Telegram Mini App to claim newbie Quest Cards'));
+  return request(ENDPOINTS.cardsClaimNewbie, { method: 'POST', body: {} });
+}
+
+/** 冲关卡：11 合 1 合成升级（仅前 3 档：T1→T2 / T2→T3，T4/T5 不可合成） */
+export async function fuseQuestCards({ cardIds, walletAddress = null, fusionFeeTxHash = null }) {
+  if (config.isDemo) {
+    const demo = await loadDemoModule();
+    return demo.demoFuseQuestCards(cardIds);
+  }
+  assertFundsAllowedInMode();
+  return request(ENDPOINTS.cardsFuse, { method: 'POST', body: { cardIds, walletAddress, fusionFeeTxHash } });
+}
+
+/** 冲关卡：单轮 3 卡槽插卡预登记 */
+export async function createQuestCardStakeIntent({ roundId, cardIds, walletAddress = null }) {
+  if (config.isDemo) {
+    const total = (Array.isArray(cardIds) ? cardIds.length : 0);
+    return { intentId: `qsi_demo_${Date.now()}`, roundId, cardIds, cardCount: total, status: 'PENDING' };
+  }
+  assertFundsAllowedInMode();
+  return request(ENDPOINTS.cardsStakeIntent, { method: 'POST', body: { roundId, cardIds, walletAddress } });
+}
+
+/** 冲关卡交易：公开只读挂单列表、地板价、余量与成交跑马灯 */
+export async function fetchQuestCardMarket({ tier = null, roundId = null } = {}) {
+  if (config.isDemo) {
+    const demo = await loadDemoModule();
+    return demo.demoQuestCardMarket(tier);
+  }
+  return request(ENDPOINTS.marketListings(tier, roundId), { fresh: true });
+}
+
+/** 冲关卡交易：挂单卖 A9 */
+export async function createQuestCardListing({ cardId, askA9Raw, walletAddress = null }) {
+  if (config.isDemo) {
+    const demo = await loadDemoModule();
+    return demo.demoListQuestCard(cardId, askA9Raw);
+  }
+  assertFundsAllowedInMode();
+  return request(ENDPOINTS.marketListings(), { method: 'POST', body: { cardId, askA9Raw, walletAddress } });
+}
+
+/** 冲关卡交易：撤单 */
+export async function cancelQuestCardListing(listingId) {
+  if (config.isDemo) {
+    const demo = await loadDemoModule();
+    return demo.demoCancelQuestCardListing(listingId);
+  }
+  return request(ENDPOINTS.marketListingCancel(listingId), { method: 'POST', body: {} });
+}
+
+/** 冲关卡交易：寄售中改价（LOCKED 由服务端拒绝）。 */
+export async function updateQuestCardListingPrice(listingId, { askA9Raw }) {
+  if (config.isDemo) {
+    const demo = await loadDemoModule();
+    return demo.demoUpdateQuestCardListingPrice(listingId, askA9Raw);
+  }
+  assertFundsAllowedInMode();
+  return request(ENDPOINTS.marketListingPrice(listingId), { method: 'PATCH', body: { askA9Raw } });
+}
+
+/** 冲关卡交易：我的买单/卖单（按 role=all|buy|sell 过滤）。 */
+export async function listMarketUserOrders({ status = null, limit = 50 } = {}) {
+  if (config.isDemo) {
+    const demo = await loadDemoModule();
+    return demo.demoMarketUserOrders({ role: 'all', status, limit });
+  }
+  const qs = new URLSearchParams();
+  if (status) qs.set('status', String(status));
+  if (limit !== null && limit !== undefined) qs.set('limit', String(limit));
+  const q = qs.toString();
+  return request(`${ENDPOINTS.marketUserOrders}${q ? `?${q}` : ''}`, { fresh: true });
+}
+
+/** 冲关卡交易：3 分钟原子锁单（前端显示 2 分钟倒计时，返回双消息直付方案） */
+export async function lockQuestCardListing(listingId, { walletAddress = null, roundId = null } = {}) {
+  if (config.isDemo) {
+    const demo = await loadDemoModule();
+    const { store } = await import('./store.js');
+    return demo.demoBuyQuestCardListing(listingId, store.state);
+  }
+  assertFundsAllowedInMode();
+  return request(ENDPOINTS.marketListingLock(listingId), { method: 'POST', body: { walletAddress, roundId } });
+}
+
+/** 冲关卡交易：确认双消息 A9 支付到账并过户 */
+export async function confirmQuestCardListing(listingId, { txHash, sellerPaidA9Raw, teamFeePaidA9Raw, memo, walletAddress = null, roundId = null }) {
+  assertFundsAllowedInMode();
+  return request(ENDPOINTS.marketListingConfirm(listingId), {
+    method: 'POST',
+    body: { txHash, sellerPaidA9Raw, teamFeePaidA9Raw, memo, walletAddress, roundId },
+  });
 }

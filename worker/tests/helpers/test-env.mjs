@@ -76,6 +76,7 @@ export const MIGRATIONS = [
   '../../migrations/0016_v17_finality_snapshots.sql',
   '../../migrations/0017_actuarial_reservations_and_vouchers.sql',
   '../../migrations/0018_hot_wallet_payout_debits.sql',
+  '../../migrations/0019_quest_cards_and_market.sql',
 ];
 export const WAVE1A_MIGRATIONS = MIGRATIONS.slice(0, 15);
 export const PRE_0017_MIGRATIONS = MIGRATIONS.slice(0, 16);

@@ -23,6 +23,8 @@ export const V15_GAS = Object.freeze({
   CLAIM_NANO: '220000000',               // 0.22 GRAM attached to StakeTicket (normal claim / stop-loss refund)
   DUAL_CLAIM_NANO: '340000000',          // 0.34 GRAM attached to StakeTicket (EarlyExit / 30% Instant Cashout dual-action)
   PROMO_FEE_NANO: '60000000',            // 0.06 GRAM user-covered gas to promo hot wallet
+  A9_JETTON_TRANSFER_NANO: '120000000',  // 0.12 GRAM attached to user's A9 JettonWallet per P2P transfer
+  A9_JETTON_FORWARD_NANO: '1',           // minimal forward_ton_amount carrying the text-comment memo
 });
 
 function bytesToBase64(bytes) {
@@ -245,6 +247,121 @@ export function encodeTextCommentBoc(text) {
   return encodeSingleCellBoc(payload);
 }
 
+/** 规范化 TON 地址身份（workchain:hex），用于交易目标精确比对，不受 friendly/testOnly 显示格式影响。 */
+export function canonicalTonAddress(addr) {
+  const { workchain, hash } = parseTonAddress(addr);
+  return `${workchain}:${Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** 构造带 text-comment forward_payload 的 TEP-74 AskToTransfer BOC（A9 P2P / 合成费通用）。 */
+export function encodeJettonTransferWithMemoBoc({
+  destination,
+  responseDestination,
+  amountA9Raw,
+  memo,
+  queryId = BigInt(Date.now()),
+  forwardTonNano = V15_GAS.A9_JETTON_FORWARD_NANO,
+  network = null,
+}) {
+  assertValidBasechainAddress(destination, 'destination', network);
+  assertValidBasechainAddress(responseDestination, 'responseDestination', network);
+  const amount = BigInt(amountA9Raw || 0);
+  if (amount <= 0n) throw new Error('amountA9Raw must be positive');
+  const memoText = String(memo || '').trim();
+  if (!memoText) throw new Error('memo is required');
+  const memoBytes = new TextEncoder().encode(memoText);
+
+  const forwardPayload = new BitBuilder()
+    .storeUint(0, 32) // text comment opcode
+    .storeBytes(memoBytes);
+
+  const root = new BitBuilder()
+    .storeUint(V15_OPCODES.JETTON_TRANSFER, 32)
+    .storeUint(BigInt(queryId), 64)
+    .storeCoins(amount)
+    .storeAddress(destination)
+    .storeAddress(responseDestination)
+    .storeBit(0) // custom_payload = null
+    .storeCoins(BigInt(forwardTonNano || 0))
+    .storeBit(1) // forward_payload = Either right (^Cell)
+    .storeRef(forwardPayload);
+
+  return encodeCellsBoc(root);
+}
+
+class BitReader {
+  constructor(bytes) {
+    this.bytes = bytes;
+    this.pos = 0;
+  }
+
+  readUint(bits) {
+    let value = 0n;
+    for (let i = 0; i < bits; i += 1) {
+      const bit = (this.bytes[this.pos >> 3] >> (7 - (this.pos & 7))) & 1;
+      value = (value << 1n) | BigInt(bit);
+      this.pos += 1;
+    }
+    return value;
+  }
+
+  readCoins() {
+    const byteLen = Number(this.readUint(4));
+    return this.readUint(byteLen * 8).toString();
+  }
+
+  readAddress() {
+    const kind = Number(this.readUint(2));
+    if (kind === 0) return null;
+    if (kind !== 2) throw new Error(`unsupported address kind: ${kind}`);
+    this.readUint(1); // anycast flag
+    const wcByte = Number(this.readUint(8));
+    const workchain = wcByte === 0xff ? -1 : wcByte;
+    const hash = new Uint8Array(32);
+    for (let i = 0; i < 32; i += 1) hash[i] = Number(this.readUint(8));
+    return `${workchain}:${Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  }
+}
+
+/** 解析本模块生成的 Jetton Transfer BOC，供单测/风控核对目标地址、A9 原始金额与 memo。 */
+export function decodeJettonTransferBoc(bocBase64) {
+  if (typeof bocBase64 !== 'string' || !bocBase64) throw new Error('bocBase64 is required');
+  const raw = base64UrlToBytes(bocBase64);
+  const magic = Array.from(raw.subarray(0, 4), (b) => b.toString(16).padStart(2, '0')).join('');
+  if (raw.length < 13 || magic !== 'b5ee9c72') {
+    throw new Error('invalid BOC header');
+  }
+  const cellCount = raw[6];
+  if (cellCount < 1) throw new Error('BOC has no cells');
+  const rootDataBytes = Math.ceil(raw[12] / 2);
+  const rootRefs = raw[11] & 0x07;
+  const childOffset = 11 + 2 + rootDataBytes + rootRefs;
+  const reader = new BitReader(raw.subarray(13, 13 + rootDataBytes));
+  const opcode = Number(reader.readUint(32));
+  if (opcode !== V15_OPCODES.JETTON_TRANSFER) throw new Error(`unexpected jetton opcode: 0x${opcode.toString(16)}`);
+  const queryId = reader.readUint(64).toString();
+  const amountA9Raw = reader.readCoins();
+  const destination = reader.readAddress();
+  const responseDestination = reader.readAddress();
+  reader.readUint(1); // custom_payload
+  const forwardTonNano = reader.readCoins();
+  const hasForwardPayload = Number(reader.readUint(1)) === 1;
+  let memo = '';
+  if (hasForwardPayload) {
+    if (cellCount < 2 || childOffset + 2 > raw.length) throw new Error('forward_payload ref missing');
+    const childDataBytes = Math.ceil(raw[childOffset + 1] / 2);
+    const child = raw.subarray(childOffset + 2, childOffset + 2 + childDataBytes);
+    const childReader = new BitReader(child);
+    const commentOp = Number(childReader.readUint(32));
+    if (commentOp !== 0) throw new Error(`unexpected forward payload opcode: 0x${commentOp.toString(16)}`);
+    const memoBytes = child.subarray(4);
+    memo = Array.from(memoBytes, (b) => String.fromCharCode(b)).join('');
+    // TextEncoder 产出 UTF-8；浏览器与 Node 均可用 TextDecoder 还原中文 memo。
+    if (typeof TextDecoder !== 'undefined') memo = new TextDecoder().decode(memoBytes);
+  }
+  return { opcode, queryId, amountA9Raw, destination, responseDestination, forwardTonNano, memo };
+}
+
 /** Build v17 StakeTicket TicketClaim BOC: op(0x52540303, 32b) + queryId(64b) + instantDiscount(1b) */
 export function encodeTicketClaimBoc(queryId = BigInt(Date.now()), instantDiscount = false) {
   const b = new BitBuilder()
@@ -381,6 +498,76 @@ export function buildV15PromoFeeTx({ payTo, feeRequiredNano = V15_GAS.PROMO_FEE_
         address: payTo,
         amount: feeNano.toString(),
         payload: encodeTextCommentBoc(memo),
+      },
+    ],
+  };
+}
+
+/**
+ * 冲关卡交易双消息 A9 直付：两笔独立 TEP-74 Jetton Transfer 均发往用户的 A9 JettonWallet，
+ * payload 分别指向卖家与团队钱包，并携带同一笔订单 memo。96%/4% 的拆分由调用方传入，构造器不做二次随机。
+ */
+export function buildDualA9MarketTransferTx({
+  userJettonWallet,
+  sellerAddress,
+  sellerA9Raw,
+  teamWallet,
+  teamFeeA9Raw,
+  memo,
+  userAddress,
+  queryId = BigInt(Date.now()),
+  network = null,
+}) {
+  assertValidBasechainAddress(userJettonWallet, 'userJettonWallet', network);
+  assertValidBasechainAddress(sellerAddress, 'sellerAddress', network);
+  assertValidBasechainAddress(teamWallet, 'teamWallet', network);
+  assertValidBasechainAddress(userAddress, 'userAddress', network);
+  const memoText = String(memo || '').trim();
+  if (!memoText) throw new Error('memo is required');
+  const shared = { responseDestination: userAddress, memo: memoText, queryId, network };
+  const message = (destination, amountA9Raw) => ({
+    address: userJettonWallet,
+    amount: V15_GAS.A9_JETTON_TRANSFER_NANO,
+    payload: encodeJettonTransferWithMemoBoc({ ...shared, destination, amountA9Raw }),
+  });
+  return {
+    validUntil: resolveValidUntil(null),
+    messages: [
+      message(sellerAddress, sellerA9Raw),
+      message(teamWallet, teamFeeA9Raw),
+    ],
+  };
+}
+
+/** 11 合 1 合成费：单笔 TEP-74 Jetton Transfer 将 A9 合成费转入团队钱包并附 fuse:<tier>:<ts> memo。 */
+export function buildA9FusionFeeTx({
+  userJettonWallet,
+  teamWallet,
+  fusionFeeA9Raw,
+  memo,
+  userAddress,
+  queryId = BigInt(Date.now()),
+  network = null,
+}) {
+  assertValidBasechainAddress(userJettonWallet, 'userJettonWallet', network);
+  assertValidBasechainAddress(teamWallet, 'teamWallet', network);
+  assertValidBasechainAddress(userAddress, 'userAddress', network);
+  const memoText = String(memo || '').trim();
+  if (!memoText) throw new Error('memo is required');
+  return {
+    validUntil: resolveValidUntil(null),
+    messages: [
+      {
+        address: userJettonWallet,
+        amount: V15_GAS.A9_JETTON_TRANSFER_NANO,
+        payload: encodeJettonTransferWithMemoBoc({
+          destination: teamWallet,
+          responseDestination: userAddress,
+          amountA9Raw: fusionFeeA9Raw,
+          memo: memoText,
+          queryId,
+          network,
+        }),
       },
     ],
   };

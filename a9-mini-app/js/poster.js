@@ -1,4 +1,4 @@
-// A9 任天堂实体卡带 / 收藏通行证海报生成器（运行时动态合成战绩数据与二维码）
+// A9 任天堂实体通行卡 / 收藏通行证海报生成器（运行时动态合成战绩数据与二维码）
 import { store } from './store.js';
 import { L } from './i18n.js';
 import { stageLabel } from './pages/wealthverse.js';
@@ -96,9 +96,9 @@ function drawPerforationLine(ctx, cardX, cardW, y, bgColor) {
 }
 
 /**
- * 任天堂实体卡带 / SBT 收藏通行证统一画布引擎
+ * 任天堂实体通行卡 / SBT 收藏通行证统一画布引擎
  */
-function paintCartridgePoster(canvas, {
+function paintQuestCardPoster(canvas, {
   headerTone = 'green', // 'green' | 'red'
   serialTag = 'SBT PASS',
   title = '',
@@ -126,7 +126,7 @@ function paintCartridgePoster(canvas, {
   const cardW = width - 64;
   const cardH = height - 64;
 
-  // 实体卡带底影厚度
+  // 实体通行卡底影厚度
   ctx.fillStyle = '#C3C9D6';
   ctx.beginPath();
   ctx.roundRect(cardX, cardY + 10, cardW, cardH, 32);
@@ -141,7 +141,7 @@ function paintCartridgePoster(canvas, {
   ctx.lineWidth = 2.5;
   ctx.stroke();
 
-  // 顶部实心卡带色条（任天堂绿 / 任天堂红）
+  // 顶部实心实体通行卡色条（任天堂绿 / 任天堂红）
   const isGreen = headerTone === 'green';
   const topColor = isGreen ? '#00A859' : '#E60012';
   const topDark = isGreen ? '#00743D' : '#9E000C';
@@ -152,7 +152,7 @@ function paintCartridgePoster(canvas, {
   ctx.clip();
   ctx.fillStyle = topColor;
   ctx.fillRect(cardX, cardY, cardW, headerH);
-  // 左侧实体卡带防滑压纹
+  // 左侧实体通行卡防滑压纹
   ctx.fillStyle = 'rgba(255,255,255,0.22)';
   for (let i = 0; i < 3; i++) {
     ctx.beginPath();
@@ -385,7 +385,7 @@ export function renderReferralPoster(canvas) {
   const { team } = store.state;
   const ref = getShareRef();
   const teamPrefix = team.id && /^(?:G|T|TM|TEAM)-/i.test(team.id) ? `${team.id}_` : '';
-  paintCartridgePoster(canvas, {
+  paintQuestCardPoster(canvas, {
     headerTone: 'green',
     serialTag: 'A9 SQUAD PASS · v17.0',
     title: L('战队邀请函 · 涨价解锁', 'Squad Invite · Price-Unlock'),
@@ -411,7 +411,7 @@ export function renderProofFlexPoster(canvas, certInput) {
   const required = Number(r.minQualifiedCandles) || 8;
   const totalSlots = Number(r.protocolConfig?.candleCount) || 12;
 
-  paintCartridgePoster(canvas, {
+  paintQuestCardPoster(canvas, {
     headerTone: isSettled ? 'green' : 'red',
     serialTag: cert ? `SBT PASS · R${String(cert.round).padStart(2, '0')}` : 'SBT PASS',
     title: L('涨价解锁凭证', 'Price-Unlock Pass'),
@@ -450,7 +450,7 @@ export function renderStoryPoster(canvas, payload = {}) {
   const required = Number(r.minQualifiedCandles) || 8;
   const totalSlots = Number(r.protocolConfig?.candleCount) || 12;
 
-  paintCartridgePoster(canvas, {
+  paintQuestCardPoster(canvas, {
     headerTone: r.stage === 'settlement_burn' ? 'red' : 'green',
     serialTag: id ? `A9 STORY · R${String(id).padStart(2, '0')}` : 'A9 STORY',
     title: L('12H 冲价战报', '12H Push Report'),
@@ -521,7 +521,7 @@ export function renderScenarioPoster(canvas, scenario = 'push', extra = {}) {
     const baseA9 = extra.baseA9 ?? (config.isDemo ? (latestRec?.baseA9 ?? null) : null);
     const bonusA9 = extra.bonusA9 ?? (config.isDemo ? (latestRec?.bonusA9 ?? null) : null);
 
-    paintCartridgePoster(canvas, {
+    paintQuestCardPoster(canvas, {
       headerTone: 'green',
       serialTag: 'A9 CHEST · DIRECT PAYOUT',
       title: L('开箱喜报 · 合并直发钱包', 'Unboxing · Direct to Wallet'),
@@ -543,7 +543,7 @@ export function renderScenarioPoster(canvas, scenario = 'push', extra = {}) {
     const cert = extra.cert || store.state.certificates?.[0] || null;
     const hasCert = Boolean(cert && finiteNumOrNull(cert.stakeTon) !== null);
     const estVal = hasCert && finiteNumOrNull(cert.estRewardA9) !== null ? `+${fmtPosterNum(cert.estRewardA9)} A9` : pendingTxt;
-    paintCartridgePoster(canvas, {
+    paintQuestCardPoster(canvas, {
       headerTone: 'green',
       serialTag: roundNum ? `A9 PASS · R${String(roundNum).padStart(2, '0')}` : 'A9 PASS',
       title: L('通关盈利卡 · 涨价解锁', 'Round Pass · Price-Unlock'),
@@ -570,7 +570,7 @@ export function renderScenarioPoster(canvas, scenario = 'push', extra = {}) {
   }
 
   // Default: 'push' 冲价喊单卡
-  paintCartridgePoster(canvas, {
+  paintQuestCardPoster(canvas, {
     headerTone: 'red',
     serialTag: roundNum ? `A9 12H PUSH · R${String(roundNum).padStart(2, '0')}` : 'A9 12H PUSH',
     title: L('冲价喊单卡 · 齐心冲目标价', 'Price-Push · Hit Target'),

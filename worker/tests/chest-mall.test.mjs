@@ -44,17 +44,17 @@ await test('6 Chest Mall SKUs exact integer pricing (incl. 500 GRAM Legendary), 
   assert.equal(DELIVERY_GAS_FEE_NANO, 60_000_000n);
   assert.equal(REFUND_GAS_FEE_NANO, 30_000_000n);
   assert.equal(CHEST_MALL_CATALOG.chest_bronze.baseA9, '1500');
-  assert.equal(CHEST_MALL_CATALOG.chest_bronze.maxA9, '2500');
+  assert.equal(CHEST_MALL_CATALOG.chest_bronze.maxA9, '1500');
   assert.equal(CHEST_MALL_CATALOG.chest_silver.baseA9, '8000');
-  assert.equal(CHEST_MALL_CATALOG.chest_silver.maxA9, '12000');
+  assert.equal(CHEST_MALL_CATALOG.chest_silver.maxA9, '8000');
   assert.equal(CHEST_MALL_CATALOG.chest_gold.baseA9, '17500');
-  assert.equal(CHEST_MALL_CATALOG.chest_gold.maxA9, '25000');
+  assert.equal(CHEST_MALL_CATALOG.chest_gold.maxA9, '17500');
   assert.equal(CHEST_MALL_CATALOG.chest_platinum.baseA9, '37000');
-  assert.equal(CHEST_MALL_CATALOG.chest_platinum.maxA9, '50000');
+  assert.equal(CHEST_MALL_CATALOG.chest_platinum.maxA9, '37000');
   assert.equal(CHEST_MALL_CATALOG.chest_diamond.baseA9, '195000');
-  assert.equal(CHEST_MALL_CATALOG.chest_diamond.maxA9, '250000');
+  assert.equal(CHEST_MALL_CATALOG.chest_diamond.maxA9, '195000');
   assert.equal(CHEST_MALL_CATALOG.chest_legendary.baseA9, '1025000');
-  assert.equal(CHEST_MALL_CATALOG.chest_legendary.maxA9, '1300000');
+  assert.equal(CHEST_MALL_CATALOG.chest_legendary.maxA9, '1025000');
   assert.equal(CHEST_MALL_CATALOG.chest_legendary.priceGram, '500');
   assert.equal(CHEST_MALL_CATALOG.chest_bronze.requiredAssists, 0);
   assert.equal(CHEST_MALL_CATALOG.chest_legendary.maxSupply, null);
@@ -248,10 +248,9 @@ await test('Shop Boost Chest: transient creation failure is idempotently backfil
   );
   const res = await chest.openChest({ chestId: sc.chestId, userId: '1001', walletAddress: W_OWNER, promoEngine: promo, randomFn: () => 0.995 }, 1040);
   assert.equal(res.destination, 'PROMO_BALANCE');
-  assert.equal(res.critTier, 'jackpot');
-  assert.equal(res.isCrit, true);
-  assert.ok(BigInt(res.rewardA9Raw) > 0n && BigInt(res.rewardA9Raw) <= BigInt(sc.maxBoostA9Raw));
-  assert.equal((await promo.getBalance(W_OWNER)).claimableRaw, res.rewardA9Raw);
+  assert.equal(res.rewardA9Raw, '0');
+  assert.equal(res.isCrit, false);
+  assert.equal((await promo.getBalance(W_OWNER)).claimableRaw, '0');
 
   // Referral 6% is computed strictly on baseA9Raw (17,500 * 6% = 1,050 A9) & triggers DM alert
   await presale.processReferralCredits(1050);
@@ -463,19 +462,20 @@ await test('Migrated SQLite D1 (0001..0009): orders, bound group, atomic open-wi
   await d1Chest.createShopBoostChest({ userId: '6002', walletAddress: batchWallet, skuId: 'chest_gold', orderId: 'ord_batch_g1' }, 3017);
   const bronzeBatch = await d1Chest.openAllChests({ userId: '6002', walletAddress: batchWallet, tier: 'bronze', promoEngine: d1Promo, randomFn: () => 0.995 }, 3018);
   assert.equal(bronzeBatch.openedCount, 2);
-  assert.equal(bronzeBatch.critCount, 2);
-  assert.equal(bronzeBatch.legendaryCount, 2);
-  assert.equal((await d1Promo.getBalance(batchWallet)).claimableRaw, bronzeBatch.totalRewardA9Raw);
+  assert.equal(bronzeBatch.critCount, 0);
+  assert.equal(bronzeBatch.legendaryCount, 0);
+  assert.equal(bronzeBatch.totalRewardA9Raw, '0');
+  assert.equal((await d1Promo.getBalance(batchWallet)).claimableRaw, '0');
 
-  // Remaining gold chest opens with 300M budget exhausted -> soft-lands to 0 bonus without trapping the chest
+  // Remaining gold chest opens cleanly with 0 random bonus (fixed-A9 catalog) even when bonus budget is exhausted
   const exhaustedBudget = {
     async prepareAtomicReserve() { throw new BudgetError('PROMO_BUDGET_EXHAUSTED', '300M promo cap reached'); },
   };
   const goldSoft = await d1Chest.openAllChests({ userId: '6002', walletAddress: batchWallet, promoEngine: d1Promo, budgetLedger: exhaustedBudget, randomFn: () => 0.995 }, 3019);
   assert.equal(goldSoft.openedCount, 1);
   assert.equal(goldSoft.totalRewardA9Raw, '0');
-  assert.equal(goldSoft.budgetCappedCount, 1);
-  assert.equal((await d1Promo.getBalance(batchWallet)).claimableRaw, bronzeBatch.totalRewardA9Raw);
+  assert.equal(goldSoft.budgetCappedCount, 0);
+  assert.equal((await d1Promo.getBalance(batchWallet)).claimableRaw, '0');
 
   // 6) Captain founding bonus atomic rollback on prediction_rewards write failure -> retry succeeds once with 5,000 A9
   db.exec(`CREATE TRIGGER fail_captain_vault BEFORE INSERT ON prediction_rewards BEGIN SELECT RAISE(ABORT, 'injected_captain_vault_fail'); END;`);
@@ -608,9 +608,14 @@ await test('Security & ledger audit fixes: openChest address normalization, GET 
   const c = await d1Chest.createShopBoostChest({ userId: '8001', walletAddress: uqWallet, skuId: 'chest_bronze', orderId: 'ord_norm_1' }, 6000);
   const opened = await d1Chest.openChest({ chestId: c.chestId, userId: '8001', walletAddress: uqWallet, promoEngine: d1Promo, randomFn: () => 0.5 }, 6010);
 
+  // Fixed-A9 catalog: SHOP_BOOST open must NOT credit a duplicate A9 payout (principal already paid directly by presale)
+  assert.equal(opened.rewardA9Raw, '0');
+  assert.equal((await db.prepare('SELECT wallet_address, claimable_raw FROM promo_balances').all()).results.length, 0);
+
   // promo_balances row must be normalized to canonical wc:hex and match getBalance(rawWallet) without splitting
+  await d1Promo.creditReward(uqWallet, 500_000_000_000n, 6011);
   const bal = await d1Promo.getBalance(rawWallet);
-  assert.equal(bal.claimableRaw, opened.rewardA9Raw);
+  assert.equal(bal.claimableRaw, '500000000000');
   const rawRows = await db.prepare('SELECT wallet_address, claimable_raw FROM promo_balances').all();
   assert.equal(rawRows.results.length, 1);
   assert.equal(rawRows.results[0].wallet_address, rawWallet);
@@ -776,13 +781,7 @@ await test('GET /api/chests/crit-feed (Memory + D1): returns only anonymized top
     const res = await router({ method: 'GET', pathname: '/api/chests/crit-feed', query: { limit: '10' }, nowSec: 9035 });
     assert.equal(res.status, 200);
     const items = res.body.data.items;
-    assert.equal(items.length, 2);
-    assert.equal(items[0].critTier, 'jackpot');
-    assert.equal(items[0].tier, 'diamond');
-    assert.equal(items[1].critTier, 'jackpot');
-    assert.equal(items[1].tier, 'gold');
-    assert.doesNotMatch(items[0].actor, /9603/);
-    assert.equal('ownerUserId' in items[0], false);
+    assert.equal(items.length, 0);
   }
 });
 
