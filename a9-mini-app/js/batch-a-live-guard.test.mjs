@@ -96,6 +96,9 @@ globalThis.fetch = async (target, init = {}) => {
     status: 200,
     async json() {
       const common = { walletAddress: '0:' + '11'.repeat(32), expiresAt: Math.floor(Date.now()/1000) + 300 };
+      if (opts.restoreWalletBinding && new URL(String(target), url).pathname === '/api/me') {
+        return { ok: true, data: { wallet: { address: common.walletAddress, walletKey: common.walletAddress } } };
+      }
       if (String(target).includes('/api/presale/orders/')) return { ok: true, data: [{
         ...common, orderId: 'ord_live_1', payTo: 'kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18',
         memo: 'buy:ord_live_1', payTonNano: '1050000000', status: 'PENDING_PAYMENT',
@@ -2815,4 +2818,84 @@ test('wave 2 rejects missing or malformed action settings and URL action injecti
     `);
     assert.deepEqual(out, [[], 'LIVE_ACTION_DISABLED', 0]);
   }
+});
+
+test('M1: card_fuse, official_cap, card_market, stake, claim, and early_exit are independently allowlisted', () => {
+  const wallet = '0:' + '11'.repeat(32);
+  const jettonWallet = 'kQAZFnSDKMIwiflOo8YWiNweqnxTRuwejtg7qmic4pjf1rIP';
+  const teamWallet = 'UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf';
+  const rc = 'kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18';
+
+  const fuseOnly = runScenario({
+    href: 'https://app.a9.lat/?mode=live',
+    injectedConfig: { mode: 'live', network: 'testnet', liveFundsEnabled: true, allowedLiveActions: ['card_fuse'] },
+    sdkConnected: true,
+    startParam: 'market',
+    restoreWalletBinding: true,
+  }, `
+    const { store } = await import(JS_URL + '/store.js');
+    const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+    tonConnect.init();
+    store.update((s) => { s.user.walletChain = '-3'; });
+    await new Promise(setImmediate);
+    if (store.state.user.walletVerificationState !== 'restored_binding') throw new Error('Expected verified server binding');
+
+    const fuseRes = await tonConnect.sendA9FusionFeeTransfer({
+      userJettonWallet: ${JSON.stringify(jettonWallet)},
+      teamWallet: ${JSON.stringify(teamWallet)},
+      fusionFeeA9Raw: '10000000000',
+      memo: 'fuse:T1:1',
+      userAddress: ${JSON.stringify(wallet)},
+    });
+    let capCode = null;
+    try {
+      await tonConnect.sendA9OfficialCapTransfer({
+        userJettonWallet: ${JSON.stringify(jettonWallet)},
+        teamWallet: ${JSON.stringify(teamWallet)},
+        amountA9Raw: '2500000000000',
+        memo: 'cap:T4:1',
+        userAddress: ${JSON.stringify(wallet)},
+      });
+    } catch (e) { capCode = e?.code || null; }
+    console.log(JSON.stringify({ fuseAction: fuseRes.action, capCode, txCount: sdkCalls.sendTransaction }));
+  `);
+  assert.deepEqual(fuseOnly, { fuseAction: 'demo_a9_fusion_fee', capCode: 'LIVE_ACTION_DISABLED', txCount: 1 });
+
+  const wave3 = runScenario({
+    href: 'https://app.a9.lat/?mode=live',
+    injectedConfig: {
+      mode: 'live',
+      network: 'testnet',
+      liveFundsEnabled: true,
+      allowedLiveActions: ['stake', 'claim', 'early_exit'],
+    },
+    sdkConnected: true,
+    startParam: 'round',
+    restoreWalletBinding: true,
+  }, `
+    const { store } = await import(JS_URL + '/store.js');
+    const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+    tonConnect.init();
+    store.update((s) => { s.user.walletChain = '-3'; });
+    await new Promise(setImmediate);
+    if (store.state.user.walletVerificationState !== 'restored_binding') throw new Error('Expected verified server binding');
+
+    const stakeRes = await tonConnect.sendV15StakeA9({
+      userJettonWallet: ${JSON.stringify(jettonWallet)},
+      roundController: ${JSON.stringify(rc)},
+      userAddress: ${JSON.stringify(wallet)},
+      amountA9Raw: '100000000000',
+      roundId: 1,
+    });
+    const claimRes = await tonConnect.sendV15TicketClaim(${JSON.stringify(rc)});
+    const earlyRes = await tonConnect.sendV17TicketEarlyExit(${JSON.stringify(rc)});
+    console.log(JSON.stringify({
+      actions: [stakeRes.action, claimRes.action, earlyRes.action],
+      txCount: sdkCalls.sendTransaction,
+    }));
+  `);
+  assert.deepEqual(wave3, {
+    actions: ['demo_v15_stake', 'demo_v15_claim', 'demo_v17_early_exit'],
+    txCount: 3,
+  });
 });

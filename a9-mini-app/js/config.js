@@ -142,8 +142,18 @@ const resolvedNetwork = readNetwork();
 const resolvedApi = resolveApiBase();
 
 const actions = injected.allowedLiveActions;
+const ALLOWED_LIVE_ACTION_KINDS = Object.freeze([
+  'presale',
+  'promo',
+  'card_market',
+  'card_fuse',
+  'official_cap',
+  'stake',
+  'claim',
+  'early_exit',
+]);
 const allowedLiveActions = Object.freeze(
-  Array.isArray(actions) && Array.from(actions).every(action => ['presale', 'promo'].includes(action))
+  Array.isArray(actions) && Array.from(actions).every(action => ALLOWED_LIVE_ACTION_KINDS.includes(action))
     ? [...new Set(actions)] : []
 );
 

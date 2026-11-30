@@ -13,14 +13,19 @@
 - 优先复用 `css/tokens.css`、`components.css`、`animations.css`，不新建互相覆盖的样式系统；不迁入 BAM 的 CSS / 组件样式 / 视觉规范。
 - **全站数字完整展示，不缩写**（如 `10,000,000,000 A9`、`700,000,000 A9`、`550,000,000 A9`、`200,000,000 A9`，严禁 `100 亿` / `7 亿` / `200M` / `700M` 等缩写）；金额单位统一；零 Emoji、零原生系统控件。
 
-## 模式隔离与四道生产总闸（不可绕过）
+## 模式隔离与生产总闸矩阵（不可绕过）
 - `config.isDemo === true`：允许模拟钱包、模拟余额、随机行情、随机哈希、模拟开箱/领取、阶段与角色场景切换。
 - `config.isDemo === false`（`?mode=live`）：**默认严格只读**，资金动作一律拦截；钱包 SDK / 配置 / 接口缺失时显示明确异常与重试；`lockMode: true` 时禁止 `?mode=demo` 切换。
-- **四道独立生产总闸**（未获对应上线波次单独授权前一律保持关闭）：
-  1. 前端实盘签名总闸：`window.__A9_CONFIG__.liveFundsEnabled === true`（仅允许由受信任部署配置显式注入，URL 参数绝不可开启，且 `tonconnect.js` 签发瞬间复验 `assertWalletReadyForLiveTx()` 与 `ton_proof`）；
+- **生产总闸与分波次开关矩阵（1 项前端总闸 + 7 项 Worker 开关 + 白名单/心跳守卫）**（未获对应上线波次单独授权前一律保持关闭）：
+  1. 前端实盘签名总闸：`window.__A9_CONFIG__.liveFundsEnabled === true`（仅允许由受信任部署配置显式注入，URL 参数绝不可开启，且 `tonconnect.js` 签发瞬间复验 `assertWalletReadyForLiveTx()`、`ton_proof` 与 `config.allowedLiveActions` 动作白名单）；
   2. 宝箱商城下单开关：`worker/wrangler.toml` `A9_PRESALE_OPEN = "0"`；
   3. 免费开箱与队长 5,000 A9 创世金库发放开关：`A9_CHEST_OPEN_ENABLED = "0"`（并通过 `/api/config` `chestMall.openEnabled` 透出）；
-  4. Telegram 群/私聊播报开关：`A9_BROADCAST_ENABLED = "0"`。
+  4. Telegram 群/私聊播报开关：`A9_BROADCAST_ENABLED = "0"`；
+  5. 冲关卡二级交易开关：`A9_CARD_MARKET_ENABLED = "0"`；
+  6. 冲关卡 11 合 1 合成开关：`A9_CARD_FUSE_ENABLED = "0"`；
+  7. 冲关卡官方封顶价购卡开关：`A9_CARD_OFFICIAL_CAP_ENABLED = "0"`；
+  8. 冲关卡插卡参赛锁仓开关：`A9_CARD_STAKE_ENABLED = "0"`；
+  - 辅助安全守卫：`A9_PILOT_MODE = "allowlist"`（配合 `A9_PILOT_ALLOWLIST_TG_IDS`）、`A9_REQUIRE_RUNNER_HEARTBEAT = "1"`；`wrangler.toml` 中保留的 `A9_PRESALE_RATE_A9_PER_TON` 与 `A9_PRESALE_MIN_ORDER_TON` 仅为历史兼容读取字段（固定 SKU 下单已拒绝旧汇率）。
 - `js/demo-data.js` 是唯一允许出现模拟资金数据的地方；`tx-ux.js` 仅使用 `sessionStorage` 追踪在途交易且实施全局单槽防重锁。
 - `localStorage` 键 `a9_ui_prefs_v1` 只存 `settings`、`user.profileMode`、`user.autoRenew`（键位兼容保留）。不得把余额、凭证、轮次、行情写入任何持久化存储。
 - 模式不写入 `localStorage`；URL 参数仅在未开启 `lockMode` 时优先于 `window.__A9_CONFIG__`。

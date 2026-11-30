@@ -18,7 +18,7 @@ import { PresaleHotWalletEngine } from '../src/presale-hotwallet.mjs';
 import { PromoHotWalletEngine } from '../src/promo-hotwallet.mjs';
 import { createApiRouter } from '../src/api.mjs';
 import { MemoryIdentityStore } from '../src/auth.mjs';
-import { tgHeaders, createSqliteD1, MIGRATIONS, TEST_BOT_TOKEN } from './helpers/test-env.mjs';
+import { tgHeaders, createSqliteD1, FRESH_SCHEMA, MIGRATIONS, TEST_BOT_TOKEN } from './helpers/test-env.mjs';
 
 let passed = 0;
 async function test(name, fn) {
@@ -46,9 +46,9 @@ for (const backend of ['memory', 'd1']) {
   const makeEngine = () => {
     if (backend === 'd1') {
       const db = createSqliteD1(MIGRATIONS);
-      return { engine: new D1QuestCardEngine({ db }), db };
+      return { engine: new D1QuestCardEngine({ db, teamWalletAddress: DEFAULT_TEAM_WALLET }), db };
     }
-    return { engine: new QuestCardEngine(), db: null };
+    return { engine: new QuestCardEngine({ teamWalletAddress: DEFAULT_TEAM_WALLET }), db: null };
   };
 
   await test(`[${backend}] Newbie 20 free T1 cards: idempotent per TG user, non-tradable, non-fusable, max 1 free slot per round`, async () => {
@@ -298,7 +298,7 @@ function makeOnchainVerifier({ state = 'confirmed', txHash = '0xdocs28realhash',
 
 for (const backend of ['memory', 'd1']) {
   const makeVerifiedEngine = (ctrl) => {
-    const opts = { requireOnchainVerification: true, onchainTransferVerifier: ctrl.verifier };
+    const opts = { teamWalletAddress: DEFAULT_TEAM_WALLET, requireOnchainVerification: true, onchainTransferVerifier: ctrl.verifier };
     if (backend === 'd1') return new D1QuestCardEngine({ db: createSqliteD1(MIGRATIONS), ...opts });
     return new QuestCardEngine(opts);
   };
@@ -539,7 +539,7 @@ await test('TonCenterClient.verifyA9JettonTransfers: strict v3 dual-transfer mat
 
 await test('API Router integration: /api/config exposes questCards, /api/cards/* & /api/market/* work end-to-end with TG auth', async () => {
   const db = createSqliteD1(MIGRATIONS);
-  const qce = new D1QuestCardEngine({ db });
+  const qce = new D1QuestCardEngine({ db, teamWalletAddress: DEFAULT_TEAM_WALLET });
   const identityStore = new MemoryIdentityStore();
   await identityStore.bindVerifiedWallet('7001', W_SELLER, 5000);
   await identityStore.bindVerifiedWallet('7002', W_BUYER1, 5000);
@@ -756,7 +756,7 @@ await test('card_verified opt-in gate: unverified referee is marked card_verifie
 
 await test('Batch 1 Gate Matrix: closed switches block new fund writes with 0 DB mutations, enforce pilot allowlist, and preserve read + after-sales recovery', async () => {
   const db = createSqliteD1(MIGRATIONS);
-  const qce = new D1QuestCardEngine({ db });
+  const qce = new D1QuestCardEngine({ db, teamWalletAddress: DEFAULT_TEAM_WALLET });
   const identityStore = new MemoryIdentityStore();
   await identityStore.bindVerifiedWallet('9101', W_SELLER, 15000);
   await identityStore.bindVerifiedWallet('9102', W_BUYER1, 15000);
@@ -897,9 +897,9 @@ await test('Batch 1 Gate Matrix: closed switches block new fund writes with 0 DB
   assert.equal(closedStakeVerify.status, 200);
   assert.equal(closedStakeVerify.body.data.status, 'VERIFIED');
 
-  // 4) Null teamWalletAddress constructs safely without throwing & fails closed on fund ops
-  const noTeamMem = new QuestCardEngine({ teamWalletAddress: null });
-  const noTeamD1 = new D1QuestCardEngine({ db, teamWalletAddress: null });
+  // 4) Default/null teamWalletAddress constructs safely without throwing & fails closed on fund ops
+  const noTeamMem = new QuestCardEngine();
+  const noTeamD1 = new D1QuestCardEngine({ db });
   assert.equal(noTeamMem.teamWalletAddress, null);
   assert.equal(noTeamD1.teamWalletAddress, null);
   await assert.rejects(
@@ -964,7 +964,7 @@ await test('Batch 2 On-Chain Credentials, 1-to-1 Transfer Consumption, Dual-Hash
     }
     return { verified: false, pending: true, matchedCount: 0 };
   };
-  const qce = new D1QuestCardEngine({ db, requireOnchainVerification: true, onchainTransferVerifier: verifier });
+  const qce = new D1QuestCardEngine({ db, teamWalletAddress: DEFAULT_TEAM_WALLET, requireOnchainVerification: true, onchainTransferVerifier: verifier });
   const c1 = await qce.mintCard({ userId: '2001', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 20000);
   const l1 = await qce.createListing({ userId: '2001', walletAddress: W_SELLER, cardId: c1.cardId, askA9Raw: String(100n * A9_RAW) }, 20001);
   const lk1 = await qce.lockListingForBuy({ listingId: l1.listingId, buyerUserId: '2002', buyerWalletAddress: W_BUYER1 }, 20002);
@@ -1012,7 +1012,7 @@ await test('Batch 2 On-Chain Credentials, 1-to-1 Transfer Consumption, Dual-Hash
 
   // 3) D1 Single-Batch Atomicity: concurrent fuseCards on overlapping set rolls back loser completely
   const dbFuse = createSqliteD1(MIGRATIONS);
-  const qceFuse = new D1QuestCardEngine({ db: dbFuse });
+  const qceFuse = new D1QuestCardEngine({ db: dbFuse, teamWalletAddress: DEFAULT_TEAM_WALLET });
   const t1s = [];
   for (let i = 0; i < 12; i += 1) {
     t1s.push(await qceFuse.mintCard({ userId: '2050', walletAddress: W_SELLER, tier: 'T1', tradable: true, sourceKind: 'CHEST' }, 20050 + i));
@@ -1056,7 +1056,7 @@ await test('Batch 3 Recovery: voucher freeze & cross-round confirm, paymentSubmi
     }
     return { verified: false, pending: true, matchedCount: 0, matchedTransfers: [], txHashes: [] };
   };
-  const qce = new D1QuestCardEngine({ db, requireOnchainVerification: true, onchainTransferVerifier: verifier });
+  const qce = new D1QuestCardEngine({ db, teamWalletAddress: DEFAULT_TEAM_WALLET, requireOnchainVerification: true, onchainTransferVerifier: verifier });
 
   await db.prepare(
     "INSERT INTO quest_card_discount_vouchers (voucher_id, user_id, valid_round_id, fee_bps, status, used_listing_id, created_at, updated_at) VALUES ('v_r6', '3002', 6, 200, 'AVAILABLE', NULL, 30000, 30000)",
@@ -1165,7 +1165,7 @@ await test('Batch 3 Recovery: voucher freeze & cross-round confirm, paymentSubmi
 
   // Batch 5 SQL indexed pagination & floor aggregation
   const dbPage = createSqliteD1(MIGRATIONS);
-  const qcePage = new D1QuestCardEngine({ db: dbPage });
+  const qcePage = new D1QuestCardEngine({ db: dbPage, teamWalletAddress: DEFAULT_TEAM_WALLET });
   for (let i = 0; i < 8; i += 1) {
     const c = await qcePage.mintCard({ userId: '4001', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 40000 + i);
     const price = BigInt((8 - i) * 10) * A9_RAW;
@@ -1202,6 +1202,7 @@ await test('Durable card payment intents reserve fusion inputs and recover fulfi
   const expectedMemos = new Set();
   const options = {
     db,
+    teamWalletAddress: DEFAULT_TEAM_WALLET,
     requireOnchainVerification: true,
     onchainTransferVerifier: async ({ expectedTransfers }) => {
       const payment = expectedTransfers[0];
@@ -1265,6 +1266,31 @@ await test('Durable card payment intents reserve fusion inputs and recover fulfi
   assert.equal(owner.cards.length, 11);
   assert.equal((await restarted.listPaidCardIntents(userId)).items.length, 0);
 
+});
+
+await test('M2: fresh schema.sql has 100% parity with 0001..0024 migrations (tables, columns, indexes, triggers)', async () => {
+  const dbFresh = createSqliteD1(FRESH_SCHEMA);
+  const dbMigrated = createSqliteD1(MIGRATIONS);
+  const inspectDb = async (db) => {
+    const objects = (await db.prepare(
+      "SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name NOT LIKE 'sqlite_%' ORDER BY type, name"
+    ).all()).results;
+    const tables = objects.filter((o) => o.type === 'table').map((o) => o.name);
+    const indexes = objects.filter((o) => o.type === 'index').map((o) => `${o.tbl_name}:${o.name}`);
+    const triggers = objects.filter((o) => o.type === 'trigger').map((o) => `${o.tbl_name}:${o.name}`);
+    const columnsByTable = {};
+    for (const tbl of tables) {
+      const cols = (await db.prepare(`PRAGMA table_info("${tbl}")`).all()).results;
+      columnsByTable[tbl] = cols.map((c) => `${c.name}:${c.type}:${c.notnull}:${c.pk}`).sort();
+    }
+    return { tables, indexes, triggers, columnsByTable };
+  };
+  const fresh = await inspectDb(dbFresh);
+  const migrated = await inspectDb(dbMigrated);
+  assert.deepEqual(fresh.tables, migrated.tables, 'schema.sql tables must match migrations');
+  assert.deepEqual(fresh.indexes, migrated.indexes, 'schema.sql indexes must match migrations');
+  assert.deepEqual(fresh.triggers, migrated.triggers, 'schema.sql triggers must match migrations');
+  assert.deepEqual(fresh.columnsByTable, migrated.columnsByTable, 'schema.sql columns must match migrations');
 });
 
 console.log(`All ${passed} A9 Quest Cards & Secondary Market tests passed.`);

@@ -617,3 +617,234 @@ CREATE TABLE IF NOT EXISTS hot_wallet_payout_debits (
   debit_lt TEXT NOT NULL,
   PRIMARY KEY (network, jetton_master, jetton_wallet, tx_hash)
 );
+
+-- ---------------------------------------------------------------------------
+-- Quest Cards (5-Tier Non-Principal Entry Pass), Fusion & Secondary Market (migrations 0019..0024)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS quest_cards (
+  card_id TEXT PRIMARY KEY,
+  serial_no INTEGER,
+  owner_user_id TEXT NOT NULL,
+  owner_wallet_key TEXT,
+  tier TEXT NOT NULL,
+  face_value_raw TEXT NOT NULL,
+  tradable INTEGER NOT NULL DEFAULT 1,
+  fusable INTEGER NOT NULL DEFAULT 1,
+  source_kind TEXT NOT NULL,
+  source_ref TEXT,
+  status TEXT NOT NULL DEFAULT 'OWNED',
+  locked_round_id INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_cards_owner_status
+  ON quest_cards(owner_user_id, status, tier);
+
+CREATE INDEX IF NOT EXISTS idx_quest_cards_wallet_status
+  ON quest_cards(owner_wallet_key, status, tier);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_quest_cards_tier_serial
+  ON quest_cards(tier, serial_no)
+  WHERE serial_no IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS quest_card_newbie_claims (
+  user_id TEXT PRIMARY KEY,
+  wallet_key TEXT,
+  card_count INTEGER NOT NULL,
+  claimed_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS quest_card_listings (
+  listing_id TEXT PRIMARY KEY,
+  card_id TEXT NOT NULL,
+  seller_user_id TEXT NOT NULL,
+  seller_wallet_key TEXT NOT NULL,
+  seller_wallet_address TEXT NOT NULL,
+  tier TEXT NOT NULL,
+  face_value_raw TEXT NOT NULL,
+  ask_a9_raw TEXT NOT NULL,
+  fee_bps INTEGER NOT NULL DEFAULT 400,
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  buyer_user_id TEXT,
+  buyer_wallet_key TEXT,
+  buyer_wallet_address TEXT,
+  order_memo TEXT,
+  lock_until INTEGER,
+  buy_tx_hash TEXT,
+  seller_net_a9_raw TEXT,
+  team_fee_a9_raw TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  applied_voucher_id TEXT,
+  locked_round_id INTEGER,
+  locked_at INTEGER,
+  fee_tx_hash TEXT,
+  payment_submitted INTEGER NOT NULL DEFAULT 0,
+  reconcile_status TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_quest_card_listings_active_card
+  ON quest_card_listings(card_id)
+  WHERE status IN ('OPEN', 'LOCKED');
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_market
+  ON quest_card_listings(status, tier, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_lock
+  ON quest_card_listings(status, lock_until);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_open_tier_price
+  ON quest_card_listings(status, tier, CAST(ask_a9_raw AS INTEGER), created_at);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_seller_status
+  ON quest_card_listings(seller_user_id, status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_buyer_status
+  ON quest_card_listings(buyer_user_id, status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_open_exact_price
+  ON quest_card_listings(LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id)
+  WHERE status = 'OPEN';
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_open_tier_exact_price
+  ON quest_card_listings(tier, LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id)
+  WHERE status = 'OPEN';
+
+CREATE TABLE IF NOT EXISTS quest_card_stake_intents (
+  intent_id TEXT PRIMARY KEY,
+  round_id INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  wallet_key TEXT NOT NULL,
+  wallet_address TEXT NOT NULL,
+  card_ids_json TEXT NOT NULL,
+  card_count INTEGER NOT NULL,
+  free_card_count INTEGER NOT NULL DEFAULT 0,
+  highest_tier TEXT NOT NULL,
+  total_face_raw TEXT NOT NULL,
+  stake_tx_hash TEXT,
+  card_verified INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  expires_at INTEGER,
+  baseline_stake_raw TEXT NOT NULL DEFAULT '0',
+  signing_prepared_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_stake_intents_user_round
+  ON quest_card_stake_intents(user_id, round_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_quest_stake_intents_wallet_round
+  ON quest_card_stake_intents(wallet_key, round_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_stake_intents_active
+  ON quest_card_stake_intents(round_id, status, user_id, wallet_key);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_stake_reconcile
+  ON quest_card_stake_intents(updated_at, intent_id)
+  WHERE status = 'PENDING' AND signing_prepared_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS quest_card_discount_vouchers (
+  voucher_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  valid_round_id INTEGER NOT NULL,
+  fee_bps INTEGER NOT NULL DEFAULT 200,
+  status TEXT NOT NULL DEFAULT 'AVAILABLE',
+  used_listing_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_quest_discount_user_round
+  ON quest_card_discount_vouchers(user_id, valid_round_id);
+
+CREATE TABLE IF NOT EXISTS round_card_supply_caps (
+  round_id INTEGER NOT NULL,
+  tier TEXT NOT NULL,
+  max_supply INTEGER NOT NULL,
+  minted_count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (round_id, tier)
+);
+
+CREATE TABLE IF NOT EXISTS quest_card_events (
+  event_id TEXT PRIMARY KEY,
+  card_id TEXT,
+  event_type TEXT NOT NULL,
+  actor_user_id TEXT,
+  detail_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_events_card
+  ON quest_card_events(card_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_events_type
+  ON quest_card_events(event_type, created_at);
+
+CREATE TABLE IF NOT EXISTS quest_card_used_tx_hashes (
+  tx_hash TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL,
+  ref_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS quest_card_chest_drop_plans (
+  order_id TEXT NOT NULL,
+  slot_index INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  wallet_key TEXT,
+  sku_id TEXT NOT NULL,
+  tier TEXT NOT NULL,
+  is_bonus INTEGER NOT NULL DEFAULT 0,
+  round_id INTEGER,
+  enforce_supply_cap INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'PLANNED',
+  card_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (order_id, slot_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_drop_plans_order_status
+  ON quest_card_chest_drop_plans(order_id, status);
+
+CREATE TABLE quest_card_chest_jobs (
+  order_id TEXT NOT NULL PRIMARY KEY REFERENCES presale_orders(order_id),
+  completed_at INTEGER NOT NULL,
+  next_attempt_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'DONE', 'NEEDS_REVIEW')),
+  last_error TEXT
+);
+
+CREATE INDEX idx_quest_card_chest_jobs_due
+  ON quest_card_chest_jobs(status, next_attempt_at, order_id);
+
+CREATE TRIGGER enqueue_quest_card_chest_job
+AFTER UPDATE OF status ON presale_orders
+WHEN NEW.status = 'COMPLETED' AND OLD.status <> 'COMPLETED'
+BEGIN
+  INSERT INTO quest_card_chest_jobs(order_id, completed_at, next_attempt_at)
+  VALUES (NEW.order_id, NEW.updated_at, NEW.updated_at)
+  ON CONFLICT(order_id) DO NOTHING; END;
+
+CREATE TABLE quest_card_paid_intents (
+  intent_id TEXT PRIMARY KEY NOT NULL,
+  user_id TEXT NOT NULL,
+  wallet_key TEXT NOT NULL,
+  wallet_address TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('FUSE', 'OFFICIAL_CAP')),
+  tier TEXT NOT NULL,
+  memo TEXT NOT NULL UNIQUE,
+  amount_raw TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  cancelled_at INTEGER,
+  last_check_at INTEGER,
+  card_ids_json TEXT NOT NULL,
+  output_card_id TEXT
+);
+
+CREATE INDEX idx_quest_card_paid_intents_user ON quest_card_paid_intents(user_id, created_at DESC);

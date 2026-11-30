@@ -92,7 +92,7 @@ function isNotNullAbortError(err) {
 }
 
 export class D1QuestCardEngine {
-  constructor({ db, teamWalletAddress = DEFAULT_TEAM_WALLET, onchainTransferVerifier = null, stakeDepositVerifier = null, requireOnchainVerification = false } = {}) {
+  constructor({ db, teamWalletAddress = null, onchainTransferVerifier = null, stakeDepositVerifier = null, requireOnchainVerification = false } = {}) {
     if (!db) throw new Error('D1QuestCardEngine requires db');
     this.db = db;
     this.teamWalletAddress = teamWalletAddress ? String(teamWalletAddress).trim() : null;

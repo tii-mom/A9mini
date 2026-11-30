@@ -33,7 +33,7 @@ export const ROUTE_ALIASES = Object.freeze({
 
 /** 规范路由表：12 个可见一级/二级路由 + 2 个详情/结果二级页（isDetail: true，不计入上限）。 */
 export const ROUTES = [
-  // 4 主 Tab（业主定案：冲关 / 金库 / 宝箱 / 战队）
+  // 4 主 Tab（业主定案：冲关 / 金库 / 市场 / 战队）
   { path: '/round',             title: () => L('冲关', 'Quest'),                        shell: 'tab',   tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./quest/stage-view.js').then(m => m.renderStageView) },
   { path: '/rewards',           title: () => L('金库', 'Vault'),                        shell: 'tab',   tab: 'rewards',   ticker: false, styles: CSS_FULL, load: () => import('./quest/vault-view.js').then(m => m.renderVaultView) },
   { path: '/market',            title: () => L('市场', 'Market'),                      shell: 'tab',   tab: 'market',    ticker: false, styles: CSS_FULL, load: () => import('./quest/chest-view.js').then(m => m.renderInternalMarket) },

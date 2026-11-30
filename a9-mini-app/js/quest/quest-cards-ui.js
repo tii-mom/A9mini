@@ -114,7 +114,7 @@ export function describeCardBlockReason(featureKey = 'stakeEnabled', opts = {}) 
     return {
       blocked: true,
       code: 'CARD_STAKE_CLOSED',
-      reason: L('冲关卡参赛开关尚未开启（A9_CARD_STAKE_ENABLED = 0），暂不可提交锁仓。', 'Quest Card staking switch is currently closed; lock submission is disabled.'),
+      reason: L('冲关卡参赛通道尚未开启，暂不可提交锁仓。', 'Quest Card staking switch is currently closed; lock submission is disabled.'),
       nextStep: L('可先在金库整理冲关卡或预览本轮账单，待开关开启后提交。', 'Organize your cards in Vault or preview this round bill while waiting for launch.'),
     };
   }
@@ -2257,10 +2257,10 @@ export function mountQuestCardFusionPanel(container, {
             note: L('该卡绑定账户。', 'This card is bound to your account.'),
           });
           if (!accepted) return;
-          await tonConnect.sendA9FusionFeeTransfer({
+          await tonConnect.sendA9OfficialCapTransfer({
             userJettonWallet: portfolio.jettonWallet,
             teamWallet: payment.recipient,
-            fusionFeeA9Raw: payment.amountRaw,
+            amountA9Raw: payment.amountRaw,
             memo: payment.memo,
             expiresAt: payment.expiresAt,
             userAddress: wallet,

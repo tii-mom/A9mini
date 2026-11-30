@@ -307,7 +307,7 @@ export async function requireOnchainTransfers({ verifier, required, senderAddres
 }
 
 export class QuestCardEngine {
-  constructor({ teamWalletAddress = DEFAULT_TEAM_WALLET, onchainTransferVerifier = null, requireOnchainVerification = false } = {}) {
+  constructor({ teamWalletAddress = null, onchainTransferVerifier = null, requireOnchainVerification = false } = {}) {
     this.teamWalletAddress = teamWalletAddress ? String(teamWalletAddress).trim() : null;
     this.teamWalletKey = this.teamWalletAddress ? addressKey(this.teamWalletAddress) : null;
     this.onchainTransferVerifier = onchainTransferVerifier;

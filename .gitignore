@@ -35,6 +35,10 @@ v17/gen/
 # Local Debug, Agent Memory & Temporary Acceptance Artifacts
 .playwright-cli/
 .workbuddy/
+/.a9-cloudflare-release/
+/.a9-official-site-preview/
+/.a9-stitch-exact-preview/
+/.a9-stitch-preview/
 output/
 a9-mini-app/output/
 ops/.acceptance/

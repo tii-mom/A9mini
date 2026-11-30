@@ -164,7 +164,12 @@ export function renderOnboardingCard(idx, { isLive = false, fundsEnabled = false
   `;
 }
 
-// 引导文案均为本模块内固定常量，不含用户输入，此处仅做基本 HTML 安全占位（避免引入 components.js 的循环依赖）。
+// 引导文案含运行时错误文本，必须执行完整 HTML 实体转义（避免引入 components.js 循环依赖）。
 function escapeIconless(str) {
-  return String(str ?? '');
+  return String(str ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
