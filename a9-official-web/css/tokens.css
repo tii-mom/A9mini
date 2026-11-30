@@ -1,3 +1,11 @@
+/* ==========================================================================
+   A9 Official Website — 任天堂第一方红白触感 UI 设计变量（单源真值）
+   与正式小程序 a9-mini-app/css/tokens.css 保持 1:1 视觉一致：
+   - 亮色：雪白纸感底 (#F4F5F8) + 细腻点纹 + 深炭黑描边 (#1A1D26)
+   - 暗色：暗夜石墨 (#121318) × 实体玩具深灰卡片 (#1A1C24) + 高对比文字
+   - 标志色：任天堂正红 / 晴空蓝 / 洛伊吉翠绿 / 金币亮黄（全档 WCAG ≥ 4.5:1）
+   ========================================================================== */
+
 @font-face {
   font-family: 'Rubik';
   src: url('../assets/fonts/rubik-latin.woff2') format('woff2');
@@ -7,129 +15,181 @@
   unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2191, U+2193, U+2212;
 }
 
-/* ==========================================================================
-   A9 Official Website — Pure Nintendo First-Party Tactile Design Tokens
-   - Unified with A9 Mini App: Snow White #F4F5F8 / Nintendo Red #E60012 / Switch Dark #121318
-   - Pure solid flat surfaces, zero gradients, crisp solid tactile depth
-   ========================================================================== */
-
 :root,
 [data-theme="light"] {
   color-scheme: light;
 
+  /* 雪白纸感基底（与小程序单源一致） */
   --paper-bg: #F4F5F8;
-  --paper-surface: #FFFFFF;
-  --paper-soft: #F9FAFC;
-  --paper-tray: #EAECEF;
-  --paper-tray-deep: #DFE3EC;
-  --paper-border: #DCE0EA;
-  --paper-border-strong: #C9CFD9;
-  --paper-thickness: #C5CBD8;
-  --header-bg: rgba(244, 245, 248, 0.94);
+  --paper-bg-top: #EDF0F4;
+  --paper-dot: rgba(20, 23, 32, 0.055);
+  --paper-tray: #E8EBF0;
+  --paper-tray-deep: #DCE0E7;
 
+  /* 实体玩具卡片面 + 深黑描边 */
+  --toy-stroke: #1A1D26;
+  --toy-stroke-w: 2.5px;
+  --toy-stroke-sm: 2px;
+  --card-bg: #FFFFFF;
+  --card-soft: #F8F9FB;
+  --card-highlight: rgba(255, 255, 255, 0.92);
+  --border-subtle: rgba(26, 29, 38, 0.14);
+  --header-bg: rgba(255, 255, 255, 0.94);
+
+  /* 硬边实体厚底座阴影 */
+  --shadow-l1: inset 0 3px 0 rgba(255, 255, 255, 0.28), 0 5px 0 var(--toy-stroke);
+  --shadow-l2: 0 3px 0 var(--toy-stroke);
+  --shadow-btn: inset 0 2.5px 0 rgba(255, 255, 255, 0.34), 0 4px 0 var(--toy-stroke);
+  --shadow-btn-sm: 0 3px 0 var(--toy-stroke);
+  --shadow-inset: inset 0 2px 0 rgba(26, 29, 38, 0.05);
+  --asset-shadow: drop-shadow(0 4px 0 rgba(26, 29, 38, 0.22));
+
+  /* 高对比深炭黑字 */
   --ink: #141720;
-  --ink-soft: #52596B;
-  --ink-muted: #7B8396;
+  --ink-soft: #374151;
+  --ink-muted: #475569;
+  --ink-on-dark: #FFFFFF;
+  --ink-on-gold: #1A1D26;
+  --ink-on-gold-soft: #3D2800;
+  --mask-solid: #000000;
 
-  --cover-red: #E60012;
-  --nt-red: var(--cover-red);
-  --nt-red-hover: #D40010;
-  --nt-red-edge: #9E000C;
-  --nt-red-soft: #FDECEE;
-  --nt-red-border: #F5C2C7;
+  /* 任天堂正红 */
+  --nt-red: #E60012;
+  --nt-red-top: #FF2436;
+  --nt-red-edge: #99000B;
+  --nt-red-soft: #FFE4E7;
+  --nt-red-ink: #BD000F;
+  --hero-red-grad: linear-gradient(155deg, #FF2A3C 0%, #E60012 56%, #C4000F 100%);
+  --cta-white-bg: #FFFFFF;
+  --cta-white-hover: #FFF4F5;
 
-  --nt-green: #00A859;
-  --nt-green-edge: #00743D;
-  --nt-green-soft: #E7F8EF;
-  --nt-green-border: #B2E4C9;
+  /* 晴空水蓝 */
+  --nt-blue: #0066E6;
+  --nt-blue-top: #1E90FF;
+  --nt-blue-edge: #00449E;
+  --nt-blue-soft: #E5F1FF;
+  --nt-blue-ink: #0052BD;
+  --on-nt-blue: #FFFFFF;
 
-  --nt-blue: #2574E8;
-  --nt-blue-edge: #1851A8;
-  --nt-blue-soft: #EDF4FE;
-  --nt-blue-border: #C2D8FA;
+  /* 洛伊吉翠绿 */
+  --nt-green: #007A3D;
+  --nt-green-top: #00B85C;
+  --nt-green-edge: #005229;
+  --nt-green-soft: #E2FAED;
+  --nt-green-ink: #006633;
+  --on-nt-green: #FFFFFF;
 
-  --nt-gold: #E5A000;
-  --nt-gold-edge: #BA8006;
-  --nt-gold-soft: #FDF6E3;
-  --nt-gold-ink: #8C5C00;
-  --nt-gold-border: #ECD28B;
+  /* 金币亮黄 */
+  --nt-gold: #FFC400;
+  --nt-gold-top: #FFD53D;
+  --nt-gold-edge: #B57A00;
+  --nt-gold-soft: #FFF4CC;
+  --nt-gold-ink: #7A4B00;
+  --vault-gold-grad: linear-gradient(155deg, #FFE159 0%, #FFC400 58%, #F2A800 100%);
+  --warn-accent: #FFD83B;
+  --warn-strip-bg: #FFF7D6;
+  --warn-strip-ink: #5C3A00;
+  --warn-strip-border: #D99B00;
 
-  --nt-rose: #C83E60;
-  --nt-rose-edge: #8C253F;
-  --nt-rose-soft: #FBECEF;
-  --nt-rose-border: #EBC3CD;
+  /* 语义止损红 */
+  --nt-rose: #B42318;
+  --nt-rose-edge: #82170F;
+  --nt-rose-soft: #FDE8EA;
 
-  --cut-edge: #FFFFFF;
-  --shadow-l2: 0 1px 0 var(--paper-thickness), 0 4px 12px rgba(20, 22, 30, 0.04);
-  --shadow-l1-sm: 0 3px 0 var(--paper-thickness);
-  --shadow-red-btn: 0 4px 0 var(--nt-red-edge);
-  --pool-slab-edge: #9E000C;
+  /* 金库电子记分屏 */
+  --lcd-bg: #141926;
+  --lcd-border: #1A1D26;
+  --lcd-ink: #F8FAFC;
+  --lcd-muted: #9FB0C8;
+  --lcd-green: #52EBA0;
+  --lcd-gold: #FFD038;
 
-  --stamp-pending-bg: #EAECEF;
-  --stamp-pending-border: #D4D8E3;
-  --asset-shadow: drop-shadow(0 8px 16px rgba(20, 22, 30, 0.14));
+  /* 圆角与字体栈 */
+  --radius-xl: 24px;
+  --radius-lg: 20px;
+  --radius-md: 14px;
+  --radius-sm: 10px;
+  --radius-pill: 999px;
 
-  --font-sans: 'Rubik', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-sans: 'Rubik', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
-  --radius-xl: 20px;
-  --radius-lg: 14px;
-  --radius-md: 12px;
-  --radius-sm: 8px;
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.22, 1.4, 0.36, 1);
 }
 
+/* 暗夜石墨 × 高彩度实体玩具暗夜主题（与小程序单源一致） */
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Switch OLED 深石墨炭：内凹托盘 (#15171E) 严格深于卡片表面 (#1C1E26)，双端统一物理凹感 */
   --paper-bg: #121318;
-  --paper-surface: #1C1E26;
-  --paper-soft: #222530;
-  --paper-tray: #15171E;
-  --paper-tray-deep: #262A36;
-  --paper-border: #2C303D;
-  --paper-border-strong: #3E4354;
-  --paper-thickness: #090A0D;
-  --header-bg: rgba(18, 19, 24, 0.94);
+  --paper-bg-top: #0E0F14;
+  --paper-dot: rgba(255, 255, 255, 0.05);
+  --paper-tray: #1A1C24;
+  --paper-tray-deep: #242733;
 
-  --ink: #F2F4F8;
-  --ink-soft: #A8B0C2;
-  --ink-muted: #788094;
+  --toy-stroke: #07080C;
+  --card-bg: #1A1C24;
+  --card-soft: #222530;
+  --card-highlight: rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.14);
+  --header-bg: rgba(26, 28, 36, 0.94);
 
-  --nt-red: #F02232;
-  --nt-red-hover: #DC1B2B;
-  --nt-red-edge: #8C0E19;
-  --nt-red-soft: #2E181D;
-  --nt-red-border: #5E262E;
+  --shadow-l1: inset 0 2px 0 rgba(255, 255, 255, 0.14), 0 5px 0 var(--toy-stroke);
+  --shadow-l2: inset 0 1.5px 0 var(--card-highlight), 0 3px 0 var(--toy-stroke);
+  --shadow-btn: inset 0 2px 0 rgba(255, 255, 255, 0.18), 0 4px 0 var(--toy-stroke);
+  --shadow-btn-sm: 0 3px 0 var(--toy-stroke);
+  --shadow-inset: inset 0 2px 4px rgba(0, 0, 0, 0.36);
+  --asset-shadow: brightness(0.96) drop-shadow(0 5px 0 rgba(5, 6, 10, 0.72));
 
-  --nt-green: #22C876;
-  --nt-green-edge: #0E7542;
-  --nt-green-soft: #132B20;
-  --nt-green-border: #255742;
+  --ink: #F8FAFC;
+  --ink-soft: #CBD5E1;
+  --ink-muted: #94A3B8;
+  --ink-on-dark: #FFFFFF;
+  --ink-on-gold: #141720;
+  --ink-on-gold-soft: #2B1C00;
 
-  --nt-blue: #468DF2;
-  --nt-blue-edge: #1D4B8F;
-  --nt-blue-soft: #172235;
-  --nt-blue-border: #2A496E;
+  --nt-red: #D91424;
+  --nt-red-top: #F22638;
+  --nt-red-edge: #8A0D18;
+  --nt-red-soft: #3B1B24;
+  --nt-red-ink: #FF7582;
+  --hero-red-grad: linear-gradient(155deg, #E81E30 0%, #C91020 58%, #9E0A17 100%);
+  --cta-white-bg: #F8FAFC;
+  --cta-white-hover: #FFE8EA;
 
-  --nt-gold: #F2B82E;
-  --nt-gold-edge: #A37400;
-  --nt-gold-soft: #2B2415;
-  --nt-gold-ink: #F5C44B;
-  --nt-gold-border: #5C4920;
+  --nt-blue: #63B3FF;
+  --nt-blue-top: #63B3FF;
+  --nt-blue-edge: #1A4E99;
+  --nt-blue-soft: #172C4A;
+  --nt-blue-ink: #63B3FF;
+  --on-nt-blue: #0B1324;
 
-  --nt-rose: #E05678;
-  --nt-rose-edge: #85223B;
-  --nt-rose-soft: #2E1921;
-  --nt-rose-border: #5C2B3B;
+  --nt-green: #26D982;
+  --nt-green-top: #26D982;
+  --nt-green-edge: #0E7A45;
+  --nt-green-soft: #133528;
+  --nt-green-ink: #52EBA0;
+  --on-nt-green: #072214;
 
-  --cut-edge: #3E4354;
-  --shadow-l2: 0 2px 0 rgba(9, 10, 13, 0.8), 0 6px 16px rgba(0, 0, 0, 0.24);
-  --shadow-l1-sm: 0 3px 0 var(--paper-thickness);
-  --shadow-red-btn: 0 4px 0 var(--nt-red-edge);
-  --pool-slab-edge: #8C0E19;
+  --nt-gold: #F5C332;
+  --nt-gold-top: #FFD038;
+  --nt-gold-edge: #996E00;
+  --nt-gold-soft: #362A10;
+  --nt-gold-ink: #FFD966;
+  --vault-gold-grad: linear-gradient(155deg, #F5C83D 0%, #E0A800 60%, #C48E00 100%);
+  --warn-accent: #FFD866;
+  --warn-strip-bg: rgba(245, 180, 0, 0.14);
+  --warn-strip-ink: #FFD866;
+  --warn-strip-border: rgba(255, 216, 102, 0.42);
 
-  --stamp-pending-bg: #15171E;
-  --stamp-pending-border: #323644;
-  --asset-shadow: brightness(0.95) drop-shadow(0 10px 18px rgba(0, 0, 0, 0.48));
+  --nt-rose: #FF8590;
+  --nt-rose-edge: #962939;
+  --nt-rose-soft: #3B1C25;
+
+  --lcd-bg: #0B0D12;
+  --lcd-border: rgba(82, 235, 160, 0.35);
+  --lcd-ink: #F8FAFC;
+  --lcd-muted: #94A3B8;
+  --lcd-green: #52EBA0;
+  --lcd-gold: #FFD038;
 }

@@ -1,7 +1,7 @@
 {
-  "name": "A9 · 财富大冒险",
+  "name": "A9 · 涨价解锁协议（Price-Unlock）",
   "short_name": "A9",
-  "description": "基于 TON 的 24H 链上价格挑战。每轮考核 24 个均价时段，达标 ≥ 16 小时瓜分奖池。",
+  "description": "基于 TON 的 v17.0 涨价解锁协议。100 A9 起锁仓 24H（头矿 6H 仅 5% 止损）→ 12H 冲价 ≥ 8/12 达标平分 700,000,000 A9，通关 20% 秒提 + 14 天逐秒解锁（支持 3 折急提），未通关永不爆仓自动退本。",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#F4F5F8",

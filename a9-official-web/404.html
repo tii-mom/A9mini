@@ -8,18 +8,30 @@
   <title>404 · A9</title>
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/brand/favicon-32.png" />
   <script src="/js/boot-preferences.js"></script>
-  <link rel="stylesheet" href="/css/tokens.css" />
-  <link rel="stylesheet" href="/css/official.css" />
+  <link rel="stylesheet" href="/css/tokens.css?v=17.2-polish" />
+  <link rel="stylesheet" href="/css/official.css?v=17.2-polish" />
 </head>
-<body>
-  <main class="wrap" style="min-height:100dvh;display:grid;place-items:center;padding:32px 0;">
-    <section class="surface-card" style="max-width:460px;width:100%;padding:32px 26px;text-align:center;border-top:6px solid var(--nt-red);">
-      <div class="mono" style="font-size:3rem;font-weight:900;color:var(--nt-red);line-height:1;">404</div>
-      <h1 style="margin:12px 0 8px;font-size:1.35rem;font-weight:900;">页面未找到 · Page Not Found</h1>
-      <p style="margin:0 0 22px;color:var(--ink-soft);font-size:0.92rem;">你访问的地址不存在或已迁移，可以返回 A9 官网首页或查看红皮书。</p>
-      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
-        <a class="cta-red" href="/">返回 A9 首页</a>
-        <a class="cta-card" href="/redpaper/">阅读红皮书</a>
+<body class="page-404">
+  <main class="wrap not-found-main">
+    <section class="toy-card not-found-card">
+      <div class="mono not-found-code">404</div>
+      <h1 class="not-found-title">
+        <span lang="zh-CN">页面未找到</span>
+        <span lang="en">Page Not Found</span>
+      </h1>
+      <p class="not-found-desc">
+        <span lang="zh-CN">你访问的地址不存在或已迁移，可返回 A9 官网或查阅链上红皮书。</span>
+        <span lang="en">This page does not exist or has moved. Return to A9 Home or read the Redpaper.</span>
+      </p>
+      <div class="not-found-actions">
+        <a class="cta-btn cta-red" href="/">
+          <span lang="zh-CN">返回 A9 首页</span>
+          <span lang="en">Back to Home</span>
+        </a>
+        <a class="cta-btn cta-ghost" href="/redpaper/">
+          <span lang="zh-CN">阅读红皮书</span>
+          <span lang="en">Read Redpaper</span>
+        </a>
       </div>
     </section>
   </main>

@@ -4,24 +4,26 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#F4F5F8" />
-  <meta name="description" content="A9 红皮书。阅读目标价、奖励解锁、销毁和链上验真规则。" />
+  <meta name="description" content="A9 红皮书 — v17.0 涨价解锁（Price-Unlock）协议完整规则：目标价走廊、14 天逐秒解锁、3 折急提、自动止损、Gas 透明表与链上验真。" />
   <link rel="canonical" href="https://a9.lat/redpaper/" />
   <meta property="og:type" content="article" />
   <meta property="og:url" content="https://a9.lat/redpaper/" />
-  <meta property="og:title" content="A9 红皮书 · 闯关规则与链上验真" />
-  <meta property="og:description" content="阅读 A9 财富大冒险的目标价走廊、奖励解锁、失败销毁与链上验真规则。" />
+  <meta property="og:title" content="A9 红皮书 · 涨价解锁规则与链上验真" />
+  <meta property="og:description" content="阅读 A9 v17.0 涨价解锁协议的目标价走廊、14 天逐秒解锁、3 折急提、自动止损、Gas 费用与链上验真规则。" />
   <meta property="og:image" content="https://a9.lat/assets/token/a9-token-2048.png" />
   <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="A9 红皮书 · 涨价解锁规则与链上验真" />
+  <meta name="twitter:description" content="阅读 A9 v17.0 涨价解锁协议的目标价走廊、14 天逐秒解锁、3 折急提、自动止损与链上验真规则。" />
   <meta name="twitter:image" content="https://a9.lat/assets/token/a9-token-2048.png" />
-  <title>A9 红皮书</title>
+  <title>A9 红皮书 · 涨价解锁规则与链上验真</title>
   <link rel="manifest" href="../manifest.webmanifest" />
   <link rel="icon" type="image/png" sizes="16x16" href="../assets/brand/favicon-16.png" />
   <link rel="icon" type="image/png" sizes="32x32" href="../assets/brand/favicon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="../assets/brand/apple-touch-icon.png" />
   <script src="../js/boot-preferences.js"></script>
-  <link rel="stylesheet" href="../css/tokens.css?v=17.1-rc2" />
-  <link rel="stylesheet" href="../css/official.css?v=17.1-rc2" />
-  <link rel="stylesheet" href="../css/redpaper.css?v=17.1-rc2" />
+  <link rel="stylesheet" href="../css/tokens.css?v=17.2-polish" />
+  <link rel="stylesheet" href="../css/official.css?v=17.2-polish" />
+  <link rel="stylesheet" href="../css/redpaper.css?v=17.2-polish" />
   <script type="module" src="../js/redpaper.js"></script>
 </head>
 <body class="redpaper">
@@ -29,154 +31,174 @@
   <header class="site-header">
     <div class="wrap header-inner">
       <a class="brand" href="../">
-        <img src="../assets/brand/apple-touch-icon.png" alt="" width="32" height="32" class="brand-logo" />
-        <span lang="zh-CN">A9 官网</span><span lang="en">A9 Home</span>
+        <img src="../assets/brand/apple-touch-icon.png" alt="" width="34" height="34" class="brand-logo" />
+        <span class="brand-copy">
+          <strong class="brand-name"><span lang="zh-CN">A9 官网</span><span lang="en">A9 Home</span></strong>
+          <small class="brand-tag mono">v17.0 REDPAPER</small>
+        </span>
       </a>
       <div class="header-actions">
-        <button type="button" class="pill-btn" id="paper-theme"><span lang="zh-CN">切换主题</span><span lang="en">Switch theme</span></button>
-        <button type="button" class="pill-btn" id="paper-language"><span lang="zh-CN">English</span><span lang="en">中文</span></button>
-        <a class="cta-red header-cta" href="../#simulator" data-miniapp-cta="1"><span lang="zh-CN">打开小程序</span><span lang="en">Open Mini App</span></a>
+        <button type="button" class="pill-btn" id="paper-theme"><span lang="zh-CN">切换主题</span><span lang="en">Theme</span></button>
+        <button type="button" class="pill-btn mono" id="paper-language"><span lang="zh-CN">EN</span><span lang="en">中文</span></button>
+        <a class="cta-btn cta-red header-cta" href="../#simulator" data-miniapp-cta="1"><span lang="zh-CN">打开小程序</span><span lang="en">Open Mini App</span></a>
       </div>
     </div>
   </header>
+
   <main class="wrap paper-book" id="paper-main">
     <div class="paper-opening">
       <div class="paper-cover">
         <div>
           <h1><span lang="zh-CN">A9 红皮书</span><span lang="en">A9 Redpaper</span></h1>
-          <p><span lang="zh-CN">财富大冒险的闯关规则、奖励解锁与链上验真。</span><span lang="en">Challenge rules, reward unlocks and on-chain verification.</span></p>
+          <p><span lang="zh-CN">v17.0 涨价解锁协议（Price-Unlock）的闯关规则、14 天逐秒解锁、自动止损与链上验真。</span><span lang="en">Canonical v17.0 Price-Unlock protocol rules, 14D linear unlocks, auto stop-loss and on-chain verification.</span></p>
           <div class="paper-cover-links">
-            <a href="#rules"><span lang="zh-CN">奖励怎么解锁</span><span lang="en">Reward unlocks</span></a>
-            <a href="#principal-risk"><span lang="zh-CN">本金风险</span><span lang="en">Principal risk</span></a>
+            <a href="#rules"><span lang="zh-CN">解锁、止损与急提</span><span lang="en">Unlocks & Stop-Loss</span></a>
+            <a href="#principal-risk"><span lang="zh-CN">本金风险说明</span><span lang="en">Principal Risk</span></a>
           </div>
         </div>
         <div class="paper-cover-art" aria-hidden="true">
-          <img class="paper-cover-ticket" src="../assets/official-art/verification-ticket.svg" alt="" width="184" height="128" />
-          <img class="paper-cover-book" src="../assets/official-art/red-handbook.svg" alt="" width="160" height="176" />
+          <img src="../assets/official-art/red-handbook.svg" alt="" width="144" height="158" />
         </div>
       </div>
+
       <aside class="paper-overview">
         <div class="paper-ring" aria-hidden="true"><strong>70%</strong></div>
         <div>
-          <h2><span lang="zh-CN">闯关奖励池</span><span lang="en">Challenge reward pool</span></h2>
-          <strong class="paper-pool-amount">7,000,000,000 A9</strong>
-          <p><span lang="zh-CN">占固定总供应 70%。每轮基础 700,000,000 A9，加上滚存，奖池分完为止。</span><span lang="en">70% of fixed supply. Each round starts with a base of 700,000,000 A9 plus carry-over, until the pool is exhausted.</span></p>
+          <h2><span lang="zh-CN">涨价解锁奖池</span><span lang="en">Price-Unlock Pool</span></h2>
+          <strong class="paper-pool-amount mono">7,000,000,000 A9</strong>
+          <p><span lang="zh-CN">占固定总供应 70%。每轮基础 700,000,000 A9 加滚存，奖池分完为止。</span><span lang="en">70% of fixed supply. 700,000,000 A9 base per round plus carry-over until exhausted.</span></p>
         </div>
       </aside>
     </div>
-    <nav class="paper-toc" aria-label="目录 / Contents"><a href="#bp-gates"><span lang="zh-CN">目标价与 12H 冲价</span><span lang="en">Target price and 12H push</span></a><a href="#rules"><span lang="zh-CN">解锁、止损与急提</span><span lang="en">Unlocks, stop-loss and cashout</span></a><a href="#token-data"><span lang="zh-CN">供应、奖池与销毁</span><span lang="en">Supply, reward pools and burns</span></a><a href="#scenarios"><span lang="zh-CN">收益与止损试算</span><span lang="en">Illustrative rewards and stop-loss</span></a><a href="#verification"><span lang="zh-CN">链上验真</span><span lang="en">On-chain verification</span></a></nav>
+
+    <nav class="paper-toc" aria-label="目录 / Contents">
+      <a href="#bp-gates"><span lang="zh-CN">目标价与 12H 冲价</span><span lang="en">Target & 12H Push</span></a>
+      <a href="#rules"><span lang="zh-CN">解锁、止损与急提</span><span lang="en">Unlocks & Stop-Loss</span></a>
+      <a href="#token-data"><span lang="zh-CN">供应、奖池与激励</span><span lang="en">Supply & Incentives</span></a>
+      <a href="#scenarios"><span lang="zh-CN">收益、止损与急提试算</span><span lang="en">Scenarios & Gas</span></a>
+      <a href="#verification"><span lang="zh-CN">链上验真</span><span lang="en">On-Chain Proof</span></a>
+    </nav>
+
     <section class="paper-chapter" id="bp-gates">
-      <div class="chapter-head">
-        <h2 class="sec-title"><span lang="zh-CN">目标价与 12H 冲价</span><span lang="en">Target price and 12H push</span></h2>
-        <img class="chapter-art" src="../assets/official-art/clock-tower.svg" alt="" width="160" height="176" loading="lazy" />
+      <div class="paper-chapter-head">
+        <h2><span lang="zh-CN">目标价与 12H 冲价</span><span lang="en">Target price and 12H push</span></h2>
+        <img class="paper-chapter-art" src="../assets/official-art/clock-tower.svg" alt="" width="58" height="64" loading="lazy" />
       </div>
       <div class="paper-body">
         <dl class="paper-metrics">
-          <div><dt><span lang="zh-CN">目标价走廊</span><span lang="en">Target corridor</span></dt><dd>1.30×–2.00×</dd></div>
-          <div><dt><span lang="zh-CN">通关所需达标时段</span><span lang="en">Intervals required to pass</span></dt><dd>8 / 12</dd></div>
+          <div><dt><span lang="zh-CN">目标价走廊</span><span lang="en">Target corridor</span></dt><dd class="mono">1.30×–2.00×</dd></div>
+          <div><dt><span lang="zh-CN">锁仓 / 冲价周期</span><span lang="en">Lock / Push cycle</span></dt><dd class="mono">24H + 12H</dd></div>
+          <div><dt><span lang="zh-CN">通关门槛</span><span lang="en">Pass threshold</span></dt><dd class="mono">≥ 8 / 12</dd></div>
         </dl>
         <div class="paper-corridor">
           <span><span lang="zh-CN">示例参考均价</span><span lang="en">Example reference average</span><strong>$0.04</strong></span>
           <span aria-hidden="true">→</span>
-          <span><span lang="zh-CN">可设目标价</span><span lang="en">Allowed target range</span><strong>$0.052–$0.08</strong></span>
+          <span><span lang="zh-CN">可设目标价走廊</span><span lang="en">Allowed target range</span><strong>$0.052–$0.08</strong></span>
         </div>
-        <div class="paper-stamps" aria-hidden="true"><i class="met"></i><i class="met"></i><i class="met"></i><i class="met"></i><i class="met"></i><i class="met"></i><i class="met"></i><i class="met is-threshold"></i><i class=""></i><i class=""></i><i class=""></i><i class=""></i></div>
+        <div class="paper-stamps" aria-hidden="true"><i class="met"></i><i class="met"></i><i class="met"></i><i class="met"></i><i class="met"></i><i class="met"></i><i class="met"></i><i class="met is-threshold"></i><i></i><i></i><i></i><i></i></div>
         <details class="paper-details">
           <summary><span lang="zh-CN">查看完整规则</span><span lang="en">Read the full rules</span></summary>
           <div class="paper-details-content">
-            <p><span lang="zh-CN">目标价走廊：参考均价 1.30×–2.00×（首轮 +30% 起）。24H 锁仓封盘（头矿前 6H 享 5% 轻止损，锁仓期内支持提前解押扣 15% 销毁）→ 12H 冲价禁进禁出，≥ 8/12 根小时均价达标即通关。</span><span lang="en">Corridor: 1.30×–2.00× reference TWAP (+30% min). 24H Lock (First 6H 5% Stop-Loss, Early Exit -15% burn open) → locked 12H Push with ≥ 8/12 qualified hourly slots to pass.</span></p>
+            <p><span lang="zh-CN">目标价走廊：参考均价 1.30×–2.00×（首轮 +30% 起）。24H 锁仓封盘（头矿前 6H 享 5% 轻止损，锁仓期内随时支持提前解押扣 15% 销毁）→ 12H 冲价禁进禁出，≥ 8/12 根小时均价达标即通关。</span><span lang="en">Corridor: 1.30×–2.00× reference TWAP (+30% min). 24H Lock (First 6H 5% Stop-Loss, Early Exit -15% burn open) → locked 12H Push with ≥ 8/12 qualified hourly slots to pass.</span></p>
             <p><span lang="zh-CN">奖池分完为止。每轮沿用同一走廊规则，全员 1 A9 = 1 份公平平分，无权重稀释套路。</span><span lang="en">Challenges continue until the reward pool is exhausted. 1 A9 = 1 fair share with zero weight dilution.</span></p>
           </div>
         </details>
       </div>
     </section>
+
     <section class="paper-chapter" id="rules">
-      <div class="chapter-head">
-        <h2 class="sec-title"><span lang="zh-CN">解锁、止损与急提</span><span lang="en">Unlocks, stop-loss and cashout</span></h2>
-        <img class="chapter-art" src="../assets/official-art/unlock-flaps.svg" alt="" width="184" height="128" loading="lazy" />
+      <div class="paper-chapter-head">
+        <h2><span lang="zh-CN">解锁、止损与急提</span><span lang="en">Unlocks, stop-loss and cashout</span></h2>
+        <img class="paper-chapter-art" src="../assets/official-art/unlock-flaps.svg" alt="" width="64" height="45" loading="lazy" />
       </div>
       <div class="paper-body">
         <div class="paper-tiers">
-          <div><strong><span lang="zh-CN">第 0 天 · 通关秒提</span><span lang="en">Day 0 · Pass</span></strong><div class="paper-meter unlock-meter" aria-hidden="true"><i style="--part:20"></i><i style="--part:80"></i></div><p><span lang="zh-CN">100% 本金 + 20% 奖金秒提</span><span lang="en">100% principal + 20% instant</span></p></div>
-          <div><strong><span lang="zh-CN">第 1–14 天逐秒解锁</span><span lang="en">Days 1–14 Unlock</span></strong><div class="paper-meter unlock-meter" aria-hidden="true"><i style="--part:20"></i><i style="--part:20"></i><i style="--part:20"></i><i style="--part:20"></i><i style="--part:20"></i></div><p><span lang="zh-CN">余下 80% 每日 +5.71% 按秒解锁</span><span lang="en">Remaining 80% at +5.71%/day per second</span></p></div>
-          <div><strong><span lang="zh-CN">3 折急提通道</span><span lang="en">Instant Cashout</span></strong><div class="paper-meter unlock-meter" aria-hidden="true"><i style="--part:30"></i><i style="--part:70"></i></div><p><span lang="zh-CN">未解锁余额 30% 秒提 / 70% 销毁</span><span lang="en">Unvested 30% now / 70% burn</span></p></div>
+          <div><strong><span lang="zh-CN">第 0 天 · 通关秒提</span><span lang="en">Day 0 · Instant Pass</span></strong><div class="paper-meter" aria-hidden="true"><i class="part-20"></i><i class="part-80"></i></div><p><span lang="zh-CN">100% 本金 + 20% 奖金秒提</span><span lang="en">100% principal + 20% instant</span></p></div>
+          <div><strong><span lang="zh-CN">第 1–14 天 · 逐秒解锁</span><span lang="en">Days 1–14 · Per-Second</span></strong><div class="paper-meter" aria-hidden="true"><i class="part-20"></i><i class="part-20"></i><i class="part-20"></i><i class="part-20"></i><i class="part-20"></i></div><p><span lang="zh-CN">余下 80% 每日 +5.71% 按秒解锁</span><span lang="en">Remaining 80% at +5.71%/day per second</span></p></div>
+          <div><strong><span lang="zh-CN">随时 · 3 折急提通道</span><span lang="en">Anytime · Early Withdrawal</span></strong><div class="paper-meter" aria-hidden="true"><i class="part-30"></i><i class="part-70"></i></div><p><span lang="zh-CN">未解锁余额 30% 秒提 / 70% 销毁</span><span lang="en">Unvested 30% now / 70% burn</span></p></div>
         </div>
-        <p class="paper-risk" id="principal-risk"><span lang="zh-CN">永不爆仓：未达 8/12 时段头矿 6H 自动退回 95% 本金（止损 5% 销毁）、6H 后退回 90% 本金（止损 10% 销毁），另烧半池；异常中止 100% 无损退本。</span><span lang="en">No liquidation: failed rounds auto-refund 95% (First 6H · 5% Stop-Loss) or 90% (10% Stop-Loss) plus burn half the pool; aborted rounds refund 100%.</span></p>
-        <p><span lang="zh-CN">24H 锁仓期内随时支持提前解押（退 85% 本金、扣 15% 永久销毁）；进入 12H 冲价期封盘禁进禁出。</span><span lang="en">During the 24H lock window you may Early Exit anytime (85% refunded, 15% burned); 12H Push is locked.</span></p>
+        <p class="paper-risk" id="principal-risk"><span lang="zh-CN">永不爆仓 · 自动止损：未达 8/12 时段头矿 6H 自动退回 95% 本金（止损 5% 销毁）、6H 后退回 90% 本金（止损 10% 销毁），另烧半池；24H 锁仓期内提前解押退 85%（烧 15%）；7 天超时异常中止 100% 无损退本。</span><span lang="en">No liquidation · Auto Stop-Loss: failed rounds auto-refund 95% (First 6H · -5%) or 90% (Standard · -10%) plus burn half the pool; 24H Lock Early Exit refunds 85% (-15%); 7-day AbortRound refunds 100%.</span></p>
         <details class="paper-details">
-          <summary><span lang="zh-CN">查看完整规则</span><span lang="en">Read the full rules</span></summary>
+          <summary><span lang="zh-CN">查看完整合约规则</span><span lang="en">Read the full contract rules</span></summary>
           <div class="paper-details-content">
-            <p><span lang="zh-CN">门槛与上限：最低锁仓 100 A9，全员 1:1 公平分奖，单轮奖金封顶 5× 本金（超额 100% 滚存下轮）。</span><span lang="en">Min & cap: 100 A9 min lock, 1:1 fair split, 5× round reward cap (surplus rolls 100%).</span></p>
-            <p><span lang="zh-CN">14 天逐秒解锁与 3 折急提：通关退 100% 本金 + 20% 秒提，余下 80% 分 14 天逐秒解锁；急用钱可随时对未解锁余额走 3 折急提（7 折销毁；满 14 天后误触零销毁）。</span><span lang="en">20% Instant + 14D Per-Second Unlock & Instant Cashout: 100% principal + 20% Instant + 80% over 14 days; Instant Cashout (30% Now / 70% Burn) applies to unvested balance only (0% burned after Day 14).</span></p>
-            <p><span lang="zh-CN">未通关与空轮：永不爆仓 · 自动止损，头矿 6H 退 95% / 普通退 90%（同地址分段精确记账防追加白嫖），另烧 50% 奖池（50% 滚存）；零锁仓空轮 100% 滚存零销毁。</span><span lang="en">No Liquidation · Auto Stop-Loss & empty rounds: 95% (First 6H) / 90% (late) split-ledger refund + 50% pool burn; zero-lock rounds roll 100% with zero burn.</span></p>
-            <p><span lang="zh-CN">安全逃生舱：7 天超时可无许可 AbortRound 100% 无损退本，具备完整 bounce 回滚与 O(1) 重放恢复。</span><span lang="en">Escape hatch: 7d permissionless AbortRound refunds 100% principal, with bounce rollback & O(1) retry.</span></p>
+            <p><span lang="zh-CN">门槛与上限：最低锁仓 100 A9，全员 1:1 公平分奖，单轮奖金封顶 5× 本金（超额 100% 滚存下轮）。</span><span lang="en">Min &amp; cap: 100 A9 min lock, 1:1 fair split, 5× round reward cap (surplus rolls 100%).</span></p>
+            <p><span lang="zh-CN">14 天逐秒解锁与 3 折急提：通关退 100% 本金 + 20% 秒提，余下 80% 分 14 天逐秒解锁；随时可对未解锁余额执行 3 折急提（第 0 天合计 44% 秒提 / 56% 销毁；满 14 天后误触零销毁）。</span><span lang="en">20% Instant + 14D Per-Second Unlock &amp; Early Withdrawal: 100% principal + 20% instant + 80% over 14 days; early withdrawal (30% now / 70% burn) applies to unvested balance only (44% / 56% on Day 0; 0% burned after Day 14).</span></p>
+            <p><span lang="zh-CN">未通关与空轮：同地址分段精确记账（头矿 6H 仓与普通仓分别按 5% / 10% 止损，防追加套利），另烧 50% 奖池（50% 滚存）；零锁仓空轮 100% 滚存零销毁。</span><span lang="en">Split-ledger stop-loss &amp; empty rounds: First 6H and late entries are tracked separately (5% / 10% stop-loss) plus 50% pool burn; zero-lock rounds roll 100% with zero burn.</span></p>
+            <p><span lang="zh-CN">安全逃生舱：7 天超时可无许可 AbortRound 100% 无损退本，具备完整 bounce 回滚与 O(1) 重放恢复。</span><span lang="en">Escape hatch: 7d permissionless AbortRound refunds 100% principal, with bounce rollback &amp; O(1) retry.</span></p>
           </div>
         </details>
       </div>
     </section>
+
     <section class="paper-chapter" id="token-data">
-      <div class="chapter-head">
-        <h2 class="sec-title"><span lang="zh-CN">供应、奖池与销毁</span><span lang="en">Supply, reward pools and burns</span></h2>
-        <img class="chapter-art" src="../assets/official-art/reward-vault.svg" alt="" width="180" height="160" loading="lazy" />
+      <div class="paper-chapter-head">
+        <h2><span lang="zh-CN">固定供应与链上合约分配</span><span lang="en">Fixed supply and on-chain allocation</span></h2>
+        <img class="paper-chapter-art" src="../assets/official-art/reward-vault.svg" alt="" width="62" height="55" loading="lazy" />
       </div>
       <div class="paper-body">
         <dl class="paper-metrics">
-          <div><dt><span lang="zh-CN">固定总供应</span><span lang="en">Fixed supply</span></dt><dd>10,000,000,000 A9</dd></div>
-          <div><dt><span lang="zh-CN">闯关奖励池</span><span lang="en">Challenge pool</span></dt><dd>7,000,000,000 A9</dd></div>
-          <div><dt><span lang="zh-CN">团队池</span><span lang="en">Team pool</span></dt><dd>1,200,000,000 A9</dd></div>
+          <div><dt><span lang="zh-CN">固定总供应</span><span lang="en">Fixed supply</span></dt><dd class="mono">10,000,000,000 A9</dd></div>
+          <div><dt><span lang="zh-CN">链上闯关奖池（70%）</span><span lang="en">On-chain reward pool (70%)</span></dt><dd class="mono">7,000,000,000 A9</dd></div>
+          <div><dt><span lang="zh-CN">团队涨价解锁池（12%）</span><span lang="en">Price-unlock team pool (12%)</span></dt><dd class="mono">1,200,000,000 A9</dd></div>
+          <div><dt><span lang="zh-CN">国库与生态预留（18%）</span><span lang="en">Treasury &amp; ecosystem reserve (18%)</span></dt><dd class="mono">1,800,000,000 A9</dd></div>
         </dl>
-        <div class="paper-meter supply-meter" aria-hidden="true"><i style="--part:70"></i><i style="--part:12"></i><i style="--part:18"></i></div>
+        <div class="paper-meter supply-meter" aria-hidden="true"><i class="part-70"></i><i class="part-12"></i><i class="part-18"></i></div>
         <details class="paper-details">
-          <summary><span lang="zh-CN">查看完整规则</span><span lang="en">Read the full rules</span></summary>
+          <summary><span lang="zh-CN">查看完整合约分配规则</span><span lang="en">Read the full contract allocation rules</span></summary>
           <div class="paper-details-content">
-            <p><span lang="zh-CN">A9 固定总供应为 10,000,000,000 A9。标准 TEP-74 JettonMaster 一次铸完后永久弃权。</span><span lang="en">A9 has a fixed supply of 10,000,000,000 A9. The standard TEP-74 JettonMaster mints the supply once and permanently relinquishes minting authority.</span></p>
-            <p><span lang="zh-CN">闯关奖励池共 7,000,000,000 A9，每轮基础 700,000,000 A9 加滚存。团队池共 1,200,000,000 A9，每轮基础 120,000,000 A9 加滚存，按实际发放比例释放。</span><span lang="en">The challenge pool holds 7,000,000,000 A9, with a base of 700,000,000 A9 per round plus carry-over. The team pool holds 1,200,000,000 A9, with a base of 120,000,000 A9 per round plus carry-over, released in proportion to actual distributions.</span></p>
-            <p><span lang="zh-CN">链上累计销毁和当前剩余供应以可核验的链上数据为准。</span><span lang="en">Cumulative burns and remaining supply depend on verifiable on-chain data.</span></p>
+            <p><span lang="zh-CN">A9 固定总供应为 10,000,000,000 A9。标准 TEP-74 JettonMaster 一次铸完后永久弃权（admin_address = addr_none），不可增发、不可冻结。</span><span lang="en">A9 has a fixed supply of 10,000,000,000 A9. The standard TEP-74 JettonMaster mints the supply once and permanently renounces minting authority (admin_address = addr_none).</span></p>
+            <p><span lang="zh-CN">部署时由国库一次性向 RoundController 注入 8,200,000,000 A9：其中 7,000,000,000 A9 为闯关奖池（每轮基础 700,000,000 A9 加滚存），1,200,000,000 A9 为团队池（每轮基础 120,000,000 A9 加滚存，严格按每轮实发比例同步涨价解锁）。</span><span lang="en">At deployment, treasury funds RoundController once with 8,200,000,000 A9: 7,000,000,000 A9 for the challenge pool (700,000,000 base/round + carry-over) and 1,200,000,000 A9 for the team pool (120,000,000 base/round + carry-over, unlocked strictly in proportion to passed rounds).</span></p>
           </div>
         </details>
       </div>
     </section>
+
     <section class="paper-chapter" id="scenarios">
-      <div class="chapter-head">
-        <h2 class="sec-title"><span lang="zh-CN">收益与损失试算</span><span lang="en">Illustrative rewards and losses</span></h2>
-        <img class="chapter-art" src="../assets/official-art/reward-crystal.svg" alt="" width="160" height="176" loading="lazy" />
+      <div class="paper-chapter-head">
+        <h2><span lang="zh-CN">收益、止损、急提与 Gas 试算</span><span lang="en">Illustrative payouts, stop-loss & Gas</span></h2>
+        <img class="paper-chapter-art" src="../assets/official-art/reward-crystal.svg" alt="" width="56" height="62" loading="lazy" />
       </div>
       <div class="paper-body">
         <div class="paper-scenario-input">
-          <label for="paper-principal"><span lang="zh-CN">示例实缴本金（A9）</span><span lang="en">Illustrative principal (A9)</span></label>
-          <input class="sim-input" id="paper-principal" type="number" min="100" max="10000000000" step="1" value="1000" aria-describedby="paper-input-error" />
+          <label for="paper-principal"><span lang="zh-CN">示例实缴本金（A9，最低 100）</span><span lang="en">Illustrative principal (A9, min 100)</span></label>
+          <input class="sim-input mono" id="paper-principal" type="number" min="100" max="10000000000" step="1" value="1000" aria-describedby="paper-input-error" />
           <p id="paper-input-error" hidden><span lang="zh-CN">请输入 100 至 10,000,000,000 之间的整数。</span><span lang="en">Enter a whole number from 100 to 10,000,000,000.</span></p>
         </div>
         <div class="paper-outcomes" aria-live="polite" aria-atomic="true">
           <article class="paper-outcome paper-pass">
-            <h3><span lang="zh-CN">通关（≥ 8/12）</span><span lang="en">Pass (≥ 8/12)</span></h3>
-            <p><span lang="zh-CN">单轮奖金封顶（5×）</span><span lang="en">Round reward cap (5×)</span></p>
+            <h3><span lang="zh-CN">通关封顶（5×）</span><span lang="en">Pass Cap (5×)</span></h3>
+            <p><span lang="zh-CN">单轮奖金上限（另退 100% 本金）</span><span lang="en">Max round reward (+100% principal)</span></p>
             <strong id="paper-reward-cap">5,000 A9</strong>
           </article>
-          <article class="paper-outcome paper-fail">
-            <h3><span lang="zh-CN">未通关（普通止损）</span><span lang="en">Fail (10% Stop-Loss)</span></h3>
-            <p><span lang="zh-CN">最大止损销毁（10%）</span><span lang="en">Max stop-loss burn (10%)</span></p>
-            <strong id="paper-burn">100 A9</strong>
+          <article class="paper-outcome paper-cashout">
+            <h3><span lang="zh-CN">第 0 天 3 折急提</span><span lang="en">Day 0 Cashout (44%)</span></h3>
+            <p><span lang="zh-CN">5× 满奖按 44% 秒提（56% 销毁）</span><span lang="en">44% instant of 5× cap (56% burned)</span></p>
+            <strong id="paper-cashout">2,200 A9</strong>
           </article>
           <article class="paper-outcome paper-abort">
-            <h3><span lang="zh-CN">头矿 6H 退本</span><span lang="en">First 6H Refund</span></h3>
-            <p><span lang="zh-CN">未通关自动退本（95%）</span><span lang="en">Auto refund on fail (95%)</span></p>
+            <h3><span lang="zh-CN">头矿 6H 退本（95%）</span><span lang="en">First 6H Refund (95%)</span></h3>
+            <p><span lang="zh-CN">未通关自动退本（止损 5%）</span><span lang="en">Auto refund on miss (-5% burn)</span></p>
             <strong id="paper-refund">950 A9</strong>
           </article>
+          <article class="paper-outcome paper-fail">
+            <h3><span lang="zh-CN">普通止损（10%）</span><span lang="en">Standard Stop-Loss (10%)</span></h3>
+            <p><span lang="zh-CN">6H–24H 未通关销毁（退 90%）</span><span lang="en">6H–24H miss burn (90% refunded)</span></p>
+            <strong id="paper-burn">100 A9</strong>
+          </article>
+          <article class="paper-outcome paper-fail">
+            <h3><span lang="zh-CN">提前解押退本（85%）</span><span lang="en">Early Exit Refund (85%)</span></h3>
+            <p><span lang="zh-CN">24H 锁仓期内解押（烧 15%）</span><span lang="en">Exit during 24H lock (-15% burn)</span></p>
+            <strong id="paper-early-exit">850 A9</strong>
+          </article>
         </div>
-        <p class="paper-risk"><span lang="zh-CN">5× 是单轮奖金封顶（全员 1:1 公平平分，超额 100% 滚存下轮）；头矿 6H 仅止损 5%（退 95%），7 天超时 AbortRound 100% 退本。</span><span lang="en">5× is the round reward cap (1:1 fair split, surplus rolls 100%); First 6H carries only 5% Stop-Loss (95% refund), and 7d AbortRound refunds 100%.</span></p>
-        <details class="paper-details">
-          <summary><span lang="zh-CN">查看完整规则</span><span lang="en">Read the full rules</span></summary>
-          <div class="paper-details-content">
-            <p><span lang="zh-CN">示例：1,000 A9 本金的单轮奖金封顶 5,000 A9；未通关永不爆仓，头矿 6H 自动退回 950 A9（烧 50 A9），6H 后退回 900 A9（烧 100 A9）。</span><span lang="en">Example: 1,000 A9 caps at 5,000 A9; on fail, First 6H auto-refunds 950 A9 (50 burned) and late entry refunds 900 A9 (100 burned).</span></p>
-          </div>
-        </details>
+        <p class="paper-risk"><span lang="zh-CN">链上合约附带 Gas（GRAM，余量原路退回）：锁仓 0.30 GRAM · 常规领奖/退本 0.22 GRAM · 3 折急提/提前解押双路径 0.34 GRAM。</span><span lang="en">Attached contract gas (GRAM, excess refunded): Stake 0.30 · Standard claim/refund 0.22 · Early withdrawal / Early exit dual-path 0.34 GRAM.</span></p>
       </div>
     </section>
+
     <section class="paper-chapter" id="verification">
-      <div class="chapter-head">
-        <h2 class="sec-title"><span lang="zh-CN">链上验真</span><span lang="en">On-chain verification</span></h2>
-        <img class="chapter-art" src="../assets/official-art/verification-ticket.svg" alt="" width="184" height="128" loading="lazy" />
+      <div class="paper-chapter-head">
+        <h2><span lang="zh-CN">链上验真</span><span lang="en">On-chain verification</span></h2>
+        <img class="paper-chapter-art" src="../assets/official-art/verification-ticket.svg" alt="" width="66" height="46" loading="lazy" />
       </div>
       <div class="paper-body">
         <div class="paper-proof">
@@ -186,20 +208,20 @@
           </article>
           <article>
             <h3><span lang="zh-CN">奖励与领取</span><span lang="en">Rewards and claims</span></h3>
-            <p><span lang="zh-CN">按凭证核对当轮分配、待解锁份额和已确认的领取记录。核对奖励时将退回本金单独列账。</span><span lang="en">Use the ticket to check the allocation, locked slices and confirmed claims. Track returned principal separately from rewards.</span></p>
+            <p><span lang="zh-CN">按凭证核对当轮分配、14 天待解锁份额和已确认的领取/急提销毁记录。核对奖励时将退回本金单独列账。</span><span lang="en">Use the ticket to check the allocation, 14D unvested slices and confirmed claim/cashout records. Track returned principal separately from rewards.</span></p>
           </article>
         </div>
         <ul class="paper-tiles">
-          <li><strong>JettonMaster</strong><span lang="zh-CN">核对代币主合约</span><span lang="en">Check the token master</span></li>
-          <li><strong>JettonWallet</strong><span lang="zh-CN">核对代币钱包</span><span lang="en">Check the token wallet</span></li>
-          <li><strong>RoundController</strong><span lang="zh-CN">核对轮次与结算</span><span lang="en">Check the round and settlement</span></li>
-          <li><strong>StakeTicket</strong><span lang="zh-CN">核对凭证、领取与退款</span><span lang="en">Check the ticket, claims and refunds</span></li>
+          <li><strong>JettonMaster</strong><span lang="zh-CN">核对代币主合约与固定供应</span><span lang="en">Check the token master & fixed supply</span></li>
+          <li><strong>JettonWallet</strong><span lang="zh-CN">核对个人代币钱包余额</span><span lang="en">Check personal token wallet balances</span></li>
+          <li><strong>RoundController</strong><span lang="zh-CN">核对轮次目标价、TWAP 与结算</span><span lang="en">Check targets, TWAP and settlements</span></li>
+          <li><strong>StakeTicket</strong><span lang="zh-CN">核对个人凭证、领取与退本</span><span lang="en">Check personal tickets, claims & refunds</span></li>
         </ul>
         <details class="paper-details">
           <summary><span lang="zh-CN">查看完整规则</span><span lang="en">Read the full rules</span></summary>
           <div class="paper-details-content">
-            <p><span lang="zh-CN">四个合约分别是 JettonMaster、JettonWallet、RoundController 和 StakeTicket。核对时查看对应网络的代币主合约、轮次结算交易、个人凭证及领取或退款记录。</span><span lang="en">The four contracts are JettonMaster, JettonWallet, RoundController and StakeTicket. Check the token master, round settlement transaction, individual ticket and claim or refund history on the corresponding network.</span></p>
-            <p><span lang="zh-CN">本页对应 v17.0 涨价解锁主网唯一合约规则。链上地址与交易以正式发布并核验的记录为准。</span><span lang="en">This edition describes the canonical v17.0 Price-Unlock mainnet contract rules. Use published, verified records for contract addresses and transactions.</span></p>
+            <p><span lang="zh-CN">四个核心合约分别为 JettonMaster、JettonWallet、RoundController 和 StakeTicket。核对时查看对应网络的代币主合约、轮次结算交易、个人凭证及领取或退款记录。</span><span lang="en">The four core contracts are JettonMaster, JettonWallet, RoundController and StakeTicket. Check the token master, round settlement transaction, individual ticket and claim or refund history on the corresponding network.</span></p>
+            <p><span lang="zh-CN">本页对应 v17.0 涨价解锁主网唯一合约规则。链上地址与交易以正式发布并核验的记录为准，代币元数据见 <a href="../a9.json" target="_blank" rel="noopener">a9.json</a>。</span><span lang="en">This edition describes the canonical v17.0 Price-Unlock mainnet contract rules. Use published, verified records for contract addresses and transactions; see <a href="../a9.json" target="_blank" rel="noopener">a9.json</a> for token metadata.</span></p>
           </div>
         </details>
       </div>
