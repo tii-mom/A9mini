@@ -127,11 +127,11 @@ function canonicalHash(value) {
   return bytes.toString('hex');
 }
 
-export async function loadLockedCodeHashes(deployBundle = bundle) {
+export async function loadLockedCodeHashes(deployBundle = bundle, readArtifact = readFileSync) {
   const hashes = {};
   for (const name of ['JettonMaster', 'JettonWallet', 'RoundController', 'StakeTicket']) {
     const relPath = `build/${name}.json`;
-    const file = readFileSync(resolve(REPO_ROOT, 'v17', relPath));
+    const file = readArtifact(resolve(REPO_ROOT, 'v17', relPath));
     const locked = deployBundle.artifactsSha256.find((a) => a.relPath === relPath)?.sha256;
     if (!locked || createHash('sha256').update(file).digest('hex') !== locked) fail('LOCKED_ARTIFACT_MISMATCH');
     hashes[name] = await parseConsoleBoc(JSON.parse(file).code_boc64).hashHex();

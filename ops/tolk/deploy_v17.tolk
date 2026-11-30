@@ -20,6 +20,12 @@ fun reqInt(name: string): int {
     return v!;
 }
 
+fun reqPoolAmount(name: string): int {
+    val amount = env<int>(name);
+    assert (amount != null && amount! >= 0 && amount! <= 8_200_000_000_000_000_000) throw Errors.BadInput;
+    return amount!;
+}
+
 fun reqAddr(name: string): address {
     val v = env<address>(name);
     if (v == null) { Assert.fail(format("missing {}", name)); }
@@ -95,9 +101,10 @@ fun main() {
     val ticketCode = build("StakeTicket");
 
     val totalSupply = reqInt("A9_TOTAL_SUPPLY_RAW") as coins;
-    val rewardPool = reqInt("A9_REWARD_POOL_RAW") as uint128;
-    val teamPool = reqInt("A9_TEAM_POOL_RAW") as uint128;
-    val rcFunding = reqInt("A9_RC_FUNDING_RAW") as coins;
+    val rewardPool = reqPoolAmount("A9_REWARD_POOL_RAW") as uint128;
+    val teamPool = reqPoolAmount("A9_TEAM_POOL_RAW") as uint128;
+    val rcFunding = reqPoolAmount("A9_RC_FUNDING_RAW") as coins;
+    assert (rcFunding == rewardPool + teamPool && rcFunding <= 8_200_000_000_000_000_000) throw Errors.BadInput;
     val tonMaster = reqInt("A9_TON_MASTER") as coins;
     val mintTotal = reqInt("A9_TON_MINT_TOTAL") as coins;
     val mintFwd = reqInt("A9_TON_MINT_FORWARD") as coins;
@@ -138,6 +145,7 @@ fun main() {
             observationSeconds: reqInt("A9_OBS_SECONDS") as uint32,
             candleCount: reqInt("A9_CANDLE_COUNT") as uint8,
             minQualifiedCandles: reqInt("A9_MIN_QUALIFIED") as uint8,
+            roleTimelockSeconds: reqInt("A9_ROLE_TIMELOCK_SECONDS") as uint32,
             abortTimeoutSeconds: reqInt("A9_ABORT_TIMEOUT_SECONDS") as uint32,
             vestingSeconds: reqInt("A9_VESTING_SECONDS") as uint32,
         }.toCell(),
@@ -289,7 +297,7 @@ fun main() {
         }), "step3-deploy-rc");
     }
 
-    // 4. Fund RoundController with 8.2B A9 (forward_ton_amount = 0, idempotent resume)
+    // 4. Fund RoundController with initial batch (forward_ton_amount = 0, idempotent resume)
     if (net.runGetMethod<address>(controller, "get_jetton_wallet_address") != rcWallet) {
         Assert.fail("RoundController jetton wallet address mismatch");
     }
@@ -299,7 +307,7 @@ fun main() {
     }
 
     if (rcBalBefore == rcFunding) {
-        println("[4/4] SKIP: RoundController already funded with 8.2B A9.");
+        println("[4/4] SKIP: RoundController already funded with initial batch.");
     } else if (rcBalBefore == 0) {
         val needTreasuryFund = tonFunding + ton("0.1");
         if (scripts.fetchAccountBalance(treasury.address) < needTreasuryFund) {
@@ -309,7 +317,7 @@ fun main() {
         if (treasuryA9Before < rcFunding) {
             Assert.fail(format("insufficient treasury A9 balance ({} < {})", treasuryA9Before, rcFunding));
         }
-        println("[4/4] Funding RoundController with 8.2B A9...");
+        println("[4/4] Funding RoundController with initial batch...");
         val transferBody = beginCell()
             .storeUint(OP_JETTON_TRANSFER, 32)
             .storeUint(2, 64)
@@ -330,7 +338,7 @@ fun main() {
         Assert.fail(format("unexpected RoundController A9 balance before funding: {}", rcBalBefore));
     }
 
-    val rcBal = net.runGetMethod<JettonWalletDataReply>(rcWallet, "get_wallet_data").jettonBalance;
+    val rcBal = scripts.isContractDeployed(rcWallet) ? net.runGetMethod<JettonWalletDataReply>(rcWallet, "get_wallet_data").jettonBalance : 0;
     val treasuryA9After = net.runGetMethod<JettonWalletDataReply>(treasuryWallet, "get_wallet_data").jettonBalance;
     if (rcBal != rcFunding) { Assert.fail("RC funding balance mismatch"); }
     if (rcBal + treasuryA9After > totalSupply) { Assert.fail("supply conservation violated"); }

@@ -71,6 +71,7 @@ const env = {
   A9_OBS_SECONDS: String(p.timing.observationSeconds),
   A9_CANDLE_COUNT: String(p.timing.candleCount),
   A9_MIN_QUALIFIED: String(p.timing.minQualifiedCandles),
+  A9_ROLE_TIMELOCK_SECONDS: String(p.timing.roleTimelockSeconds),
   A9_ABORT_TIMEOUT_SECONDS: String(p.timing.abortTimeoutSeconds),
   A9_VESTING_SECONDS: String(p.timing.vestingSeconds),
   A9_TON_MASTER: p.deployTon.jettonMaster,

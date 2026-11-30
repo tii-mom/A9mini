@@ -46,13 +46,14 @@ const PROD_TIMING = {
   observationSeconds: 43200,      // 12H 冲价
   candleCount: 12,
   minQualifiedCandles: 8,
+  roleTimelockSeconds: 172800,
   abortTimeoutSeconds: 604800,
   vestingSeconds: 1209600,        // 14 天逐秒解锁（80% / 14d）
 };
 
 export const PROFILES = {
   testnet: {
-    version: '17.0.0',
+    version: '17.1.0',
     network: 'testnet',
     profile: 'testnet',
     supply: SHARED_SUPPLY,
@@ -68,7 +69,7 @@ export const PROFILES = {
     promoHotWallet: { userFeeTon: '0.06', transferGasTon: '0.05' },
   },
   'testnet-fast': {
-    version: '17.0.0',
+    version: '17.1.0',
     network: 'testnet',
     profile: 'testnet-fast',
     supply: SHARED_SUPPLY,
@@ -79,6 +80,7 @@ export const PROFILES = {
       observationSeconds: 60,
       candleCount: 12,
       minQualifiedCandles: 8,
+      roleTimelockSeconds: 60,
       abortTimeoutSeconds: 120,
       vestingSeconds: 600,
     },
@@ -92,7 +94,7 @@ export const PROFILES = {
     promoHotWallet: { userFeeTon: '0.06', transferGasTon: '0.05' },
   },
   mainnet: {
-    version: '17.0.0',
+    version: '17.1.0',
     network: 'mainnet',
     profile: 'mainnet',
     supply: SHARED_SUPPLY,
@@ -109,15 +111,21 @@ export const PROFILES = {
   },
 };
 
-export function loadParams(profileName = 'testnet') {
-  const data = PROFILES[profileName];
-  if (!data) throw new Error(`unknown profile: ${profileName} (expected: ${Object.keys(PROFILES).join(', ')})`);
+export function loadParams(profileName = 'testnet', overrides = {}) {
+  const profile = PROFILES[profileName];
+  if (!profile) throw new Error(`unknown profile: ${profileName} (expected: ${Object.keys(PROFILES).join(', ')})`);
+  const data = { ...profile, supply: { ...profile.supply } };
+  for (const [field, key] of Object.entries({rewardPoolRaw: "A9_REWARD_POOL_RAW", teamPoolRaw: "A9_TEAM_POOL_RAW", rcFundingRaw: "A9_RC_FUNDING_RAW"})) {
+    if (overrides[key] === undefined) continue;
+    if (!/^\d+$/.test(overrides[key])) throw new Error(`expected an unsigned integer for ${key}`);
+    data.supply[field] = overrides[key];
+  }
   validateParams(data);
   return { profile: profileName, data };
 }
 
 export function validateParams(p) {
-  if (p.version !== '17.0.0') throw new Error(`unexpected version: ${p.version}`);
+  if (p.version !== '17.1.0') throw new Error(`unexpected version: ${p.version}`);
   if (p.network !== 'testnet' && p.network !== 'mainnet') {
     throw new Error(`network must be testnet or mainnet, got ${p.network}`);
   }
@@ -127,7 +135,7 @@ export function validateParams(p) {
   const funding = BigInt(p.supply.rcFundingRaw);
   if (total !== 10_000_000_000_000_000_000n) throw new Error('totalSupplyRaw must be 10B * 1e9');
   if (reward + team !== funding) throw new Error('rewardPoolRaw + teamPoolRaw must equal rcFundingRaw');
-  if (funding > total) throw new Error('rcFundingRaw exceeds totalSupplyRaw');
+  if (reward < 0n || team < 0n || funding > 8_200_000_000n * A9) throw new Error('invalid initial pool funding');
   if (BigInt(p.econ.minStakeRaw) <= 0n) throw new Error('minStakeRaw must be positive');
   if (p.timing.minQualifiedCandles > p.timing.candleCount || p.timing.candleCount <= 0) {
     throw new Error('invalid candleCount / minQualifiedCandles');
@@ -495,6 +503,7 @@ export function verifyActonWalletsReadOnly({
     A9_OBS_SECONDS: String(params.timing.observationSeconds),
     A9_CANDLE_COUNT: String(params.timing.candleCount),
     A9_MIN_QUALIFIED: String(params.timing.minQualifiedCandles),
+    A9_ROLE_TIMELOCK_SECONDS: String(params.timing.roleTimelockSeconds),
     A9_ABORT_TIMEOUT_SECONDS: String(params.timing.abortTimeoutSeconds),
     A9_VESTING_SECONDS: String(params.timing.vestingSeconds),
     A9_TON_MASTER: params.deployTon.jettonMaster,
@@ -557,7 +566,7 @@ export function validateDeployPreflight({
   resolveWallets = true,
   requireDeployWalletNames = true,
 } = {}) {
-  const { profile: resolvedProfile, data: params } = loadParams(profile);
+  const { profile: resolvedProfile, data: params } = loadParams(profile, protocol === "v17" ? env : {});
   const protocolRoot = resolveProtocolRoot(protocol);
   const artifacts = verifyV15Artifacts(protocolRoot);
 

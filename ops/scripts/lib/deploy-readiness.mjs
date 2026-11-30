@@ -58,6 +58,7 @@ export async function verifyLockedBundle({ params, protocolRoot, artifacts, read
   if (createHash('sha256').update(bytes).digest('hex') !== LOCKED_BUNDLE_SHA256) fail('BUNDLE_FINGERPRINT_MISMATCH');
   const bundle = JSON.parse(String(bytes));
   if (bundle.network !== 'mainnet' || bundle.chainId !== '-239' || bundle.protocolVersion !== '17.0.0') fail('BUNDLE_NETWORK_OR_PROTOCOL_MISMATCH');
+  if (bundle.protocolVersion !== params.version) fail('BUNDLE_VERSION_MISMATCH');
   if (JSON.stringify(bundle.timing) !== JSON.stringify(params.timing)
     || Object.keys(params.supply).some((k) => String(bundle.supply?.[k]) !== String(params.supply[k]))) fail('BUNDLE_PARAMETERS_MISMATCH');
   if (artifacts.some((a) => !bundle.artifactsSha256.some((b) => b.relPath === a.relPath && b.sha256 === a.sha256))) fail('BUNDLE_ARTIFACT_MISMATCH');
@@ -132,21 +133,27 @@ export async function verifySignerSources({ manifest, bundle, env, protocolRoot,
   return checked;
 }
 
-export async function checkDeploymentReadiness({
-  protocol = 'v17', profile = 'testnet', env = process.env, execute = false,
-  deploymentMode = 'local', signerManifest = null, fetchImpl = globalThis.fetch,
-  spawnImpl = spawnSync, rpcTimeoutMs = 10000,
+export async function checkDeploymentReadiness(options = {}) {
+  const external = options.deploymentMode === 'external';
+  let preflight;
+  try {
+    preflight = validateDeployPreflight({ protocol: options.protocol, profile: options.profile,
+      env: options.env, spawnImpl: options.spawnImpl, strict: false, execute: false,
+      resolveWallets: !external, requireDeployWalletNames: !external });
+  } catch {
+    const checks = { static: false, rpc: false, bundle: false, signers: false, metadata: false };
+    return { readyForExecute: false, readyForExternalDeployment: false, checks, errors: ['STATIC_PREFLIGHT_FAILED'] };
+  }
+  return evaluateDeploymentReadiness(preflight, options);
+}
+
+export async function evaluateDeploymentReadiness(preflight, {
+  protocol = 'v17', env = process.env, execute = false, deploymentMode = 'local',
+  signerManifest = null, fetchImpl = globalThis.fetch, spawnImpl = spawnSync, rpcTimeoutMs = 10000,
 } = {}) {
   const errors = [];
   const checks = { static: false, rpc: false, bundle: false, signers: false, metadata: false };
   const external = deploymentMode === 'external';
-  let preflight;
-  try {
-    preflight = validateDeployPreflight({ protocol, profile, env, strict: false, execute: false, spawnImpl,
-      resolveWallets: !external, requireDeployWalletNames: !external });
-  } catch {
-    return { readyForExecute: false, readyForExternalDeployment: false, checks, errors: ['STATIC_PREFLIGHT_FAILED'] };
-  }
   errors.push(...preflight.missing, ...preflight.invalid);
   checks.static = errors.length === 0;
   if (!['local', 'external'].includes(deploymentMode)) errors.push('DEPLOYMENT_MODE_INVALID');

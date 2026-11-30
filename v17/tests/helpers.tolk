@@ -111,7 +111,7 @@ fun deployMaster(admin: address): address {
     return addr;
 }
 
-fun setup(): Env {
+fun setup(reward: uint128 = REWARD_POOL, teamBudget: uint128 = TEAM_POOL): Env {
     testing.setNow(T0);
     val treasury = testing.treasury("v17-treasury");
     val keeper = testing.treasury("v17-keeper");
@@ -170,9 +170,9 @@ fun setup(): Env {
         rounds: [],
         currentRoundId: 0,
         successCount: 0,
-        poolRemainingRaw: REWARD_POOL,
+        poolRemainingRaw: reward,
         carryRaw: 0,
-        teamPoolRemainingRaw: TEAM_POOL,
+        teamPoolRemainingRaw: teamBudget,
         teamCarryRaw: 0,
         lastSuccessAt: 0,
         endAt: 0,
@@ -198,8 +198,8 @@ fun setup(): Env {
     };
     expect(net.runGetMethod<address>(rc, "get_jetton_wallet_address")).toEqual(env.rcWallet);
 
-    transfer(treasury.address, env.treasuryWallet, rc, RC_FUNDING, 0, emptyPayload(), ton("0.2"));
-    expect(balanceOf(env, rc)).toEqual(RC_FUNDING);
+    transfer(treasury.address, env.treasuryWallet, rc, (reward + teamBudget) as coins, 0, emptyPayload(), ton("0.2"));
+    expect(balanceOf(env, rc)).toEqual((reward + teamBudget) as coins);
     return env;
 }
 

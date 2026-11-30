@@ -6,7 +6,9 @@ import { cellFromBits, serializeBoc } from '../../worker/src/ton-cell.mjs';
 import { parseTonAddress } from '../../a9-mini-app/js/v15-tx.js';
 
 const bundle = JSON.parse(readFileSync(new URL('../deploy-console/bundle-mainnet-v17.0.json', import.meta.url)));
-const hashes = await loadLockedCodeHashes(bundle);
+await assert.rejects(loadLockedCodeHashes(bundle), /LOCKED_ARTIFACT_MISMATCH/);
+const hashes = await loadLockedCodeHashes(bundle, file => readFileSync(file.endsWith('/RoundController.json')
+  ? new URL('./fixtures/v17.0/RoundController.json', import.meta.url) : file));
 const total = '10000000000000000000';
 const funding = '8200000000000000000';
 const key = (a) => {
@@ -45,7 +47,7 @@ async function fixture({ stage = 0 } = {}) {
     const { address, method } = JSON.parse(opts.body);
     return getters.get(method === 'get_jetton_data' ? method : key(address));
   };
-  return { accounts, getters, fetchJson, read: () => queryLiveDeployStatusOnce({ deployBundle: bundle, fetchJson }) };
+  return { accounts, getters, fetchJson, read: () => queryLiveDeployStatusOnce({ lockedCodeHashes: hashes, deployBundle: bundle, fetchJson }) };
 }
 const blocked = (r) => {
   assert.equal(r.verified, false);
@@ -71,7 +73,7 @@ test('Deployment console: all five stages unlock only their verified next action
 
 test('Deployment console: absent account list, missing address, duplicate, invalid balance, and RPC failure fail closed', async () => {
   for (const response of [{}, null, { accounts: [] }, { ok: false, accounts: [] }]) {
-    blocked(await queryLiveDeployStatusOnce({ fetchJson: async () => response }));
+    blocked(await queryLiveDeployStatusOnce({ lockedCodeHashes: hashes, fetchJson: async () => response }));
   }
   for (const mutate of [
     (f) => f.accounts.pop(),
@@ -80,7 +82,7 @@ test('Deployment console: absent account list, missing address, duplicate, inval
     (f) => { f.accounts[0].balance = '-1'; },
     (f) => { f.accounts[0].status = 'frozen'; },
   ]) { const f = await fixture(); mutate(f); blocked(await f.read()); }
-  blocked(await queryLiveDeployStatusOnce({ fetchJson: async () => { throw new Error('HTTP 403: private upstream content'); } }));
+  blocked(await queryLiveDeployStatusOnce({ lockedCodeHashes: hashes, fetchJson: async () => { throw new Error('HTTP 403: private upstream content'); } }));
 });
 
 test('Deployment console: missing/failed getter cannot re-enable MintOnce after deployment', async () => {

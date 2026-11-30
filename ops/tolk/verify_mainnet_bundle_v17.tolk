@@ -58,6 +58,10 @@ fun assertSuccessTx(txs: SendResultList, label: string) {
 }
 
 fun main() {
+    val rewardPool = env<int>("A9_REWARD_POOL_RAW") ?? 7_000_000_000_000_000_000;
+    val teamPool = env<int>("A9_TEAM_POOL_RAW") ?? 1_200_000_000_000_000_000;
+    val rcFunding = env<int>("A9_RC_FUNDING_RAW") ?? 8_200_000_000_000_000_000;
+    assert (rewardPool >= 0 && teamPool >= 0 && rcFunding == rewardPool + teamPool && rcFunding <= 8_200_000_000_000_000_000) throw Errors.BadInput;
     val deployer = parseAddress(reqEnvStr("A9_V_DEPLOYER"));
     val treasury = parseAddress(reqEnvStr("A9_V_TREASURY"));
     val keeper = parseAddress(reqEnvStr("A9_V_KEEPER"));
@@ -73,7 +77,6 @@ fun main() {
     val topUpBody = parseCellFromBase64(reqEnvStr("A9_V_TOPUP_B64"));
     val mintBody = parseCellFromBase64(reqEnvStr("A9_V_MINT_B64"));
     val dropBody = parseCellFromBase64(reqEnvStr("A9_V_DROP_B64"));
-    val fundBody = parseCellFromBase64(reqEnvStr("A9_V_FUND_B64"));
 
     val masterCode = build("JettonMaster");
     val walletCode = build("JettonWallet");
@@ -96,7 +99,7 @@ fun main() {
 
     val cfg = ProtocolConfig {
         keeper,
-        roundOpener: keeper,
+        roundOpener: parseAddress(env<string>("A9_V_ROUND_OPENER") ?? reqEnvStr("A9_V_KEEPER")),
         jettonMaster: nativeMasterAddr,
         econ: ProtocolEcon {
             teamWallet,
@@ -111,6 +114,7 @@ fun main() {
             observationSeconds: 43200,
             candleCount: 12,
             minQualifiedCandles: 8,
+            roleTimelockSeconds: 172800,
             abortTimeoutSeconds: 604800,
             vestingSeconds: 1209600,
         }.toCell(),
@@ -123,9 +127,9 @@ fun main() {
             rounds: [],
             currentRoundId: 0,
             successCount: 0,
-            poolRemainingRaw: 7_000_000_000_000_000_000,
+            poolRemainingRaw: rewardPool,
             carryRaw: 0,
-            teamPoolRemainingRaw: 1_200_000_000_000_000_000,
+            teamPoolRemainingRaw: teamPool,
             teamCarryRaw: 0,
             lastSuccessAt: 0,
             endAt: 0,
@@ -176,16 +180,19 @@ fun main() {
     assertSuccessTx(r4, "step4-deploy-rc-v17");
     Assert.equal(net.runGetMethod<address>(expRc, "get_jetton_wallet_address"), expRcJw, "rc jetton wallet");
 
-    val r5 = net.send(treasury, createMessage({
-        bounce: true, value: ton("0.20"), dest: expTreasuryJw, body: fundBody,
-    }));
-    assertSuccessTx(r5, "step5-fund-rc-82b");
-    Assert.equal(net.runGetMethod<JettonWalletDataReply>(expRcJw, "get_wallet_data").jettonBalance, 8_200_000_000_000_000_000, "rc 8.2B");
-    Assert.equal(net.runGetMethod<JettonWalletDataReply>(expTreasuryJw, "get_wallet_data").jettonBalance, 1_800_000_000_000_000_000, "treasury 1.8B");
+    if (rcFunding > 0) {
+        val fundBody = parseCellFromBase64(reqEnvStr("A9_V_FUND_B64"));
+        val r5 = net.send(treasury, createMessage({
+            bounce: true, value: ton("0.20"), dest: expTreasuryJw, body: fundBody,
+        }));
+        assertSuccessTx(r5, "step5-fund-initial-batch");
+        Assert.equal(net.runGetMethod<JettonWalletDataReply>(expRcJw, "get_wallet_data").jettonBalance, rcFunding, "RC initial funding");
+    }
+    Assert.equal(net.runGetMethod<JettonWalletDataReply>(expTreasuryJw, "get_wallet_data").jettonBalance, 10_000_000_000_000_000_000 - rcFunding, "treasury after initial batch");
 
     val st = net.runGetMethod<ProtocolStateView>(expRc, "get_protocol_state");
-    Assert.equal(st.poolRemainingRaw, 7_000_000_000_000_000_000 as uint128, "poolRemaining 7B");
-    Assert.equal(st.teamPoolRemainingRaw, 1_200_000_000_000_000_000 as uint128, "teamPoolRemaining 1.2B");
+    Assert.equal(st.poolRemainingRaw, rewardPool as uint128, "initial reward pool");
+    Assert.equal(st.teamPoolRemainingRaw, teamPool as uint128, "initial team pool");
     val r0 = net.runGetMethod<RoundView>(expRc, "get_round", [1]);
     Assert.equal(r0.vestingSeconds, 1209600 as uint32, "vestingSeconds 14d");
     Assert.equal(r0.earlyWindowSeconds, 21600 as uint32, "earlyWindowSeconds 6h");

@@ -77,6 +77,9 @@ enum Errors {
     NotOwner = 237,
     TicketPending = 238,
     NothingToRetry = 240,
+    RoundNotEmpty = 241,
+    NoPendingUpdate = 242,
+    UpdateAlreadyPending = 243,
 }
 
 // ===========================================================================
@@ -98,6 +101,7 @@ struct ProtocolTiming {
     minQualifiedCandles: uint8                       // 主网 >= 8 根达标
     abortTimeoutSeconds: uint32                      // 主网 7 天 = 604,800s
     vestingSeconds: uint32                           // 主网 14 天 = 1,209,600s
+    roleTimelockSeconds: uint32 = 172800
 }
 
 struct ProtocolCodes {
@@ -119,6 +123,7 @@ struct RoundMeta {
     immediateBps: uint16
     lockedTotalRaw: uint128
     stakeCount: uint32
+    baseRewardRaw: uint128
 }
 
 struct RoundData {
@@ -135,6 +140,13 @@ struct RoundData {
     meta: Cell<RoundMeta>
 }
 
+struct PendingRoleUpdate {
+    keeper: address
+    roundOpener: address
+    teamWallet: address
+    executeAfter: uint64
+}
+
 struct Storage {
     config: Cell<ProtocolConfig>
     rounds: map<uint32, RoundData>
@@ -148,17 +160,19 @@ struct Storage {
     endAt: uint64
     pendingTeamReleaseRaw: uint128                   // 团队释放 bounce 回滚滞留额（O(1) 无许可可重试）
     pendingBurnRaw: uint128                          // 销毁 bounce 回滚滞留额（O(1) 无许可可重试）
+    pendingRoleUpdate: Cell<PendingRoleUpdate>? = null
 }
 
 fun Storage.load(): Storage { return Storage.fromCell(contract.getData()); }
 fun Storage.save(self) { contract.setData(self.toCell()); }
 
-fun emptyMeta(): RoundMeta {
+fun initialRoundMeta(baseRewardRaw: uint128): RoundMeta {
     return {
         candleHash: 0 as uint256,
         immediateBps: 0,
         lockedTotalRaw: 0,
         stakeCount: 0,
+        baseRewardRaw,
     };
 }
 
@@ -275,6 +289,22 @@ struct (0x52540002) SettleRound {
     qualifiedCandles: uint8
     candleHash: uint256
 }
+
+const OP_CANCEL_EMPTY_ROUND = 0x52540006;
+struct (0x52540006) CancelEmptyRound { queryId: uint64 }
+const OP_EMERGENCY_ABORT_ROUND = 0x52540007;
+struct (0x52540007) EmergencyAbortRound { queryId: uint64 }
+const OP_PROPOSE_ROLE_UPDATE = 0x52540008;
+struct (0x52540008) ProposeRoleUpdate { queryId: uint64 keeper: address roundOpener: address teamWallet: address }
+const OP_EXECUTE_ROLE_UPDATE = 0x52540009;
+struct (0x52540009) ExecuteRoleUpdate { queryId: uint64 }
+const OP_CANCEL_ROLE_UPDATE = 0x5254000A;
+struct (0x5254000A) CancelRoleUpdate { queryId: uint64 }
+const OP_TOP_UP_POOL = 0x52540011;
+struct (0x5254010B) EvPoolToppedUp { rewardAddRaw: uint128 teamAddRaw: uint128 }
+struct (0x5254010C) EvRoleUpdateProposed { proposal: Cell<PendingRoleUpdate> }
+struct (0x5254010D) EvRoleUpdateExecuted { proposal: Cell<PendingRoleUpdate> }
+struct (0x5254010E) EvRoleUpdateCancelled { proposal: Cell<PendingRoleUpdate> }
 
 struct (0x52540003) AbortRound { queryId: uint64 }
 struct (0x52540005) RetrySettlePayouts { queryId: uint64 }

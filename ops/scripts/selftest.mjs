@@ -250,7 +250,7 @@ test('W2: round-ops enforces explicit --round on open-round, blocks mainnet cand
 
 test('Mainnet preflight hardening: Acton network API key mapping, ample mainnet deployTon, and Basechain-only role guard', () => {
   const m = loadParams('mainnet').data;
-  assert.equal(m.version, '17.0.0');
+  assert.equal(m.version, '17.1.0');
   assert.ok(BigInt(m.deployTon.jettonMaster) >= 500_000_000n);
   assert.ok(BigInt(m.deployTon.mintTotal) >= BigInt(m.deployTon.mintForward) + 100_000_000n);
   assert.ok(BigInt(m.deployTon.roundController) >= 1_500_000_000n);
@@ -325,3 +325,18 @@ test('Mainnet preflight hardening: Acton network API key mapping, ample mainnet 
 });
 
 console.log(`All ${passed} v15 ops self-tests passed.`);
+
+test('v17.1 initial funding conserves the selected batch and timelocks follow profile', () => {
+  const batch = { A9_REWARD_POOL_RAW: '1400000000000000000',
+    A9_TEAM_POOL_RAW: '240000000000000000', A9_RC_FUNDING_RAW: '1640000000000000000' };
+  for (const profile of ['mainnet', 'testnet', 'testnet-fast']) {
+    const {data} = loadParams(profile, batch);
+    assert.equal(data.timing.roleTimelockSeconds, profile === 'testnet-fast' ? 60 : 172800);
+    assert.equal(data.supply.rcFundingRaw, batch.A9_RC_FUNDING_RAW);
+    assert.equal(data.econ.roundRewardRaw, '700000000000000000');
+    assert.equal(data.econ.teamRoundRaw, '120000000000000000');
+  }
+  assert.throws(() => loadParams('testnet', {...batch, A9_RC_FUNDING_RAW:'1'}));
+  assert.throws(() => loadParams('testnet', {A9_REWARD_POOL_RAW:'8200000000000000001',
+    A9_TEAM_POOL_RAW:'0', A9_RC_FUNDING_RAW:'8200000000000000001'}));
+});

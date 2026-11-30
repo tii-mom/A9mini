@@ -460,3 +460,152 @@ get fun `test concurrent TicketAddStake during in-flight EarlyExit preserves new
     expect(afterFull.amountRaw).toEqual(0 as uint128);
     expect(afterFull.exited).toEqual(true);
 }
+
+fun control(env: Env, sender: address, body: cell): SendResultList {
+    return net.send(sender, createMessage({ bounce: true, value: ton("0.1"), dest: env.rc, body }));
+}
+
+get fun `test cancel empty round and reject occupied round`() {
+    val env = setup();
+    openRound(env, 0, 150800);
+    val cancel = CancelEmptyRound { queryId: 1 }.toCell();
+    expect(control(env, env.keeper, cancel)).toHaveFailedTx<CancelEmptyRound>({to: env.rc, exitCode: Errors.Unauthorized});
+    expect(control(env, env.roundOpener, cancel)).toHaveSuccessfulTx<CancelEmptyRound>({to: env.rc});
+    expect(pstate(env).carryRaw).toEqual(0 as uint128);
+    expect(pstate(env).poolRemainingRaw).toEqual(REWARD_POOL);
+    expect(round(env, 1).status).toEqual(STATUS_ABORTED);
+    openRound(env, P0, 150800);
+    stake(env, user(env, "occupied", MIN_STAKE as coins), 2, MIN_STAKE as coins);
+    expect(control(env, env.roundOpener, cancel)).toHaveFailedTx<CancelEmptyRound>({to: env.rc, exitCode: Errors.RoundNotEmpty});
+}
+
+fun verifyEmergency(afterClose: bool) {
+    val env = setup();
+    openRound(env, 0, 150800);
+    val owner = user(env, "emergency", MIN_STAKE as coins);
+    stake(env, owner, 1, MIN_STAKE as coins);
+    if (afterClose) { testing.setNow(T0 + STAKE_WINDOW); }
+    val body = EmergencyAbortRound { queryId: 1 }.toCell();
+    expect(control(env, env.keeper, body)).toHaveFailedTx<EmergencyAbortRound>({to: env.rc, exitCode: Errors.Unauthorized});
+    expect(control(env, env.roundOpener, body)).toHaveSuccessfulTx<EmergencyAbortRound>({to: env.rc});
+    claim(env, owner, 1);
+    expect(balanceOf(env, owner)).toEqual(MIN_STAKE as coins);
+    expect(totalSupply(env)).toEqual(SUPPLY);
+    expect(pstate(env).carryRaw).toEqual(0 as uint128);
+    expect(pstate(env).poolRemainingRaw).toEqual(REWARD_POOL);
+    expect(pstate(env).teamPoolRemainingRaw).toEqual(TEAM_POOL);
+}
+
+get fun `test emergency refund during lock`() { verifyEmergency(false); }
+get fun `test emergency refund during observation`() { verifyEmergency(true); }
+
+get fun `test role rotation timelock active round cancellation and authority`() {
+    val env = setup();
+    val propose = ProposeRoleUpdate { queryId: 1, keeper: env.teamWallet, roundOpener: env.keeper, teamWallet: env.treasury }.toCell();
+    val execute = ExecuteRoleUpdate { queryId: 2 }.toCell();
+    control(env, env.roundOpener, propose);
+    expect(control(env, env.roundOpener, propose)).toHaveFailedTx<ProposeRoleUpdate>({to: env.rc, exitCode: Errors.UpdateAlreadyPending});
+    control(env, env.roundOpener, CancelRoleUpdate { queryId: 3 }.toCell());
+    expect(control(env, env.roundOpener, execute)).toHaveFailedTx<ExecuteRoleUpdate>({to: env.rc, exitCode: Errors.NoPendingUpdate});
+    openRound(env, 0, 150800);
+    control(env, env.roundOpener, propose);
+    val proposal = net.runGetMethod<Cell<PendingRoleUpdate>?>(env.rc, "get_pending_role_update");
+    val account = testing.getAccountState(env.rc)!.storage.state;
+    assert (account is TlbAccountStateActive) throw Errors.BadInput;
+    val root = account.stateInit.data!.beginParse();
+    expect(root.remainingBitsCount()).toEqual(962);
+    expect(root.remainingRefsCount()).toEqual(3);
+    expect((proposal! as cell).beginParse().remainingBitsCount()).toEqual(865);
+    expect(proposal!.load().executeAfter).toEqual((T0 + 172800) as uint64);
+    expect(control(env, env.roundOpener, execute)).toHaveFailedTx<ExecuteRoleUpdate>({to: env.rc, exitCode: Errors.TooEarly});
+    testing.setNow(T0 + 172800);
+    expect(control(env, env.roundOpener, execute)).toHaveFailedTx<ExecuteRoleUpdate>({to: env.rc, exitCode: Errors.BadRoundStatus});
+    control(env, env.roundOpener, CancelEmptyRound { queryId: 4 }.toCell());
+    expect(control(env, env.roundOpener, execute)).toHaveSuccessfulTx<ExecuteRoleUpdate>({to: env.rc});
+    expect(control(env, env.roundOpener, propose)).toHaveFailedTx<ProposeRoleUpdate>({to: env.rc, exitCode: Errors.Unauthorized});
+    expect(control(env, env.keeper, propose)).toHaveSuccessfulTx<ProposeRoleUpdate>({to: env.rc});
+}
+
+get fun `test two funded rounds exhaust batch then top up third with exact wallet accounting`() {
+    val env = setup(2 * ROUND_REWARD, 3 * TEAM_ROUND);
+    val owner = user(env, "batch-staker", ROUND_REWARD as coins);
+    var i: uint32 = 1;
+    while (i <= 2) {
+        openRound(env, P0, 150800);
+        stake(env, owner, i, ROUND_REWARD / 5);
+        testing.setNow((round(env, i).stakeCloseAt + OBS_WINDOW) as uint32);
+        settleRound(env, i, 12);
+        i += 1;
+    }
+    expect(pstate(env).poolRemainingRaw).toEqual(0 as uint128);
+    expect(pstate(env).carryRaw).toEqual(0 as uint128);
+    expect(pstate(env).endAt).toEqual(0 as uint64);
+    expect(pstate(env).teamPoolRemainingRaw).toEqual(TEAM_ROUND);
+    expect(openRound(env, P0, 150800)).toHaveFailedTx<OpenRound>({to: env.rc, exitCode: Errors.ProtocolEnded});
+    val payload = beginCell().storeUint(1, 1).storeRef(beginCell().storeUint(OP_TOP_UP_POOL, 32).storeUint(ROUND_REWARD, 128).storeUint(0, 128).endCell()).toSlice();
+    val before = balanceOf(env, env.treasury);
+    transfer(env.treasury, env.treasuryWallet, env.rc, ROUND_REWARD as coins, ton("0.15"), payload, ton("0.4"));
+    expect(balanceOf(env, env.treasury)).toEqual(before);
+    transfer(env.treasury, env.treasuryWallet, env.roundOpener, ROUND_REWARD as coins, 0, emptyPayload(), ton("0.2"));
+    val wallet = walletOf(env.master, env.roundOpener);
+    transfer(env.roundOpener, wallet, env.rc, MIN_STAKE as coins, ton("0.15"), payload, ton("0.4"));
+    expect(balanceOf(env, env.roundOpener)).toEqual(ROUND_REWARD as coins);
+    transfer(env.roundOpener, wallet, env.rc, ROUND_REWARD as coins, ton("0.15"), payload, ton("0.4"));
+    expect(pstate(env).poolRemainingRaw).toEqual(ROUND_REWARD);
+    expect(openRound(env, P0, 150800)).toHaveSuccessfulTx<OpenRound>({to: env.rc});
+    expect(round(env, 3).rewardBudgetRaw).toEqual(ROUND_REWARD);
+}
+
+get fun `test successive cancellations do not increase reopened budgets`() {
+    val env = setup();
+    val cancel = CancelEmptyRound { queryId: 1 }.toCell();
+    var id: uint32 = 1;
+    while (id <= 3) {
+        openRound(env, P0, 150800);
+        expect(round(env, id).rewardBudgetRaw).toEqual(ROUND_REWARD);
+        expect(control(env, env.roundOpener, cancel)).toHaveSuccessfulTx<CancelEmptyRound>({to: env.rc});
+        expect(pstate(env).poolRemainingRaw).toEqual(REWARD_POOL);
+        expect(pstate(env).carryRaw).toEqual(0 as uint128);
+        id += 1;
+    }
+}
+
+get fun `test cancel and emergency preserve historical carry and partial base`() {
+    val partial = ROUND_REWARD / 4;
+    val env = setup(ROUND_REWARD + partial, TEAM_ROUND);
+    openRound(env, P0, 150800);
+    settleRound(env, 1, 0);
+    expect(pstate(env).carryRaw).toEqual(ROUND_REWARD);
+    val cancel = CancelEmptyRound { queryId: 1 }.toCell();
+    val emergency = EmergencyAbortRound { queryId: 2 }.toCell();
+    openRound(env, P0, 150800);
+    val account = testing.getAccountState(env.rc)!.storage.state;
+    assert (account is TlbAccountStateActive) throw Errors.BadInput;
+    val meta = Storage.fromCell(account.stateInit.data!).rounds.get(2).loadValue().meta;
+    expect((meta as cell).beginParse().remainingBitsCount()).toEqual(560);
+    expect((meta as cell).beginParse().remainingRefsCount()).toEqual(0);
+    expect(meta.load().baseRewardRaw).toEqual(partial);
+    expect(control(env, env.roundOpener, cancel)).toHaveSuccessfulTx<CancelEmptyRound>({to: env.rc});
+    expect(pstate(env).poolRemainingRaw).toEqual(partial);
+    expect(pstate(env).carryRaw).toEqual(ROUND_REWARD);
+    openRound(env, P0, 150800);
+    expect(round(env, 3).rewardBudgetRaw).toEqual(ROUND_REWARD + partial);
+    expect(control(env, env.roundOpener, emergency)).toHaveSuccessfulTx<EmergencyAbortRound>({to: env.rc});
+    expect(pstate(env).poolRemainingRaw).toEqual(partial);
+    expect(pstate(env).carryRaw).toEqual(ROUND_REWARD);
+    openRound(env, P0, 150800);
+    expect(round(env, 4).rewardBudgetRaw).toEqual(ROUND_REWARD + partial);
+}
+
+get fun `test two deposits followed by one full exit allow empty cancellation`() {
+    val env = setup();
+    openRound(env, P0, 150800);
+    val owner = user(env, "cancel-exited", 200 * A9);
+    stake(env, owner, 1, 100 * A9);
+    stake(env, owner, 1, 100 * A9);
+    earlyExit(env, owner, 1);
+    expect(round(env, 1).totalStakeRaw).toEqual(0 as uint128);
+    expect(round(env, 1).stakeCount).toEqual(1 as uint32);
+    expect(control(env, env.roundOpener, CancelEmptyRound { queryId: 1 }.toCell()))
+        .toHaveSuccessfulTx<CancelEmptyRound>({to: env.rc});
+}

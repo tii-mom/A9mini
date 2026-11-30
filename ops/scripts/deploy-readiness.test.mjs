@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { probeRpc, ZERO_STATES, checkDeploymentReadiness, verifyLockedBundle } from './lib/deploy-readiness.mjs';
+import { probeRpc, ZERO_STATES, checkDeploymentReadiness, evaluateDeploymentReadiness, verifyLockedBundle } from './lib/deploy-readiness.mjs';
 import { validateDeployPreflight } from './lib/v15-core.mjs';
 const bundle = JSON.parse(readFileSync(new URL('../deploy-console/bundle-mainnet-v17.0.json',import.meta.url)));
 const env = {TONCENTER_API_KEY:'fixture-key',A9_METADATA_URI:bundle.metadataUri,A9_KEEPER_ADDRESS:bundle.roles.keeper,A9_TEAM_WALLET_ADDRESS:bundle.roles.teamWallet,A9_ROUND_OPENER_ADDRESS:bundle.roles.roundOpener,A9_DEPLOY_WALLET:'dep',A9_TREASURY_WALLET:'tre'};
@@ -15,19 +15,37 @@ test('RPC rejects auth failure, error envelope, wrong network, timeout and malfo
  await assert.rejects(probeRpc({network:'mainnet',env,timeoutMs:5,fetchImpl:async(_,o)=>new Promise((_,reject)=>o.signal.addEventListener('abort',()=>reject(new Error('aborted'))))}),/RPC_TIMEOUT/);
  assert.equal((await probeRpc({network:'mainnet',env,fetchImpl:async()=>reply(rpcBody())})).ok,true);
 });
+// Exercise the archived deployment separately from the 17.1 candidate.
+function legacyEvidence(p) {
+ const readFile = (file, encoding) => readFileSync(file.endsWith('/build/RoundController.json')
+   ? new URL('./fixtures/v17.0/RoundController.json', import.meta.url) : file, encoding);
+ return {...p, params: {...p.params, version: bundle.protocolVersion, timing: bundle.timing},
+   artifacts: bundle.artifactsSha256, readFile};
+}
+function checkLegacyReadiness(options) {
+ const local = options.deploymentMode !== 'external';
+ const preflight = validateDeployPreflight({...options, execute:false, resolveWallets:local, requireDeployWalletNames:local});
+ return evaluateDeploymentReadiness(legacyEvidence(preflight), options);
+}
+test('candidate readiness refuses the locked older mainnet deployment even with matching signers', async () => {
+ const result = await checkDeploymentReadiness({profile:'mainnet',env,spawnImpl:spawnOK,fetchImpl:fetchOK});
+ assert.equal(result.readyForExecute, false);
+ assert.ok(result.errors.includes('BUNDLE_VERSION_MISMATCH'));
+});
 test('locked bundle StateInit and compiled code identity are checked, changed bytes rejected',async()=>{
  const p=validateDeployPreflight({profile:'mainnet',resolveWallets:false,requireDeployWalletNames:false});
- assert.ok((await verifyLockedBundle(p)).derived.jettonMaster);
+ await assert.rejects(verifyLockedBundle(p), /BUNDLE_VERSION_MISMATCH/);
+ assert.ok((await verifyLockedBundle(legacyEvidence(p))).derived.jettonMaster);
  await assert.rejects(verifyLockedBundle({...p,readFile:()=>Buffer.from('{}')}),/BUNDLE_FINGERPRINT_MISMATCH/);
 });
 test('mainnet cannot pass with unavailable RPC, wrong derived wallet, partial output or undeclared signers',async()=>{
- const a=await checkDeploymentReadiness({profile:'mainnet',env,spawnImpl:spawnOK,fetchImpl:fetchOK});
+ const a=await checkLegacyReadiness({profile:'mainnet',env,spawnImpl:spawnOK,fetchImpl:fetchOK});
  assert.equal(a.readyForExecute,false);assert.ok(a.errors.includes('SIGNER_MANIFEST_REQUIRED'));
- const b=await checkDeploymentReadiness({profile:'mainnet',env,spawnImpl:()=>({...spawnOK(),stdout:spawnOK().stdout.replace(bundle.roles.deployer,bundle.roles.keeper)}),fetchImpl:fetchOK});
+ const b=await checkLegacyReadiness({profile:'mainnet',env,spawnImpl:()=>({...spawnOK(),stdout:spawnOK().stdout.replace(bundle.roles.deployer,bundle.roles.keeper)}),fetchImpl:fetchOK});
  assert.equal(b.checks.bundle,false);assert.ok(b.errors.some(e=>e.includes('DERIVED_WALLET_MISMATCH')));
- const c=await checkDeploymentReadiness({profile:'mainnet',env,spawnImpl:()=>({status:0,stdout:'DRY-RUN: no on-chain messages sent.\n'}),fetchImpl:fetchOK});
+ const c=await checkLegacyReadiness({profile:'mainnet',env,spawnImpl:()=>({status:0,stdout:'DRY-RUN: no on-chain messages sent.\n'}),fetchImpl:fetchOK});
  assert.equal(c.readyForExecute,false);assert.ok(c.errors.some(e=>e.includes('INCOMPLETE')));
- const d=await checkDeploymentReadiness({profile:'mainnet',env,spawnImpl:spawnOK,fetchImpl:async()=>reply({},403)});
+ const d=await checkLegacyReadiness({profile:'mainnet',env,spawnImpl:spawnOK,fetchImpl:async()=>reply({},403)});
  assert.equal(d.readyForExecute,false);assert.ok(d.errors.includes('RPC_HTTP_403'));
 });
 test('CLI emits explicit false and nonzero on missing configuration without broadcasting',()=>{
@@ -38,13 +56,13 @@ test('all local signer roles must resolve and match; complete evidence alone per
  const roles=Object.fromEntries(Object.entries(bundle.roles).map(([r,address])=>[r,{mode:'local',address,walletName:r==='deployer'?'dep':r==='treasury'?'tre':r}]));
  const signerManifest={network:'mainnet',roles};
  const spawn=(cmd,args)=>args.some(a=>a.includes('inspect_signers'))?{status:0,stdout:Object.entries(bundle.roles).map(([r,a])=>`SIGNER_${r} = ${a}`).join('\n')+'\nA9_SIGNERS_READ_ONLY_OK\n'}:spawnOK();
- const a=await checkDeploymentReadiness({profile:'mainnet',env,signerManifest,spawnImpl:spawn,fetchImpl:fetchOK});
+ const a=await checkLegacyReadiness({profile:'mainnet',env,signerManifest,spawnImpl:spawn,fetchImpl:fetchOK});
  assert.deepEqual(a.errors,[]);assert.equal(a.readyForExecute,true);
  const bad=structuredClone(signerManifest);bad.roles.promoHotWallet.address=bundle.roles.presaleHotWallet;
- const b=await checkDeploymentReadiness({profile:'mainnet',env,signerManifest:bad,spawnImpl:spawn,fetchImpl:fetchOK});
+ const b=await checkLegacyReadiness({profile:'mainnet',env,signerManifest:bad,spawnImpl:spawn,fetchImpl:fetchOK});
  assert.equal(b.readyForExecute,false);assert.ok(b.errors.some(e=>e.includes('SIGNER_SOURCE')));
  const missing=structuredClone(signerManifest);delete missing.roles.keeper;
- const c=await checkDeploymentReadiness({profile:'mainnet',env,signerManifest:missing,spawnImpl:spawn,fetchImpl:fetchOK});assert.equal(c.readyForExecute,false);
+ const c=await checkLegacyReadiness({profile:'mainnet',env,signerManifest:missing,spawnImpl:spawn,fetchImpl:fetchOK});assert.equal(c.readyForExecute,false);
 });
 test('external declaration requires matching public StateInit, checks v5r1 network/signature bits, and never substitutes for local CLI signing',async()=>{
  const {verifySignerSources}=await import('./lib/deploy-readiness.mjs');
@@ -73,6 +91,6 @@ test('external declaration requires matching public StateInit, checks v5r1 netwo
  w5NoSigManifest.roles.treasury={mode:'hardware',address:w5NoSig.address,source:'ledger-w5',version:'v5r1',stateInit:w5NoSig.stateInit};
  await assert.rejects(verifySignerSources({manifest:w5NoSigManifest,bundle:{roles:w5NoSigRoles},env:{},protocolRoot:''}),/SIGNER_EXTERNAL_SIGNATURE_DISABLED_treasury/);
 
- const r=await checkDeploymentReadiness({profile:'mainnet',env,deploymentMode:'external',execute:true,signerManifest:null,fetchImpl:fetchOK});
+ const r=await checkLegacyReadiness({profile:'mainnet',env,deploymentMode:'external',execute:true,signerManifest:null,fetchImpl:fetchOK});
  assert.equal(r.readyForExecute,false);assert.ok(r.errors.includes('EXTERNAL_DEPLOYMENT_REQUIRES_CONSOLE'));
 });

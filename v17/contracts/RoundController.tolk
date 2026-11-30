@@ -8,8 +8,8 @@ import "jetton/storage"
 
 contract RoundController {
     author: "A9 Protocol"
-    version: "17.0.0"
-    description: "Minimalist A9 v17.0 Price-Unlock RoundController with 6H 5% stop-loss, lock-only early exit, and 14D vesting with 30% instant cashout."
+    version: "17.1.0"
+    description: "Minimalist A9 v17.1 Price-Unlock RoundController with 6H 5% stop-loss, lock-only early exit, and 14D vesting with 30% instant cashout."
     storage: Storage
     incomingMessages: ControllerMessage
 }
@@ -18,6 +18,11 @@ type ControllerMessage =
     | OpenRound
     | SettleRound
     | AbortRound
+    | CancelEmptyRound
+    | EmergencyAbortRound
+    | ProposeRoleUpdate
+    | ExecuteRoleUpdate
+    | CancelRoleUpdate
     | RetrySettlePayouts
     | TransferNotification
     | TicketClaimReq
@@ -184,7 +189,12 @@ fun onInternalMessage(in: InMessage) {
     match (msg) {
         OpenRound => handleOpenRound(in.senderAddress, msg),
         SettleRound => handleSettleRound(in.senderAddress, msg, in.valueCoins),
-        AbortRound => handleAbortRound(),
+        AbortRound => handleAbortRound(in.senderAddress, 0),
+        CancelEmptyRound => handleAbortRound(in.senderAddress, OP_CANCEL_EMPTY_ROUND),
+        EmergencyAbortRound => handleAbortRound(in.senderAddress, OP_EMERGENCY_ABORT_ROUND),
+        ProposeRoleUpdate => proposeRoles(in.senderAddress, msg),
+        ExecuteRoleUpdate => finishRoles(in.senderAddress, true),
+        CancelRoleUpdate => finishRoles(in.senderAddress, false),
         RetrySettlePayouts => handleRetrySettlePayouts(msg.queryId, in.valueCoins),
         TransferNotification => handleDeposit(in.senderAddress, msg, in.valueCoins),
         TicketClaimReq => handleTicketClaim(in.senderAddress, msg, in.valueCoins),
@@ -240,7 +250,7 @@ fun handleOpenRound(sender: address, msg: OpenRound) {
         earlyStakeRaw: 0,
         rewardBudgetRaw: budget,
         qualifiedCandles: 0,
-        meta: emptyMeta().toCell(),
+        meta: initialRoundMeta(baseReward).toCell(),
     });
     s.save();
 
@@ -281,6 +291,22 @@ fun handleDeposit(sender: address, msg: TransferNotification, inboundTon: coins)
     if (amount == 0) { return; }
 
     var p = unwrapPayload(msg.forwardPayload);
+    if (p.remainingBitsCount() >= 32 && p.preloadUint(32) == OP_TOP_UP_POOL) {
+        if (msg.transferInitiator != null && msg.transferInitiator! == cfg.roundOpener && s.endAt == 0 && p.remainingBitsCount() == 288 && p.remainingRefsCount() == 0) {
+            p.skipBits(32);
+            val rewardAddRaw = p.loadUint(128);
+            val teamAddRaw = p.loadUint(128);
+            if (rewardAddRaw + teamAddRaw == amount) {
+                s.poolRemainingRaw += rewardAddRaw;
+                s.teamPoolRemainingRaw += teamAddRaw;
+                s.save();
+                emitEvent(EvPoolToppedUp { rewardAddRaw, teamAddRaw });
+                return;
+            }
+        }
+        refundInvalidDeposit(wallet, msg.transferInitiator, msg.jettonAmount, inboundTon, msg.queryId);
+        return;
+    }
     if (p.remainingBitsCount() < 64 || (p.loadUint(32) as uint32) != OP_STAKE_DEPOSIT) {
         refundInvalidDeposit(wallet, msg.transferInitiator, msg.jettonAmount, inboundTon, msg.queryId);
         return;
@@ -483,13 +509,6 @@ fun handleSettleRound(sender: address, msg: SettleRound, inboundTon: coins) {
         s.rounds.set(msg.roundId, rd);
     }
 
-    if (s.poolRemainingRaw == 0 && s.carryRaw == 0) {
-        s.endAt = now;
-        totalBurn += s.teamPoolRemainingRaw + s.teamCarryRaw;
-        s.teamPoolRemainingRaw = 0;
-        s.teamCarryRaw = 0;
-    }
-
     s.save();
 
     val wallet = ownWallet(cfg);
@@ -518,19 +537,30 @@ fun handleSettleRound(sender: address, msg: SettleRound, inboundTon: coins) {
 // ===========================================================================
 // 5. 超时中止逃生门 (AbortRound) 与 6. O(1) 滞留出账无许可重试 (RetrySettlePayouts)
 // ===========================================================================
-fun handleAbortRound() {
+fun handleAbortRound(sender: address, op: uint32) {
     var s = Storage.load();
+    if (op != 0) { assert (sender == s.config.load().roundOpener) throw Errors.Unauthorized; }
     assert (s.currentRoundId > 0) throw Errors.BadRoundId;
     var rd = s.rounds.get(s.currentRoundId).loadValue();
     assert (rd.status == STATUS_ACTIVE) throw Errors.BadRoundStatus;
 
     val timing = s.config.load().timing.load();
     val now = now64();
-    assert (now >= rd.stakeCloseAt + (timing.observationSeconds as uint64) + (timing.abortTimeoutSeconds as uint64)) throw Errors.TooEarly;
+    if (op == 0) {
+        assert (now >= rd.stakeCloseAt + (timing.observationSeconds as uint64) + (timing.abortTimeoutSeconds as uint64)) throw Errors.TooEarly;
+    } else if (op == OP_CANCEL_EMPTY_ROUND) {
+        assert (rd.totalStakeRaw == 0) throw Errors.RoundNotEmpty;
+    }
 
     rd.status = STATUS_ABORTED;
     rd.settledAt = now;
-    s.carryRaw += rd.rewardBudgetRaw;
+    if (op == 0) {
+        s.carryRaw += rd.rewardBudgetRaw;
+    } else {
+        val baseReward = rd.meta.load().baseRewardRaw;
+        s.poolRemainingRaw += baseReward;
+        s.carryRaw += rd.rewardBudgetRaw - baseReward;
+    }
     s.rounds.set(s.currentRoundId, rd);
     s.save();
 
@@ -774,4 +804,48 @@ get fun get_jetton_wallet_address(): address {
 
 get fun get_ticket_address(owner: address, roundId: uint32): address {
     return calcTicketAddress(contract.getAddress(), owner, roundId, Storage.load().config.load().codes.load().ticketCode);
+}
+
+
+fun proposeRoles(sender: address, msg: ProposeRoleUpdate) {
+    var s = Storage.load();
+    val cfg = s.config.load();
+    assert (sender == cfg.roundOpener) throw Errors.Unauthorized;
+    assert (s.pendingRoleUpdate == null) throw Errors.UpdateAlreadyPending;
+    assert (msg.keeper.getWorkchain() == BASECHAIN && msg.roundOpener.getWorkchain() == BASECHAIN && msg.teamWallet.getWorkchain() == BASECHAIN) throw Errors.WrongWorkchain;
+    val proposal = PendingRoleUpdate {
+        keeper: msg.keeper, roundOpener: msg.roundOpener, teamWallet: msg.teamWallet,
+        executeAfter: now64() + cfg.timing.load().roleTimelockSeconds
+    }.toCell();
+    s.pendingRoleUpdate = proposal;
+    s.save();
+    emitEvent(EvRoleUpdateProposed { proposal });
+}
+
+fun finishRoles(sender: address, execute: bool) {
+    var s = Storage.load();
+    var cfg = s.config.load();
+    assert (sender == cfg.roundOpener) throw Errors.Unauthorized;
+    assert (s.pendingRoleUpdate != null) throw Errors.NoPendingUpdate;
+    val proposal = s.pendingRoleUpdate!;
+    if (execute) {
+        val roles = proposal.load();
+        assert (now64() >= roles.executeAfter) throw Errors.TooEarly;
+        assert (s.currentRoundId == 0 || s.rounds.get(s.currentRoundId).loadValue().status != STATUS_ACTIVE) throw Errors.BadRoundStatus;
+        var econ = cfg.econ.load();
+        econ.teamWallet = roles.teamWallet;
+        cfg.econ = econ.toCell();
+        cfg.keeper = roles.keeper;
+        cfg.roundOpener = roles.roundOpener;
+        s.config = cfg.toCell();
+        emitEvent(EvRoleUpdateExecuted { proposal });
+    } else {
+        emitEvent(EvRoleUpdateCancelled { proposal });
+    }
+    s.pendingRoleUpdate = null;
+    s.save();
+}
+
+get fun get_pending_role_update(): Cell<PendingRoleUpdate>? {
+    return Storage.load().pendingRoleUpdate;
 }

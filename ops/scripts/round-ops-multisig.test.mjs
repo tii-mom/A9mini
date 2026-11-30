@@ -12,7 +12,7 @@ const dir = mkdtempSync(join(tmpdir(), 'a9-multisig-'));
 const project = join(dir, 'project');
 const queryId = '18446744073709551615';
 const rcRaw = '0:' + '12'.repeat(32);
-let rc;
+let rc, opener, openerWallet;
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 before(() => {
@@ -31,18 +31,41 @@ before(() => {
               testing.setNow(T0 + STAKE_WINDOW + OBS_WINDOW);
           }
       }`));
+  const guard = readFileSync(join(root, 'ops/tolk/guardrail_proposal_v17.tolk'), 'utf8');
+  writeFileSync(join(project, 'guard.tolk'), 'import "@tests/helpers"\nimport "@acton/emulation/testing"\n' +
+    guard.replace('fun main() {', `fun main() {
+      val f = setup();
+      if (env<bool>("TEST_ACTIVE") ?? false) { openRound(f, 0, 150800); }
+      if (env<bool>("TEST_EXITED") ?? false) {
+        val owner = user(f, "cancel-exited", 200 * A9);
+        stake(f, owner, 1, 100 * A9);
+        stake(f, owner, 1, 100 * A9);
+        earlyExit(f, owner, 1);
+      }
+      if (env<bool>("TEST_PENDING") ?? false) {
+        net.send(f.roundOpener, createMessage({bounce:true, value:ton("0.1"), dest:f.rc,
+          body: ProposeRoleUpdate { queryId:0, keeper:f.keeper, roundOpener:f.roundOpener, teamWallet:f.teamWallet }}));
+        testing.setNow(T0 + 172800);
+      }`));
   writeFileSync(join(project, 'address.tolk'), `import "@tests/helpers"
 import "@acton/io"
-fun main() { println("FIXTURE_RC={}", setup().rc); }`);
+fun main() { val f = setup(); println("FIXTURE_RC={}", f.rc); println("OPENER={}", f.roundOpener); println("JW={}", walletOf(f.master,f.roundOpener)); }`);
   const address = spawnSync('acton', ['script', 'address.tolk'], { cwd: project, encoding: 'utf8' });
   assert.equal(address.status, 0, address.stdout + address.stderr);
   rc = address.stdout.match(/^FIXTURE_RC=(\S+)/m)[1];
+  opener = address.stdout.match(/^OPENER=(\S+)/m)[1];
+  openerWallet = address.stdout.match(/^JW=(\S+)/m)[1];
   writeFileSync(join(dir, 'acton'), `#!/bin/sh
 set -eu
-[ "$#" -eq 4 ] && [ "$1" = script ] && [ "$2" = --fork-net ] && [ "$3" = testnet ] && [ "$4" = ../ops/tolk/round_ops_v16.tolk ] || exit 91
+[ "$#" -eq 4 ] && [ "$1" = script ] && [ "$2" = --fork-net ] && [ "$3" = testnet ] || exit 91
 [ "$OPS_EXECUTE" = false ] && [ -z "\${A9_SIGNER_WALLET+x}" ] || exit 92
 cd "$TEST_PROJECT"
-PATH="$TEST_ORIGINAL_PATH" exec acton script fixture.tolk
+case "$4" in
+ ../ops/tolk/guardrail_proposal_v17.tolk) script=guard.tolk ;;
+ ../ops/tolk/round_ops_v16.tolk) script=fixture.tolk ;;
+ *) exit 91 ;;
+esac
+PATH="$TEST_ORIGINAL_PATH" exec acton script "$script"
 `, { mode: 0o755 });
 });
 
@@ -129,4 +152,56 @@ test('current controller state is required before export', () => {
     assert.match(r.stderr, reason);
     assert.equal(r.stdout, '');
   }
+});
+
+test('guardrail exports select the intended contract, query and opcode', () => {
+  for (const [action, opcode, extra, state] of [
+    ['cancel-empty', 0x52540006n, [], { TEST_ACTIVE:'true', TEST_EXITED:'true' }],
+    ['emergency-abort', 0x52540007n, [], { TEST_ACTIVE:'true' }],
+    ['propose-role', 0x52540008n, ['--keeper', rc, '--round-opener', opener, '--team-wallet', rc], {}],
+    ['execute-role', 0x52540009n, [], { TEST_PENDING:'true' }],
+    ['cancel-role', 0x5254000an, [], { TEST_PENDING:'true' }],
+    ['top-up-pool', 0x0f8a7ea5n, ['--round-opener', opener, '--reward-add-raw', '12', '--team-add-raw', '3'], {}],
+  ]) {
+    const r = run(['--action', action, ...extra], state);
+    assert.equal(r.status, 0, r.stderr);
+    const {message} = JSON.parse(r.stdout);
+    assert.equal(message.address, action === 'top-up-pool' ? openerWallet : rc);
+    const [body] = parseBoc(message.payloadBoc);
+    assert.equal(body.readBits(0, 32), opcode);
+    assert.equal(body.readBits(32, 64), BigInt(queryId));
+    if (action === 'top-up-pool') {
+      const [payload] = body.refs;
+      assert.equal(payload.readBits(0, 32), 0x52540011n);
+      assert.equal(payload.readBits(32, 128), 12n);
+      assert.equal(payload.readBits(160, 128), 3n);
+    }
+  }
+});
+
+test('DEX reference checks opening base while preserving the target corridor', () => {
+  const bad = [...open, '--market-price-usd', '0.002'];
+  assert.match(run(bad).stderr, /more than 5%/);
+  const approved = run([...bad, '--force-price-override']);
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.equal(JSON.parse(approved.stdout).summary.targetUsd, '0.00174000');
+});
+
+test('settlement archives all 12 source candles under the exported hash', () => {
+  const start = 1086400;
+  const candles = Array.from({length:12}, (_, i) => ({
+    start: start + 3600 * i, end: start + 3600 * (i + 1), twapUsdE8: '174000',
+  }));
+  const source = join(dir, 'candles.json');
+  writeFileSync(source, JSON.stringify(candles));
+  const args = ['--action', 'settle-round', '--round', '1', '--target', '174000',
+    '--stake-close-at', String(start), '--candles-file', source];
+  const environment = {TEST_ACTIVE:'true', A9_CANDLE_ARCHIVE_DIR:dir};
+  const result = run(args, environment);
+  assert.equal(result.status, 0, result.stderr);
+  const {summary} = JSON.parse(result.stdout);
+  const hash = '0x' + BigInt(summary.candleHash).toString(16).padStart(64, '0');
+  const archive = JSON.parse(readFileSync(join(dir, 'testnet', hash + '.json')));
+  assert.deepEqual(archive, {roundId:1, targetPriceUsdE8:'174000', candleHash:hash, candles});
+  assert.equal(run(args, environment).status, 0);
 });
