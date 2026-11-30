@@ -384,7 +384,7 @@ export function buildV15ConfigPayload(env = {}, protocolState = null) {
     failLateBurnBps: 1000,
     earlyExitBurnBps: 1500,
     instantDiscountBps: 3000,
-    referralRebateBps: 800,
+    referralRebateBps: null,
     roundRewardRaw: String(700_000_000n * A9),
     teamRoundRaw: String(120_000_000n * A9),
     minStakeRaw: String(100n * A9),
@@ -396,17 +396,7 @@ export function buildV15ConfigPayload(env = {}, protocolState = null) {
       stakingEnabled: Boolean(env.A9_ROUND_CONTROLLER_ADDRESS),
       adminRenounced: typeof ps?.adminRenounced === 'boolean' ? ps.adminRenounced : null,
     },
-    promoHotWallet: {
-      enabled: Boolean(env.A9_PROMO_HOT_WALLET_ADDRESS),
-      address: env.A9_PROMO_HOT_WALLET_ADDRESS || null,
-      userFeeNano: String(env.A9_PROMO_USER_FEE_NANO || '60000000'), // 0.06 GRAM
-      userFeeTon: (() => {
-        const nano = BigInt(String(env.A9_PROMO_USER_FEE_NANO || '60000000'));
-        const whole = nano / 1_000_000_000n;
-        const frac = String(nano % 1_000_000_000n).padStart(9, '0').replace(/0+$/, '');
-        return frac ? `${whole}.${frac}` : whole.toString();
-      })(),
-    },
+    promoHotWallet: { enabled: false, address: null, userFeeNano: null, userFeeTon: null },
     poolState: dataAvailable
       ? {
           dataAvailable: true,

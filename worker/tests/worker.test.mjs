@@ -101,7 +101,7 @@ await test('API router serves /api/health, /api/config, /api/rounds/:id, and aut
   const cfg = await route({ method: 'GET', pathname: '/api/config' });
   assert.equal(cfg.body.data.protocolVersion, 'v17');
   assert.equal(cfg.body.data.openEnded, true);
-  assert.equal(cfg.body.data.promoHotWallet.userFeeTon, '0.06');
+  assert.deepEqual(cfg.body.data.promoHotWallet, { enabled: false, address: null, userFeeNano: null, userFeeTon: null });
 
   const r1 = await route({ method: 'GET', pathname: '/api/rounds/1', nowSec: 2000 });
   assert.equal(r1.body.data.state, 'STAKING_OPEN');
@@ -497,12 +497,11 @@ await test('First-touch referral binding blocks self/mutual invites and credits 
   assert.equal(promo.getBalance(REF).claimableRaw, '0');
 });
 
-await test('POST /api/prediction/activate enforces anti-sybil capital check and voucher expiry', async () => {
+await test('retired prediction activation keeps the pending voucher and promo ledger unchanged even after a completed purchase', async () => {
   const { PredictionEngine } = await import('../src/growth-engine.mjs');
   const { PresaleHotWalletEngine } = await import('../src/presale-hotwallet.mjs');
   const HOT = 'EQ_HOT_ACT';
   const WALLET = 'EQ_USER_ACT';
-  const WALLET2 = 'EQ_USER_ACT_2';
   const pred = new PredictionEngine({ defaultPoolA9Raw: '10000000000000' });
   const promo = new PromoHotWalletEngine({ hotWalletAddress: HOT });
   const presale = new PresaleHotWalletEngine({ hotWalletAddress: HOT, rateA9PerTon: 2000n, minOrderTon: 5n, open: true });
@@ -514,33 +513,32 @@ await test('POST /api/prediction/activate enforces anti-sybil capital check and 
   };
   const identityStore = new MemoryIdentityStore();
   await identityStore.bindWallet('3001', WALLET, 1000);
-  await identityStore.bindWallet('3002', WALLET2, 1000);
-  const route = createApiRouter({ env: { A9_PILOT_MODE: 'public', A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore, promoEngine: promo, presaleEngine: presale, predictionEngine: pred, identityStore });
+  const route = createApiRouter({
+    env: { A9_PILOT_MODE: 'public', A9_BOT_TOKEN: TEST_BOT_TOKEN },
+    stateStore, promoEngine: promo, presaleEngine: presale, predictionEngine: pred, identityStore,
+    userReader: async () => ({ ticketsAvailable: true, tickets: [{ roundId: 1, amountRaw: '100000000000' }] }),
+  });
 
   pred.placeBet({ roundId: 1, userId: '3001', side: 'PASS' }, 1000);
   await pred.settleRoundBets(1, true, 18, '10000000000000', 1_000_000);
 
-  // 1) No completed exchange order & no stake ticket -> 400 ACTIVATION_REQUIREMENT_UNMET
-  const denied = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: await tgHeaders(3001, { nowSec: 1100 }), nowSec: 1100 });
-  assert.equal(denied.status, 400);
-  assert.equal(denied.body.error.code, 'ACTIVATION_REQUIREMENT_UNMET');
+  const headers = await tgHeaders(3001, { nowSec: 1100 });
+  const pending = pred.getUserSummary('3001', 1).pendingActivationRaw;
+  assert.equal(pending, '800000000000');
+  const beforePurchase = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers, nowSec: 1100 });
+  assert.equal(beforePurchase.status, 410);
+  assert.equal(beforePurchase.body.error.code, 'PROMO_A9_RETIRED');
 
-  // 2) Complete 1 order (payout confirmed) -> activation succeeds & credits promoEngine (M-3: 1 bet = 800 A9)
   await completePurchase(presale, WALLET, '4.99', 1100);
-  const okRes = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: await tgHeaders(3001, { nowSec: 1110 }), nowSec: 1110 });
-  assert.equal(okRes.status, 200);
-  assert.equal(okRes.body.data.activatedRaw, '800000000000');
-  assert.equal(promo.getBalance(WALLET).claimableRaw, '800000000000');
-
-  // 3) Expired voucher -> 400 VOUCHER_EXPIRED and pending balance cleared
-  await completePurchase(presale, WALLET2, '4.99', 1200);
-  pred.placeBet({ roundId: 2, userId: '3002', side: 'BURN' }, 2000);
-  await pred.settleRoundBets(2, false, 9, '5000000000000', 2_000_000);
-  const late = 2000 + 3 * 86400;
-  const expired = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: await tgHeaders(3002, { nowSec: late }), nowSec: late });
-  assert.equal(expired.status, 400);
-  assert.equal(expired.body.error.code, 'VOUCHER_EXPIRED');
-  assert.equal(pred.getUserSummary('3002', 2).pendingActivationRaw, '0');
+  const afterPurchase = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers, nowSec: 1110 });
+  assert.equal(afterPurchase.status, 410);
+  assert.equal(afterPurchase.body.error.code, 'PROMO_A9_RETIRED');
+  const read = await route({ method: 'GET', pathname: `/api/user/${WALLET}`, headers, nowSec: 1120 });
+  assert.equal(read.status, 200);
+  assert.equal(read.body.data.privateDataVisible, true);
+  assert.equal(read.body.data.tickets.length, 1);
+  assert.equal(promo.getBalance(WALLET).claimableRaw, '0');
+  assert.equal(pred.getUserSummary('3001', 1).pendingActivationRaw, pending);
 });
 
 await test('PredictionEngine applies up to 2.0x invite+exact boost and returns streak, winRate, pendingExpiresAt, winningSide', async () => {
@@ -828,10 +826,10 @@ await test('D1 full-stack persistence loop (real SQLite): bindReferral -> placeB
   assert.equal(settleRes.status, 200);
   assert.equal(settleRes.body.data.winnersCount, 1);
 
-  // 3) Activate before a completed purchase -> blocked
+  // 3) The old activation endpoint is retired.
   const blocked = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: await H(2010), nowSec: 2010 });
-  assert.equal(blocked.status, 400);
-  assert.equal(blocked.body.error.code, 'ACTIVATION_REQUIREMENT_UNMET');
+  assert.equal(blocked.status, 410);
+  assert.equal(blocked.body.error.code, 'PROMO_A9_RETIRED');
 
   // 4) Exchange order via API (wallet from binding) -> paid -> confirmed -> M-4 6% of 8,000 A9 (480 A9) to REF exactly once
   const ordRes = await route({ method: 'POST', pathname: '/api/presale/intent', body: { skuId: 'chest_silver', referrerId: REF }, headers: await H(2020), nowSec: 2020 });
@@ -845,11 +843,11 @@ await test('D1 full-stack persistence loop (real SQLite): bindReferral -> placeB
   assert.equal((await presale.getOrder(ord.orderId)).status, 'COMPLETED');
   assert.equal((await promo.getBalance(REF)).claimableRaw, '0');
 
-  // 5) Activate after COMPLETED -> succeeds & credits 800 A9 (M-3 dynamic pool for 1 bet) to the bound wallet
+  // 5) A completed order still cannot activate old A9.
   const actRes = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: await H(2040), nowSec: 2040 });
-  assert.equal(actRes.status, 200);
-  assert.equal(actRes.body.data.activatedRaw, '800000000000');
-  assert.equal((await promo.getBalance(USER_W)).claimableRaw, '800000000000');
+  assert.equal(actRes.status, 410);
+  assert.equal(actRes.body.error.code, 'PROMO_A9_RETIRED');
+  assert.equal((await promo.getBalance(USER_W)).claimableRaw, '0');
 });
 
 await test('PredictionEngine first-loss rookie bonus: first wrong bet earns 500 A9 (48h TTL) without touching winner pool', async () => {
@@ -1632,7 +1630,7 @@ await test('W2-3: TonCenter v3 verifyOutboundPayout checks downstream A9/REFUND 
   assert.equal(escalated.status, PAYOUT_STATUS.NEEDS_REVIEW);
 });
 
-await test('W2-4: D1PromoStore + PromoPayoutRunner recoverable state machine & payout-daemon wallet isolation/heartbeat', async () => {
+await test('W2-4: daemon rejects wallet overlap, leaves legacy promo claims unread by the runner, and writes a presale heartbeat', async () => {
   const { validateDaemonConfig, createPayoutDaemon } = await import('../src/payout-daemon.mjs');
   const { createActonGramRefundBroadcaster } = await import('../src/acton-broadcaster.mjs');
   const PROMO_HOT = '0:' + '44'.repeat(32);
@@ -1676,15 +1674,16 @@ await test('W2-4: D1PromoStore + PromoPayoutRunner recoverable state machine & p
   const rOut = await refundB({ recipient: USER, tonNano: '990000000', queryId: '900' });
   assert.equal(rOut.txHash, `0x${'deadbeef01'.padStart(64, '0')}`);
 
-  // 3) Full D1PromoStore + PromoPayoutRunner recoverable payout + crash/retry + daemon heartbeat
+  // 3) Stale promo settings do not reactivate any chain scan or legacy writes.
   const db = createSqliteD1(MIGRATIONS);
   const promo = new D1PromoStore({ db, hotWalletAddress: PROMO_HOT });
   await promo.creditReward(USER, 12_000n * 1_000_000_000n, 1000);
   const intent = await promo.createClaimIntent(USER, 1001);
 
-  let broadcastCount = 0;
+  const scannedWallets = [];
   const mockTc = {
     async fetchInboundTransfersSince(addr) {
+      scannedWallets.push(addr);
       if (addr === PROMO_HOT) {
         return {
           transfers: [{
@@ -1725,23 +1724,20 @@ await test('W2-4: D1PromoStore + PromoPayoutRunner recoverable state machine & p
     },
     executeFlag: true,
     tonCenter: mockTc,
-    promoBroadcaster: async () => {
-      broadcastCount += 1;
-      return { txHash: '0xpromo_a9_tx_1' };
-    },
     presaleA9Broadcaster: async () => ({ txHash: '0xunused' }),
     presaleRefundBroadcaster: async () => ({ txHash: '0xunused_ref' }),
     payoutVerifier: async () => ({ state: 'CONFIRMED', txHash: '0xpromo_a9_tx_1' }),
     logger: { log() {}, error() {} },
   });
 
-  // Promo hot wallet retired: daemon verifies inbound fee but freezes unfinalized legacy claim in NEEDS_REVIEW with 0 broadcasts
   await daemon.runOnce(1010);
-  assert.equal(broadcastCount, 0);
   await daemon.runOnce(1020);
-  assert.equal(broadcastCount, 0);
-  const frozenClaim = await promo.getClaim(intent.claimId);
-  assert.equal(frozenClaim.status, 'NEEDS_REVIEW');
+  assert.deepEqual(scannedWallets, [PRESALE_HOT, PRESALE_HOT]);
+  assert.equal(daemon.promoRunner, undefined);
+  const historicalClaim = await promo.getClaim(intent.claimId);
+  assert.equal(historicalClaim.status, 'PENDING_FEE');
+  assert.equal(historicalClaim.feeTxHash, null);
+  assert.equal((await promo.getBalance(USER)).claimableRaw, '12000000000000');
 
   const hbRow = await db.prepare('SELECT * FROM runner_heartbeats WHERE runner_id = ?').bind('daemon-test-1').first();
   assert.equal(hbRow?.role, 'payout_daemon');
@@ -2022,7 +2018,7 @@ await test('W2-7: TonCenter v3 start_lt+mc_block_seqno scan, v2 500->v3 fallback
   assert.equal(capturedEnvs[1].OPS_CONFIRM, 'YES');
   assert.equal(capturedEnvs[1].OPS_CONFIRM_MAINNET, 'YES');
 
-  // 5) payout-daemon isolates presaleRunner error so promoRunner still ticks and heartbeat logs status='degraded'
+  // 5) A presale runner error degrades the heartbeat without starting a promo scan.
   const db = createSqliteD1(MIGRATIONS);
   let promoTicked = 0;
   const daemon = createPayoutDaemon({
@@ -2048,7 +2044,7 @@ await test('W2-7: TonCenter v3 start_lt+mc_block_seqno scan, v2 500->v3 fallback
   // Force uncaught throw from presaleRunner.tick directly to exercise daemon-level isolation
   daemon.presaleRunner.tick = async () => { throw new Error('boom presale'); };
   const tickOut = await daemon.runOnce(1795432500);
-  assert.equal(promoTicked, 1);
+  assert.equal(promoTicked, 0);
   assert.equal(tickOut.errors.length, 1);
   assert.ok(tickOut.errors[0].includes('boom presale'));
   const hb = await db.prepare('SELECT meta_json FROM runner_heartbeats WHERE runner_id = ?').bind('iso-daemon').first();
@@ -2326,10 +2322,9 @@ await test('W2-8: Security audit regressions (queryId rotation, cursor freeze, v
     logger: { log() {}, error() {} },
   });
   dSkip.presaleRunner.tick = async () => ({ skipped: true, reason: 'disabled' });
-  dSkip.promoRunner.tick = async () => ({ skipped: true, reason: 'disabled' });
   await dSkip.runOnce(9000);
   const skipHb = await dbSkip.prepare('SELECT * FROM runner_heartbeats WHERE runner_id = ?').bind('skip-daemon').first();
-  assert.equal(skipHb, null, 'daemon MUST NOT record heartbeat when all runners are skipped');
+  assert.equal(skipHb, null, 'daemon MUST NOT record heartbeat when the presale runner skips the tick');
 
   // 6) P1-3: cf-worker validateDeployEnv rejects identical promo/presale hot wallets across raw & friendly formats
   const isoRes = validateDeployEnv({
@@ -2513,10 +2508,15 @@ await test('v17 default protocol validation, D1PromoStore WRONG_PAYER check, and
     A9_NETWORK: 'testnet',
     A9_SQLITE_PATH: ':memory:',
     TONCENTER_API_BASE: 'https://testnet.toncenter.com/api/v2',
-    A9_PROMO_HOT_WALLET_ADDRESS: 'kQDNHik_ofaZns7ki5yuMYHMHODiRSs_lcTG9R5p2iyJwt4X',
+    A9_PRESALE_HOT_WALLET_ADDRESS: 'kQDNHik_ofaZns7ki5yuMYHMHODiRSs_lcTG9R5p2iyJwt4X',
   };
   assert.equal(validateDaemonConfig(baseDaemonEnv).protocolVersion, 'v17');
   assert.throws(() => validateDaemonConfig({ ...baseDaemonEnv, A9_PROTOCOL_VERSION: 'bad' }), /Unsupported A9_PROTOCOL_VERSION/);
+  assert.throws(() => validateDaemonConfig({
+    ...baseDaemonEnv,
+    A9_PRESALE_HOT_WALLET_ADDRESS: '',
+    A9_PROMO_HOT_WALLET_ADDRESS: baseDaemonEnv.A9_PRESALE_HOT_WALLET_ADDRESS,
+  }), /A9_PRESALE_HOT_WALLET_ADDRESS is required/);
 
   const db = createSqliteD1(MIGRATIONS);
   const HOT = 'kQDNHik_ofaZns7ki5yuMYHMHODiRSs_lcTG9R5p2iyJwt4X';
@@ -3022,7 +3022,7 @@ await test('Batch B: claim preview, payout-daemon budget/rebind, Masterchain & p
   assert.equal(Number(storedCandles.results[1].qualified), 1);
 });
 
-await test('W2-11: deterministic broadcast failure degrades daemon heartbeat, and hot-wallet A9/GRAM low-watermark blocks new intents (503 HOT_WALLET_LOW_INVENTORY)', async () => {
+await test('W2-11: daemon probes only presale inventory and insufficient stock blocks new presale intents', async () => {
   const { createPayoutDaemon } = await import('../src/payout-daemon.mjs');
   const { D1IdentityStore } = await import('../src/auth.mjs');
   const { D1PromoStore } = await import('../src/d1-promo-store.mjs');
@@ -3033,10 +3033,8 @@ await test('W2-11: deterministic broadcast failure degrades daemon heartbeat, an
   const MASTER = '0:' + 'c3'.repeat(32);
   const USER = '0:' + 'd4'.repeat(32);
 
-  let presaleA9Raw = '10000000000000'; // 10,000 A9 (enough for Bronze max 2,500 A9, NOT enough for Legendary max 1,833,334 A9)
-  let promoA9Raw = '100000000000'; // 100 A9 (< 200 A9 floor!)
-  let promoGramNano = '5000000000'; // 5 GRAM
-  let presaleGramNano = '5000000000'; // 5 GRAM
+  const presaleA9Raw = '10000000000000'; // 10,000 A9 (enough for Bronze max 2,500 A9, NOT enough for Legendary max 1,833,334 A9)
+  const presaleGramNano = '5000000000'; // 5 GRAM
 
   const promoStore = new D1PromoStore({ db, hotWalletAddress: PROMO_HOT });
   await promoStore.creditReward(USER, '500000000000', 1000); // 500 A9 claimable
@@ -3054,12 +3052,14 @@ await test('W2-11: deterministic broadcast failure degrades daemon heartbeat, an
       return { state: 'PENDING' };
     },
     async fetchAccountBalanceNano(addr) {
-      return BigInt(addr === PRESALE_HOT ? presaleGramNano : promoGramNano);
+      assert.equal(addr, PRESALE_HOT);
+      return BigInt(presaleGramNano);
     },
     async fetchUserJettonWallet(_master, addr) {
+      assert.equal(addr, PRESALE_HOT);
       return {
         jettonWallet: '0:' + 'e5'.repeat(32),
-        a9BalanceRaw: addr === PRESALE_HOT ? presaleA9Raw : promoA9Raw,
+        a9BalanceRaw: presaleA9Raw,
         balanceAvailable: true,
       };
     },
@@ -3082,9 +3082,6 @@ await test('W2-11: deterministic broadcast failure degrades daemon heartbeat, an
     },
     executeFlag: true,
     tonCenter: mockTc,
-    promoBroadcaster: async () => {
-      throw new Error('acton script failed: insufficient hot wallet A9 inventory (100000000000 < 500000000000)');
-    },
     presaleA9Broadcaster: async () => ({ txHash: '0xok' }),
     presaleRefundBroadcaster: async () => ({ txHash: '0xref' }),
     logger: { log() {}, error() {} },
@@ -3092,9 +3089,11 @@ await test('W2-11: deterministic broadcast failure degrades daemon heartbeat, an
 
   // 1) Promo hot wallet retired (zero broadcast); presale inventory OK -> POST /api/promo/intent returns 410
   const out1 = await daemon.runOnce(1010);
-  assert.equal(out1.promo.retired, true);
+  assert.equal(out1.inventory.promo, undefined);
+  assert.equal((await promoStore.getClaim(claim.claimId)).status, 'FEE_CONFIRMED');
   const hb1 = JSON.parse((await db.prepare('SELECT meta_json FROM runner_heartbeats WHERE runner_id = ?').bind('daemon-inv-1').first()).meta_json);
   assert.equal(hb1.inventory.presale.ok, true);
+  assert.equal(hb1.status, 'ok');
 
   const ids = new D1IdentityStore({ db });
   await ids.bindVerifiedWallet('30001', USER, 1000);
@@ -3119,14 +3118,21 @@ await test('W2-11: deterministic broadcast failure degrades daemon heartbeat, an
   assert.equal(rejPromo.status, 410);
   assert.equal(rejPromo.body.error.code, 'PROMO_A9_RETIRED');
 
-  // 2) Top up promo to 5,000 A9 so daemon becomes status='ok', while presale stays at 10,000 A9:
-  // Bronze chest (max 2,500 A9 <= 10,000 A9) succeeds, Legendary chest (max 1,833,334 A9 > 10,000 A9) blocks with 503 HOT_WALLET_LOW_INVENTORY!
-  promoA9Raw = '5000000000000';
-  daemon.promoRunner.broadcaster = async () => ({ txHash: '0xpromo_recovered' });
-  await daemon.runOnce(1020);
-  const hb2 = JSON.parse((await db.prepare('SELECT meta_json FROM runner_heartbeats WHERE runner_id = ?').bind('daemon-inv-1').first()).meta_json);
-  assert.equal(hb2.status, 'ok');
+  const historicalPath = `/api/promo/claim/${claim.claimId.toUpperCase()}`;
+  const historical = await router({ method: 'GET', pathname: historicalPath, headers: hdrs, nowSec: 1015 });
+  assert.equal(historical.status, 200);
+  assert.equal(historical.body.data.claimId, claim.claimId);
+  assert.equal(historical.body.data.status, 'FEE_CONFIRMED');
+  assert.equal(historical.body.data.payable, false);
+  assert.equal(historical.body.data.payTo, null);
 
+  await ids.bindVerifiedWallet('30002', '0:' + '99'.repeat(32), 1000);
+  const anotherOwner = await router({
+    method: 'GET', pathname: historicalPath, headers: await tgHeaders('30002', { authDate: 1015 }), nowSec: 1015,
+  });
+  assert.equal(anotherOwner.status, 404);
+
+  // 2) Bronze is covered by presale stock. Legendary exceeds it.
   const rejLegendary = await router({
     method: 'POST',
     pathname: '/api/presale/intent',

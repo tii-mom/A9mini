@@ -125,10 +125,10 @@ function renderProfileSwitchView({
               <span class="text-sec">${L('轮次可领取', 'Round Claimable')}</span>
               <b class="mono ${roundClaimableDisplayRaw > 0n ? 'text-green' : 'text-sec'}" id="profile-round-claimable">${claimableDisplay}</b>
             </div>
-            <div class="check-row">
-              <span class="text-sec">${L('待激活奖励', 'Pending Activation')}</span>
-              <span class="mono ${predPendingRaw > 0n ? 'text-gold' : 'text-sec'}">${pendingDisplay}</span>
-            </div>
+            ${predPendingRaw > 0n ? `<div class="check-row">
+              <span class="text-sec">${L('历史待激活 A9（只读）', 'Historical Pending A9 (Read-Only)')}</span>
+              <span class="mono text-sec">${pendingDisplay}</span>
+            </div>` : ''}
             <div class="check-row">
               <span class="text-sec">${L('解锁中（14 天）', 'Unlocking (14D)')}</span>
               <span class="mono">${lockedDisplay}</span>

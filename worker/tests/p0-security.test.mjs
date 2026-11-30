@@ -434,15 +434,16 @@ await test('initData replay: a replayed (stolen) initData is valid until expiry 
   assert.equal((await proofFlow(route, stolen, victimWallet, t0)).body.data.status, 'BOUND');
   // Attacker replays the same initData within 24h and proves THEIR wallet -> only a pending switch
   assert.equal((await proofFlow(route, stolen, attackerWallet, t0 + 3600)).body.data.status, 'PENDING_REBIND');
-  // Rewards still go to the victim's bound wallet
+  // Replayed initData cannot activate a historical reward in either wallet.
   await completePurchase(presale, victimWallet.address, '4.99', t0);
   pred.placeBet({ roundId: 1, userId: '9201', side: 'PASS' }, t0);
   await pred.settleRoundBets(1, true, 18, '10000000000000', t0 * 1000);
   const act = await route({ method: 'POST', pathname: '/api/prediction/activate', body: { walletAddress: attackerWallet.address }, headers: stolen, nowSec: t0 + 3700 });
   assert.equal(act.status, 403); // claimed wallet != bound wallet
   const act2 = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: stolen, nowSec: t0 + 3700 });
-  assert.equal(act2.status, 200);
-  assert.equal(promoEngine.getBalance(victimWallet.address).claimableRaw, '800000000000');
+  assert.equal(act2.status, 410);
+  assert.equal(act2.body.error.code, 'PROMO_A9_RETIRED');
+  assert.equal(promoEngine.getBalance(victimWallet.address).claimableRaw, '0');
   assert.equal(promoEngine.getBalance(attackerWallet.address).claimableRaw, '0');
   // The replayed initData itself stops working after 24h
   const late = await route({ method: 'GET', pathname: '/api/me', headers: stolen, nowSec: t0 + 24 * 3600 + 1 });
@@ -1728,7 +1729,7 @@ await test('P0-H: GET /api/team/:wallet blocks anonymous & cross-user; hides tgC
   assert.equal(capView.body.data.tgChatId, '-100999888777');
 });
 
-await test('ineligible user (payout only broadcast, not confirmed) cannot activate A9 prediction reward', async () => {
+await test('a submitted checkout does not reactivate the retired A9 prediction reward', async () => {
   const pred = new PredictionEngine({ defaultPoolA9Raw: '10000000000000' });
   const presale = new PresaleHotWalletEngine({ hotWalletAddress: HOT, open: true });
   const { route, identityStore } = buildRouter({ predictionEngine: pred, presaleEngine: presale });
@@ -1741,8 +1742,8 @@ await test('ineligible user (payout only broadcast, not confirmed) cannot activa
   await presale.processPayouts(1003, { a9Broadcaster: async () => ({ txHash: 'sent' }) });
   assert.equal((await presale.getOrder(o.orderId)).status, PRESALE_STATUS.PAYOUT_SENT);
   const r = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: await tgHeaders(9501, { nowSec: 1100 }), nowSec: 1100 });
-  assert.equal(r.status, 400);
-  assert.equal(r.body.error.code, 'ACTIVATION_REQUIREMENT_UNMET');
+  assert.equal(r.status, 410);
+  assert.equal(r.body.error.code, 'PROMO_A9_RETIRED');
 });
 
 await test('D1 social store: typed group handle stays verifying (no fake "bound")', async () => {
@@ -1874,11 +1875,11 @@ await test('Phase 3: Handbook Stamp progression loop (new user, consecutive chec
     const c5 = await route({ method: 'POST', pathname: '/api/progression/claim', headers: hAlice5, body: { taskKey: 'daily_checkin' }, nowSec: day5Sec });
     assert.equal(c5.body.data.progression.checkinStreak, 1);
 
-    // 9. 严格隔离成长数据与真实资产：即便拥有高 EXP / 等级 / 满成就，未完成真实商行购买或链上锁仓仍不可激活 A9 竞猜奖励券
+    // 9. 成长等级和成就不会激活历史 A9 竞猜奖励券。
     await predictionEngine.settleRoundBets(1, true, 10, '10000000000000', day1Sec * 1000);
     const actFail = await route({ method: 'POST', pathname: '/api/prediction/activate', headers: hAlice1, body: {}, nowSec: day1Sec + 10 });
-    assert.equal(actFail.status, 400);
-    assert.equal(actFail.body.error.code, 'ACTIVATION_REQUIREMENT_UNMET');
+    assert.equal(actFail.status, 410);
+    assert.equal(actFail.body.error.code, 'PROMO_A9_RETIRED');
   };
 
   await runSuite('memory', async () => ({
@@ -1957,10 +1958,10 @@ await test('Step 0 & Knife 2: Item shop/inventory fully removed (404), pure 1 GR
     assert.equal(rookieView1.body.data.pendingExpiresAt, (nowSec + 100) * 1000 + VOUCHER_TTL_MS);
     assert.equal(rookieView1.body.data.currentBet.status, 'LOST_FIRST_BONUS');
 
-    // 4. 激活防线不变：未完成真实 5+ GRAM 内盘兑换前不可激活
+    // 4. 旧券保留为历史记录。
     const actBlocked = await route({ method: 'POST', pathname: '/api/prediction/activate', headers: hRookie, body: {}, nowSec: nowSec + 110 });
-    assert.equal(actBlocked.status, 400);
-    assert.equal(actBlocked.body.error.code, 'ACTIVATION_REQUIREMENT_UNMET');
+    assert.equal(actBlocked.status, 410);
+    assert.equal(actBlocked.body.error.code, 'PROMO_A9_RETIRED');
 
     // 5. 第 2 轮新人再次押错不再给保底
     await route({ method: 'POST', pathname: '/api/prediction/bet', headers: hRookie, body: { roundId: 2, side: 'BURN' }, nowSec: nowSec + 120 });
@@ -1976,7 +1977,7 @@ await test('Step 0 & Knife 2: Item shop/inventory fully removed (404), pure 1 GR
     assert.equal(rookieView2.body.data.pendingActivationRaw, '500000000000');
     assert.equal(rookieView2.body.data.currentBet.status, 'LOST');
 
-    // 6. 完成 1 笔有效六档 SKU（chest_silver = 4.99 GRAM -> 8,000 A9）兑换确认 -> 成功激活 500 A9 进入 promo_balances
+    // 6. 银箱固定 A9 正常发放，旧券仍保留原状态。
     const ord = (await route({ method: 'POST', pathname: '/api/presale/intent', headers: hRookie, body: { skuId: 'chest_silver' }, nowSec: nowSec + 140 })).body.data;
     assert.equal(ord.a9AmountRaw, '8000000000000');
     assert.equal(ord.skuId, 'chest_silver');
@@ -1984,9 +1985,9 @@ await test('Step 0 & Knife 2: Item shop/inventory fully removed (404), pure 1 GR
     await presaleEngine.queueConfirmedPayouts(nowSec + 146);
     await presaleEngine.processPayouts(nowSec + 147, { a9Broadcaster: async () => ({ txHash: 'out-k2-5g' }), verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }) });
     const actOk = await route({ method: 'POST', pathname: '/api/prediction/activate', headers: hRookie, body: {}, nowSec: nowSec + 150 });
-    assert.equal(actOk.status, 200);
-    assert.equal(actOk.body.data.activatedRaw, '500000000000');
-    assert.equal((await promoEngine.getBalance('EQ_ROOKIE_K2')).claimableRaw, '500000000000');
+    assert.equal(actOk.status, 410);
+    assert.equal(actOk.body.error.code, 'PROMO_A9_RETIRED');
+    assert.equal((await promoEngine.getBalance('EQ_ROOKIE_K2')).claimableRaw, '0');
   };
 
   await runSuite('memory', async () => ({

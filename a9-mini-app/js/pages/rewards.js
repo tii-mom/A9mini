@@ -236,8 +236,6 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
     prediction: null,
     predictionError: null,
     claimingTicketAddr: null,
-    promoBusy: false,
-    lastPromoClaim: null,
   };
 
   const computeNumbers = () => {
@@ -364,9 +362,7 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
     });
 
     const firstClaimableTicket = data.tickets.find((t) => Boolean(t.canClaim) && !t.pending);
-    const hasClaimablePromo = data.promoClaimable !== null && Number(data.promoClaimable) > 0;
     const claimLocked = pendingTxManager.isLocked('claim');
-    const promoLocked = pendingTxManager.isLocked('promo');
 
     // 顶部主按钮逻辑：仅未连接钱包时放「连接钱包」主按钮；只读提示合并在下方领取按钮本身，绝不重复堆砌或放黄色大框
     let topCtaHtml = '';
@@ -390,9 +386,6 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
       </section>
     ` : '';
 
-    const promoBtnDisabled = true;
-    const promoBtnLabel = L('推广奖励已升级为冲关卡直入金库', 'Upgraded to Quest Cards in Vault');
-    const promoBtnCls = 'btn-secondary';
 
     root.innerHTML = `
       <div class="col-gap anim-page-enter" id="my-rewards-page">
@@ -403,10 +396,10 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
           </div>
 
           <div class="rewards-dual-row">
-            <div class="rewards-stat-box">
-              <span class="num-xs text-muted">${L('待激活', 'Pending Activation')}</span>
+            ${data.pendingActivation > 0 ? `<div class="rewards-stat-box">
+              <span class="num-xs text-muted">${L('历史待激活 A9（只读）', 'Historical Pending A9 (Read-Only)')}</span>
               <strong class="mono rewards-stat-val">${escapeHtml(pendingDisplay)}</strong>
-            </div>
+            </div>` : ''}
             <div class="rewards-stat-box">
               <span class="num-xs text-muted">${L('解锁中（14 天）', 'Unlocking (14D)')}</span>
               <strong class="mono rewards-stat-val">${escapeHtml(unlockingDisplay)}</strong>
@@ -447,15 +440,13 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
         <section class="card col-gap" id="rewards-promo-section">
           <div class="row-between">
             <span class="card-title">${icon('team', 16, 'text-red')} ${L('推广奖励（冲关卡直入金库）', 'Referral Rewards (Quest Cards to Vault)')}</span>
-            <span class="mono num-sm text-muted" style="white-space:nowrap;">${escapeHtml(fmtA9Exact(data.promoClaimable, { loading: state.loading && data.hasWallet, unavailable: false }))}</span>
+            ${data.promoClaimable > 0 ? `<span class="mono num-sm text-muted">${L('历史余额', 'Historical balance')} · ${escapeHtml(fmtA9Exact(data.promoClaimable))}</span>` : ''}
           </div>
           <div class="num-xs text-sec" style="line-height:1.5;">
             ${L('好友购箱返佣与通关锁仓返佣已升级为冲关卡直入金库，发放后可在金库查看；历史累计已领：', 'Chest Mall and Quest pass referrals now issue Quest Cards straight to Vault. Legacy claimed total: ')}
             <b class="mono" style="white-space:nowrap;">${escapeHtml(fmtA9Exact(data.promoClaimed, { loading: state.loading && data.hasWallet }))}</b>
           </div>
-          <button class="btn ${promoBtnCls}" id="btn-rewards-claim-promo" type="button" ${promoBtnDisabled ? 'disabled' : ''}>
-            ${icon('lock', 15)} ${escapeHtml(promoBtnLabel)}
-          </button>
+          <a class="btn btn-secondary" href="#/rewards">${L('前往金库查询历史推广单', 'Find legacy promo orders in Vault')}</a>
         </section>
 
         <section class="col-gap" style="gap:8px;" id="rewards-records-section">

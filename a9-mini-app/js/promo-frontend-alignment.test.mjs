@@ -94,6 +94,7 @@ test('Assertion 1: 退役的推广入口绝不建单，签名层 sendV15PromoFee
   const out = runAlignScenario({ mode: 'live', lang: 'zh' }, `
     const { store } = await import(JS_URL + '/store.js');
     const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+    const { requestPromoClaimIntent, activatePredictionReward } = await import(JS_URL + '/data.js');
     store.update((s) => {
       s.round.protocolConfig = { network: 'testnet' };
       s.user.connected = true;
@@ -114,10 +115,15 @@ test('Assertion 1: 退役的推广入口绝不建单，签名层 sendV15PromoFee
     } catch (e) {
       code = e?.code || null;
     }
-    const promoIntentCalls = fetchCalls.filter((c) => c.url.includes('/api/promo/claim'));
-    console.log(JSON.stringify({ code, sendTxCalls: sdkCalls.sendTransaction, promoIntentCalls: promoIntentCalls.length }));
+    const legacyCalls = await Promise.allSettled([
+      requestPromoClaimIntent(store.state.user.address),
+      activatePredictionReward('123', store.state.user.address),
+    ]);
+    const writes = fetchCalls.filter((c) => c.method === 'POST' && (c.url.includes('/api/promo/') || c.url.includes('/api/prediction/')));
+    console.log(JSON.stringify({ code, legacyCodes: legacyCalls.map((c) => c.reason?.code), sendTxCalls: sdkCalls.sendTransaction, promoIntentCalls: writes.length }));
   `);
   assert.equal(out.code, 'PROMO_A9_RETIRED');
+  assert.deepEqual(out.legacyCodes, ['PROMO_A9_RETIRED', 'PROMO_A9_RETIRED']);
   assert.equal(out.sendTxCalls, 0);
   assert.equal(out.promoIntentCalls, 0);
 });
@@ -284,4 +290,105 @@ test('Shared fusion recipes & legacy routes compatibility (#/claim, #/rewards, #
   for (const p of out.matched) {
     assert.notEqual(p, '/404', `legacy route must not resolve to /404, got ${out.matched.join(', ')}`);
   }
+});
+
+test('airdrop views use the issued card data and preserve exact legacy amounts', () => {
+  const out = runAlignScenario({ mode: 'live', lang: 'zh' }, `
+    const items = [
+      { roundId: 4, prizeRaw: '0', status: 'CREDITED', rewardMode: 'QUEST_CARDS', cards: [{ tier: 'T3', count: 2 }] },
+      { roundId: 3, prizeRaw: '0', status: 'PENDING_BIND', rewardMode: 'QUEST_CARDS', cards: [{ tier: 'T1', count: 2 }] },
+      { roundId: 2, prizeRaw: '1234500000', status: 'CREDITED' },
+      { roundId: 1, status: 'UNKNOWN' },
+    ];
+    globalThis.fetch = async (url) => ({
+      ok: true, status: 200, async json() {
+        return { ok: true, data: String(url).includes('/api/v17/airdrop/draws') ? { items } : {} };
+      },
+    });
+    const { renderTeamView } = await import(JS_URL + '/quest/team-view.js');
+    const { renderAirdropDrawsCard } = await import(JS_URL + '/pages/round_stages.js');
+    const root = makeRoot();
+    renderTeamView(root, () => {});
+    await new Promise((r) => setTimeout(r, 40));
+    console.log(JSON.stringify([root.innerHTML, renderAirdropDrawsCard({ items })]));
+  `);
+  for (const html of out) {
+    assert.match(html, /2×T3/);
+    assert.match(html, /2×T1 · 绑定钱包后可认领/);
+    assert.match(html, /1\.2345 A9/);
+  }
+});
+
+test('invalid live fusion recipes stop new fusion while earlier payments can still be verified', () => {
+  const out = runAlignScenario({ mode: 'live', lang: 'zh' }, `
+    const { store } = await import(JS_URL + '/store.js');
+    const { renderUserGuide } = await import(JS_URL + '/pages/user-guide.js');
+    const { resolveQuestCardFusionRecipes, mountQuestCardFusionPanel } = await import(JS_URL + '/quest/quest-cards-ui.js');
+    const configs = [
+      null, { toTier: 'T6', inputCount: 10, feeA9Raw: '5000000000' },
+      { toTier: 'T2', inputCount: 1, feeA9Raw: '5000000000' },
+      { toTier: 'T2', inputCount: 10, feeA9Raw: '0' },
+    ];
+    const protocolConfig = (t1) => ({ questCards: { fuseEnabled: true, fusionRecipes: {
+      T1: t1,
+      T2: { toTier: 'T3', requiredCount: 15, feeA9Raw: '20000000000' },
+      T3: { toTier: 'T4', requiredCount: 20, feeA9Raw: '200000000000' },
+      T4: { toTier: 'T5', requiredCount: 25, feeA9Raw: '1000000000000' },
+    } } });
+    store.update((s) => { s.round.protocolConfig = protocolConfig(configs[1]); });
+    globalThis.fetch = async (url) => ({
+      ok: true, status: 200, async json() {
+        return { ok: true, data: String(url).includes('/api/cards/payment-intents')
+          ? { items: [{ intentId: 'earlier-fusion', tier: 'T1', amountRaw: '10000000000' }] } : { cards: [] } };
+      },
+    });
+    const guide = makeRoot();
+    const forge = makeRoot();
+    renderUserGuide(guide);
+    mountQuestCardFusionPanel(forge);
+    await new Promise((r) => setTimeout(r, 40));
+    console.log(JSON.stringify({
+      counts: configs.map((c) => resolveQuestCardFusionRecipes(protocolConfig(c)).length),
+      validServer: resolveQuestCardFusionRecipes(protocolConfig({ toTier: 'T2', requiredCount: 12, feeA9Raw: '6250000000' }))[0],
+      guide: guide.innerHTML,
+      forge: forge.innerHTML,
+    }));
+  `);
+  assert.deepEqual(out.counts, [0, 0, 0, 0]);
+  assert.equal(out.validServer.inputCount, 12);
+  assert.equal(out.validServer.feeA9Text, '6.25');
+  assert.match(out.guide, /合成配方暂不可用/);
+  assert.match(out.forge, /合成配方暂不可用/);
+  assert.doesNotMatch(out.forge, /data-qc-fuse=/);
+  assert.match(out.forge, /data-qc-paid-reverify="earlier-fusion"/);
+});
+
+test('Vault looks up an authenticated legacy claim by ID without creating an order or signing', () => {
+  const out = runAlignScenario({ mode: 'live', lang: 'zh' }, `
+    const claimId = 'abcdef123456';
+    globalThis.fetch = async (url, init = {}) => {
+      const path = new URL(String(url)).pathname;
+      fetchCalls.push({ path, method: init.method || 'GET' });
+      return { ok: true, status: 200, async json() {
+        return { ok: true, data: path === '/api/promo/claim/' + claimId
+          ? { claimId, status: 'FEE_CONFIRMED', amountRaw: '2812500000' } : {} };
+      }};
+    };
+    const { store } = await import(JS_URL + '/store.js');
+    const { renderVaultView } = await import(JS_URL + '/quest/vault-view.js');
+    const { matchRoute } = await import(JS_URL + '/router.js');
+    store.update((s) => { s.user.connected = true; s.user.address = '0:' + '11'.repeat(32); });
+    const { query } = matchRoute('#/claim?claimId=ABCDEF123456');
+    const root = makeRoot();
+    renderVaultView(root, () => {}, null, query);
+    await new Promise((r) => setTimeout(r, 40));
+    console.log(JSON.stringify({
+      html: root.innerHTML,
+      calls: fetchCalls.filter((c) => c.path.startsWith('/api/promo/') && !c.path.startsWith('/api/promo/balance/')),
+      signatures: sdkCalls.sendTransaction,
+    }));
+  `);
+  assert.match(out.html, /手续费已确认 · 待人工核查 · 2\.8125 A9/);
+  assert.deepEqual(out.calls, [{ path: '/api/promo/claim/abcdef123456', method: 'GET' }]);
+  assert.equal(out.signatures, 0);
 });

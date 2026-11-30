@@ -966,7 +966,6 @@ test('PROTOCOL_SPECS single source of truth & Live renderRiskAudit invariants ch
       const { PROTOCOL_SPECS } = await import(JS_URL + '/data.js');
       const { store } = await import(JS_URL + '/store.js');
       const { renderRiskAudit } = await import(JS_URL + '/pages/system.js');
-      const { renderPlazaCompactBanner, renderPendingVaultBanner } = await import(JS_URL + '/pages/round_stages.js');
 
       store.update((s) => {
         s.settings.language = 'zh-CN';
@@ -1002,20 +1001,17 @@ test('PROTOCOL_SPECS single source of truth & Live renderRiskAudit invariants ch
       const pendingAuditRoot = { isConnected: true, innerHTML: '', querySelector() { return null; } };
       renderRiskAudit(pendingAuditRoot);
 
-      const compactBanner = renderPlazaCompactBanner({ pendingActivationRaw: '300000000000', loaded: true }, {});
-      const vaultBanner = renderPendingVaultBanner({ pendingActivationRaw: '300000000000', loaded: true }, {});
 
       console.log(JSON.stringify({
         missingKeys,
-        hasCap: auditRoot.innerHTML.includes('550,000,000 A9'),
-        hasRules: auditRoot.innerHTML.includes('8/12 · 5× · 6%'),
+        hasCap: auditRoot.innerHTML.includes('按渠道、按卡档限量'),
+        hasRules: auditRoot.innerHTML.includes('8/12 · 5×'),
+        hasLegacyPromoRules: auditRoot.innerHTML.includes('550,000,000 A9') || auditRoot.innerHTML.includes('8/12 · 5× · 6%'),
         hasUndefined: /\\bundefined\\b/.test(auditRoot.innerHTML),
         unverifiedRcHasRenounced: auditRoot.innerHTML.includes('已弃权'),
         verifiedAuditHasRenounced: verifiedAuditRoot.innerHTML.includes('已弃权'),
         pendingAuditHasWait: pendingAuditRoot.innerHTML.includes('待核验'),
         pendingAuditHasRenounced: pendingAuditRoot.innerHTML.includes('已弃权'),
-        compactExact: compactBanner.includes('1,800 A9'),
-        vaultExact: vaultBanner.includes('1,800 A9'),
       }));
     `,
   );
@@ -1023,13 +1019,12 @@ test('PROTOCOL_SPECS single source of truth & Live renderRiskAudit invariants ch
   assert.deepEqual(out.missingKeys, []);
   assert.equal(out.hasCap, true);
   assert.equal(out.hasRules, true);
+  assert.equal(out.hasLegacyPromoRules, false);
   assert.equal(out.hasUndefined, false);
   assert.equal(out.unverifiedRcHasRenounced, false);
   assert.equal(out.verifiedAuditHasRenounced, true);
   assert.equal(out.pendingAuditHasWait, true);
   assert.equal(out.pendingAuditHasRenounced, false);
-  assert.equal(out.compactExact, true);
-  assert.equal(out.vaultExact, true);
 });
 
 test('PendingTxManager degrades in-flight signed/confirming session tx to timeout on cold reload', () => {

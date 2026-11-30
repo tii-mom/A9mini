@@ -740,7 +740,6 @@ export default {
       refundFeeNano: env.A9_PRESALE_REFUND_FEE_NANO || undefined,
       userFaultFeeNano: env.A9_PRESALE_USER_FAULT_FEE_NANO || null,
       promoEngine,
-      predictionEngine,
       socialStore,
       identityStore,
       chestEngine,
@@ -1082,11 +1081,6 @@ export default {
         }
       } catch (reclaimErr) {
         console.error('[a9mini-v15-worker] expired voucher reclaim error:', reclaimErr?.message || reclaimErr);
-      }
-      try {
-        await broadcaster.sendPendingVaultExpiryReminders({ predictionEngine, limit: 10, nowSec });
-      } catch (remErr) {
-        console.error('[a9mini-v15-worker] vault expiry reminder error:', remErr?.message || remErr);
       }
       // 定期清理过期超过 24 小时的 ton_proof 挑战记录，防止 D1 存储被恶意刷爆
       if (hasD1) {

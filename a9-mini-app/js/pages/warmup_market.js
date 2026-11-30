@@ -1,7 +1,6 @@
 import { peekDemoModule } from '../demo-loader.js';
 import {
   fetchWarmupCurrent,
-  fetchPredictionUser,
   fetchWarmupRank,
   fetchMyChests,
   claimStarterChests,
@@ -741,7 +740,6 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
   const hasChestIdentity = config.isDemo || Boolean(A9TMA.getRawInitData());
   let liveQuota = null;
   let liveOrdersCount = null;
-  let activationA9 = null;
   let buyBusy = false;
   let openAllBusy = false;
 
@@ -850,19 +848,6 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
     // 付费与免费宝箱使用各自的服务端数据，开启动作遵循同一组闸门。
     root.innerHTML = `
       <div class="col-gap anim-page-enter" id="chest-mall-root">
-          ${query.from === 'activation' && (config.isDemo ? rawToA9(store.state.prediction.pendingActivationRaw) : activationA9) > 0 ? `
-            <div class="sw-menu-group">
-              <div class="sw-menu-row is-static" style="background:var(--nt-gold-soft);">
-                <div class="sw-menu-left">
-                  <span class="sw-menu-title">${L('待激活奖励', 'Pending Activation')}</span>
-                  <span class="sw-menu-sub">${L('购箱后，宝箱内的 A9 单独直发钱包；推广返佣已升级为冲关卡，发放后可在金库查看。', 'Chest A9 goes directly to your wallet; referral rewards now grant Quest Cards in your Vault.')}</span>
-                </div>
-                <div class="sw-menu-right">
-                  <span class="sw-menu-amount is-amber">${formatNum(activationA9)} A9</span>
-                </div>
-              </div>
-            </div>
-          ` : ''}
           <div class="mall-info-strip" id="mall-base-receipt-strip">
             <span class="mall-rate-tag is-green">${icon('shieldCheck', 12, 'text-green')} ${L('100% 保底 · 直发钱包', '100% Base Safe · Direct Payout')}</span>
             <div class="mall-quick-pills">
@@ -1384,16 +1369,6 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
     });
   };
 
-  if (query.from === 'activation') {
-    const uid = getEffectiveUserId(store.state.user);
-    if (config.isDemo) activationA9 = rawToA9(store.state.prediction.pendingActivationRaw);
-    else if (uid) fetchPredictionUser(uid, store.state.round.currentRound).then(data => {
-      if (root.isConnected && uid === getEffectiveUserId(store.state.user)) {
-        activationA9 = rawToA9(data?.pendingActivationRaw);
-        render();
-      }
-    }).catch(() => {});
-  }
   render();
   loadChests();
 }

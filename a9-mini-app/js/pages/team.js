@@ -1247,7 +1247,7 @@ export function renderInviteShare(root) {
     const amountText = formatRoundA9(r.rewardBudgetRaw);
     const poolLine = amountText === '—' ? '' : L(` 本轮奖池 ${amountText}。`, ` Round reward pool ${amountText}.`);
     const linkLine = inviteLink ? `\n${inviteLink}` : '';
-    const { minStakeA9, passRequired, passTotal, referralPct, immediateUnlockPct, linearVestingDays } = PROTOCOL_SPECS;
+    const { minStakeA9, passRequired, passTotal, immediateUnlockPct, linearVestingDays } = PROTOCOL_SPECS;
     if (tpl === 'chest') {
       return L(
         `A9 宝箱商城 · 保底与随机加赠合并直发钱包，邀请好友购箱可获对应档位可交易冲关卡。${linkLine}`,

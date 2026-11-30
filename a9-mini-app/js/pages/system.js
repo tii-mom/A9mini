@@ -44,7 +44,7 @@ const RISK_STATES = [
   { id: '16', code: 'ERR_0x4416_CAPTAIN_CANNOT_EXIT', cat: 'team', titleZh: '战队队长试图退队阻断', titleEn: 'Squad Captain Exit Blocked', descZh: '队长绑定分润金库，需先移交队长权限方可离队。', descEn: 'Captain is bound to squad treasury; transfer leadership before leaving.', actionZh: '前往移交队长权限', actionEn: 'Transfer Captaincy' },
   { id: '17', code: 'ERR_0x4417_TEAM_SWITCH_QUOTA', cat: 'team', titleZh: '换队冷却期限制（7 天）', titleEn: 'Squad Switch Cooldown (7 Days)', descZh: '切换或重建战队存在 7 天冷却期，防止频繁切换套利。', descEn: 'Switching or recreating a squad has a 7-day cooldown.', actionZh: '等待冷却期结束后重试', actionEn: 'Wait for Cooldown to End' },
   { id: '18', code: 'ERR_0x4418_PREHEAT_ELIGIBILITY', cat: 'team', titleZh: '开局预热未达到有效直邀门槛', titleEn: 'Pre-Round Invite Threshold Unmet', descZh: '需至少邀请 1 位完成认证的真实伙伴以激活排位资格。', descEn: 'Invite at least 1 verified friend to qualify for pre-round ranking.', actionZh: '分享专属邀请链', actionEn: 'Share Invite Link' },
-  { id: '19', code: 'ERR_0x4419_INVITE_HARDCAP', cat: 'team', titleZh: '推广 6 独立额度桶熔断硬顶', titleEn: 'Promo 6-Bucket Hard Cap Reached', descZh: '推广总硬顶 550,000,000 A9 按 6 个独立额度桶分别熔断（商城直推/加赠 48,000,000 A9、好友通关 8% 返佣 200,000,000 A9 等），用完即停绝不超发。', descEn: '550,000,000 A9 total promo cap enforced across 6 independent circuit-breaker buckets; stops automatically when exhausted.', actionZh: '查看 6 桶硬顶配置', actionEn: 'View 6-Bucket Caps' },
+  { id: '19', code: 'ERR_0x4419_INVITE_HARDCAP', cat: 'team', titleZh: '冲关卡发行额度已用尽', titleEn: 'Quest Card Quota Reached', descZh: '推广冲关卡按渠道、按卡档限量。对应额度用完即停止发放。', descEn: 'Promo Quest Cards have issuance limits by channel and tier. Issuance stops when the applicable quota is exhausted.', actionZh: '查看战队发行规则', actionEn: 'View Squad Issuance Rules' },
   { id: '20', code: 'ERR_0x5520_TG_BOT_PERM_LOST', cat: 'sys', titleZh: 'TG 群组解绑 / Bot 管理员权限丢失', titleEn: 'TG Group Unlinked / Bot Admin Lost', descZh: '关联群组撤销了官方 Bot 的管理员权限。', descEn: 'Linked group revoked official Bot admin permissions.', actionZh: '重新授权 Bot Admin', actionEn: 'Re-authorize Bot Admin' },
   { id: '21', code: 'ERR_0x5521_RENEWAL_TIMEOUT', cat: 'sys', titleZh: '轮次封盘与结算切换缓冲', titleEn: 'Round Seal & Settlement Buffer', descZh: '轮次临近 24H 锁仓封盘或 12H 冲价结算切换时，一切状态均以链上区块时间为准。', descEn: 'Near 24H lock close or 12H settlement transitions, on-chain block time is authoritative.', actionZh: '刷新同步最新链上状态', actionEn: 'Refresh On-Chain State' },
   { id: '22', code: 'ERR_0x5522_API_MAINTENANCE', cat: 'sys', titleZh: '接口只读维护窗口', titleEn: 'API Maintenance Window', descZh: 'v17.0 合约永久弃权不可升级；仅维护边缘只读接口，链上资产不受影响。', descEn: 'v17.0 contracts are renounced; edge API maintenance does not affect on-chain assets.', actionZh: '查看链上验真地址', actionEn: 'Verify On-Chain' }
@@ -645,12 +645,12 @@ export function renderRiskAudit(root) {
           <span class="mono ${hasPoolRem ? 'text-green' : 'text-muted'}" style="font-weight:800;">${hasPoolRem ? poolRemaining : L('待同步', 'Pending sync')}</span>
         </div>
         <div class="check-row">
-          <span class="text-sec">${L('全局推广预算熔断硬顶', 'Global Promo Budget Cap')}</span>
-          <span class="mono" style="font-weight:700;">${formatNum(PROTOCOL_SPECS.promoCapA9)} A9</span>
+          <span class="text-sec">${L('推广冲关卡发行规则', 'Promo Quest Card Issuance')}</span>
+          <span class="mono" style="font-weight:700;">${L('按渠道、按卡档限量', 'Limits by channel and tier')}</span>
         </div>
         <div class="check-row">
-          <span class="text-sec">${L('结算红线 / 奖励上限 / 直推', 'Pass Line / Cap / Referral')}</span>
-          <span class="mono num-xs">${PROTOCOL_SPECS.passRequired}/${PROTOCOL_SPECS.passTotal} · ${PROTOCOL_SPECS.maxRewardMultiplier}× · ${PROTOCOL_SPECS.referralPct}%</span>
+          <span class="text-sec">${L('结算红线 / 奖励上限', 'Pass Line / Reward Cap')}</span>
+          <span class="mono num-xs">${PROTOCOL_SPECS.passRequired}/${PROTOCOL_SPECS.passTotal} · ${PROTOCOL_SPECS.maxRewardMultiplier}×</span>
         </div>
         <div class="check-row">
           <span class="text-sec">${L('核验网络', 'Network')}</span>

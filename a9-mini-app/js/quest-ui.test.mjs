@@ -2833,7 +2833,8 @@ test('rc1-05 & rc1-06: System oracle rules, 12H Push Log title, and 4-Tab User G
   const sysSrc = readFileSync(join(JS_DIR, 'pages/system.js'), 'utf8');
   assert.doesNotMatch(sysSrc, /Pyth|RedStone|320,000 A9|@A9_TonBot|返回闯关|进入闯关/);
   assert.match(sysSrc, /多源 1H TWAP/);
-  assert.match(sysSrc, /550,000,000 A9/);
+  assert.match(sysSrc, /按渠道、按卡档限量/);
+  assert.doesNotMatch(sysSrc, /550,000,000 A9|PROTOCOL_SPECS\.referralPct/);
 
   const stagesSrcNoComments = readFileSync(join(JS_DIR, 'pages/round_stages.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   assert.doesNotMatch(stagesSrcNoComments, /12H 印章簿|12H Stamp Log/);

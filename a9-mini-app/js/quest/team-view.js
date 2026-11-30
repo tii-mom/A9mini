@@ -486,14 +486,10 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           ` : `
             <div class="q-feed q-team-draws">
               ${state.airdrops.slice(0, 5).map((d) => {
-                const isCardDraw = d.rewardMode === 'QUEST_CARDS' || (Array.isArray(d.issuedCards) && d.issuedCards.length > 0) || String(d.prizeRaw ?? '0') === '0';
-                const rewardDisplay = isCardDraw
-                  ? (formatQuestCardReward(d.issuedCards) || L('冲关卡奖励', 'Quest Card Reward'))
-                  : formatPromoReward(d, d.prizeRaw);
                 return `
                 <div class="q-feed-i">
                   <span class="q-chip q-chip-blue">${L(`第 ${fmtIntOrDash(d.roundId)} 关`, `Stage ${fmtIntOrDash(d.roundId)}`)}</span>
-                  <span class="q-amt q-num">${escapeHtml(rewardDisplay)}</span>
+                  <span class="q-amt q-num">${escapeHtml(formatPromoReward(d, d.prizeRaw))}</span>
                   <span class="q-who q-num">${escapeHtml(d.winnerWallet || '—')}</span>
                   ${d.seedHash ? `<details class="q-details"><summary>${L('SHA-256 种子', 'SHA-256 seed')}</summary><code>${escapeHtml(d.seedHash)}</code></details>` : ''}
                 </div>

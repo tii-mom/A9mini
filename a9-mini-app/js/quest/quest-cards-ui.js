@@ -1,5 +1,5 @@
 /**
- * A9 冲关卡（5 档 3:4 竖版实体通行卡）与冲关卡交易 / 11 合 1 合成台前端组件（Batch 4 全链路闭环版）
+ * A9 冲关卡（5 档 3:4 竖版实体通行卡）与冲关卡交易 / 阶梯合成台前端组件（Batch 4 全链路闭环版）
  * - 严格沿用雪白、品牌正红、暗夜石墨视觉体系与 A9 术语规范；
  * - 冲关卡是不含本金的入场额度通行卡：插 1–3 张卡定额度 + 自备等额 A9 本金 + 用户自付 Gas；
  * - 团队收款钱包与四类功能开关均由服务端 /api/config 动态下发（Live 模式绝不硬编码主网兜底）；
@@ -43,38 +43,33 @@ export const QUEST_CARD_TIER_META = Object.freeze({
 
 export const QUEST_CARD_TIERS_LIST = Object.freeze(['T1', 'T2', 'T3', 'T4', 'T5']);
 
-/**
- * 统一读取冲关卡阶梯合成配方（供「阶梯合成台」与「规则指南」共用同一份服务端/规范来源）：
- * - 优先读取服务端 /api/config 下发的 questCards.fusionRecipes（T1..T4）；
- * - 缺失或未就绪时回落至 v2 规范默认值（10/15/20/25 张 + 5/20/200/1,000 A9，无项目 GRAM 收费）。
- */
 export function resolveQuestCardFusionRecipes(protocolConfig = store.state.round?.protocolConfig) {
-  const serverRecipes = protocolConfig?.questCards?.fusionRecipes || null;
-  const pairs = [
-    ['T1', 'T2'],
-    ['T2', 'T3'],
-    ['T3', 'T4'],
-    ['T4', 'T5'],
-  ];
-  return pairs.map(([fromTier, toTier]) => {
-    const fallback = QUEST_CARD_TIER_META[fromTier];
-    const srv = serverRecipes && typeof serverRecipes === 'object' ? serverRecipes[fromTier] : null;
-    const rawCount = Number(srv?.inputCount ?? srv?.requiredCount ?? fallback.fuseCount);
-    const inputCount = Number.isInteger(rawCount) && rawCount > 0 ? rawCount : fallback.fuseCount;
-    const feeRawCandidate = srv?.feeA9Raw != null && /^\d+$/.test(String(srv.feeA9Raw))
-      ? String(srv.feeA9Raw)
-      : fallback.fuseRaw;
-    const feeA9Text = feeRawCandidate === fallback.fuseRaw
-      ? fallback.fuseFeeA9
-      : formatRoundA9(feeRawCandidate).replace(/\s*A9$/, '');
-    return {
+  const serverRecipes = protocolConfig?.questCards?.fusionRecipes;
+  const recipes = [];
+  for (const fromTier of QUEST_CARD_TIERS_LIST) {
+    const { fusableTo: toTier, fuseCount, fuseRaw } = QUEST_CARD_TIER_META[fromTier];
+    if (!toTier) continue;
+
+    const server = serverRecipes?.[fromTier];
+    const inputCount = server?.inputCount ?? server?.requiredCount;
+    const feeA9Raw = server?.feeA9Raw;
+    const valid = server?.toTier === toTier
+      && (server.fromTier === undefined || server.fromTier === fromTier)
+      && (server.recipeVersion === undefined || server.recipeVersion === 'v2')
+      && Number.isSafeInteger(inputCount) && inputCount >= 2
+      && typeof feeA9Raw === 'string' && /^[1-9]\d*$/.test(feeA9Raw);
+    if (!valid && !config.isDemo) return [];
+
+    const fee = valid ? feeA9Raw : fuseRaw;
+    recipes.push({
       fromTier,
-      toTier: srv?.toTier || toTier,
-      inputCount,
-      feeA9Raw: feeRawCandidate,
-      feeA9Text,
-    };
-  });
+      toTier,
+      inputCount: valid ? inputCount : fuseCount,
+      feeA9Raw: fee,
+      feeA9Text: formatRoundA9(fee).replace(/ A9$/, ''),
+    });
+  }
+  return recipes;
 }
 
 // 仅用于 Demo 演示兜底；Live 模式强制读取服务端 /api/config 或市场接口返回的 teamWalletAddress
@@ -1057,17 +1052,12 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
     const countTradableFusable = (tier) => cards.filter((c) => c.tier === tier && c.status === 'OWNED' && c.tradable && c.fusable).length;
     const countBoundNewbieT1 = () => cards.filter((c) => c.tier === 'T1' && c.status === 'OWNED' && !c.tradable && c.fusable && c.sourceKind === 'NEWBIE_FREE').length;
 
-    const t1Recipe = recipeByFrom.T1;
-    const t2Recipe = recipeByFrom.T2;
-    const t3Recipe = recipeByFrom.T3;
-    const t4Recipe = recipeByFrom.T4;
-    const recipes = [
-      { key: 'T1:tradable', from: 'T1', to: t1Recipe.toTier, required: t1Recipe.inputCount, feeA9: t1Recipe.feeA9Text, feeRaw: t1Recipe.feeA9Raw, bound: false, have: countTradableFusable('T1') },
-      { key: 'T1:bound', from: 'T1', to: t1Recipe.toTier, required: t1Recipe.inputCount, feeA9: t1Recipe.feeA9Text, feeRaw: t1Recipe.feeA9Raw, bound: true, have: countBoundNewbieT1() },
-      { key: 'T2:tradable', from: 'T2', to: t2Recipe.toTier, required: t2Recipe.inputCount, feeA9: t2Recipe.feeA9Text, feeRaw: t2Recipe.feeA9Raw, bound: false, have: countTradableFusable('T2') },
-      { key: 'T3:tradable', from: 'T3', to: t3Recipe.toTier, required: t3Recipe.inputCount, feeA9: t3Recipe.feeA9Text, feeRaw: t3Recipe.feeA9Raw, bound: false, have: countTradableFusable('T3') },
-      { key: 'T4:tradable', from: 'T4', to: t4Recipe.toTier, required: t4Recipe.inputCount, feeA9: t4Recipe.feeA9Text, feeRaw: t4Recipe.feeA9Raw, bound: false, have: countTradableFusable('T4') },
-    ];
+    const recipes = resolvedRecipes.flatMap((recipe) => {
+      const { fromTier: from, toTier: to, inputCount: required, feeA9Text: feeA9 } = recipe;
+      const tradable = { key: `${from}:tradable`, from, to, required, feeA9, bound: false, have: countTradableFusable(from) };
+      if (from !== 'T1') return [tradable];
+      return [tradable, { ...tradable, key: 'T1:bound', bound: true, have: countBoundNewbieT1() }];
+    });
     const countsSummary = resolvedRecipes.map((item) => item.inputCount).join('/');
     const feesSummary = resolvedRecipes.map((item) => item.feeA9Text).join('/');
 
@@ -1076,7 +1066,7 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
         <div class="qc-panel-head">
           <div>
             <h3>${L('阶梯合成台（T1→T5）', 'Stepped Quest Card Forge (T1→T5)')}</h3>
-            <p class="q-small q-muted">${L(`${countsSummary} 张同级冲关卡 + ${feesSummary} A9 合成费（归团队钱包，无项目 GRAM 收费）→ 1 张高一级冲关卡`, `${countsSummary} same-tier cards + ${feesSummary} A9 fee (to team wallet, 0 project GRAM fee) → 1 higher tier`)}</p>
+            <p class="q-small q-muted">${resolvedRecipes.length ? L(`${countsSummary} 张同级冲关卡 + ${feesSummary} A9 合成费（归团队钱包，无项目 GRAM 收费）→ 1 张高一级冲关卡`, `${countsSummary} same-tier cards + ${feesSummary} A9 fee (to team wallet, 0 project GRAM fee) → 1 higher tier`) : L('合成配方暂不可用，请刷新后重试。', 'Fusion recipes are unavailable. Refresh and try again.')}</p>
           </div>
         </div>
 
@@ -1112,7 +1102,7 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
         `).join('') : ''}
         ${pendingPayments.map((payment) => `
           <div class="q-notice">
-            <span>${L('待核验的冲关卡付款单', 'Quest Card payment awaiting verification')} · ${escapeHtml(payment.tier)} · ${formatRoundA9(payment.amountRaw)} A9</span>
+            <span>${L('待核验的冲关卡付款单', 'Quest Card payment awaiting verification')} · ${escapeHtml(payment.tier)} · ${formatRoundA9(payment.amountRaw)}</span>
             <button type="button" class="q-btn q-btn-ghost" data-qc-paid-reverify="${escapeHtml(payment.intentId)}" ${busyKey ? 'disabled' : ''}>${L('再次核验', 'Verify again')}</button>
           </div>
         `).join('')}
@@ -1141,7 +1131,7 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
           const accepted = await tonConnect.confirmBeforeSign({
             title: L('确认官方购卡', 'Confirm official card purchase'),
             targetAddress: payment.recipient,
-            principalText: `${formatRoundA9(payment.amountRaw)} A9`,
+            principalText: formatRoundA9(payment.amountRaw),
             gasText: '0.12 GRAM',
             memo: payment.memo,
             note: L('该卡绑定账户，不可挂售。', 'This card is bound to your account and non-listable.'),
@@ -1193,7 +1183,7 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
         const fromTier = btn.dataset.qcFuse;
         const isBound = btn.dataset.qcFuseBound === '1';
         const recipe = recipeByFrom[fromTier];
-        if (!fromTier || !recipe?.inputCount || busyKey) return;
+        if (!recipe || !isCardFeatureEnabled('fuseEnabled') || busyKey) return;
         const requiredCount = recipe.inputCount;
         const candidates = (mine?.cards || [])
           .filter((c) => c.tier === fromTier && c.status === 'OWNED' && c.fusable && (isBound ? (!c.tradable && c.sourceKind === 'NEWBIE_FREE') : Boolean(c.tradable)))
@@ -1220,9 +1210,9 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
               title: L(`确认 ${fromTier}→${recipe.toTier} 阶梯合成费（${requiredCount} 合 1）`, `Confirm ${fromTier}→${recipe.toTier} Forge Fee (${requiredCount}-to-1)`),
               contractLabel: L('团队钱包 TeamWallet', 'Team wallet'),
               targetAddress: teamWalletAddr,
-              principalText: `${formatRoundA9(feeRaw)} A9`,
+              principalText: formatRoundA9(feeRaw),
               gasText: L('0.12 GRAM 网络费预附（多退）· 无项目 GRAM 收费', '0.12 GRAM network gas attached (excess refunded) · 0 project GRAM fee'),
-              totalText: `${formatRoundA9(feeRaw)} A9 + 0.12 GRAM`,
+              totalText: `${formatRoundA9(feeRaw)} + 0.12 GRAM`,
               note: isBound
                 ? L('绑定新人白卡合成产物为绑定 T2，仅可用于冲关锁仓，不可挂售、不可再合成 T3；合成费 100% 归团队钱包。', 'Bound newbie T1 forges a bound T2 for staking only — non-listable and cannot forge to T3. Fee goes 100% to team wallet.')
                 : L('合成费 100% 归团队钱包，产出可交易高阶冲关卡直入金库；剩余网络费以 GRAM 原路退回。', 'Fusion fee goes 100% to team wallet; tradable card goes straight to Vault and excess GRAM gas refunds automatically.'),

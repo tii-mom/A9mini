@@ -8,7 +8,7 @@ import { A9Haptic } from '../tma.js';
 import { A9Audio } from '../audio.js';
 import { icon } from '../icons.js';
 import { L } from '../i18n.js';
-import { estimateRewardRaw, formatRoundA9, formatQuestCardReward, PROTOCOL_SPECS, rawToA9, serverNowMs } from '../data.js';
+import { estimateRewardRaw, formatRoundA9, formatPromoReward, PROTOCOL_SPECS, rawToA9, serverNowMs } from '../data.js';
 import { deriveRoundUiState } from '../round-state.js';
 
 function stagePillTrigger(roundOrStage, roundNum) {
@@ -312,101 +312,6 @@ export function renderMyRoundPositionCard(round, ticket) {
           ${ticket.ticketAddress ? `<a class="btn btn-secondary btn-sm" href="#/rewards" style="width:100%;min-height:38px;">${icon('wallet', 13)} ${L('我的奖励', 'My Rewards')}</a>` : ''}
         </div>
       `}
-    </section>
-  `;
-}
-
-/**
- * 第一刀 ①：待提现奖金金库高亮条（真实二步进度 + 48h 作废倒计时 + 直连宝箱商城 0.99 GRAM 起）
- */
-export function renderPlazaCompactBanner(pred, round) {
-  const p = pred || {};
-  const pendingA9 = rawToA9(p.pendingActivationRaw) || 0;
-  const showVault = pendingA9 > 0 && (config.isDemo || p.loaded);
-  if (showVault) {
-    const rawExp = Number(p.pendingExpiresAt);
-    const expAtMs = (Number.isFinite(rawExp) && rawExp > 0) ? (rawExp < 1e12 ? rawExp * 1000 : rawExp) : 0;
-    const expRemSec = expAtMs > Date.now() ? Math.floor((expAtMs - Date.now()) / 1000) : null;
-    const firstOrderTotalA9 = Math.round(1500 + pendingA9);
-    return `
-      <a class="plaza-compact-strip is-vault" id="a9-pending-vault-banner" href="#/internal/market">
-        <span class="plaza-compact-left">
-          <span class="chip chip-gold" style="min-height:20px;font-size:11px;padding:0 6px;">${L('首单加赠', 'BONUS')}</span>
-          <span class="plaza-compact-text">${L(`0.99 GRAM 得 ${formatNum(firstOrderTotalA9, 0)} A9（含 ${formatNum(Math.round(pendingA9), 0)} 赠金）`, `0.99 GRAM → ${formatNum(firstOrderTotalA9, 0)} A9 (+${formatNum(Math.round(pendingA9), 0)} bonus)`)}</span>
-        </span>
-        <span class="plaza-compact-right mono">${expRemSec !== null ? formatTimer(expRemSec) : '48H'} ›</span>
-      </a>
-    `;
-  }
-
-  if (round && deriveRoundUiState({ detail: round, user: store.state.user, serverNowMs: serverNowMs() }).stage === 'stake') {
-    const openAt = toUnixSec(round.stakeOpenAt);
-    const closeAt = toUnixSec(round.stakeCloseAt);
-    const explicitEarlyEnd = toUnixSec(round.earlyCloseAt);
-    const nowSec = Math.floor(Date.now() / 1000);
-    let remSec = null;
-    const earlyEnd = explicitEarlyEnd > 0
-      ? explicitEarlyEnd
-      : (openAt > 0 && closeAt > openAt ? openAt + Number(round.earlyWindowSeconds || 21600) : 0);
-    if (earlyEnd > 0 && nowSec < earlyEnd) {
-      remSec = earlyEnd - nowSec;
-    }
-    if ((remSec === null || remSec <= 0) && config.isDemo && Number(round.earlyBirdSec) > 0) {
-      remSec = Math.floor(Number(round.earlyBirdSec));
-    }
-    if (remSec !== null && remSec > 0) {
-      return `
-        <a class="plaza-compact-strip is-early" id="a9-early-bird-banner" data-early-rem="${remSec}" href="#/challenge/confirm">
-          <span class="plaza-compact-left">
-            <span class="chip chip-red" style="min-height:20px;font-size:11px;padding:0 6px;">-5%</span>
-            <span class="plaza-compact-text">${L('头矿 6H · 5% 轻止损窗口开放中（全员 1:1 分奖）', 'First 6H · 5% Stop-Loss Live (1:1 Fair Split)')}</span>
-          </span>
-          <span class="plaza-compact-right mono" id="early-window-cd">${formatTimer(remSec)} ›</span>
-        </a>
-      `;
-    }
-  }
-  return '';
-}
-
-export function renderPendingVaultBanner(pred, round) {
-  const p = pred || {};
-  const pendingA9 = rawToA9(p.pendingActivationRaw) || 0;
-  if (pendingA9 <= 0) return '';
-  if (!config.isDemo && !p.loaded) return '';
-
-  const rawExp = Number(p.pendingExpiresAt);
-  const expAtMs = (Number.isFinite(rawExp) && rawExp > 0) ? (rawExp < 1e12 ? rawExp * 1000 : rawExp) : 0;
-  const expRemSec = expAtMs > Date.now() ? Math.floor((expAtMs - Date.now()) / 1000) : null;
-  const refPrice = (round?.priceValid !== false) ? Number(round?.livePrice || round?.twap24h || 0) : 0;
-  const usdEst = refPrice > 0 ? pendingA9 * refPrice : null;
-  const firstOrderTotalA9 = Math.round(1500 + pendingA9);
-  const bonusPct = Math.round((pendingA9 / 1500) * 100);
-
-  return `
-    <section class="card vault-unlock-banner" id="a9-pending-vault-banner">
-      <div class="row-between" style="margin-bottom:6px;">
-        <span class="chip chip-gold">${icon('unlock', 12)} ${L('首单加赠金库 · 待激活', 'Bonus Vault · Ready to Activate')}</span>
-        <span class="num-xs mono text-red" style="font-weight:800;">
-          ${expRemSec !== null ? `<span data-pred-exp-cd="vault">${L('作废倒计时', 'Expires')} ${formatTimer(expRemSec)}</span>` : L('48H 未激活自动作废', 'Expires in 48H')}
-        </span>
-      </div>
-      <div class="row-between" style="align-items:baseline;margin-bottom:8px;">
-        <div class="num-lg text-green mono" style="font-weight:900;">+${formatNum(Math.round(pendingA9), 0)} A9</div>
-        ${usdEst !== null ? `<span class="num-xs text-sec mono">${L('参考估值约', 'Est.')} $${formatNum(usdEst, 2)}</span>` : ''}
-      </div>
-      <div class="vault-two-step" role="status" aria-label="${L('解锁进度', 'Unlock progress')}">
-        <span class="vault-step done">1/2 ${L('赠金已入库', 'Bonus Credited')}</span>
-        <span class="vault-step-line" aria-hidden="true"></span>
-        <span class="vault-step next">2/2 ${L('首单加赠或 0 元激活', 'Activate with Order / 0-Cost')}</span>
-      </div>
-      <p class="num-xs text-sec" style="margin:6px 0 10px;line-height:1.45;">
-        ${L(`0.99 GRAM 购箱共得 ${formatNum(firstOrderTotalA9, 0)} A9（含 +${bonusPct}% 赠金），或锁仓 / 邀 1 友购箱自动激活。`, `0.99 GRAM chest yields ${formatNum(firstOrderTotalA9, 0)} A9 (+${bonusPct}% bonus), or auto-activates via lock / one invited buyer.`)}
-      </p>
-      <div class="grid-2" style="gap:8px;">
-        <button class="btn btn-primary btn-sm" data-nav="/internal/market" type="button" style="width:100%;min-height:40px;white-space:nowrap;">${icon('swap', 14)} ${L('首单加赠领箱', 'Claim with Bonus')}</button>
-        <button class="btn btn-secondary btn-sm" data-nav="/team/invite" type="button" style="width:100%;min-height:40px;white-space:nowrap;">${icon('send', 14)} ${L('邀 1 友购箱激活', 'Invite a Buyer')}</button>
-      </div>
     </section>
   `;
 }
@@ -951,9 +856,6 @@ export function renderAirdropDrawsCard({ loading = false, error = null, items = 
       : list.length === 0
         ? `<div class="num-xs text-muted" style="padding:4px 0;">${L('暂无已开奖的每轮空投记录，开奖记录按开放排期公示中奖地址与可验证 Seed。', 'No round airdrop draws yet. Winners and verifiable seeds are published per release schedule.')}</div>`
         : `<div class="col-gap" style="gap:6px;">${list.map((d) => {
-            const prizeA9 = rawToA9(d.prizeRaw) ?? 0;
-            const isCardDraw = d.rewardMode === 'QUEST_CARDS' || (Array.isArray(d.issuedCards) && d.issuedCards.length > 0) || prizeA9 <= 0;
-            const cardRewardText = isCardDraw ? (formatQuestCardReward(d.issuedCards) || L('冲关卡奖励', 'Quest Card Reward')) : '';
             const seedStr = String(d.seedHash || '');
             const seedShort = seedStr.length > 18 ? `${seedStr.slice(0, 10)}…${seedStr.slice(-6)}` : seedStr;
             const isCredited = String(d.status || '').toUpperCase() === 'CREDITED';
@@ -964,8 +866,8 @@ export function renderAirdropDrawsCard({ loading = false, error = null, items = 
                   <div class="num-xs text-muted mono" style="margin-top:2px;">Seed: ${escapeHtml(seedShort || '—')}</div>
                 </div>
                 <div style="text-align:right;flex-shrink:0;">
-                  <div class="num-sm text-green mono" style="font-weight:900;">${isCardDraw ? escapeHtml(cardRewardText) : `+${formatNum(Math.round(prizeA9), 0)} A9`}</div>
-                  <span class="chip ${isCredited ? 'chip-green' : 'chip-gold'}" style="min-height:18px;font-size:11px;margin-top:2px;">${isCardDraw ? (isCredited ? L('已发至金库', 'Credited to Vault') : L('待发卡', 'Pending')) : (isCredited ? L('历史 A9 已入账', 'Historical A9') : L('待核对', 'Pending'))}</span>
+                  <div class="num-sm text-green mono" style="font-weight:900;">${escapeHtml(formatPromoReward(d, d.prizeRaw))}</div>
+                  <span class="chip ${isCredited ? 'chip-green' : 'chip-gold'}" style="min-height:18px;font-size:11px;margin-top:2px;">${isCredited ? L('已入账', 'Credited') : L('待入账', 'Pending')}</span>
                 </div>
               </div>
             `;

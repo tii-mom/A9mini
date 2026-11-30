@@ -21,7 +21,7 @@
 //     (userFaultFeeNano); SYSTEM / UNKNOWN fault is always a full refund.
 // Storage is behind a small repository interface: MemoryPresaleRepo here, D1PresaleRepo in
 // d1-growth-store.mjs. Both are exercised by worker/tests.
-import { addressKey, normalizeTonAddress } from './ton-address.mjs';
+import { addressKey } from './ton-address.mjs';
 import { parseDecimalUnits, MoneyError } from './money.mjs';
 import { randomHex } from './auth.mjs';
 import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU, rollPaidChestBonusRaw } from './chest-engine.mjs';
@@ -275,7 +275,6 @@ export class PresaleEngine {
     totalCapA9Raw = 200_000_000n * A9_RAW,
     open = false,
     promoEngine = null,
-    predictionEngine = null,
     socialStore = null,
     identityStore = null,
     chestEngine = null,
@@ -308,7 +307,6 @@ export class PresaleEngine {
     this.totalCapA9Raw = BigInt(totalCapA9Raw);
     this.open = Boolean(open);
     this.promoEngine = promoEngine;
-    this.predictionEngine = predictionEngine;
     this.socialStore = socialStore;
     this.identityStore = identityStore;
     this.chestEngine = chestEngine;
@@ -1119,38 +1117,6 @@ export class PresaleEngine {
           }
         } catch (_) {
           // 免费箱付费加速异常绝不影响链上本金确认
-        }
-      }
-      // 静默自动激活待激活金库（买家本人 + 直邀好友购箱解锁邀请人）
-      if (order && this.predictionEngine && this.promoEngine && typeof this.predictionEngine.activateToPromo === 'function') {
-        if (order.tgUserId && order.walletAddress) {
-          try {
-            await this.predictionEngine.activateToPromo(order.tgUserId, order.walletAddress, this.promoEngine, {
-              qualified: true,
-              nowMs: nowSec * 1000,
-              activationId: `auto:order:${order.orderId}:buyer`,
-            });
-          } catch (_) {
-            // 无待激活余额或已过期时静默跳过
-          }
-        }
-        if (resolvedRefTgUid) {
-          try {
-            let refWallet = normalizeTonAddress(order.referrerId) ? order.referrerId : null;
-            if (!refWallet && this.identityStore && typeof this.identityStore.getBinding === 'function') {
-              const b = await this.identityStore.getBinding(resolvedRefTgUid, nowSec);
-              refWallet = b?.walletAddress || null;
-            }
-            if (refWallet) {
-              await this.predictionEngine.activateToPromo(resolvedRefTgUid, refWallet, this.promoEngine, {
-                qualified: true,
-                nowMs: nowSec * 1000,
-                activationId: `auto:order:${order.orderId}:ref`,
-              });
-            }
-          } catch (_) {
-            // 邀请人静默自动激活异常绝不影响订单确认
-          }
         }
       }
       // 极简 TG 战队群捷报：大额订单（含 99.99 GRAM 钻石宝箱）确认成交后异步触发

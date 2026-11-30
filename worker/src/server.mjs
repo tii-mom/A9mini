@@ -12,7 +12,7 @@ import { MemoryPromoBudgetLedger } from './promo-budget.mjs';
 import { resolvePredictionConfig } from './prediction-config.mjs';
 import { V17RewardEngine } from './v17-rewards.mjs';
 import { TonCenterClient } from './toncenter.mjs';
-import { PromoPayoutRunner } from './promo-runner.mjs';
+import { QuestCardEngine } from './quest-card-engine.mjs';
 import { PresalePayoutRunner } from './presale-runner.mjs';
 import { MemoryIdentityStore } from './auth.mjs';
 import { TelegramBroadcaster, MemoryBroadcastLog } from './tg-broadcaster.mjs';
@@ -57,6 +57,11 @@ const promoEngine = process.env.A9_PROMO_HOT_WALLET_ADDRESS
 
 const budgetLedger = new MemoryPromoBudgetLedger();
 const socialStore = new SocialStore();
+// The in-memory server can issue promo cards. Paid actions require verified chain evidence.
+const questCardEngine = new QuestCardEngine({
+  teamWalletAddress: process.env.A9_TEAM_WALLET_ADDRESS || null,
+  requireOnchainVerification: true,
+});
 const identityStore = new MemoryIdentityStore({
   onWalletRebound: promoEngine
     ? ({ fromWalletAddress, toWalletAddress, nowSec }) => promoEngine.mergeBalance(fromWalletAddress, toWalletAddress, nowSec)
@@ -68,9 +73,10 @@ const predictionEngine = new PredictionEngine({
   firstLossBonusRaw: predCfg.firstLossBonusRaw,
   firstLossCapRaw: predCfg.firstLossCapRaw,
   budgetLedger,
+  questCardEngine,
 });
 const progressionEngine = new ProgressionEngine();
-const chestEngine = new ChestEngine({ budgetLedger });
+const chestEngine = new ChestEngine({ budgetLedger, questCardEngine });
 const v17RewardEngine = new V17RewardEngine();
 const broadcaster = new TelegramBroadcaster({
   enabled: process.env.A9_BROADCAST_ENABLED === '1',
@@ -98,7 +104,7 @@ const presaleEngine = presaleHotAddr
       refundFeeNano: process.env.A9_PRESALE_REFUND_FEE_NANO || undefined,
       userFaultFeeNano: process.env.A9_PRESALE_USER_FAULT_FEE_NANO || null,
       promoEngine,
-      predictionEngine,
+      questCardEngine,
       socialStore,
       identityStore,
       chestEngine,
@@ -111,7 +117,7 @@ let userReader = null;
 let publicKeyResolver = null;
 let walletStateResolver = null;
 
-// Optional live TonCenter chain sync + promo/presale hot-wallet dry-run/live runners
+// Optional live TonCenter chain sync and Chest Mall payout runner
 if (process.env.TONCENTER_API_BASE && process.env.A9_ROUND_CONTROLLER_ADDRESS) {
   const tc = new TonCenterClient({
     apiBase: process.env.TONCENTER_API_BASE,
@@ -171,27 +177,6 @@ if (process.env.TONCENTER_API_BASE && process.env.A9_ROUND_CONTROLLER_ADDRESS) {
   setInterval(syncChain, Number(process.env.A9_SYNC_INTERVAL_MS || 10000));
 
   const executeLive = process.env.OPS_EXECUTE === '1';
-  let sharedBroadcaster = null;
-  if (executeLive && jmAddr) {
-    const { createActonPromoBroadcaster } = await import('./acton-broadcaster.mjs');
-    sharedBroadcaster = createActonPromoBroadcaster({
-      network: process.env.A9_NETWORK || 'testnet',
-      hotWalletName: process.env.A9_PROMO_HOT_WALLET_NAME || 'promoHotWallet',
-      jettonMasterAddress: jmAddr,
-      transferGasNano: process.env.A9_PROMO_TRANSFER_GAS_NANO || '50000000',
-    });
-  }
-
-  if (promoEngine) {
-    const runner = new PromoPayoutRunner({
-      engine: promoEngine,
-      tonCenter: tc,
-      broadcaster: sharedBroadcaster,
-      execute: executeLive && Boolean(sharedBroadcaster),
-    });
-    setInterval(() => runner.tick().catch((e) => console.error('[promo-runner] error:', e.message)), 10000);
-  }
-
   if (presaleEngine) {
     // 预售发币热钱包严禁静默复用推广热钱包：必须显式配置独立的 A9_PRESALE_HOT_WALLET_NAME
     let presaleBroadcaster = null;
@@ -202,6 +187,7 @@ if (process.env.TONCENTER_API_BASE && process.env.A9_ROUND_CONTROLLER_ADDRESS) {
       presaleBroadcaster = createActonPromoBroadcaster({
         network: process.env.A9_NETWORK || 'testnet',
         hotWalletName: presaleWalletName,
+        expectedHotWalletAddress: presaleHotAddr,
         jettonMasterAddress: jmAddr,
         transferGasNano: process.env.A9_PROMO_TRANSFER_GAS_NANO || '50000000',
       });
@@ -222,7 +208,7 @@ if (process.env.TONCENTER_API_BASE && process.env.A9_ROUND_CONTROLLER_ADDRESS) {
   }
 }
 
-const router = createApiRouter({ env: process.env, stateStore, promoEngine, presaleEngine, socialStore, predictionEngine, progressionEngine, chestEngine, budgetLedger, v17RewardEngine, userReader, identityStore, publicKeyResolver, walletStateResolver, broadcaster });
+const router = createApiRouter({ env: process.env, stateStore, promoEngine, presaleEngine, socialStore, predictionEngine, progressionEngine, chestEngine, budgetLedger, questCardEngine, v17RewardEngine, userReader, identityStore, publicKeyResolver, walletStateResolver, broadcaster });
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${host}:${port}`);

@@ -104,7 +104,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
 
     <section class="card guide-panel" id="guide-quest-card-fusion">
       <h2>${L('冲关卡阶梯合成', 'Quest Card Stepped Forge')}</h2>
-      <dl class="guide-fees">${fusionRowsHtml}</dl>
+      ${fusionRowsHtml ? `<dl class="guide-fees">${fusionRowsHtml}</dl>` : `<p>${L('合成配方暂不可用，请刷新后重试。', 'Fusion recipes are unavailable. Refresh and try again.')}</p>`}
       <ul class="guide-list">
         <li>${L('合成费以 A9 支付至团队钱包，无项目 GRAM 收费（链上网络费按 TON 实际消耗自理）。', 'Fusion fee is paid in A9 to the team wallet with 0 project GRAM fee (standard TON network gas applies).')}</li>
         <li>${L('同档同属性才能合成，严禁混用可交易卡与绑定卡。', 'Only cards of the same tier and tradability can be fused—never mix tradable and bound cards.')}</li>

@@ -829,7 +829,7 @@ export function createApiRouter({
               ? await promoEngine.hasPendingClaim(cur.walletAddress, nowSec)
               : false;
             if (claimable > 0n || hasPending) {
-              return err('PROMO_BALANCE_UNCLAIMED', 'please claim your pending promo balance before unbinding wallet', 409);
+              return err('PROMO_BALANCE_UNCLAIMED', 'legacy promo balance or order requires review before unbinding wallet', 409);
             }
           }
           if (questCardEngine && typeof questCardEngine.hasActiveObligations === 'function') {
@@ -890,34 +890,12 @@ export function createApiRouter({
           : [];
         let owner = false;
         let viewerKey = null;
-        let viewerTgUid = null;
         try {
           const verifiedWallet = await auth.wallet(wallet);
           owner = true;
           viewerKey = verifiedWallet.binding.walletKey;
-          viewerTgUid = verifiedWallet.identity?.telegramUserId || null;
         } catch (_) {
           owner = false;
-        }
-        // 链上已有锁仓凭证时，静默自动激活待激活金库到站内可提余额（按最新轮次与当前过期时间戳构造幂等键，支持跨轮次与新开箱二次激活）
-        if (owner && viewerTgUid && enrichedTickets.length > 0 && predictionEngine && promoEngine && typeof predictionEngine.activateToPromo === 'function') {
-          try {
-            const predSummary = typeof predictionEngine.getUserSummary === 'function'
-              ? await predictionEngine.getUserSummary(viewerTgUid)
-              : null;
-            const pendingRaw = BigInt(predSummary?.pendingActivationRaw || '0');
-            if (pendingRaw > 0n) {
-              const latestRoundId = enrichedTickets.reduce((max, t) => Math.max(max, Number(t?.roundId || 0)), 0);
-              const expTag = Number(predSummary?.pendingExpiresAt || 0);
-              await predictionEngine.activateToPromo(viewerTgUid, wallet, promoEngine, {
-                qualified: true,
-                nowMs: nowSec * 1000,
-                activationId: `auto:stake:${viewerTgUid}:${latestRoundId}:${expTag}`,
-              });
-            }
-          } catch (_) {
-            // 无待激活余额或已过期时静默跳过
-          }
         }
         const promo = owner && promoEngine ? await promoEngine.getBalance(wallet) : null;
         const presaleQuota = owner && presaleEngine ? await presaleEngine.getQuota(wallet, nowSec) : null;
@@ -968,9 +946,9 @@ export function createApiRouter({
       if (claimMatch) {
         if (!promoEngine) return err('PROMO_DISABLED', 'promo hot wallet not configured', 503);
         const { binding } = await auth.wallet();
-        const c = await promoEngine.getClaim(claimMatch[1]);
+        const c = await promoEngine.getClaim(claimMatch[1].toLowerCase());
         if (!c || addressKey(c.walletAddress) !== binding.walletKey) return err('NOT_FOUND', 'claim not found', 404);
-        return ok(c);
+        return ok({ ...c, payTo: null, payable: false });
       }
 
       const balMatch = method === 'GET' && pathname.match(/^\/api\/promo\/balance\/(.+)$/);
@@ -1407,47 +1385,9 @@ export function createApiRouter({
       }
 
       if (method === 'POST' && pathname === '/api/prediction/activate') {
-        if (!predictionEngine) return err('PREDICTION_DISABLED', 'prediction engine not configured', 503);
-        const { identity, walletAddress } = await auth.wallet(body?.walletAddress || null);
+        const { identity } = await auth.wallet(body?.walletAddress || null);
         if (body?.userId && String(body.userId) !== identity.telegramUserId) return err('FORBIDDEN', 'userId does not match the signed-in Telegram user', 403);
-
-        // Anti-sybil real-capital check (3 qualifying paths):
-        // (1) Self >= 1 COMPLETED Chest Mall order, OR (2) >= 1 on-chain StakeTicket,
-        // OR (3) >= 1 direct invitee completed a real Chest Mall order (0 GRAM self-spend unlock).
-        const hasCompletedPresale = presaleEngine ? await presaleEngine.hasCompletedPurchase(walletAddress) : false;
-        let hasStakeTicket = false;
-        if (!hasCompletedPresale && userReader) {
-          try {
-            const portfolio = await userReader(walletAddress);
-            hasStakeTicket = Array.isArray(portfolio?.tickets) && portfolio.tickets.length > 0;
-          } catch (_) {
-            hasStakeTicket = false;
-          }
-        }
-        const idemKey = String(body?.activationId || headers['x-idempotency-key'] || headers['X-Idempotency-Key'] || '').trim() || null;
-        let hasDirectPaidInvitee = false;
-        if (!hasCompletedPresale && !hasStakeTicket && socialStore && presaleEngine && typeof socialStore.listDirectReferees === 'function') {
-          const directReferees = await socialStore.listDirectReferees([identity.telegramUserId, walletAddress]);
-          const candidateWallets = new Set(directReferees);
-          for (const ref of directReferees) {
-            if (/^\d{1,20}$/.test(String(ref)) && identityStore) {
-              const refWallet = typeof identityStore.getCurrentWalletAddress === 'function'
-                ? await identityStore.getCurrentWalletAddress(String(ref))
-                : (await identityStore.getBinding?.(String(ref), nowSec))?.walletAddress;
-              if (refWallet) candidateWallets.add(refWallet);
-            }
-          }
-          if (candidateWallets.size > 0 && typeof presaleEngine.hasCompletedPurchaseForAny === 'function') {
-            hasDirectPaidInvitee = await presaleEngine.hasCompletedPurchaseForAny([...candidateWallets]);
-          }
-        }
-        return ok(
-          await predictionEngine.activateToPromo(identity.telegramUserId, walletAddress, promoEngine, {
-            qualified: hasCompletedPresale || hasStakeTicket || hasDirectPaidInvitee,
-            nowMs: nowSec * 1000,
-            activationId: idemKey,
-          }),
-        );
+        return err('PROMO_A9_RETIRED', '推广奖励已升级为冲关卡，发放后可在金库查看', 410);
       }
 
       // ---------------------------------------------------------------------
