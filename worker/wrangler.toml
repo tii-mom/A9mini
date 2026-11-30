@@ -83,11 +83,15 @@ A9_TEAM_WALLET_ADDRESS = "UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf"
 # ---------------------------------------------------------------------------
 # v17 隔离候选测试网环境（现役生产与默认环境均已统一为 v17.0 涨价解锁）
 # ---------------------------------------------------------------------------
+[env.candidate]
+# 沿用线上候选 Worker 名，保留既有 4 个 Secret 与 @A9_TestnetBot Webhook。
+name = "a9-v17-testnet-candidate"
+
 [[env.candidate.d1_databases]]
 binding = "DB"
 database_name = "a9mini-v17-candidate"
-# 部署前替换为独立的候选测试网 D1 ID，禁止复用生产库 ID。
-database_id = "REPLACE_WITH_ISOLATED_V17_CANDIDATE_D1_ID"
+# 全新空白候选库；严禁等于生产库或旧候选库 41cff95f…。
+database_id = "a408ed6c-01b7-4786-9019-7dd64f49c242"
 
 [env.candidate.triggers]
 crons = ["*/1 * * * *"]
@@ -111,20 +115,23 @@ A9_PRESALE_MAX_ORDER_TON = "500"
 A9_PRESALE_OPEN = "0"
 A9_CHEST_OPEN_ENABLED = "0"
 A9_BROADCAST_ENABLED = "0"
-A9_CARD_MARKET_ENABLED = "0"
-A9_CARD_FUSE_ENABLED = "0"
-A9_CARD_OFFICIAL_CAP_ENABLED = "0"
-A9_CARD_STAKE_ENABLED = "0"
+A9_CARD_MARKET_ENABLED = "1"
+A9_CARD_FUSE_ENABLED = "1"
+A9_CARD_OFFICIAL_CAP_ENABLED = "1"
+A9_CARD_STAKE_ENABLED = "1"
 A9_REQUIRE_RUNNER_HEARTBEAT = "1"
 A9_BROADCAST_WHALE_MIN_GRAM = "50"
+# 单账号白名单：业主确认唯一测试 TG ID 8240577441。
+A9_PILOT_MODE = "allowlist"
+A9_PILOT_ALLOWLIST_TG_IDS = "8240577441"
 # 候选环境必须使用独立测试 Bot 句柄；为空或等于正式句柄 A9_TonBot 时 Worker 显式返回 503（失败关闭）。
 A9_TG_BOT_HANDLE = "A9_TestnetBot"
-# 第三批隔离测试网部署前填写独立测试域名、白名单、合约与专用测试热钱包地址；缺项时 Worker 显式返回 503。
-A9_PUBLIC_ORIGIN = ""
-A9_TON_PROOF_DOMAINS = ""
-A9_ALLOWED_ORIGINS = ""
-A9_JETTON_MASTER_ADDRESS = ""
-A9_ROUND_CONTROLLER_ADDRESS = ""
-A9_PROMO_HOT_WALLET_ADDRESS = ""
-A9_PRESALE_HOT_WALLET_ADDRESS = ""
-A9_TEAM_WALLET_ADDRESS = ""
+# 11-29 多签演练新合约与独立测试热钱包地址。
+A9_PUBLIC_ORIGIN = "https://a9-v17-testnet-candidate.pages.dev"
+A9_TON_PROOF_DOMAINS = "a9-v17-testnet-candidate.pages.dev"
+A9_ALLOWED_ORIGINS = "https://a9-v17-testnet-candidate.pages.dev"
+A9_JETTON_MASTER_ADDRESS = "kQCWAD2kkJ-7gM8q_Ayi0IotRR7HcNHvttYAmOcQqts2nR-T"
+A9_ROUND_CONTROLLER_ADDRESS = "kQDM9N3Wg8D6ckWXTnicrC5p1O7mfl8RVL4yK9JYkIRD8_q1"
+A9_PROMO_HOT_WALLET_ADDRESS = "kQBhFPLiPKieziv4cyb1r9V2qrqfONi0GbgP7t4-UIOFmp3u"
+A9_PRESALE_HOT_WALLET_ADDRESS = "kQD_atnwZbQa7ww2Ev2eLM2qCyPEMkXtVNyT1FOEsSLczEra"
+A9_TEAM_WALLET_ADDRESS = "kQCnO14braCEhIBA3nYXqX9QzdjmykfQx1dxUonAM7dYasU3"

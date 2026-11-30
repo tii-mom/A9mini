@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { D1PresaleRepo } from '../src/d1-growth-store.mjs';
 import { D1QuestCardEngine } from '../src/d1-quest-card-store.mjs';
-import { retryPaidChestCardJobs } from '../src/presale-hotwallet.mjs';
+import { PresaleEngine, retryPaidChestCardJobs } from '../src/presale-hotwallet.mjs';
 import { createSqliteD1, MIGRATIONS } from './helpers/test-env.mjs';
 
 test('Paid chest work is committed with the order and survives interrupted delivery', async () => {
@@ -18,6 +18,9 @@ test('Paid chest work is committed with the order and survives interrupted deliv
   const presale = new D1PresaleRepo({ db });
   assert.equal(await presale.completeA9('payout', 'new', 'confirmed-tx', null, 2000), true);
   assert.equal(await presale.completeA9('payout', 'new', 'confirmed-tx', null, 2001), false);
+  const engineReceipt = new PresaleEngine({ repo: presale, hotWalletAddress: 'wallet' });
+  assert.equal((await engineReceipt.getOrder('legacy')).cardDeliveryStatus, null);
+  assert.equal((await engineReceipt.getOrder('new')).cardDeliveryStatus, 'PENDING');
   const jobs = await db.prepare('SELECT order_id FROM quest_card_chest_jobs').all();
   assert.deepEqual(jobs.results, [{ order_id: 'new' }]);
 
@@ -38,5 +41,16 @@ test('Paid chest work is committed with the order and survives interrupted deliv
   assert.ok(count.count > 0);
   await retryPaidChestCardJobs({ db, questCardEngine: { mintChestCards }, nowSec: 100060 });
   assert.equal((await db.prepare('SELECT status FROM quest_card_chest_jobs').first()).status, 'DONE');
+  assert.equal((await engineReceipt.listOrders('wallet')).find((order) => order.orderId === 'new').cardDeliveryStatus, 'DONE');
   assert.deepEqual(await db.prepare("SELECT COUNT(*) AS count FROM quest_cards WHERE source_ref = 'new'").first(), count);
+});
+
+test('Orders remain readable before the card delivery migration', async () => {
+  const db = createSqliteD1(MIGRATIONS.filter((name) => !/002[34]/.test(name)));
+  await db.prepare(`INSERT INTO presale_orders(order_id, wallet_address, ton_nano, a9_amount_raw, memo, status, sku_id, created_at, updated_at)
+    VALUES('older', 'wallet', '990000000', '1', 'older', 'COMPLETED', 'chest_bronze', 9, 9)`).run();
+  const engine = new PresaleEngine({ repo: new D1PresaleRepo({ db }), hotWalletAddress: 'wallet' });
+  assert.equal((await engine.getOrder('older')).cardDeliveryStatus, null);
+  assert.equal((await engine.listOrders('wallet'))[0].cardDeliveryStatus, null);
+  assert.deepEqual(await engine.listOrders('other-wallet'), []);
 });

@@ -544,12 +544,12 @@ export class PresaleEngine {
   }
 
   async getOrder(orderId) {
-    const o = await this.repo.getOrder(orderId);
+    const o = await this.repo.getOrder(orderId, { includeCardDelivery: true });
     return o ? this.formatOrder(o) : null;
   }
 
   async listOrders(walletAddress) {
-    const rows = await this.repo.listOrdersByWallet(addressKey(walletAddress));
+    const rows = await this.repo.listOrdersByWallet(addressKey(walletAddress), { includeCardDelivery: true });
     return rows.map((o) => this.formatOrder(o));
   }
 
@@ -1484,6 +1484,7 @@ export class PresaleEngine {
     }
     if (skuId) {
       out.skuId = skuId;
+      out.cardDeliveryStatus = o.cardDeliveryStatus || (this.mintedChestOrderIds.has(o.orderId) ? 'DONE' : null);
       out.openMode = o.openMode || 'INSTANT';
     } else if (o.openMode === 'BOOST') {
       out.openMode = 'BOOST';

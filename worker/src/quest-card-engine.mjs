@@ -1070,8 +1070,8 @@ export class QuestCardEngine {
     }
     const recentTrades = [...this.listings.values()]
       .filter((l) => l.status === 'FILLED')
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, 10)
+      .sort((a, b) => b.updatedAt - a.updatedAt || b.listingId.localeCompare(a.listingId))
+      .slice(0, 120)
       .map((l) => ({
         listingId: l.listingId,
         tier: l.tier,
@@ -1085,7 +1085,8 @@ export class QuestCardEngine {
       limit: safeLimit,
       offset: safeOffset,
       floorByTier,
-      recentTrades,
+      recentTrades: recentTrades.slice(0, 10),
+      tradeHistory: recentTrades,
       supplyCaps,
       teamWalletAddress: this.teamWalletAddress,
     };

@@ -150,11 +150,28 @@ test('candidate environment fails closed when the Bot handle is missing or equal
   }
   assert.ok(validateCandidateEnv({ ...BASE_VALID_CANDIDATE_ENV, A9_TG_BOT_HANDLE: '@A9_TestnetBot' }).ok);
 
-  // 空占位（仓库 [env.candidate.vars] 其余项为空）继续失败关闭，且不得回落到任何生产默认值
-  const placeholders = parseTomlSectionVars(readFileSync(resolve(REPO_ROOT, 'worker/wrangler.toml'), 'utf8'), '[env.candidate.vars]');
-  const r = validateCandidateEnv({ DB: {}, ...placeholders });
-  assert.equal(r.ok, false);
-  for (const key of ['A9_PUBLIC_ORIGIN', 'A9_TON_PROOF_DOMAINS', 'A9_ALLOWED_ORIGINS', 'A9_JETTON_MASTER_ADDRESS', 'A9_ROUND_CONTROLLER_ADDRESS', 'A9_PROMO_HOT_WALLET_ADDRESS', 'A9_PRESALE_HOT_WALLET_ADDRESS']) {
-    assert.ok(r.missing.includes(key), `${key} placeholder must keep failing closed`);
+});
+
+test('candidate contract and origin placeholders fail closed individually; configured testnet bindings stay isolated', () => {
+  const keys = ['A9_PUBLIC_ORIGIN', 'A9_TON_PROOF_DOMAINS', 'A9_ALLOWED_ORIGINS', 'A9_JETTON_MASTER_ADDRESS', 'A9_ROUND_CONTROLLER_ADDRESS', 'A9_PROMO_HOT_WALLET_ADDRESS', 'A9_PRESALE_HOT_WALLET_ADDRESS'];
+  for (const key of keys) {
+    const result = validateCandidateEnv({ ...BASE_VALID_CANDIDATE_ENV, [key]: '' });
+    assert.equal(result.ok, false);
+    assert.ok(result.missing.includes(key), key);
+  }
+
+  const text = readFileSync(resolve(REPO_ROOT, 'worker/wrangler.toml'), 'utf8');
+  const candidate = parseTomlSectionVars(text, '[env.candidate.vars]');
+  const production = parseTomlSectionVars(text, '[env.production.vars]');
+  assert.equal(candidate.A9_ENVIRONMENT, 'candidate');
+  assert.equal(candidate.A9_NETWORK, 'testnet');
+  const result = validateCandidateEnv({ ...candidate, DB: {} });
+  const missing = keys.filter((key) => !candidate[key]);
+  if (missing.length) {
+    assert.equal(result.ok, false);
+    for (const key of missing) assert.ok(result.missing.includes(key), key);
+  } else {
+    assert.equal(result.ok, true);
+    for (const key of keys) assert.notEqual(candidate[key], production[key], key);
   }
 });

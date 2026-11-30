@@ -1332,7 +1332,7 @@ export class D1QuestCardEngine {
         .prepare("SELECT counts.tier, counts.open_count, (SELECT ask_a9_raw FROM quest_card_listings WHERE status = 'OPEN' AND tier = counts.tier ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT 1) AS floor_raw FROM (SELECT tier, COUNT(*) AS open_count FROM quest_card_listings WHERE status = 'OPEN' GROUP BY tier) counts")
         .all(),
       this.db
-        .prepare("SELECT listing_id, tier, ask_a9_raw, updated_at FROM quest_card_listings WHERE status = 'FILLED' ORDER BY updated_at DESC LIMIT 10")
+        .prepare("SELECT listing_id, tier, ask_a9_raw, updated_at FROM quest_card_listings WHERE status = 'FILLED' ORDER BY updated_at DESC, listing_id DESC LIMIT 120")
         .all(),
     ]);
 
@@ -1370,7 +1370,8 @@ export class D1QuestCardEngine {
       limit: safeLimit,
       offset: safeOffset,
       floorByTier,
-      recentTrades,
+      recentTrades: recentTrades.slice(0, 10),
+      tradeHistory: recentTrades,
       supplyCaps,
       teamWalletAddress: this.teamWalletAddress,
     };

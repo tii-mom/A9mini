@@ -2270,6 +2270,7 @@ function rowToOrder(r) {
     tgUserId: r.tg_user_id || null,
     referrerId: r.referrer_id || null,
     skuId: r.sku_id || null,
+    cardDeliveryStatus: r.card_delivery_status || null,
     openMode: r.open_mode || 'INSTANT',
     tonNano: BigInt(r.ton_nano || '0'),
     a9AmountRaw: BigInt(r.a9_amount_raw || '0'),
@@ -2514,19 +2515,35 @@ export class D1PresaleRepo {
     }
   }
 
-  async getOrder(id) {
-    return rowToOrder(await this.db.prepare('SELECT * FROM presale_orders WHERE order_id = ?').bind(id).first());
+  // Read the fulfillment job alongside the order for public receipts. Earlier
+  // schemas still serve the original receipt with an unknown card status.
+  async readOrderRows(where, key, includeCardDelivery) {
+    if (includeCardDelivery) {
+      try {
+        return await this.db.prepare(
+          `SELECT o.*, j.status AS card_delivery_status FROM presale_orders o
+           LEFT JOIN quest_card_chest_jobs j USING (order_id) WHERE ${where}`,
+        ).bind(key).all();
+      } catch (error) {
+        if (!/no such table:\s*(?:main\.)?quest_card_chest_jobs\b/i.test(String(error?.message || error))) throw error;
+      }
+    }
+    return this.db.prepare(`SELECT o.* FROM presale_orders o WHERE ${where}`).bind(key).all();
+  }
+
+  async getOrder(id, { includeCardDelivery = false } = {}) {
+    const rows = await this.readOrderRows('o.order_id = ?', id, includeCardDelivery);
+    return rowToOrder(rows.results?.[0]);
   }
 
   async getOrderByMemo(memo) {
     return rowToOrder(await this.db.prepare('SELECT * FROM presale_orders WHERE memo = ?').bind(memo).first());
   }
 
-  async listOrdersByWallet(walletKey) {
-    const res = await this.db
-      .prepare('SELECT * FROM presale_orders WHERE wallet_key = ? OR wallet_key IS NULL ORDER BY created_at DESC')
-      .bind(walletKey)
-      .all();
+  async listOrdersByWallet(walletKey, { includeCardDelivery = false } = {}) {
+    const res = await this.readOrderRows(
+      'o.wallet_key = ? OR o.wallet_key IS NULL ORDER BY o.created_at DESC', walletKey, includeCardDelivery,
+    );
     return (res?.results || [])
       .filter((r) => (r.wallet_key ? r.wallet_key === walletKey : addressKey(r.wallet_address) === walletKey))
       .map(rowToOrder);
