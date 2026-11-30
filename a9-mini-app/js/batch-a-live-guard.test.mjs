@@ -97,7 +97,10 @@ globalThis.fetch = async (target, init = {}) => {
     async json() {
       const common = { walletAddress: '0:' + '11'.repeat(32), expiresAt: Math.floor(Date.now()/1000) + 300 };
       if (String(target).includes('/api/presale/orders/')) return { ok: true, data: [{
-        ...common, orderId: 'ord_live_1', payTo: 'kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18',
+        ...common, orderId: 'ord_live_1',
+        payTo: opts.injectedConfig?.network === 'mainnet'
+          ? '0:' + '55'.repeat(32)
+          : 'kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18',
         memo: 'buy:ord_live_1', payTonNano: '1050000000', status: 'PENDING_PAYMENT',
       }] };
       if (String(target).includes('/api/promo/claim/')) return { ok: true, data: {
@@ -249,7 +252,8 @@ test('Live mode blocks all wallet sends and fund order requests even with connec
   assert.equal(out.sendTransactionCalls, 0);
   assert.equal(out.fetchCallsCount, 0);
   for (const [k, v] of Object.entries(out.results)) {
-    assert.equal(v, 'LIVE_FUNDS_DISABLED', `expected ${k} to throw LIVE_FUNDS_DISABLED, got ${v}`);
+    const expectedCode = k === 'sendV15PromoFee' ? 'PROMO_A9_RETIRED' : 'LIVE_FUNDS_DISABLED';
+    assert.equal(v, expectedCode, `expected ${k} to throw ${expectedCode}, got ${v}`);
   }
   assert.deepEqual(Object.keys(out.ls), ['a9_ui_prefs_v1']);
   const prefs = JSON.parse(out.ls.a9_ui_prefs_v1);
@@ -268,12 +272,16 @@ test('Demo mode NEVER triggers real wallet sendTransaction even when wallet SDK 
       tonConnect.init();
       const r1 = await tonConnect.sendStakeTransaction(100, 'EQD_DEMO_A9_POOL');
       const r2 = await tonConnect.sendV15TicketClaim('EQD_DEMO_TICKET');
-      const r3 = await tonConnect.sendV15PromoFee({ payTo: 'EQD_DEMO_PROMO', feeRequiredNano: '60000000', memo: 'claim:demo01' });
+      let promoRetiredCode = null;
+      try {
+        await tonConnect.sendV15PromoFee({ payTo: 'EQD_DEMO_PROMO', feeRequiredNano: '60000000', memo: 'claim:demo01' });
+      } catch (e) { promoRetiredCode = e?.code || null; }
       const r4 = await tonConnect._dispatch({ validUntil: 9999999999, messages: [{ address: 'EQ_ANY', amount: '1000000000' }] });
       console.log(JSON.stringify({
         sdkConnected: tonConnect.ui?.connected,
         sendTransactionCalls: sdkCalls.sendTransaction,
-        simFlags: [r1?.simulated, r2?.simulated, r3?.simulated, r4?.simulated],
+        simFlags: [r1?.simulated, r2?.simulated, r4?.simulated],
+        promoRetiredCode,
         fetchCallsCount: fetchCalls.length,
       }));
     `,
@@ -281,7 +289,8 @@ test('Demo mode NEVER triggers real wallet sendTransaction even when wallet SDK 
 
   assert.equal(out.sdkConnected, true);
   assert.equal(out.sendTransactionCalls, 0, 'demo mode MUST NOT invoke connected wallet sendTransaction');
-  assert.deepEqual(out.simFlags, [true, true, true, true]);
+  assert.deepEqual(out.simFlags, [true, true, true]);
+  assert.equal(out.promoRetiredCode, 'PROMO_A9_RETIRED');
   assert.equal(out.fetchCallsCount, 0);
 });
 
@@ -515,11 +524,8 @@ test('W2: URL parameter cannot enable liveFundsEnabled; only explicit injected c
       for (const patch of [{payTo: intent.payTo}, {payTonNano:'1'}, {memo:'buy:other'}]) {
         await assert.rejects(tonConnect.sendV15PresaleTx({...order,...patch}), {code:'LIVE_INTENT_MISMATCH'});
       }
-      for (const patch of [{payTo: order.payTo}, {feeRequiredNano:'1'}, {memo:'claim:other'}]) {
-        await assert.rejects(tonConnect.sendV15PromoFee({...intent,...patch}), {code:'LIVE_INTENT_MISMATCH'});
-      }
+      await assert.rejects(tonConnect.sendV15PromoFee(intent), {code:'PROMO_A9_RETIRED'});
       const rPresale = await tonConnect.sendV15PresaleTx(order);
-      const rPromo = await tonConnect.sendV15PromoFee(intent);
       await assert.rejects(tonConnect.sendV15StakeA9({
         userJettonWallet: 'kQAZFnSDKMIwiflOo8YWiNweqnxTRuwejtg7qmic4pjf1rIP',
         roundController: 'kQDo-Kai2-tgKj_AErlFDfDyiA0jO2U4RvJaX45OykVMCT18',
@@ -539,7 +545,7 @@ test('W2: URL parameter cannot enable liveFundsEnabled; only explicit injected c
         liveFundsEnabled: config.liveFundsEnabled,
         fundsEnabled: store.fundsEnabled,
         txCount: sdkCalls.sendTransaction,
-        simulatedFlags: [rPresale.simulated, rPromo.simulated],
+        simulatedFlags: [rPresale.simulated],
         amounts: txs.map((t) => t.messages[0].amount),
         fetchUrls: fetchCalls.map((f) => f.url),
       }));
@@ -548,9 +554,9 @@ test('W2: URL parameter cannot enable liveFundsEnabled; only explicit injected c
 
   assert.equal(enabled.liveFundsEnabled, true);
   assert.equal(enabled.fundsEnabled, true);
-  assert.equal(enabled.txCount, 2);
-  assert.deepEqual(enabled.simulatedFlags, [false, false]);
-  assert.deepEqual(enabled.amounts, ['1050000000', '60000000']);
+  assert.equal(enabled.txCount, 1);
+  assert.deepEqual(enabled.simulatedFlags, [false]);
+  assert.deepEqual(enabled.amounts, ['1050000000']);
   assert.ok(enabled.fetchUrls.some((u) => u.endsWith('/api/presale/intent')));
   assert.ok(enabled.fetchUrls.some((u) => u.endsWith('/api/chests/ch_live_1/open')));
 });
@@ -1312,7 +1318,7 @@ test('Batch C: lockMode blocks ?mode=demo, TON Connect enforces mainnet chain & 
   const lockedOut = runScenario(
     {
       href: 'https://app.a9.lat/?mode=demo',
-      injectedConfig: { mode: 'live', lockMode: true, network: 'mainnet', apiBase: 'https://api.a9.lat', liveFundsEnabled: true, allowedLiveActions: ['promo'] },
+      injectedConfig: { mode: 'live', lockMode: true, network: 'mainnet', apiBase: 'https://api.a9.lat', liveFundsEnabled: true, allowedLiveActions: ['presale'] },
       sdkConnected: true,
     },
     `
@@ -1341,7 +1347,7 @@ test('Batch C: lockMode blocks ?mode=demo, TON Connect enforces mainnet chain & 
 
       // Inside Telegram Mini App with restored_binding -> succeeds and injects network: '-239' + from
       window.Telegram = { WebApp: { initData: 'user=%7B%22id%22%3A123%7D' } };
-      await tonConnect.sendV15PromoFee({claimId:'abcdef', payTo:'0:' + '55'.repeat(32), feeRequiredNano:'60000000', memo:'claim:abcdef'});
+      await tonConnect.sendV15PresaleTx({orderId:'ord_live_1', payTo:'0:' + '55'.repeat(32), payTonNano:'1050000000', memo:'buy:ord_live_1'});
 
       console.log(JSON.stringify({
         mode: config.mode,
@@ -2809,7 +2815,7 @@ test('wave 2 rejects missing or malformed action settings and URL action injecti
       const { tonConnect } = await import(JS_URL + '/tonconnect.js');
       tonConnect.assertWalletReadyForLiveTx = () => true;
       let code;
-      try { await tonConnect.sendV15PromoFee({claimId:'abc', payTo:'0:'+'11'.repeat(32), memo:'claim:abc'}); }
+      try { await tonConnect.sendV15PresaleTx({orderId:'ord_live_1', payTo:'0:'+'11'.repeat(32), payTonNano:'1050000000', memo:'buy:ord_live_1'}); }
       catch (e) { code = e.code; }
       console.log(JSON.stringify([config.allowedLiveActions, code, sdkCalls.sendTransaction]));
     `);

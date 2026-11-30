@@ -43,6 +43,40 @@ export const QUEST_CARD_TIER_META = Object.freeze({
 
 export const QUEST_CARD_TIERS_LIST = Object.freeze(['T1', 'T2', 'T3', 'T4', 'T5']);
 
+/**
+ * 统一读取冲关卡阶梯合成配方（供「阶梯合成台」与「规则指南」共用同一份服务端/规范来源）：
+ * - 优先读取服务端 /api/config 下发的 questCards.fusionRecipes（T1..T4）；
+ * - 缺失或未就绪时回落至 v2 规范默认值（10/15/20/25 张 + 5/20/200/1,000 A9，无项目 GRAM 收费）。
+ */
+export function resolveQuestCardFusionRecipes(protocolConfig = store.state.round?.protocolConfig) {
+  const serverRecipes = protocolConfig?.questCards?.fusionRecipes || null;
+  const pairs = [
+    ['T1', 'T2'],
+    ['T2', 'T3'],
+    ['T3', 'T4'],
+    ['T4', 'T5'],
+  ];
+  return pairs.map(([fromTier, toTier]) => {
+    const fallback = QUEST_CARD_TIER_META[fromTier];
+    const srv = serverRecipes && typeof serverRecipes === 'object' ? serverRecipes[fromTier] : null;
+    const rawCount = Number(srv?.inputCount ?? srv?.requiredCount ?? fallback.fuseCount);
+    const inputCount = Number.isInteger(rawCount) && rawCount > 0 ? rawCount : fallback.fuseCount;
+    const feeRawCandidate = srv?.feeA9Raw != null && /^\d+$/.test(String(srv.feeA9Raw))
+      ? String(srv.feeA9Raw)
+      : fallback.fuseRaw;
+    const feeA9Text = feeRawCandidate === fallback.fuseRaw
+      ? fallback.fuseFeeA9
+      : formatRoundA9(feeRawCandidate).replace(/\s*A9$/, '');
+    return {
+      fromTier,
+      toTier: srv?.toTier || toTier,
+      inputCount,
+      feeA9Raw: feeRawCandidate,
+      feeA9Text,
+    };
+  });
+}
+
 // 仅用于 Demo 演示兜底；Live 模式强制读取服务端 /api/config 或市场接口返回的 teamWalletAddress
 export const QUEST_CARD_TEAM_WALLET = 'UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf';
 
@@ -1018,23 +1052,31 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
     const cards = mine?.cards || [];
     const canFuse = isCardFeatureEnabled('fuseEnabled');
 
+    const resolvedRecipes = resolveQuestCardFusionRecipes();
+    const recipeByFrom = Object.fromEntries(resolvedRecipes.map((item) => [item.fromTier, item]));
     const countTradableFusable = (tier) => cards.filter((c) => c.tier === tier && c.status === 'OWNED' && c.tradable && c.fusable).length;
     const countBoundNewbieT1 = () => cards.filter((c) => c.tier === 'T1' && c.status === 'OWNED' && !c.tradable && c.fusable && c.sourceKind === 'NEWBIE_FREE').length;
 
+    const t1Recipe = recipeByFrom.T1;
+    const t2Recipe = recipeByFrom.T2;
+    const t3Recipe = recipeByFrom.T3;
+    const t4Recipe = recipeByFrom.T4;
     const recipes = [
-      { key: 'T1:tradable', from: 'T1', to: 'T2', required: 10, feeA9: '5', bound: false, have: countTradableFusable('T1') },
-      { key: 'T1:bound', from: 'T1', to: 'T2', required: 10, feeA9: '5', bound: true, have: countBoundNewbieT1() },
-      { key: 'T2:tradable', from: 'T2', to: 'T3', required: 15, feeA9: '20', bound: false, have: countTradableFusable('T2') },
-      { key: 'T3:tradable', from: 'T3', to: 'T4', required: 20, feeA9: '200', bound: false, have: countTradableFusable('T3') },
-      { key: 'T4:tradable', from: 'T4', to: 'T5', required: 25, feeA9: '1,000', bound: false, have: countTradableFusable('T4') },
+      { key: 'T1:tradable', from: 'T1', to: t1Recipe.toTier, required: t1Recipe.inputCount, feeA9: t1Recipe.feeA9Text, feeRaw: t1Recipe.feeA9Raw, bound: false, have: countTradableFusable('T1') },
+      { key: 'T1:bound', from: 'T1', to: t1Recipe.toTier, required: t1Recipe.inputCount, feeA9: t1Recipe.feeA9Text, feeRaw: t1Recipe.feeA9Raw, bound: true, have: countBoundNewbieT1() },
+      { key: 'T2:tradable', from: 'T2', to: t2Recipe.toTier, required: t2Recipe.inputCount, feeA9: t2Recipe.feeA9Text, feeRaw: t2Recipe.feeA9Raw, bound: false, have: countTradableFusable('T2') },
+      { key: 'T3:tradable', from: 'T3', to: t3Recipe.toTier, required: t3Recipe.inputCount, feeA9: t3Recipe.feeA9Text, feeRaw: t3Recipe.feeA9Raw, bound: false, have: countTradableFusable('T3') },
+      { key: 'T4:tradable', from: 'T4', to: t4Recipe.toTier, required: t4Recipe.inputCount, feeA9: t4Recipe.feeA9Text, feeRaw: t4Recipe.feeA9Raw, bound: false, have: countTradableFusable('T4') },
     ];
+    const countsSummary = resolvedRecipes.map((item) => item.inputCount).join('/');
+    const feesSummary = resolvedRecipes.map((item) => item.feeA9Text).join('/');
 
     container.innerHTML = `
       <div class="qc-panel" id="qc-fusion-panel">
         <div class="qc-panel-head">
           <div>
             <h3>${L('阶梯合成台（T1→T5）', 'Stepped Quest Card Forge (T1→T5)')}</h3>
-            <p class="q-small q-muted">${L('10/15/20/25 张同级冲关卡 + 5/20/200/1,000 A9 合成费（归团队钱包，无项目 GRAM 收费）→ 1 张高一级冲关卡', '10/15/20/25 same-tier cards + 5/20/200/1,000 A9 fee (to team wallet, 0 project GRAM fee) → 1 higher tier')}</p>
+            <p class="q-small q-muted">${L(`${countsSummary} 张同级冲关卡 + ${feesSummary} A9 合成费（归团队钱包，无项目 GRAM 收费）→ 1 张高一级冲关卡`, `${countsSummary} same-tier cards + ${feesSummary} A9 fee (to team wallet, 0 project GRAM fee) → 1 higher tier`)}</p>
           </div>
         </div>
 
@@ -1150,9 +1192,9 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
       btn.onclick = async () => {
         const fromTier = btn.dataset.qcFuse;
         const isBound = btn.dataset.qcFuseBound === '1';
-        const meta = QUEST_CARD_TIER_META[fromTier];
-        if (!fromTier || !meta?.fuseCount || busyKey) return;
-        const requiredCount = meta.fuseCount;
+        const recipe = recipeByFrom[fromTier];
+        if (!fromTier || !recipe?.inputCount || busyKey) return;
+        const requiredCount = recipe.inputCount;
         const candidates = (mine?.cards || [])
           .filter((c) => c.tier === fromTier && c.status === 'OWNED' && c.fusable && (isBound ? (!c.tradable && c.sourceKind === 'NEWBIE_FREE') : Boolean(c.tradable)))
           .slice(0, requiredCount)
@@ -1170,12 +1212,12 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
             const wallet = store.state.user.address || null;
             const portfolio = await fetchUserPortfolio(wallet, { fresh: true });
             const userJettonWallet = portfolio?.jettonWallet;
-            const feeRaw = meta.fuseRaw;
+            const feeRaw = recipe.feeA9Raw;
             if (!userJettonWallet || !feeRaw) {
               throw new Error(L('缺少 A9 JettonWallet 或合成费配置，请刷新后重试', 'Missing A9 JettonWallet or fusion fee config'));
             }
             const accepted = await tonConnect.confirmBeforeSign({
-              title: L(`确认 ${fromTier}→${meta.fusableTo} 阶梯合成费（${requiredCount} 合 1）`, `Confirm ${fromTier}→${meta.fusableTo} Forge Fee (${requiredCount}-to-1)`),
+              title: L(`确认 ${fromTier}→${recipe.toTier} 阶梯合成费（${requiredCount} 合 1）`, `Confirm ${fromTier}→${recipe.toTier} Forge Fee (${requiredCount}-to-1)`),
               contractLabel: L('团队钱包 TeamWallet', 'Team wallet'),
               targetAddress: teamWalletAddr,
               principalText: `${formatRoundA9(feeRaw)} A9`,

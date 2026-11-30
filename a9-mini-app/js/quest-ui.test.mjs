@@ -162,8 +162,8 @@ test('quest-ui: team-view P2 honest strategy renders static 550,000,000 A9 cap r
   const { renderTeamView } = await import('./quest/team-view.js');
   const root = makeRoot();
   renderTeamView(root, () => {});
-  assert.ok(root.innerHTML.includes('550,000,000 A9'), 'team view must display static 550,000,000 A9 promo cap');
-  assert.ok(root.innerHTML.includes('6 独立额度桶'), 'team view must show 6 independent buckets rule');
+  assert.ok(root.innerHTML.includes('按渠道、按卡档限量'), 'team view must lead with channel/tier quest-card quota rules');
+  assert.ok(root.innerHTML.includes('550,000,000 A9') && root.innerHTML.includes('历史'), 'team view must mark legacy 550,000,000 A9 budget as historical');
 
   const files = [
     join(JS_DIR, 'quest/quest-ui.js'),

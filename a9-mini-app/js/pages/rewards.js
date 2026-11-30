@@ -21,8 +21,6 @@ import {
   fetchUserPortfolio,
   fetchPromoBalance,
   fetchPredictionUser,
-  requestPromoClaimIntent,
-  fetchPromoClaim,
   getEffectiveUserId,
   rawToA9,
   serverNowMs,
@@ -598,122 +596,6 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
 
     const refBtn = root.querySelector('#btn-rewards-refresh');
     if (refBtn) refBtn.onclick = () => loadAll();
-
-    // 绑定推广奖励领取（6% 商城 + 8% 通关）
-    const promoBtn = root.querySelector('#btn-rewards-claim-promo');
-    if (promoBtn && !promoBtn.disabled) {
-      promoBtn.onclick = async () => {
-        if (!canLiveSign) {
-          showToast(L('当前只读模式，暂未开放领取签名', 'Read-only mode; claiming is disabled'), 'amber');
-          return;
-        }
-        if (!isLive) {
-          const demoAmt = Number(store.state.user.promoClaimableA9 || 0);
-          const ok = await openRewardsClaimConfirmModal({
-            title: L('确认领取推广奖励（演示）', 'Confirm Referral Claim (Demo)'),
-            claimAmountText: demoAmt > 0 ? fmtA9Exact(demoAmt) : null,
-            attachGramLabel: L('需预附 GRAM（固定领币费）', 'GRAM Attached (Fixed Claim Fee)'),
-            attachGramText: '0.06 GRAM',
-            networkFeeLabel: L('固定领币服务费', 'Fixed Claim Service Fee'),
-            actualNetworkFeeText: L('0.06 GRAM（固定领币费，演示模拟）', '0.06 GRAM (fixed fee, demo)'),
-            refundRuleText: L('固定领币费按单收取，发放后不按实际成本退差；异常未发放时奖励余额原样保留', 'Fixed per-order fee; reward balance stays intact if payout fails'),
-            confirmText: L('确认领取（演示）', 'Confirm Claim (Demo)'),
-          });
-          if (!ok) return;
-          const res = store.claimPromoDemo();
-          if (res?.error) showToast(res.error, 'amber');
-          else showToast(L(`[演示模式] 已领取推广奖励 ${formatNum(res.amountA9)} A9`, `[Demo] Claimed ${formatNum(res.amountA9)} A9 referral rewards`));
-          paint();
-          return;
-        }
-
-        const wallet = store.state.user.address;
-        if (!store.state.user.connected || !wallet) {
-          tonConnect.openConnectModal(() => loadAll());
-          return;
-        }
-        try {
-          tonConnect.assertWalletReadyForLiveTx();
-        } catch (guardErr) {
-          showToast(guardErr?.message || L('请检查钱包连接与网络状态', 'Check wallet connection and network'), 'error');
-          return;
-        }
-
-        state.promoBusy = true;
-        paint();
-        try {
-          const intent = await requestPromoClaimIntent(wallet);
-          const expectedPromoHot = store.state.round?.protocolConfig?.promoHotWallet?.address || '';
-          if (expectedPromoHot && canonicalWalletKey(intent?.payTo) !== canonicalWalletKey(expectedPromoHot)) {
-            throw new Error(L('领奖目标热钱包地址与协议配置不一致，已拦截签名', 'Promo hot wallet mismatch with protocol config; blocked'));
-          }
-          const feeGram = formatExactGramFromNano(intent?.feeRequiredNano);
-          const payoutA9 = rawToA9(intent?.amountRaw ?? state.promo?.claimableRaw);
-          const ok = await openRewardsClaimConfirmModal({
-            title: L('确认领取推广奖励', 'Confirm Referral Claim'),
-            claimAmountText: payoutA9 != null && payoutA9 > 0 ? fmtA9Exact(payoutA9) : null,
-            attachGramLabel: L('需预附 GRAM（固定领币费）', 'GRAM Attached (Fixed Claim Fee)'),
-            attachGramText: feeGram ? `${feeGram} GRAM` : null,
-            networkFeeLabel: L('固定领币服务费', 'Fixed Claim Service Fee'),
-            actualNetworkFeeText: feeGram
-              ? L(`${feeGram} GRAM（固定领币费，钱包发起费另计）`, `${feeGram} GRAM (fixed claim fee; wallet sending fee separate)`)
-              : null,
-            refundRuleText: L('固定领币费按单收取，发放后不按成本退差；超时未完成则奖励余额保留可重试', 'Fixed per-order fee without cost rebate; reward balance stays safe if expired'),
-            confirmText: L('确认并前往钱包签名', 'Confirm & Sign in Wallet'),
-          });
-          if (!ok) return;
-
-          await tonConnect.sendV15PromoFee(intent);
-          A9Haptic.success();
-          showToast(L('已发起推广领币转账，正在核验自动发放…', 'Referral claim fee sent, awaiting automatic A9 payout…'));
-          const pendingTx = pendingTxManager.start({
-            kind: 'promo',
-            title: '推广奖励发放',
-            titleEn: 'Referral A9 Payout',
-            amountText: fmtA9Exact(payoutA9),
-            explorerAddress: intent.payTo,
-            refId: intent.claimId,
-            targetRoute: '/rewards',
-            maxAttempts: 12,
-          });
-          pendingTxManager.pollUntilConfirmed({
-            txId: pendingTx?.id,
-            intervalMs: 4000,
-            maxAttempts: 12,
-            checkFn: async () => {
-              const c = await fetchPromoClaim(intent.claimId);
-              if (c) {
-                state.lastPromoClaim = c;
-                paint();
-                if (c.status === 'COMPLETED') {
-                  return {
-                    confirmed: true,
-                    detail: '推广奖励已自动发放至钱包。',
-                    detailEn: 'Referral A9 rewards credited on-chain.',
-                  };
-                }
-                if (c.status === 'FAILED' || c.status === 'EXPIRED') return { terminal: true, claim: c };
-              }
-              return false;
-            },
-            onConfirmed: () => {
-              showToast(L('推广奖励已到账！', 'Referral rewards credited!'));
-              loadAll();
-            },
-            onTimeout: () => {
-              showToast(L('发放确认耗时较长，可稍后刷新查看', 'Payout confirming slowly; refresh later'), 'amber');
-            },
-          });
-          await loadAll();
-        } catch (e) {
-          A9Haptic.error();
-          showToast(e?.message || L('领取推广奖励失败，请重试', 'Referral claim failed'), 'error');
-        } finally {
-          state.promoBusy = false;
-          paint();
-        }
-      };
-    }
 
     // 绑定单条轮次奖励领取（含 4 项确认层）
     root.querySelectorAll('[data-claim-record]').forEach((btn) => {

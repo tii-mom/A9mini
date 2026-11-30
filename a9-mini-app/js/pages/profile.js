@@ -87,13 +87,14 @@ function renderProfileSwitchView({
       ? `<div class="sw-asset-main">${formatRoundA9(availableRaw).slice(0, -3)} <span class="sw-asset-main-unit">A9</span></div>`
       : `<div class="sw-asset-main">${loading ? '…' : '—'}</div>`;
 
-  // 严格防假 0：仅当两项可领均已确认时合计；未连钱包或任一项缺失一律显示 — / …
-  const totalClaimableRaw = hasWallet && !loading && !claimError && roundClaimableRaw !== null && promoClaimableRaw !== null
-    ? roundClaimableRaw + promoClaimableRaw
+  // 严格防假 0：轮次可领取独立展示，历史推广余额单独以只读行展示，绝不混入可领取或阻断轮次展示
+  const roundClaimableDisplayRaw = hasWallet && !loading && !claimError && roundClaimableRaw !== null
+    ? roundClaimableRaw
     : null;
+  const hasLegacyPromo = hasWallet && !loading && promoClaimableRaw !== null && promoClaimableRaw > 0n;
 
   const amountDisplay = (raw) => raw === null && loading ? '…' : formatRoundA9(raw);
-  const claimableDisplay = hasWallet ? amountDisplay(totalClaimableRaw) : '—';
+  const claimableDisplay = hasWallet ? amountDisplay(roundClaimableDisplayRaw) : '—';
   const lockedDisplay = hasWallet ? amountDisplay(roundLockedRaw) : '—';
   const pendingDisplay = amountDisplay(predPendingRaw);
 
@@ -121,8 +122,8 @@ function renderProfileSwitchView({
           <div class="num-xs text-muted mono profile-gas-balance">${L('钱包 Gas 余额', 'Wallet gas')} <b>${escapeHtml(gramText)}</b></div>
           <div class="check-list profile-asset-details">
             <div class="check-row">
-              <span class="text-sec">${L('可领取奖励', 'Claimable Rewards')}</span>
-              <b class="mono ${totalClaimableRaw > 0n ? 'text-green' : 'text-sec'}">${claimableDisplay}</b>
+              <span class="text-sec">${L('轮次可领取', 'Round Claimable')}</span>
+              <b class="mono ${roundClaimableDisplayRaw > 0n ? 'text-green' : 'text-sec'}" id="profile-round-claimable">${claimableDisplay}</b>
             </div>
             <div class="check-row">
               <span class="text-sec">${L('待激活奖励', 'Pending Activation')}</span>
@@ -132,6 +133,12 @@ function renderProfileSwitchView({
               <span class="text-sec">${L('解锁中（14 天）', 'Unlocking (14D)')}</span>
               <span class="mono">${lockedDisplay}</span>
             </div>
+            ${hasLegacyPromo ? `
+              <div class="check-row" id="profile-legacy-promo-row">
+                <span class="text-sec">${L('历史推广余额（只读）', 'Historical Promo (Read-Only)')}</span>
+                <span class="mono text-muted">${formatRoundA9(promoClaimableRaw)}</span>
+              </div>
+            ` : ''}
           </div>
           ${claimError || predError ? `
             <div class="row-between num-xs text-red" role="alert">
@@ -288,7 +295,6 @@ export function renderProfileHome(root, navigate) {
         const predData = predRes.status === 'fulfilled' ? predRes.value : null;
 
         const portErr = Boolean(addr && (portRes.status === 'rejected' || portData?.ticketsAvailable === false));
-        const promoErr = Boolean(addr && promoRes.status === 'rejected');
         const predErr = Boolean(uid && predRes.status === 'rejected');
 
         const availableRaw = portData?.balanceAvailable !== false ? walletAmountRaw(portData?.a9BalanceRaw) : null;
@@ -302,7 +308,7 @@ export function renderProfileHome(root, navigate) {
           predPendingRaw: walletAmountRaw(predData?.pendingActivationRaw),
           certsCount: portData?.ticketsAvailable ? tickets.length : null,
           loading: false,
-          claimError: portErr || promoErr,
+          claimError: portErr,
           predError: predErr,
         });
       });

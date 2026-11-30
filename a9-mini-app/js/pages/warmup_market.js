@@ -1273,7 +1273,7 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
         try {
           await claimStarterChests();
           A9Haptic.success();
-          showToast(L('已领取新手青铜箱（200 A9），免助力可直接秒开！', 'Starter Bronze Chest (200 A9) claimed—open instantly!'));
+          showToast(L('已领取新手青铜箱（打开得 2×T1 绑定冲关卡），免助力可直接秒开！', 'Starter Bronze Chest claimed (opens to 2×T1 bound Quest Cards)—open instantly!'));
           await loadChests();
         } catch (e) {
           A9Haptic.error();

@@ -8,7 +8,7 @@ import { A9Haptic } from '../tma.js';
 import { A9Audio } from '../audio.js';
 import { icon } from '../icons.js';
 import { L } from '../i18n.js';
-import { estimateRewardRaw, formatRoundA9, PROTOCOL_SPECS, rawToA9, serverNowMs } from '../data.js';
+import { estimateRewardRaw, formatRoundA9, formatQuestCardReward, PROTOCOL_SPECS, rawToA9, serverNowMs } from '../data.js';
 import { deriveRoundUiState } from '../round-state.js';
 
 function stagePillTrigger(roundOrStage, roundNum) {
@@ -161,8 +161,8 @@ export function buildBattleRallyCopy(round, inviteLink, tpl = 'push') {
   }
   if (tpl === 'free') {
     return L(
-      `【A9 新人 0 GRAM 上车】免费秒开新手青铜箱领 200 A9。宝箱商城 0.99 GRAM 起保底 + 随机直发钱包：${inviteLink}`,
-      `[A9 0 GRAM Free Start] Open your free 200 A9 Starter Bronze Chest.  Chest Mall starts at 0.99 GRAM with direct wallet payout: ${inviteLink}`
+      `【A9 新人 0 GRAM 上车】免费秒开新手青铜箱（打开得 2×T1 绑定冲关卡）。宝箱商城 0.99 GRAM 起固定 A9 直发钱包 + 保底冲关卡直入金库：${inviteLink}`,
+      `[A9 0 GRAM Free Start] Open your free Starter Bronze Chest (2×T1 bound Quest Cards). Chest Mall starts at 0.99 GRAM with fixed A9 to wallet + Quest Cards to Vault: ${inviteLink}`
     );
   }
   const priceLineZh = m.deltaPct !== null
@@ -205,7 +205,7 @@ export function renderRoundRallyCard(round) {
 }
 
 /**
- * v17.0 心理安全垫卡片：头矿 6H (5% 止损) vs 普通 (10% 止损) + 24H 锁仓期提前解押 (退 85% / 烧 15%) + 每轮 100,000 A9 等权空投
+ * v17.0 心理安全垫卡片：头矿 6H (5% 止损) vs 普通 (10% 止损) + 24H 锁仓期提前解押 (退 85% / 烧 15%) + 每轮冲关卡等权空投
  */
 export function renderSafetyCushionCard(round) {
   const inFirst6h = Boolean(round?.inFirst6h);
@@ -214,7 +214,7 @@ export function renderSafetyCushionCard(round) {
     <section class="card safety-cushion-card" id="a9-safety-cushion">
       <div class="row-between" style="margin-bottom:8px;">
         <span class="card-title">${icon('shieldCheck', 15, 'text-green')} ${L('v17.0 永不爆仓 · 三重安全垫', 'v17.0 No Liquidation · 3 Safety Cushions')}</span>
-        <span class="chip ${inFirst6h && isLocking ? 'chip-red' : 'chip-green'}">${inFirst6h && isLocking ? L('头矿 6H · 5% 止损', 'First 6H · 5% SL') : L('100,000 A9 空投', '100,000 A9 Airdrop')}</span>
+        <span class="chip ${inFirst6h && isLocking ? 'chip-red' : 'chip-green'}">${inFirst6h && isLocking ? L('头矿 6H · 5% 止损', 'First 6H · 5% SL') : L('冲关卡等权空投', 'Equal Card Airdrop')}</span>
       </div>
       <div class="metric-strip cols-3" style="margin:0 0 8px;padding:8px 0;border-bottom:1px solid var(--card-border);">
         <div class="metric-cell">
@@ -231,7 +231,7 @@ export function renderSafetyCushionCard(round) {
         </div>
       </div>
       <div class="num-xs text-sec" style="line-height:1.5;">
-        ${L('最低锁仓 100 A9 即自动获得本轮 100,000 A9 等权空投抽奖资格；24H 锁仓期内随时可提前解押，进入 12H 冲价后封盘禁进禁出。', 'Locking 100+ A9 automatically enters the 100,000 A9 per-round equal airdrop. Early Exit is open throughout the 24H lock window and locked during the 12H push.')}
+        ${L('最低锁仓 100 A9 即获得本轮等权冲关卡空投参与资格（按开放排期公示）；24H 锁仓期内随时可提前解押，进入 12H 冲价后封盘禁进禁出。', 'Locking 100+ A9 qualifies for the per-round equal Quest Card airdrop (published per release schedule). Early Exit is open throughout the 24H lock window and locked during the 12H push.')}
       </div>
     </section>
   `;
@@ -473,9 +473,9 @@ export function renderWarmupStage(round, user) {
         <span class="row-start num-sm text-sec">${icon('clock', 13)} <span id="early-cd" class="mono">${round.earlyBirdSec === null ? '—' : formatTimer(round.earlyBirdSec)}</span></span>
       </div>
       <div class="num-xs text-muted">${L('单人预热宝箱上限（免本金）', 'Per-User Pre-Round Chest Cap')}</div>
-      <div class="num-hero" style="margin-top:4px;">300–900 <span class="num-md text-green">A9</span></div>
+      <div class="num-hero" style="margin-top:4px;">2–5 <span class="num-md text-green">${L('张绑定 T1', 'Bound T1')}</span></div>
       <div class="metric-strip cols-3">
-        <div class="metric-cell"><span class="num-xs text-muted">${L('推广总熔断池', 'Promo Cap')}</span><span class="num-sm">550,000,000 A9</span></div>
+        <div class="metric-cell"><span class="num-xs text-muted">${L('推广发卡限量', 'Promo Quotas')}</span><span class="num-sm">${L('按渠道按卡档', 'By Channel/Tier')}</span></div>
         <div class="metric-cell"><span class="num-xs text-muted">${L('我的有效直邀', 'Valid Invites')}</span><span class="num-sm text-gold">${user.warmupInvites}</span></div>
         <div class="metric-cell"><span class="num-xs text-muted">${L('开箱门槛', 'Unlock Goal')}</span><span class="num-sm">2–5</span></div>
       </div>
@@ -938,21 +938,22 @@ export function renderSettlementFailed(round, ticket = null) {
  * v17.0 每轮等权空投抽奖公示卡片（Demo 展示演示数据，Live 严格展示服务端结果）
  */
 export function renderAirdropDrawsCard({ loading = false, error = null, items = [], bucketRemainingRaw = null, hasQualifiedPosition = null } = {}) {
-  const remA9 = bucketRemainingRaw !== null && bucketRemainingRaw !== undefined ? rawToA9(bucketRemainingRaw) : null;
   const list = Array.isArray(items) ? items : [];
   const qualHtml = hasQualifiedPosition === true
-    ? `<div class="sub-tile row-start" style="margin-bottom:8px;padding:8px 10px;border-color:var(--green-border);gap:7px;">${icon('checkCircle', 14, 'text-green')}<span class="num-xs text-green" style="font-weight:800;">${L('本轮已锁仓 ≥ 100 A9 · 已自动获得 100,000 A9 等权空投抽奖资格', 'Locked ≥ 100 A9 this round · Auto-entered in 100,000 A9 equal airdrop')}</span></div>`
+    ? `<div class="sub-tile row-start" style="margin-bottom:8px;padding:8px 10px;border-color:var(--green-border);gap:7px;">${icon('checkCircle', 14, 'text-green')}<span class="num-xs text-green" style="font-weight:800;">${L('本轮已锁仓 ≥ 100 A9 · 已获得本轮等权冲关卡空投参与资格', 'Locked ≥ 100 A9 this round · Qualified for equal Quest Card airdrop')}</span></div>`
     : hasQualifiedPosition === false
-      ? `<a class="sub-tile row-between" href="#/challenge/confirm" style="margin-bottom:8px;padding:8px 10px;border-color:var(--gold-border);text-decoration:none;"><span class="num-xs" style="font-weight:800;color:var(--ink);">${L('锁仓 ≥ 100 A9 即自动参与本轮 100,000 A9 等权空投', 'Lock ≥ 100 A9 to auto-enter 100,000 A9 equal airdrop')}</span><span class="sw-menu-arrow" aria-hidden="true">›</span></a>`
+      ? `<a class="sub-tile row-between" href="#/challenge/confirm" style="margin-bottom:8px;padding:8px 10px;border-color:var(--gold-border);text-decoration:none;"><span class="num-xs" style="font-weight:800;color:var(--ink);">${L('锁仓 ≥ 100 A9 即获得本轮等权冲关卡空投参与资格', 'Lock ≥ 100 A9 to qualify for the equal Quest Card airdrop')}</span><span class="sw-menu-arrow" aria-hidden="true">›</span></a>`
       : '';
   const bodyHtml = loading
     ? `<div class="num-xs text-muted" style="padding:6px 0;">${L('正在读取每轮空投公示…', 'Loading round airdrop draws…')}</div>`
     : error
       ? `<div class="row-between" style="gap:8px;"><span class="num-xs text-red">${escapeHtml(error)}</span><button class="btn btn-secondary btn-sm" id="btn-retry-airdrop-draws" type="button">${L('重试', 'Retry')}</button></div>`
       : list.length === 0
-        ? `<div class="num-xs text-muted" style="padding:4px 0;">${L('暂无已开奖的每轮空投记录，轮次结算后将自动公示中奖地址与可验证 Seed。', 'No round airdrop draws yet. Winners and verifiable seeds are published upon settlement.')}</div>`
+        ? `<div class="num-xs text-muted" style="padding:4px 0;">${L('暂无已开奖的每轮空投记录，开奖记录按开放排期公示中奖地址与可验证 Seed。', 'No round airdrop draws yet. Winners and verifiable seeds are published per release schedule.')}</div>`
         : `<div class="col-gap" style="gap:6px;">${list.map((d) => {
             const prizeA9 = rawToA9(d.prizeRaw) ?? 0;
+            const isCardDraw = d.rewardMode === 'QUEST_CARDS' || (Array.isArray(d.issuedCards) && d.issuedCards.length > 0) || prizeA9 <= 0;
+            const cardRewardText = isCardDraw ? (formatQuestCardReward(d.issuedCards) || L('冲关卡奖励', 'Quest Card Reward')) : '';
             const seedStr = String(d.seedHash || '');
             const seedShort = seedStr.length > 18 ? `${seedStr.slice(0, 10)}…${seedStr.slice(-6)}` : seedStr;
             const isCredited = String(d.status || '').toUpperCase() === 'CREDITED';
@@ -963,8 +964,8 @@ export function renderAirdropDrawsCard({ loading = false, error = null, items = 
                   <div class="num-xs text-muted mono" style="margin-top:2px;">Seed: ${escapeHtml(seedShort || '—')}</div>
                 </div>
                 <div style="text-align:right;flex-shrink:0;">
-                  <div class="num-sm text-green mono" style="font-weight:900;">+${formatNum(Math.round(prizeA9), 0)} A9</div>
-                  <span class="chip ${isCredited ? 'chip-green' : 'chip-gold'}" style="min-height:18px;font-size:11px;margin-top:2px;">${isCredited ? L('已入推广金库', 'Credited') : L('待入账', 'Pending')}</span>
+                  <div class="num-sm text-green mono" style="font-weight:900;">${isCardDraw ? escapeHtml(cardRewardText) : `+${formatNum(Math.round(prizeA9), 0)} A9`}</div>
+                  <span class="chip ${isCredited ? 'chip-green' : 'chip-gold'}" style="min-height:18px;font-size:11px;margin-top:2px;">${isCardDraw ? (isCredited ? L('已发至金库', 'Credited to Vault') : L('待发卡', 'Pending')) : (isCredited ? L('历史 A9 已入账', 'Historical A9') : L('待核对', 'Pending'))}</span>
                 </div>
               </div>
             `;
@@ -974,7 +975,7 @@ export function renderAirdropDrawsCard({ loading = false, error = null, items = 
     <section class="card" id="a9-airdrop-draws-card">
       <div class="row-between" style="margin-bottom:8px;">
         <span class="card-title">${icon('trophy', 15, 'text-gold')} ${L('每轮等权空投公示', 'Per-Round Equal Airdrop')}</span>
-        <span class="chip chip-muted mono">${remA9 !== null ? L(`池余 ${formatNum(Math.round(remA9), 0)} A9`, `${formatNum(Math.round(remA9), 0)} A9 Left`) : L('50,000,000 A9 池', '50,000,000 A9 Pool')}</span>
+        <span class="chip chip-muted mono">${L('按渠道按卡档限量', 'By Channel & Tier')}</span>
       </div>
       ${qualHtml}
       ${bodyHtml}

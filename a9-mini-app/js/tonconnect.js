@@ -17,7 +17,6 @@ import {
   buildV15StakeTx,
   buildV15ClaimTx,
   buildV17EarlyExitTx,
-  buildV15PromoFeeTx,
   buildV15PresaleTx,
   buildDualA9MarketTransferTx,
   buildA9FusionFeeTx,
@@ -25,7 +24,7 @@ import {
   formatTonAddress,
 } from './v15-tx.js';
 import { A9TMA as TMA } from './tma.js';
-import { fetchPresaleOrders, fetchPromoClaim, fetchMe, requestTonProofPayload, submitTonProof } from './data.js';
+import { fetchPresaleOrders, fetchMe, requestTonProofPayload, submitTonProof } from './data.js';
 import { openTxRiskConfirmModal } from './tx-ux.js';
 
 /** 真实模式且在 Telegram 内：钱包归属需通过 ton_proof 由服务端验证。 */
@@ -34,7 +33,6 @@ const proofFlowEnabled = () => !config.isDemo && Boolean(TMA.getRawInitData());
 const liveFundsReady = () => !config.isDemo && config.liveFundsEnabled === true;
 
 const presalePayment = Symbol('presale');
-const promoPayment = Symbol('promo');
 
 export function canonicalWalletKey(addr) {
   const s = String(addr || '').trim();
@@ -706,35 +704,24 @@ class A9TonConnect {
     }
     // 实盘签发瞬间复验总闸、SDK、网络、ton_proof 与绑定钱包一致性，消除确认卡停留期间的 TOCTOU 窗口
     this.assertWalletReadyForLiveTx();
-    const kind = action === presalePayment ? 'presale' : action === promoPayment ? 'promo' : null;
+    const kind = action === presalePayment ? 'presale' : null;
     if (!config.allowedLiveActions.includes(kind)) {
       throw Object.assign(new Error(L('当前阶段未开放此签名', 'Signing this action is disabled')), { code: 'LIVE_ACTION_DISABLED' });
     }
     const wallet = store.state.user.address;
     const network = this.getExpectedNetwork();
-    const presale = kind === 'presale';
     if (typeof paymentId !== 'string' || !paymentId) throw invalidPaymentIntent();
-    let record;
-    if (presale) {
-      const orders = await fetchPresaleOrders(wallet, { fresh: true });
-      record = Array.isArray(orders) && orders.find(order => order?.orderId === paymentId);
-    } else {
-      record = await fetchPromoClaim(paymentId, { fresh: true });
-    }
+    const orders = await fetchPresaleOrders(wallet, { fresh: true });
+    const record = Array.isArray(orders) && orders.find(order => order?.orderId === paymentId);
     if (!record || canonicalWalletKey(record.walletAddress) !== canonicalWalletKey(wallet) ||
-        record.status !== (presale ? 'PENDING_PAYMENT' : 'PENDING_FEE') ||
-        record.memo !== (presale ? 'buy:' : 'claim:') + paymentId ||
+        record.status !== 'PENDING_PAYMENT' ||
+        record.memo !== 'buy:' + paymentId ||
         !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= 0) {
-      throw invalidPaymentIntent();
-    }
-    if (!presale && (record.claimId !== paymentId || record.feeRequiredNano !== '60000000')) {
       throw invalidPaymentIntent();
     }
     const { payTo, memo, expiresAt } = record;
     const details = { payTo, memo, expiresAt, network };
-    const verified = presale
-      ? buildV15PresaleTx({ ...details, tonNano: record.payTonNano })
-      : buildV15PromoFeeTx({ ...details, feeRequiredNano: record.feeRequiredNano });
+    const verified = buildV15PresaleTx({ ...details, tonNano: record.payTonNano });
     const expected = verified.messages[0];
     const requested = tx.messages[0];
     if (tx.messages.length !== 1 || requested.address !== expected.address ||
@@ -759,7 +746,7 @@ class A9TonConnect {
       return {
         simulated: false,
         boc: res?.boc || null,
-        action: presale ? 'demo_v15_presale' : 'demo_v15_promo',
+        action: 'demo_v15_presale',
       };
     } catch (e) {
       const msg = String(e?.message || e || '');
@@ -938,16 +925,11 @@ class A9TonConnect {
     );
   }
 
-  /** v16 邀友奖励 0.06 GRAM 手续费转账（触发推广热钱包自动发 A9）。 */
-  async sendV15PromoFee(intent) {
-    if (config.isDemo) return (await loadDemoModule()).demoWalletSendResult('demo_v15_promo');
-    if (!liveFundsReady()) throw createFundsDisabledError();
-    if (!intent?.payTo || !intent?.memo) {
-      const err = new Error(L('邀友奖励支付单无效，请重新获取', 'Invalid promo claim intent; please refresh'));
-      err.code = 'BAD_PROMO_INTENT';
-      throw err;
-    }
-    return await this._dispatch(buildV15PromoFeeTx({ ...intent, network: this.getExpectedNetwork() }), promoPayment, intent.claimId);
+  /** 旧推广 A9 热钱包领币已下线：签名层彻底退役，禁止唤起钱包签名。 */
+  async sendV15PromoFee() {
+    const err = new Error(L('旧推广 A9 领币已下线，推广奖励已升级为冲关卡直入金库', 'Legacy promo A9 claim is retired; promo rewards now issue Quest Cards straight to Vault'));
+    err.code = 'PROMO_A9_RETIRED';
+    throw err;
   }
 
   /** v16 宝箱商城 / A9 固定兑换 GRAM 支付（memo = buy:<orderId>，实付含 0.06 GRAM 发币 Gas）。 */

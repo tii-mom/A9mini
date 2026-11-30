@@ -30,8 +30,6 @@ import {
   fetchPredictionUser,
   activatePredictionReward,
   getEffectiveUserId,
-  requestPromoClaimIntent,
-  fetchPromoClaim,
 } from '../data.js';
 import {
   qIcon,
@@ -1245,82 +1243,6 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         paint();
       }
     };
-
-    const promoBtn = root.querySelector('#q-claim-promo-btn');
-    if (promoBtn) {
-      promoBtn.onclick = async () => {
-        if (!store.fundsEnabled) {
-          showToast(LIVE_READONLY_REASON, 'amber');
-          return;
-        }
-        if (state.promoBusy || pendingTxManager.isLocked()) {
-          showToast(L('当前有在途交易确认中，请完成后再试', 'Another transaction is in progress; please wait'), 'amber');
-          return;
-        }
-        if (!isLive) {
-          const res = store.claimPromoDemo();
-          if (res?.error) showToast(res.error, 'amber');
-          else showToast(L(`[演示模式] 已领取推广奖励 ${formatNum(res.amountA9)} A9`, `[Demo] Claimed ${formatNum(res.amountA9)} A9`));
-          paint();
-          return;
-        }
-        const wallet = store.state.user.address;
-        if (!wallet) return;
-        state.promoBusy = true;
-        paint();
-        try {
-          const intent = await requestPromoClaimIntent(wallet);
-          const expectedHot = store.state.round?.protocolConfig?.promoHotWallet?.address || '';
-          if (expectedHot && canonicalWalletKey(intent?.payTo) !== canonicalWalletKey(expectedHot)) {
-            throw new Error(L('领奖目标热钱包地址与协议配置不一致，已拦截签名', 'Promo hot wallet mismatch; blocked'));
-          }
-          const feeGram = fmtRawGramOrDash(intent?.feeRequiredNano);
-          const feeText = feeGram === '—' || feeGram === '0 GRAM' ? `${PROTOCOL_SPECS.deliveryFeeGram.toFixed(2)} GRAM` : feeGram;
-          const payoutA9 = formatRoundA9(intent?.amountRaw ?? state.promo?.claimableRaw);
-          const ok = await tonConnect.confirmBeforeSign({
-            title: L('确认领取站内推广余额', 'Confirm Promo Balance Claim'),
-            contractLabel: 'Promo Hot Wallet',
-            targetAddress: intent.payTo,
-            principalText: payoutA9,
-            gasText: feeText,
-            totalText: feeText,
-            memo: intent.memo || '',
-          });
-          if (!ok || wallet !== store.state.user.address || pendingTxManager.isLocked()) return;
-          await tonConnect.sendV15PromoFee(intent);
-          A9Haptic.success();
-          const tx = pendingTxManager.start({
-            kind: 'promo',
-            title: '推广奖励发放',
-            titleEn: 'Promo A9 Payout',
-            amountText: payoutA9,
-            explorerAddress: intent.payTo,
-            refId: intent.claimId,
-            targetRoute: '/rewards',
-          });
-          pendingTxManager.pollUntilConfirmed({
-            txId: tx?.id,
-            checkFn: async () => {
-              const c = await fetchPromoClaim(intent.claimId);
-              if (c?.status === 'COMPLETED') return { confirmed: true, detail: '推广奖励已到账。', detailEn: 'Promo A9 credited.' };
-              if (c?.status === 'FAILED' || c?.status === 'EXPIRED') return { terminal: true };
-              return false;
-            },
-            onConfirmed: () => {
-              showToast(L('推广奖励已到账钱包！', 'Promo rewards credited!'));
-              void loadAll({ fresh: true });
-            },
-          });
-          showToast(L('已发起 0.06 GRAM 领币转账，正在核验自动发币…', 'Fee sent, awaiting automatic A9 payout…'));
-        } catch (e) {
-          A9Haptic.error();
-          showToast(e?.message || L('推广领币失败', 'Promo claim failed'), 'error');
-        } finally {
-          state.promoBusy = false;
-          paint();
-        }
-      };
-    }
   };
 
   const loadEarlierTickets = async () => {

@@ -1434,26 +1434,25 @@ async function openChestAssistModal(chestId) {
   const cur = hasDetail ? Number(chest.currentAssists || 0) : null;
   const req = hasDetail ? Number(chest.requiredAssists || 2) : null;
   const isBoost = chest?.source === 'SHOP_BOOST';
-  const rewardA9 = hasDetail ? rawToA9(isBoost ? chest.maxBoostA9Raw : chest.baseA9Raw) : null;
   const connected = Boolean(store.state.user?.connected);
 
   openModal(`
     <div class="sheet-handle"></div>
     <div class="row-between" style="margin-bottom:8px;">
-      <div class="card-title">${icon('bolt', 15, 'text-gold')} ${isBoost ? L('A9 付费随机宝箱', 'A9 Paid Random Chest') : L('双人同行礼 · 开启 A9 宝箱', 'Co-Op Chest Gift · A9')}</div>
+      <div class="card-title">${icon('bolt', 15, 'text-gold')} ${isBoost ? L('A9 付费宝箱', 'A9 Paid Chest') : L('双人同行礼 · 开启 A9 宝箱', 'Co-Op Chest Gift · A9')}</div>
       <button class="icon-btn" id="chest-assist-close" aria-label="Close" type="button">${icon('x', 15)}</button>
     </div>
     <div class="sub-tile" style="margin-bottom:12px;">
       <div class="row-between">
         <strong>${escapeHtml(label)}</strong>
-        <span class="chip ${isBoost ? 'chip-green' : 'chip-gold'} mono">${!hasDetail ? L('待核验', 'Pending') : isBoost ? L('合并直发钱包', 'Direct Payout') : `${cur}/${req} ${L('同行', 'co-op')}`}</span>
+        <span class="chip ${isBoost ? 'chip-green' : 'chip-gold'} mono">${!hasDetail ? L('待核验', 'Pending') : isBoost ? L('固定 A9 到钱包 · 冲关卡到金库', 'A9 to Wallet · Cards to Vault') : `${cur}/${req} ${L('同行', 'co-op')}`}</span>
       </div>
       <div class="num-xs text-sec" style="margin-top:6px;line-height:1.5;">
         ${!hasDetail
           ? L('宝箱详情待核验（暂未拉取到服务端状态），可点击下方重试读取或先连接 TON 钱包。', 'Chest details pending verification. Tap retry below or connect your TON wallet.')
           : isBoost
-            ? L('付费宝箱已升级为 6 档固定 A9 额度，另赠保底冲关卡，合并直发钱包，无需好友助力！你也可以免费秒开专属青铜新手箱（200 A9）或前往宝箱商城体验。', 'Paid chests now send a fixed A9 amount plus guaranteed Quest Cards straight to your wallet with zero assists needed! Open your free 200 A9 Bronze Starter Chest or visit Chest Mall.')
-            : L(`双向开箱礼：帮好友助力开启【${escapeHtml(label)}】（${formatNum(Math.round(rewardA9), 0)} A9），确认同行后立刻为你发放可秒开的专属青铜新手箱（200 A9）！`, `Co-op gift: assist [${escapeHtml(label)}] (${formatNum(Math.round(rewardA9), 0)} A9) and instantly unlock your own 200 A9 Bronze Starter Chest!`)}
+            ? L('付费宝箱已升级为 6 档固定 A9 额度 + 保底冲关卡（固定 A9 到钱包，冲关卡到金库），无需好友助力！你也可以免费秒开专属青铜新手箱（打开得 2×T1 绑定冲关卡）或前往宝箱商城体验。', 'Paid chests grant 6 fixed A9 tiers + guaranteed Quest Cards (fixed A9 to wallet, Quest Cards to Vault) with zero assists needed! You can also open your free Starter Bronze Chest (opens to 2×T1 bound Quest Cards) or visit Chest Mall.')
+            : L(`双向开箱礼：帮好友助力开启【${escapeHtml(label)}】（冲关卡奖励），确认同行后立刻为你发放可秒开的专属青铜新手箱（打开得 2×T1 绑定冲关卡）！`, `Co-op gift: assist [${escapeHtml(label)}] (Quest Card rewards) and instantly unlock your own Starter Bronze Chest (opens to 2×T1 bound Quest Cards)!`)}
       </div>
     </div>
     ${loadFailed ? `<button class="btn btn-secondary" id="btn-retry-chest-detail" type="button" style="margin-bottom:10px;">${L('重试读取宝箱详情', 'Retry Loading Details')}</button>` : ''}

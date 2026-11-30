@@ -480,31 +480,38 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <span class="q-chip q-chip-blue q-num">${L('冲关卡', 'Quest Cards')}</span>
             <span class="q-history-chevron" aria-hidden="true">${qIcon('chevR', 15)}</span>
           </summary>
-          <p class="q-team-group-note q-small q-muted">${L(`锁仓满 ${PROTOCOL_SPECS.minStakeA9} A9 即入池，结算后等权开奖。`, `Lock ${PROTOCOL_SPECS.minStakeA9} A9 to enter. Equal odds after settlement.`)}</p>
+          <p class="q-team-group-note q-small q-muted">${L(`锁仓满 ${PROTOCOL_SPECS.minStakeA9} A9 即入池，等权抽取冲关卡奖励（按开放排期公示）。`, `Lock ${PROTOCOL_SPECS.minStakeA9} A9 to enter equal-odds Quest Card draws (published per release schedule).`)}</p>
           ${state.airdrops.length === 0 ? `
             <div class="q-small q-muted">${state.loading ? L('开奖结果同步中…', 'Syncing draws…') : state.airdropError ? L('开奖结果读取失败', 'Draws unavailable') : L('暂无开奖记录', 'No draws yet')}</div>
           ` : `
             <div class="q-feed q-team-draws">
-              ${state.airdrops.slice(0, 5).map((d) => `
+              ${state.airdrops.slice(0, 5).map((d) => {
+                const isCardDraw = d.rewardMode === 'QUEST_CARDS' || (Array.isArray(d.issuedCards) && d.issuedCards.length > 0) || String(d.prizeRaw ?? '0') === '0';
+                const rewardDisplay = isCardDraw
+                  ? (formatQuestCardReward(d.issuedCards) || L('冲关卡奖励', 'Quest Card Reward'))
+                  : formatPromoReward(d, d.prizeRaw);
+                return `
                 <div class="q-feed-i">
                   <span class="q-chip q-chip-blue">${L(`第 ${fmtIntOrDash(d.roundId)} 关`, `Stage ${fmtIntOrDash(d.roundId)}`)}</span>
-                  <span class="q-amt q-num">${escapeHtml(formatPromoReward(d, d.prizeRaw))}</span>
+                  <span class="q-amt q-num">${escapeHtml(rewardDisplay)}</span>
                   <span class="q-who q-num">${escapeHtml(d.winnerWallet || '—')}</span>
                   ${d.seedHash ? `<details class="q-details"><summary>${L('SHA-256 种子', 'SHA-256 seed')}</summary><code>${escapeHtml(d.seedHash)}</code></details>` : ''}
                 </div>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
           `}
         </details>
 
         <section class="q-card" id="q-promo-cap-card">
           <div class="q-card-h">
-            <h3>${qIcon('shield', 18)} ${L('推广奖励上限', 'Promo reward cap')}</h3>
+            <h3>${qIcon('shield', 18)} ${L('推广发卡限量', 'Promo card quotas')}</h3>
           </div>
-          <strong class="q-team-cap-total q-num">${formatNum(PROTOCOL_SPECS.promoCapA9)} A9</strong>
+          <strong class="q-team-cap-total">${L('按渠道、按卡档限量', 'Capped per channel & tier')}</strong>
+          <p class="q-small q-muted q-team-group-note">${L('各渠道与卡档独立控量，用完即停。', 'Each channel and card tier has its own hard cap.')}</p>
           <details class="q-details" id="q-promo-buckets-details">
-            <summary>${L('6 独立额度桶', '6 independent caps')}</summary>
-            <p class="q-small q-muted q-team-group-note">${L('各项用完即停。', 'Each allocation has its own cap.')}</p>
+            <summary>${L(`历史旧 A9 预算口径（${formatNum(PROTOCOL_SPECS.promoCapA9)} A9 · 已切换冲关卡限量）`, `Historical A9 Budget Reference (${formatNum(PROTOCOL_SPECS.promoCapA9)} A9 · Switched to Card Quotas)`)}</summary>
+            <p class="q-small q-muted q-team-group-note">${L('以下为切换前的历史 A9 预算参考，现行推广已全面切换为按渠道、按卡档限量发卡。', 'Historical A9 budget reference prior to switching all promo channels to per-channel, per-tier Quest Card quotas.')}</p>
             <div class="q-team-cap-chart">
               ${STATIC_PROMO_BUCKETS.map((b) => {
                 const share = b.capA9 / PROTOCOL_SPECS.promoCapA9 * 100;
