@@ -2539,17 +2539,17 @@ test('Phase 2: Option B in-drawer 2-step slide confirmation (zero nested modals)
   const appSrc = readFileSync(join(JS_DIR, 'app.js'), 'utf8');
   const indexHtml = readFileSync(join(miniAppDir, 'index.html'), 'utf8');
 
-  // 1) Verify TABS order in app.js: round -> market -> rewards -> team
+  // 1) Verify TABS order in app.js: round -> rewards -> market -> team (B3: 冲关 / 金库 / 宝箱 / 战队)
   const tabsBlockMatch = appSrc.match(/const\s+TABS\s*=\s*\[([\s\S]*?)\];/);
   assert.ok(tabsBlockMatch, 'TABS array must exist in app.js');
   const tabKeys = [...tabsBlockMatch[1].matchAll(/key:\s*'([^']+)'/g)].map((m) => m[1]);
-  assert.deepEqual(tabKeys, ['round', 'market', 'rewards', 'team'], 'TABS order must follow 玩 → 补币 → 领钱 → 拉人');
+  assert.deepEqual(tabKeys, ['round', 'rewards', 'market', 'team'], 'TABS order must follow 冲关 → 金库 → 宝箱 → 战队');
 
-  // 2) Verify static #app-tabbar order in index.html: #/round -> #/market -> #/rewards -> #/team
+  // 2) Verify static #app-tabbar order in index.html: #/round -> #/rewards -> #/market -> #/team
   const navMatch = indexHtml.match(/<nav[^>]*id="app-tabbar"[\s\S]*?<\/nav>/);
   assert.ok(navMatch, '#app-tabbar must exist in index.html');
   const navHrefs = [...navMatch[0].matchAll(/href="(#\/[^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(navHrefs, ['#/round', '#/market', '#/rewards', '#/team'], 'index.html tabbar order must match app.js TABS');
+  assert.deepEqual(navHrefs, ['#/round', '#/rewards', '#/market', '#/team'], 'index.html tabbar order must match app.js TABS');
 
   // 3) Verify Option B in-drawer 2-step slide confirmation without nested openModal
   const out = runScenario(

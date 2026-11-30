@@ -139,7 +139,7 @@ export function describePresaleOrderStatus(order) {
   const status = normalizePresaleOrderStatus(order);
   const table = {
     PENDING_PAYMENT: { group: 'unpaid', inFlight: false, zh: '待支付', en: 'Awaiting Payment', bannerZh: '你有待支付宝箱订单，完成链上转账后将自动进入发币队列。', bannerEn: 'You have an unpaid chest order; transfer GRAM to enter the payout queue.' },
-    PAYMENT_CONFIRMED: { group: 'payout', inFlight: true, zh: '支付已确认 · 排队发币', en: 'Payment Confirmed · Queuing A9', bannerZh: '支付已确认，正在排队合并直发保底 + 随机加赠，到账后自动开箱。', bannerEn: 'Payment confirmed; queuing direct A9 payout. Chest theater will open once settled.' },
+    PAYMENT_CONFIRMED: { group: 'payout', inFlight: true, zh: '支付已确认 · 排队发币', en: 'Payment Confirmed · Queuing A9', bannerZh: '支付已确认，正在排队直发固定 A9 额度与保底冲关卡，到账后自动开箱。', bannerEn: 'Payment confirmed; queuing fixed A9 payout and guaranteed Quest Cards. Chest theater will open once settled.' },
     PAYOUT_PENDING: { group: 'payout', inFlight: true, zh: '发币排队中', en: 'Payout Queued', bannerZh: '订单已进入热钱包发币队列，到账后自动开箱。', bannerEn: 'Payout queued for hot-wallet dispatch; theater opens automatically on settlement.' },
     PAYOUT_SENT: { group: 'payout', inFlight: true, zh: '发币已发送 · 等待确认', en: 'Payout Sent · Confirming', bannerZh: '热钱包已发送 A9，正在核验链上最终确认，到账后自动开箱。', bannerEn: 'A9 payout sent; awaiting on-chain finality before opening chest.' },
     PAYOUT_RETRY: { group: 'payout', inFlight: true, zh: '发币重试中', en: 'Payout Retrying', bannerZh: '热钱包发币正在自动重试确认中，请耐心等待（绝不重复扣款）。', bannerEn: 'Hot-wallet payout is retrying automatically; awaiting confirmation.' },

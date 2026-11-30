@@ -180,8 +180,9 @@ export const A9TMA = {
 
   syncTheme(theme) {
     const isDark = theme === 'dark';
-    const bg = isDark ? '#111827' : '#CBEBFF';
-    const bottomBg = isDark ? '#1D2840' : '#FFFFFF';
+    // B1：与 tokens.css 画布/底栏单源真值对齐（浅 #F4F5F8 / 暗 #121318）
+    const bg = isDark ? '#121318' : '#F4F5F8';
+    const bottomBg = isDark ? '#1A1D24' : '#FFFFFF';
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', bg);
     const tg = getTg();

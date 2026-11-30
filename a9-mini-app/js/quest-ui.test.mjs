@@ -607,7 +607,7 @@ test('docs/16 #1 & #2: unified BigInt calculation matches Worker on 200/101/100 
   assert.doesNotMatch(stageRoot.innerHTML, /id="q-open-early-exit"/, 'server canEarlyExit=false must not be overridden');
 });
 
-test('docs/16 #3 & #6: chest-view covers full Worker PRESALE_STATUS enums, recovers PAYOUT_SENT->COMPLETED once, and shows explicit EV denominators across all 6 SKUs', async () => {
+test('docs/16 #3 & #6: chest-view covers full Worker PRESALE_STATUS enums, recovers PAYOUT_SENT->COMPLETED once, and shows fixed A9 payout across all 6 SKUs', async () => {
   setupBrowserStubs('live', false);
   const { store } = await import('./store.js');
   const { describePresaleOrderStatus, computeSkuExpectedStats, computeChestOddsSummary, renderInternalMarket } = await import('./quest/chest-view.js');
@@ -619,15 +619,14 @@ test('docs/16 #3 & #6: chest-view covers full Worker PRESALE_STATUS enums, recov
     assert.notEqual(d.zh, '状态待核实', `status ${st} must have explicit Chinese label`);
   }
 
+  // 阶段 2 定案：6 档宝箱 100% 固定 A9 额度（maxBoostA9=0），不再存在随机 A9 加赠的数学期望。
   const bronzeEv = computeSkuExpectedStats(CHEST_MALL_CATALOG.chest_bronze, PAID_CHEST_CRIT_TIERS);
-  assert.equal(bronzeEv.valid, true);
-  assert.equal(Number(bronzeEv.approxBonusA9.toFixed(1)), 152.5);
-  assert.equal(Number(bronzeEv.pctOfMaxBoost.toFixed(2)), 15.25);
-  assert.equal(Number(bronzeEv.pctOfBase.toFixed(2)), 10.17);
+  assert.equal(bronzeEv.valid, false, 'fixed A9 catalog must not expose a random-bonus EV');
+  assert.equal(bronzeEv.approxBonusA9, null);
   for (const sku of Object.values(CHEST_MALL_CATALOG)) {
     const ev = computeSkuExpectedStats(sku, PAID_CHEST_CRIT_TIERS);
-    assert.equal(ev.valid, true);
-    assert.ok(ev.approxBonusA9 > 0);
+    assert.equal(ev.valid, false, `SKU ${sku.skuId} must be fixed A9`);
+    assert.equal(ev.approxBonusA9, null);
   }
   const badOdds = computeChestOddsSummary([{ weight: 50, minRatio: 0, maxRatio: 0.2 }]);
   assert.equal(badOdds.valid, false);
@@ -660,9 +659,10 @@ test('docs/16 #3 & #6: chest-view covers full Worker PRESALE_STATUS enums, recov
   root.isConnected = false;
   assert.doesNotMatch(root.innerHTML, /状态待核实/);
   assert.match(root.innerHTML, /id="q-chest-waiting-banner"/);
-  assert.match(root.innerHTML, /平均加赠约 <b>152\.5<\/b> A9/);
+  assert.match(root.innerHTML, /固定[\s\S]{0,40}1,500 A9/, 'card face shows fixed A9 payout, not random bonus');
   assert.match(root.innerHTML, /1\.020000001 GRAM/);
-  assert.doesNotMatch(root.innerHTML, /保底约 \+10\.17%/, 'card face stays compact while buy sheet retains full denominator breakdown');
+  assert.doesNotMatch(root.innerHTML, /平均加赠约/, 'fixed A9 catalog must not show random bonus text');
+  assert.doesNotMatch(root.innerHTML, /保底约 \+10\.17%/, 'card face stays compact with no ratio denominator');
 });
 
 test('docs/16 #4: price timestamp stays fixed across two API reads at different times and shows 待同步 when absent', async () => {
@@ -1916,7 +1916,7 @@ test('ux batch 2 #3: Vault splits ticket accounting into structured .q-tk-ledger
 // 第三批体验优化回归测试（宝箱卡面减负 + 金库今天/第7天/第14天急提试算器）
 // =========================================================================
 
-test('ux batch 3 #1: Chest card face keeps compact avg bonus while buy sheet retains full ratio denominators', async () => {
+test('ux batch 3 #1: Chest card face shows fixed A9 payout while buy sheet keeps fixed-amount breakdown', async () => {
   const { byId, makeEl } = setupInteractiveDomStubs('live', false);
   const { store } = await import('./store.js');
   const { renderInternalMarket } = await import('./quest/chest-view.js');
@@ -1936,15 +1936,19 @@ test('ux batch 3 #1: Chest card face keeps compact avg bonus while buy sheet ret
   renderInternalMarket(root, () => {});
   await new Promise((r) => setTimeout(r, 25));
 
-  // Card face is compact (no parenthetical base ratio)
-  assert.match(root.innerHTML, /平均加赠约 <b>152\.5<\/b> A9/);
+  // Card face shows fixed A9 amount (no random-bonus range or ratio)
+  assert.match(root.innerHTML, /固定[\s\S]{0,40}1,500 A9/);
+  assert.doesNotMatch(root.innerHTML, /平均加赠约/);
   assert.doesNotMatch(root.innerHTML, /保底约 \+10\.17%/);
 
-  // Opening buy sheet shows full denominator breakdown (15.25% of max bonus + 10.17% of base)
+  // Opening buy sheet shows fixed A9 payout + guaranteed quest card breakdown (no bonus ratio denominators)
   skuBtn.onclick();
   const modalHtml = byId.get('modal-root')?.innerHTML || '';
-  assert.match(modalHtml, /15\.25%/);
-  assert.match(modalHtml, /10\.17%/);
+  assert.match(modalHtml, /固定到账 A9/);
+  assert.match(modalHtml, /附赠冲关卡/);
+  assert.match(modalHtml, /固定 A9 额度直发钱包/);
+  assert.doesNotMatch(modalHtml, /15\.25%/);
+  assert.doesNotMatch(modalHtml, /10\.17%/);
   root.isConnected = false;
 });
 

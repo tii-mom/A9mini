@@ -25,19 +25,19 @@
   --app-dock-viewport-gap: max(0px, calc(100dvh - var(--tg-viewport-stable-height, 100dvh)));
   --app-dock-space: calc(var(--app-dock-row-height) + 12px + var(--app-dock-bottom-padding) + var(--app-dock-viewport-gap) + 16px);
 
-  /* 蘑菇王国晴空浅蓝底 + 微弱波点纹理 */
-  --paper-bg: #DDF2FF;
-  --paper-bg-top: #CBEBFF;
-  --paper-dot: rgba(255, 255, 255, 0.58);
-  --paper-tray: #EDF7FF;
-  --paper-tray-deep: #CBE7FA;
+  /* 任天堂第一方雪白画布 + 极弱波点纹理（B1：画布 #F4F5F8，弱化通屏波点） */
+  --paper-bg: #F4F5F8;
+  --paper-bg-top: #EDF0F4;
+  --paper-dot: rgba(255, 255, 255, 0.34);
+  --paper-tray: #E8EBF0;
+  --paper-tray-deep: #DCE0E7;
 
   /* 实体玩具卡片面 + 坚固深黑粗描边 */
   --toy-stroke: #1A1D26;
   --toy-stroke-w: 2.5px;
   --toy-stroke-sm: 2px;
   --card-bg: #FFFFFF;
-  --card-soft: #F3FAFF;
+  --card-soft: #F7F8FA;
   --card-border: #1A1D26;
   --card-border-strong: #1A1D26;
   --card-thickness: #1A1D26;
@@ -140,20 +140,20 @@
   --ease-spring: cubic-bezier(0.22, 1.4, 0.36, 1);
 }
 
-/* 星空夜蓝 × 高彩度实体玩具暗夜主题 */
+/* 暗夜石墨 × 高彩度实体玩具暗夜主题（B1：画布 #121318） */
 [data-theme="dark"] {
-  --paper-bg: #111827;
-  --paper-bg-top: #0D1422;
-  --paper-dot: rgba(148, 197, 255, 0.08);
-  --paper-tray: #182236;
-  --paper-tray-deep: #243350;
+  --paper-bg: #121318;
+  --paper-bg-top: #0B0C10;
+  --paper-dot: rgba(148, 197, 255, 0.05);
+  --paper-tray: #1A1D24;
+  --paper-tray-deep: #22262F;
 
-  --toy-stroke: #070B12;
-  --card-bg: #1D2840;
-  --card-soft: #253352;
-  --card-border: #070B12;
-  --card-border-strong: #3E547A;
-  --card-thickness: #05080E;
+  --toy-stroke: #07080C;
+  --card-bg: #1A1D24;
+  --card-soft: #22262F;
+  --card-border: #07080C;
+  --card-border-strong: #3A3F4A;
+  --card-thickness: #050609;
   --card-highlight: rgba(255, 255, 255, 0.10);
 
   --surface-shadow:
@@ -207,8 +207,8 @@
   --red: #E60012;
   --err-red: #FF8590;
 
-  --header-bg: #1D2840;
-  --tabbar-bg: #1D2840;
+  --header-bg: #1A1D24;
+  --tabbar-bg: #1A1D24;
   --paper-cut-shadow: brightness(0.98) drop-shadow(0 5px 0 rgba(5, 8, 14, 0.65));
   --standee-filter: brightness(0.98) drop-shadow(0 5px 0 rgba(5, 8, 14, 0.7));
   --glare-color: rgba(255, 255, 255, 0.16);

@@ -28,8 +28,8 @@ const simDrawerEl = document.getElementById('sim-drawer');
 
 const TABS = [
   { key: 'round',     path: '/round',           ic: 'navRound', labelKey: 'tab_round' },
-  { key: 'market',    path: '/market',          ic: 'chest',    labelKey: 'tab_market' },
   { key: 'rewards',   path: '/rewards',         ic: 'navVault', labelKey: 'tab_vault' },
+  { key: 'market',    path: '/market',          ic: 'chest',    labelKey: 'tab_market' },
   { key: 'team',      path: '/team',            ic: 'navTeam',  labelKey: 'tab_team' }
 ];
 
@@ -482,7 +482,7 @@ function renderStaticQuickGatesHtml() {
             <strong class="num-sm" style="color:var(--ink);">${L('宝箱商城', 'Chest Mall')}</strong>
             <span class="chip chip-green" style="min-height:18px;font-size:11px;padding:0 6px;">${L('直发钱包', 'Direct Payout')}</span>
           </div>
-          <span class="num-xs text-sec">${L('6 档宝箱保底 + 随机加赠，一笔直发钱包', '6 chest tiers with guaranteed base + bonus straight to wallet')}</span>
+          <span class="num-xs text-sec">${L('6 档固定 A9 额度 + 保底冲关卡，一笔直发钱包', '6 fixed-A9 chest tiers + guaranteed Quest Cards, straight to wallet')}</span>
         </div>
         <span class="sw-menu-arrow" aria-hidden="true">›</span>
       </a>
@@ -691,14 +691,22 @@ export async function renderCurrentRoute() {
   // 每次路由切换均创建全新子挂载容器，确保旧页面的 root.isConnected 立即变为 false，
   // 彻底根治弱网快切 Tab 异步回调覆写新页面 DOM 与页面内 setInterval 定时器泄漏。
   let renderTarget = mainEl;
+  // B3：每个主页面提供语义一级标题（读屏可见、视觉零变化），复用路由已解析的标题。
+  const semanticTitle = typeof route.title === 'function' ? route.title() : route.title;
   if (typeof document.createElement === 'function' && typeof mainEl.replaceChildren === 'function') {
     const viewHost = document.createElement('div');
     viewHost.className = 'route-view-host';
+    viewHost.setAttribute?.('role', 'region');
+    viewHost.setAttribute?.('aria-level', '1');
+    viewHost.setAttribute?.('aria-label', semanticTitle || '');
     mainEl.replaceChildren(viewHost);
     renderTarget = viewHost;
   } else if (typeof document.createElement === 'function' && typeof mainEl.appendChild === 'function') {
     const viewHost = document.createElement('div');
     viewHost.className = 'route-view-host';
+    viewHost.setAttribute?.('role', 'region');
+    viewHost.setAttribute?.('aria-level', '1');
+    viewHost.setAttribute?.('aria-label', semanticTitle || '');
     mainEl.innerHTML = '';
     mainEl.appendChild(viewHost);
     renderTarget = viewHost;
@@ -1444,7 +1452,7 @@ async function openChestAssistModal(chestId) {
         ${!hasDetail
           ? L('宝箱详情待核验（暂未拉取到服务端状态），可点击下方重试读取或先连接 TON 钱包。', 'Chest details pending verification. Tap retry below or connect your TON wallet.')
           : isBoost
-            ? L('付费宝箱已升级为 6 档纯随机开箱，保底 + 随机加赠合并直发钱包，无需好友助力！你也可以免费秒开专属青铜新手箱（200 A9）或前往宝箱商城体验。', 'Paid chests now send base + random bonus directly to your wallet with zero assists needed! Open your free 200 A9 Bronze Starter Chest or visit Chest Mall.')
+            ? L('付费宝箱已升级为 6 档固定 A9 额度，另赠保底冲关卡，合并直发钱包，无需好友助力！你也可以免费秒开专属青铜新手箱（200 A9）或前往宝箱商城体验。', 'Paid chests now send a fixed A9 amount plus guaranteed Quest Cards straight to your wallet with zero assists needed! Open your free 200 A9 Bronze Starter Chest or visit Chest Mall.')
             : L(`双向开箱礼：帮好友助力开启【${escapeHtml(label)}】（${formatNum(Math.round(rewardA9), 0)} A9），确认同行后立刻为你发放可秒开的专属青铜新手箱（200 A9）！`, `Co-op gift: assist [${escapeHtml(label)}] (${formatNum(Math.round(rewardA9), 0)} A9) and instantly unlock your own 200 A9 Bronze Starter Chest!`)}
       </div>
     </div>
