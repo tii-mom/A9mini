@@ -1,6 +1,6 @@
 /**
  * A9 Lightweight Real-Time Bilingual Engine (zh-CN / en-US + 8-Language Registry)
- * Strictly aligned to official A9 terminology: 广场 / 闯关 / 战队 / 我的
+ * Strictly aligned to official A9 terminology: 冲关 / 金库 / 市场 / 战队
  */
 
 import { store } from './store.js';
@@ -60,7 +60,7 @@ const DICT = {
     tab_challenge: '冲关',
     tab_round: '冲关',
     tab_vault: '金库',
-    tab_market: '宝箱',
+    tab_market: '市场',
     tab_team: '战队',
     tab_backpack: '我的',
     tab_leaderboard: '战队',
@@ -70,7 +70,7 @@ const DICT = {
     rt_success: '入场成功',
     rt_warmup: '开局预热',
     rt_warmup_rank: '预热先锋榜',
-    rt_market: '宝箱',
+    rt_market: '市场',
     rt_market_rec: '记录',
     rt_team_profile: '战队',
     rt_bind_tg: '绑定 TG 群',
@@ -89,7 +89,7 @@ const DICT = {
     tab_challenge: 'Quest',
     tab_round: 'Quest',
     tab_vault: 'Vault',
-    tab_market: 'Chest',
+    tab_market: 'Market',
     tab_team: 'Squad',
     tab_backpack: 'Me',
     tab_leaderboard: 'Squad',
@@ -99,7 +99,7 @@ const DICT = {
     rt_success: "You're In",
     rt_warmup: 'Pre-Round',
     rt_warmup_rank: 'Warm-Up Board',
-    rt_market: 'Chest',
+    rt_market: 'Market',
     rt_market_rec: 'Records',
     rt_team_profile: 'Squad',
     rt_bind_tg: 'Link TG Group',

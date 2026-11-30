@@ -29,7 +29,7 @@ const simDrawerEl = document.getElementById('sim-drawer');
 const TABS = [
   { key: 'round',     path: '/round',           ic: 'navRound', labelKey: 'tab_round' },
   { key: 'rewards',   path: '/rewards',         ic: 'navVault', labelKey: 'tab_vault' },
-  { key: 'market',    path: '/market',          ic: 'chest',    labelKey: 'tab_market' },
+  { key: 'market',    path: '/market',          ic: 'navCity',  labelKey: 'tab_market' },
   { key: 'team',      path: '/team',            ic: 'navTeam',  labelKey: 'tab_team' }
 ];
 
@@ -372,7 +372,7 @@ function renderTabBar(route) {
   if (tabbarEl.hasAttribute?.('data-static-shell') || !tabbarEl.querySelector('[data-tab-key]')) {
     tabbarEl.removeAttribute?.('data-static-shell');
     tabbarEl.innerHTML = TABS.map(item => `
-      <a class="tab-item" data-tab-key="${item.key}" href="#${item.path}">
+      <a class="tab-item" data-tab-key="${item.key}" href="#${item.path}" aria-label="${t(item.labelKey)}">
         <span class="tab-ico" aria-hidden="true">${icon(item.ic, 22)}</span>
         <span class="tab-lbl">${t(item.labelKey)}</span>
         ${item.key === 'rewards' ? '<span class="tab-badge hidden" id="vault-tab-badge" aria-hidden="true"></span>' : ''}
@@ -397,13 +397,10 @@ function renderTabBar(route) {
     const labelText = t(item.labelKey);
     const lbl = btn.querySelector('.tab-lbl');
     if (lbl && lbl.textContent !== labelText) lbl.textContent = labelText;
-    if (item.key === 'rewards') {
-      if (hasPendingClaim) {
-        btn.setAttribute?.('aria-label', L(`${labelText}，有待领取奖励`, `${labelText}, pending rewards`));
-      } else {
-        btn.removeAttribute?.('aria-label');
-      }
-    }
+    const ariaText = item.key === 'rewards' && hasPendingClaim
+      ? L(`${labelText}，有待领取奖励`, `${labelText}, pending rewards`)
+      : labelText;
+    btn.setAttribute?.('aria-label', ariaText);
   });
 }
 
@@ -482,7 +479,7 @@ function renderStaticQuickGatesHtml() {
             <strong class="num-sm" style="color:var(--ink);">${L('宝箱商城', 'Chest Mall')}</strong>
             <span class="chip chip-green" style="min-height:18px;font-size:11px;padding:0 6px;">${L('直发钱包', 'Direct Payout')}</span>
           </div>
-          <span class="num-xs text-sec">${L('6 档固定 A9 额度 + 保底冲关卡，一笔直发钱包', '6 fixed-A9 chest tiers + guaranteed Quest Cards, straight to wallet')}</span>
+          <span class="num-xs text-sec">${L('固定 A9 到钱包，保底冲关卡到金库', 'Fixed A9 goes to your wallet. Guaranteed Quest Cards go to your Vault.')}</span>
         </div>
         <span class="sw-menu-arrow" aria-hidden="true">›</span>
       </a>
@@ -1440,7 +1437,7 @@ async function openChestAssistModal(chestId) {
   openModal(`
     <div class="sheet-handle"></div>
     <div class="row-between" style="margin-bottom:8px;">
-      <div class="card-title">${icon('bolt', 15, 'text-gold')} ${isBoost ? L('A9 付费随机宝箱', 'A9 Paid Random Chest') : L('双人同行礼 · 开启 A9 宝箱', 'Co-Op Chest Gift · A9')}</div>
+      <div class="card-title">${icon('bolt', 15, 'text-gold')} ${isBoost ? L('A9 固定宝箱（含保底冲关卡）', 'A9 Fixed Chest (with Quest Cards)') : L('双人同行礼 · 开启 A9 宝箱', 'Co-Op Chest Gift · A9')}</div>
       <button class="icon-btn" id="chest-assist-close" aria-label="Close" type="button">${icon('x', 15)}</button>
     </div>
     <div class="sub-tile" style="margin-bottom:12px;">
@@ -1452,7 +1449,7 @@ async function openChestAssistModal(chestId) {
         ${!hasDetail
           ? L('宝箱详情待核验（暂未拉取到服务端状态），可点击下方重试读取或先连接 TON 钱包。', 'Chest details pending verification. Tap retry below or connect your TON wallet.')
           : isBoost
-            ? L('付费宝箱已升级为 6 档固定 A9 额度，另赠保底冲关卡，合并直发钱包，无需好友助力！你也可以免费秒开专属青铜新手箱（200 A9）或前往宝箱商城体验。', 'Paid chests now send a fixed A9 amount plus guaranteed Quest Cards straight to your wallet with zero assists needed! Open your free 200 A9 Bronze Starter Chest or visit Chest Mall.')
+            ? L('付费宝箱为 6 档固定 A9 额度直发钱包，保底冲关卡发至金库（冲关卡仅提供入场额度，不含 A9 本金，参赛需自备 A9 和 GRAM），无需好友助力。你也可以免费开启青铜新手箱（200 A9）或前往宝箱商城查看。', 'Paid chests deliver a fixed A9 amount to your wallet and guaranteed Quest Cards to your Vault (entry quota only, no A9 principal; bring your own A9 and GRAM to enter) with zero assists needed. You can also open your free 200 A9 Bronze Starter Chest or visit Chest Mall.')
             : L(`双向开箱礼：帮好友助力开启【${escapeHtml(label)}】（${formatNum(Math.round(rewardA9), 0)} A9），确认同行后立刻为你发放可秒开的专属青铜新手箱（200 A9）！`, `Co-op gift: assist [${escapeHtml(label)}] (${formatNum(Math.round(rewardA9), 0)} A9) and instantly unlock your own 200 A9 Bronze Starter Chest!`)}
       </div>
     </div>
@@ -1515,7 +1512,13 @@ function handleRuntimeError(msg) {
 window.addEventListener('error', () => handleRuntimeError());
 window.addEventListener('unhandledrejection', () => handleRuntimeError());
 
-function renderOnHistoryChange() {
+function renderOnHistoryChange(event) {
+  // A deep-link handler may consume its query with replaceState during popstate.
+  // The following hashchange still reports the original navigation destination.
+  if (event?.type === 'hashchange' && event.newURL === renderedLocation) {
+    renderedLocation = window.location.href;
+    return;
+  }
   if (renderedLocation === window.location.href) return;
   renderCurrentRoute();
 }

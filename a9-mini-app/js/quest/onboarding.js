@@ -78,21 +78,42 @@ function stepMeta(idx, { isLive = false, fundsEnabled = false } = {}) {
   };
 }
 
-/** 渲染紧凑单行可选引导条（避免小屏首屏把本轮状态与主按钮挤出可视区）。 */
-export function renderOnboardingBanner({ isLive = false, fundsEnabled = false } = {}) {
+/**
+ * 唯一新人横幅（四态：loading / unclaimed / claiming / claimed / error）。
+ * 资格只来自真实库存接口，不写 localStorage / sessionStorage；关闭 3 步示例不会改变资格显示。
+ */
+export function renderOnboardingBanner({ isLive = false, fundsEnabled = false, state = 'unclaimed', reason = '', nextStep = '' } = {}) {
   const isReadOnly = Boolean(isLive && !fundsEnabled);
-  const label = isReadOnly
-    ? L('第一次来？用 100 A9 看规则与账单示例', 'New here? See rules & 100 A9 example')
-    : L('第一次来？用 100 A9 看例子', 'New here? See a 100 A9 example');
+  const guideText = isReadOnly
+    ? L('先看规则与 100 A9 账单示例', 'See rules & 100 A9 example')
+    : L('看 3 步示例', 'See 3-step guide');
+  const guideBtn = `<button class="q-btn q-btn-ghost q-btn-sm q-newbie-guide" id="q-ob-open" type="button">${qIcon('info', 14)} ${escapeIconless(guideText)}</button>`;
+  let body;
+  let primary = '';
+  if (state === 'loading') {
+    body = L('正在核对新人资格…', 'Checking new-player eligibility…');
+  } else if (state === 'claiming') {
+    body = L('正在领取 20 张 T1 冲关卡，完成后自动显示已领取。', 'Claiming 20 T1 Quest Cards; this banner updates automatically.');
+    primary = `<button class="q-btn q-btn-red q-btn-sm" id="qc-btn-claim-newbie" type="button" disabled>${L('领取中…', 'Claiming…')}</button>`;
+  } else if (state === 'claimed') {
+    body = L('20 张 T1 已到账金库；每张提供 100 A9 入场额度，每轮最多用 1 张，参赛仍需自备等额 A9 和 GRAM。', '20 T1 cards are in your Vault; 100 A9 entry quota each, max 1 per round, plus own A9 and GRAM to enter.');
+    primary = `<button class="q-btn q-btn-red q-btn-sm" id="qc-claimed-goto-vault" type="button">${L('去金库看卡', 'View in Vault')}</button>`;
+  } else if (state === 'error') {
+    body = `${escapeIconless(reason || L('新人资格读取失败，暂无法确认是否已领取。', 'Could not verify new-player eligibility.'))}${nextStep ? ` <span class="q-newbie-sub">${escapeIconless(nextStep)}</span>` : ''}`;
+    primary = `<button class="q-btn q-btn-red q-btn-sm" id="qc-newbie-retry" type="button">${L('重试读取', 'Retry')}</button>`;
+  } else {
+    body = L('20 张 T1，每张提供 100 A9 入场额度，每轮最多使用 1 张新人卡，参赛需自备 A9 和 GRAM。', '20 T1 cards, 100 A9 entry quota each, max 1 newbie card per round; bring your own A9 and GRAM to enter.');
+    primary = `<button class="q-btn q-btn-red q-btn-sm" id="qc-btn-claim-newbie" type="button">${L('领 20 张 T1', 'Claim 20 T1')}</button>`;
+  }
   return `
-    <div class="q-ob-banner" id="q-onboard-banner" data-ob-readonly="${isReadOnly ? '1' : '0'}">
-      <button class="q-ob-banner-open" id="q-ob-open" type="button">
-        <span class="q-ob-banner-ic">${qIcon('info', 15)}</span>
-        <span class="q-ob-banner-txt">${escapeIconless(label)}</span>
-        <span class="q-ob-banner-go">${L('3 步说明', '3-step guide')} ${qIcon('chevR', 13)}</span>
-      </button>
-      <button class="q-ob-banner-close" id="q-ob-dismiss" type="button" aria-label="${L('关闭新手提示', 'Dismiss guide banner')}">${qIcon('x', 14)}</button>
-    </div>
+    <section class="q-ob-banner q-newbie-unified" id="q-onboard-banner" data-newbie-state="${escapeIconless(state)}" data-ob-readonly="${isReadOnly ? '1' : '0'}" aria-live="polite">
+      <span class="q-ob-banner-ic" aria-hidden="true">${qIcon('gift', 18)}</span>
+      <div class="q-newbie-copy">
+        <b>${state === 'claimed' ? L('新人卡已领取', 'Newbie cards claimed') : state === 'error' ? L('资格读取失败', 'Eligibility unavailable') : L('新人入门 · 20 张 T1', 'New here · 20 T1 cards')}</b>
+        <span>${body}</span>
+      </div>
+      <div class="q-newbie-actions">${primary}${guideBtn}</div>
+    </section>
   `;
 }
 

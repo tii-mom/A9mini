@@ -1361,11 +1361,12 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     const nextRange = computeEarlierRoundRange(state.scannedFromRound);
     if (!addr || !nextRange) return;
     const reqLoadSeq = loadSeq;
+    const retrying = Boolean(state.earlierError);
     state.loadingEarlier = true;
     state.earlierError = null;
     paint();
     try {
-      const pf = await fetchUserPortfolio(addr, { fromRound: nextRange.fromRound, toRound: nextRange.toRound });
+      const pf = await fetchUserPortfolio(addr, { fromRound: nextRange.fromRound, toRound: nextRange.toRound, fresh: retrying });
       if (seq !== vaultViewSeq || reqLoadSeq !== loadSeq || !root.isConnected || addr !== (store.state.user.connected ? store.state.user.address : null)) return;
       const rangeMatch = Boolean(
         pf?.ticketRange &&

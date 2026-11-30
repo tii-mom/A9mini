@@ -576,7 +576,7 @@ export function buildA9FusionFeeTx({
   };
 }
 
-/** Ready-to-sign TON Connect 2.0 tx for 0-contract A9 fixed-rate exchange (1 GRAM = 2,002 A9) */
+/** Ready-to-sign TON Connect 2.0 tx for 0-contract Chest Mall fixed-A9 direct payout */
 export function buildV15PresaleTx({ payTo, tonNano, memo, expiresAt = null, network = null, nowSec = Math.floor(Date.now() / 1000) }) {
   assertValidBasechainAddress(payTo, 'payTo (presale hot wallet address)', network);
   if (!memo || !String(memo).startsWith('buy:')) throw new Error('valid buy:<orderId> memo is required');

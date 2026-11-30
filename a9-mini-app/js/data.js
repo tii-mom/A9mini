@@ -1118,7 +1118,7 @@ export async function joinTeam({ teamId, walletAddress, userId, referrerId }) {
   });
 }
 
-/** 请求生成 A9 兑换屋支付单（纯 1 GRAM = 2,002 A9 内盘固定兑换；live 只读阶段统一拦截，不发网络订单请求）。 */
+/** 请求生成宝箱商城订单支付单（固定 A9 经热钱包直发，live 只读阶段统一拦截，不发网络订单请求）。 */
 export async function requestPresaleIntent(walletAddress, tonAmount, referrerId = null) {
   assertFundsAllowedInMode();
   return request(ENDPOINTS.presaleIntent, {
@@ -1416,7 +1416,7 @@ export function fetchWarmupRank(roundId) {
   return request(ENDPOINTS.warmupLeaderboard + '?roundId=' + encodeURIComponent(roundId));
 }
 
-/** 宝箱商城：读取当前用户的免费宝箱链与商城膨胀宝箱 */
+/** 宝箱商城：读取当前用户的宝箱库存与订单配送状态 */
 export async function fetchMyChests() {
   if (config.isDemo) {
     const demo = await loadDemoModule();
@@ -1566,8 +1566,10 @@ export async function fetchMyQuestCards() {
     const demo = await loadDemoModule();
     return demo.demoQuestCardsMine();
   }
-  if (!A9TMA.getRawInitData()) return null;
-  return request(ENDPOINTS.cardsMine, { fresh: true });
+  if (!A9TMA.getRawInitData()) throw Object.assign(new Error('Telegram authentication required'), { code: 'AUTH_REQUIRED' });
+  const mine = await request(ENDPOINTS.cardsMine, { fresh: true });
+  if (!Array.isArray(mine?.cards)) throw new Error(L('卡片库存数据不完整，请重试', 'Incomplete card inventory; please retry'));
+  return mine;
 }
 
 /** 冲关卡：新人免费领取 20 张非卖 T1 白卡（每 TG 账号限领 1 次） */

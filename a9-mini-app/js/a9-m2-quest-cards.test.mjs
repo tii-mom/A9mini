@@ -181,13 +181,13 @@ test('M3 · 冲关卡交易三子标签、藏品详情弹层与零禁用术语',
 
   for (const token of [
     'data-qc-trade-tab="hall"', 'data-qc-trade-tab="list"', 'data-qc-trade-tab="orders"',
-    '交易大厅', '我要寄售', '我的订单',
+    '买卡', '卖卡', '订单',
     '本轮限量余量', 'qc-floor-strip', 'qc-cover',
   ]) {
     assert.ok(root.innerHTML.includes(token), `market panel must render ${token}`);
   }
   const uiSrc = readFileSync(new URL('./quest/quest-cards-ui.js', import.meta.url), 'utf8');
-  for (const label of ['Trade Hall', 'List a Card', 'My Orders', 'Quest Card Trade']) {
+  for (const label of ['Buy', 'Sell', 'Orders', 'Quest Card Trade']) {
     assert.ok(uiSrc.includes(label), `Quest Card Trade UI must define ${label}`);
   }
   assert.ok(typeof detailEls[0].onclick === 'function', 'listing card must open detail sheet');
@@ -197,7 +197,7 @@ test('M3 · 冲关卡交易三子标签、藏品详情弹层与零禁用术语',
   assert.match(root.innerHTML, /96%/);
   assert.match(root.innerHTML, /4%/);
   assert.match(root.innerHTML, /UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf/);
-  assert.match(root.innerHTML, /立即锁单购买（2 分钟支付倒计时）/);
+  assert.match(root.innerHTML, /核对购买 · 18,500 A9/);
 
   const appDir = fileURLToPath(new URL('..', import.meta.url));
   const bannedZh = new RegExp(String.fromCharCode(0x5361, 0x5e26));
@@ -291,7 +291,7 @@ test('Batch 4 · 订单契约归一化、零内联 onerror (CSP)、动态团队�
 const liveFixtureOrigin = 'https://a9-fixture.invalid';
 const appPath = fileURLToPath(new URL('../', import.meta.url));
 
-async function withLiveBrowser(t, run) {
+async function createBrowserPage(t) {
   const require = createRequire(import.meta.url);
   let playwright;
   try {
@@ -302,7 +302,11 @@ async function withLiveBrowser(t, run) {
   }
   const browser = await playwright.chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  return browser.newPage({ viewport: { width: 390, height: 844 } });
+}
+
+async function withLiveBrowser(t, run) {
+  const page = await createBrowserPage(t);
   page.setDefaultTimeout(4000);
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
@@ -360,10 +364,10 @@ async function withLiveBrowser(t, run) {
       const payload = options?.body ? JSON.parse(options.body) : null;
       const ok = (data) => Response.json({ ok: true, data, ts: Date.now() });
       if (path.startsWith('/api/user/')) return ok({
-        balanceAvailable: true, ticketsAvailable: true, a9BalanceRaw: '48200000000000', jettonWallet,
+        balanceAvailable: true, ticketsAvailable: true, a9BalanceRaw: fixture.balanceRaw ?? '48200000000000', jettonWallet,
         tickets: fixture.confirmedStake ? [{ roundId: 7, amountRaw: raw }] : [],
       });
-      if (path === '/api/cards/mine') return ok({ cards: [card] });
+      if (path === '/api/cards/mine') return ok({ cards: fixture.cards ?? [card] });
       if (path === '/api/cards/stake-intent') {
         calls.push(['stake-intent', payload.cardIds, payload.roundId]);
         return ok({ intentId: 'qsi_fixture', requiredStakeA9Raw: raw, stakeQueryId: '555' });
@@ -423,13 +427,16 @@ test('Live DOM · selected cards use the server query ID and no-card or closed g
       renderStageView(document.querySelector('#app'), () => {});
     });
     await page.locator('#q-open-stake').click();
-    await page.locator('#q-stake-submit').click();
-    await page.waitForFunction(() => fixture.confirmations === 1 && document.querySelector('#q-stake-submit')?.disabled === false);
+    assert.equal(await page.locator('#q-stake-submit').isDisabled(), true);
+    assert.equal(await page.locator('#q-stake-input').inputValue(), '');
+    assert.equal(await page.locator('#q-stake-input').isEditable(), false);
+    assert.equal(await page.locator('#q-stake-slider, [data-q-chip]').count(), 0);
     assert.deepEqual(await page.evaluate(() => fixture.calls), []);
-    await page.locator('[data-qc-slot="0"]').click();
+    await page.locator('[data-qc-step-plus="T1|CHEST|T|OWNED"]').click();
+    await page.locator('#q-stake-next').click();
     await page.evaluate(() => { fixture.store.state.round.protocolConfig.questCards.stakeEnabled = false; });
     await page.locator('#q-stake-submit').click();
-    await page.waitForFunction(() => fixture.confirmations === 2 && document.querySelector('#q-stake-submit')?.disabled === false);
+    await page.waitForFunction(() => fixture.confirmations === 1 && document.querySelector('#q-stake-submit')?.disabled === false);
     assert.deepEqual(await page.evaluate(() => fixture.calls), []);
     await page.evaluate(() => { fixture.store.state.round.protocolConfig.questCards.stakeEnabled = true; });
     await page.locator('#q-stake-submit').click();
@@ -440,6 +447,59 @@ test('Live DOM · selected cards use the server query ID and no-card or closed g
     assert.equal(calls[2][1], '555');
     assert.ok(Number.isSafeInteger(calls[2][2]));
     assert.deepEqual(calls[3], ['stake-verify', 'qsi_fixture']);
+  });
+});
+
+test('Live DOM · T1 + T2 with 900 A9 shows the shortfall and removing both cards clears the bill', async (t) => {
+  await withLiveBrowser(t, async (page) => {
+    await page.evaluate(async () => {
+      fixture.balanceRaw = '900000000000';
+      fixture.cards = [
+        { cardId: 'a', tier: 'T1', faceValueRaw: '100000000000', status: 'OWNED' },
+        { cardId: 'b', tier: 'T2', faceValueRaw: '1000000000000', status: 'OWNED' },
+      ];
+      const { renderStageView } = await import('/js/quest/stage-view.js');
+      renderStageView(document.querySelector('#app'), () => {});
+    });
+    await page.locator('#q-open-stake').click();
+    const amount = page.locator('#q-stake-input');
+    await page.locator('[data-qc-step-plus="T2|CHEST|T|OWNED"]').click();
+    await page.locator('[data-qc-step-plus="T1|CHEST|T|OWNED"]').click();
+    assert.equal(await amount.inputValue(), '1,100');
+    assert.match(await page.locator('#q-stake-err').innerText(), /200 A9/);
+    await page.locator('#q-stake-next').click();
+    assert.equal(await page.locator('#q-stake-submit').isDisabled(), true);
+    await page.locator('#q-stake-back').click();
+    await page.locator('[data-qc-step-minus="T2|CHEST|T|OWNED"]').click();
+    assert.equal(await amount.inputValue(), '100');
+    await page.locator('[data-qc-step-minus="T1|CHEST|T|OWNED"]').click();
+    assert.equal(await amount.inputValue(), '');
+    assert.equal(await page.locator('#q-stake-submit').isDisabled(), true);
+    assert.deepEqual(await page.evaluate(() => fixture.calls), []);
+  });
+});
+
+test('Live DOM · interrupted wallet response keeps the original stake order available for verification', async (t) => {
+  await withLiveBrowser(t, async (page) => {
+    await page.evaluate(async () => {
+      const { tonConnect } = await import('/js/tonconnect.js');
+      tonConnect.sendV15StakeA9 = async () => {
+        fixture.walletAttempts = (fixture.walletAttempts || 0) + 1;
+        throw Object.assign(new Error('Wallet response lost'), { code: 'WALLET_TX_FAILED' });
+      };
+      const { renderStageView } = await import('/js/quest/stage-view.js');
+      renderStageView(document.querySelector('#app'), () => {});
+    });
+    await page.locator('#q-open-stake').click();
+    await page.locator('[data-qc-step-plus="T1|CHEST|T|OWNED"]').click();
+    await page.locator('#q-stake-next').click();
+    await page.locator('#q-stake-submit').click();
+    await page.locator('#q-stake-reverify-btn').click();
+    await page.locator('#q-stake-verified-banner').waitFor();
+    assert.equal(await page.evaluate(() => fixture.walletAttempts), 1);
+    assert.equal(await page.locator('#q-stake-submit').isDisabled(), true);
+    assert.deepEqual(await page.evaluate(() => fixture.calls.map(([operation]) => operation)),
+      ['stake-intent', 'stake-prepare', 'stake-verify']);
   });
 });
 
@@ -462,4 +522,33 @@ test('Live DOM · pending market order can be verified again without a second wa
     assert.deepEqual(after.slice(before.length), [['market-verify', 'order-memo']]);
     assert.equal(after.filter(([kind]) => kind === 'market-wallet').length, 1);
   });
+});
+
+test('Demo DOM · claim, navigate from Vault to the selected card, confirm and find the record', async (t) => {
+  const page = await createBrowserPage(t);
+  const origin = 'http://127.0.0.1:8090';
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin || url.pathname.startsWith('/api/')) return route.abort();
+    return route.fulfill({ path: join(appPath, url.pathname === '/' ? 'index.html' : url.pathname) });
+  });
+  await page.goto(origin + '/?mode=demo#/round');
+  await page.locator('#qc-btn-claim-newbie').click();
+  await page.locator('#qc-claimed-goto-vault').click();
+  const useCard = page.locator('[data-qc-go-stake^="qc_demo_nb_"]').first();
+  const cardId = await useCard.getAttribute('data-qc-go-stake');
+  await useCard.click();
+  const submit = page.locator('#q-stake-submit');
+  await page.waitForFunction(() => document.querySelector('#q-stake-input')?.value === '100');
+  await page.locator('#q-stake-next').click();
+  await submit.click();
+  assert.match(await page.locator('#tx-confirm-ok').innerText(), /确认演示操作/);
+  assert.equal(await page.locator('#q-sheet-pane-2 a[href*="tonviewer.com"]').count(), 0);
+  await page.locator('#tx-confirm-ok').click();
+  await page.waitForFunction(async (id) => {
+    const { demoQuestCardsMine } = await import('/js/demo-data.js');
+    return demoQuestCardsMine().cards.find((card) => card.cardId === id)?.status === 'CONSUMED';
+  }, cardId);
+  await page.locator('#qc-stage-goto-records').click();
+  assert.match(await page.locator('body').innerText(), /100 A9/);
 });

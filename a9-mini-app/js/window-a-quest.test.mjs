@@ -2,6 +2,7 @@
  * Window A 专属回归测试（A1 混合仓位同屏一致 / A2 首次锁仓 100 A9 与 321 A9 跨界重确认 / A3 只读权限与新人说明 / A4 首屏结构顺序）
  */
 
+import { attachStakeCard } from '../tests/stake-slot-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
@@ -158,6 +159,7 @@ test('A1: Hero card, position card, stake bill, and final confirm match identica
     ];
 
     for (const c of cases) {
+      store.state.user.address = c.ticket.ticketAddress + '_OWNER';
       globalThis.fetch = async (url) => ({
         ok: true,
         status: 200,
@@ -185,6 +187,7 @@ test('A1: Hero card, position card, stake bill, and final confirm match identica
     }
 
     // Mixed position (100 early + 100 standard) + adding 100 standard -> stake bill & final confirm show Existing / New / Combined
+    store.state.user.address = 'EQ_MIX_CONFIRM';
     const mixedTicket = cases[0].ticket;
     globalThis.fetch = async (url) => ({
       ok: true,
@@ -199,18 +202,20 @@ test('A1: Hero card, position card, stake bill, and final confirm match identica
     const openBtn = makeEl('q-open-stake');
     const inp = makeEl('q-stake-input', { value: '100' });
     const submitBtn = makeEl('q-stake-submit');
+    makeEl('q-stake-next');
+    makeEl('q-stake-back');
     const breakdownEl = makeEl('q-stake-breakdown');
     const loseValEl = makeEl('q-oc-lose-val');
     const loseSubEl = makeEl('q-oc-lose-sub');
     let confirmSpec = null;
     tonConnect.confirmBeforeSign = async (spec) => { confirmSpec = spec; return false; };
 
+    const select = attachStakeCard(makeEl, store, 'T1', 100);
     const mixRoot = makeRoot({ '#q-open-stake': openBtn });
     renderStageView(mixRoot, () => {});
     await new Promise((r) => setTimeout(r, 20));
     openBtn.onclick();
-    inp.value = '100';
-    inp.oninput();
+    await select();
 
     assert.match(breakdownEl.innerHTML, /已有仓位[\s\S]*200 A9[\s\S]*退 185 A9 \/ 销毁 15 A9/);
     assert.match(breakdownEl.innerHTML, /本次新增（普通 10%）[\s\S]*100 A9[\s\S]*退 90 A9 \/ 销毁 10 A9/);
@@ -235,6 +240,7 @@ test('A1: Hero card, position card, stake bill, and final confirm match identica
         return { ok: true, data: {}, ts: Date.now() };
       },
     });
+    store.state.user.address = 'EQ_ZERO_POSITION';
     const zeroRoot = makeRoot();
     renderStageView(zeroRoot, () => {});
     await new Promise((r) => setTimeout(r, 20));
@@ -251,7 +257,7 @@ test('A1: Hero card, position card, stake bill, and final confirm match identica
   }
 });
 
-test('A2: First lock defaults to 100 A9 (even with 48,200 balance); 321 A9 persists through confirm, cancel-back, and First-6H cutoff with 0 sends before re-confirm, yielding 288.9 / 32.1 A9', async () => {
+test('A2: Only a selected T2 card sets the bill; cancel and First-6H cutoff retain the 1,000 A9 order and require a fresh confirmation', async () => {
   const { byId, makeEl } = setupDom('live', false, 'zh-CN');
   const { store } = await import('./store.js');
   const { tonConnect } = await import('./tonconnect.js');
@@ -296,70 +302,64 @@ test('A2: First lock defaults to 100 A9 (even with 48,200 balance); 321 A9 persi
 
     const openBtn = makeEl('q-open-stake');
     const inp = makeEl('q-stake-input', { value: '100' });
-    const errEl = makeEl('q-stake-err');
+    makeEl('q-stake-err');
     const submitBtn = makeEl('q-stake-submit');
     const loseValEl = makeEl('q-oc-lose-val');
     const loseSubEl = makeEl('q-oc-lose-sub');
     makeEl('q-stake-phase-badge');
+    makeEl('q-stake-next');
+    makeEl('q-stake-back');
 
     const root = makeRoot({ '#q-open-stake': openBtn });
     renderStageView(root, () => {});
     await new Promise((r) => setTimeout(r, 20));
 
-    // 1. Default input is 100 (NOT 10,000)
+    const select = attachStakeCard(makeEl, store, 'T2', 1000);
     openBtn.onclick();
     const initModalHtml = byId.get('modal-root').innerHTML;
-    assert.match(initModalHtml, /id="q-stake-input"[^>]*value="100"/, 'First lock with 48,200 balance must default to 100 A9');
-    assert.equal(loseValEl.textContent, '退 95 A9');
-    assert.equal(loseSubEl.textContent, '止损销毁 5 A9');
-
-    // 2. Insufficient balance feedback (50,000 > 48,200)
-    inp.value = '50000';
-    inp.oninput();
-    assert.match(errEl.textContent, /A9 可用余额不足（当前可用 48,200 A9）/);
+    assert.match(initModalHtml, /id="q-stake-input"[^>]*readonly[^>]*value=""/);
     assert.equal(submitBtn.disabled, true);
-
-    // 3. User enters 321 A9 -> First-6H preview is 304.95 / 16.05
-    inp.value = '321';
-    inp.oninput();
-    assert.equal(errEl.textContent, '');
+    await select();
+    assert.equal(inp.value, '1,000');
     assert.equal(submitBtn.disabled, false);
-    assert.equal(loseValEl.textContent, '退 304.95 A9');
-    assert.equal(loseSubEl.textContent, '止损销毁 16.05 A9');
+    assert.equal(loseValEl.textContent, '退 950 A9');
+    assert.equal(loseSubEl.textContent, '止损销毁 50 A9');
 
     let sendCalls = 0;
     tonConnect.sendV15StakeA9 = async () => { sendCalls += 1; };
 
-    // 4. Cancel from final confirm -> returns to edit keeping 321 A9, 0 sends
+    // 4. Cancel from final confirm -> returns to edit keeping 1,000 A9, 0 sends
     byId.get('modal-root').classList.add('hidden');
     tonConnect.confirmBeforeSign = async (spec) => {
-      assert.equal(spec.principalText, '321 A9');
+      assert.equal(spec.principalText, '1,000 A9');
       spec.onDismiss?.('user_cancel');
       return false;
     };
     await submitBtn.onclick();
     assert.equal(sendCalls, 0);
-    assert.match(byId.get('modal-root').innerHTML, /id="q-stake-input"[^>]*value="321"/, 'Cancel back to edit must preserve 321 A9');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(inp.value, '1,000');
 
-    // 5. Confirm while First-6H cutoff crosses -> 0 sends, preserves 321 A9, updates bill to 288.9 / 32.1 A9
+    // 5. Confirm while First-6H cutoff crosses -> 0 sends, preserves 1,000 A9, updates bill to 900 / 100 A9
     tonConnect.confirmBeforeSign = async () => {
       store.state.round.earlyCloseAt = Math.floor(Date.now() / 1000) - 5;
       return true;
     };
     await submitBtn.onclick();
     assert.equal(sendCalls, 0, 'Crossing First-6H cutoff must NOT send before user re-confirms');
-    assert.match(byId.get('modal-root').innerHTML, /id="q-stake-input"[^>]*value="321"/, 'Post-cutoff re-quote must preserve 321 A9');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(inp.value, '1,000');
     assert.match(byId.get('modal-root').innerHTML, /id="q-stake-phase-badge">普通 10% 止损/);
-    assert.equal(loseValEl.textContent, '退 288.9 A9');
-    assert.equal(loseSubEl.textContent, '止损销毁 32.1 A9');
+    assert.equal(loseValEl.textContent, '退 900 A9');
+    assert.equal(loseSubEl.textContent, '止损销毁 100 A9');
 
     // 6. User reviews the revised bill. Live signing requires a card intent.
     let secondConfirmSpec = null;
     tonConnect.confirmBeforeSign = async (spec) => { secondConfirmSpec = spec; return true; };
     await submitBtn.onclick();
-    assert.equal(sendCalls, 0, 'Reconfirming a manual amount cannot send a transaction');
-    assert.equal(secondConfirmSpec.principalText, '321 A9');
-    assert.match(secondConfirmSpec.note, /未通关退 288\.9 A9 \/ 销毁 32\.1 A9/);
+    assert.equal(sendCalls, 0, 'Reconfirming without a server-issued intent cannot send a transaction');
+    assert.equal(secondConfirmSpec.principalText, '1,000 A9');
+    assert.match(secondConfirmSpec.note, /未通关退 900 A9 \/ 销毁 100 A9/);
 
     pendingTxManager.clear?.();
     root.isConnected = false;

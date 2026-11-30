@@ -453,6 +453,7 @@ export function demoFundsStake(state, amount, opts = {}) {
     txHash: demoTxHash(),
     timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19) + ' (UTC+8)'
   };
+  if (opts.cardIds) demoConsumeStakeCards(opts.cardIds, state.round.currentRound, state, amtRaw);
   setDemoAvailableRaw(state.user, availRaw - amtRaw);
   state.user.profileMode = 'active';
   state.round.myStakeTon = (Number(state.round.myStakeTon) || 0) + amt;
@@ -1054,12 +1055,12 @@ function rollDemoPaidChestBonusRaw(maxBoostA9Raw) {
 }
 
 export const DEMO_CHEST_SKUS = [
-  { skuId: 'chest_bronze',    tier: 'bronze',    zh: '青铜宝箱', en: 'Bronze Chest',    priceGram: '0.99',  deliveryFeeGram: '0.06', totalPayGram: '1.05',   baseA9: 1500,    maxA9: 1500,    maxBoostPct: 0, maxBoostA9: 0, guaranteedCardsZh: '1×T2 + 2×T1', guaranteedCardsEn: '1×T2 + 2×T1', rareDropZh: '5% 额外 T2', rareDropEn: '5% extra T2', requiredAssists: 0 },
-  { skuId: 'chest_silver',    tier: 'silver',    zh: '白银宝箱', en: 'Silver Chest',    priceGram: '4.99',  deliveryFeeGram: '0.06', totalPayGram: '5.05',   baseA9: 8000,    maxA9: 8000,    maxBoostPct: 0, maxBoostA9: 0, guaranteedCardsZh: '6×T2', guaranteedCardsEn: '6×T2', rareDropZh: '12% 额外 T3', rareDropEn: '12% extra T3', requiredAssists: 0 },
-  { skuId: 'chest_gold',      tier: 'gold',      zh: '黄金宝箱', en: 'Gold Chest',      priceGram: '9.99',  deliveryFeeGram: '0.06', totalPayGram: '10.05',  baseA9: 17500,   maxA9: 17500,   maxBoostPct: 0, maxBoostA9: 0, guaranteedCardsZh: '1×T3 + 4×T2', guaranteedCardsEn: '1×T3 + 4×T2', rareDropZh: '15% T3 · 1% T4', rareDropEn: '15% T3 · 1% T4', requiredAssists: 0 },
-  { skuId: 'chest_platinum',  tier: 'platinum',  zh: '白金宝箱', en: 'Platinum Chest',  priceGram: '19.99', deliveryFeeGram: '0.06', totalPayGram: '20.05',  baseA9: 37000,   maxA9: 37000,   maxBoostPct: 0, maxBoostA9: 0, guaranteedCardsZh: '3×T3', guaranteedCardsEn: '3×T3', rareDropZh: '8% 额外 T4', rareDropEn: '8% extra T4', requiredAssists: 0 },
-  { skuId: 'chest_diamond',   tier: 'diamond',   zh: '钻石宝箱', en: 'Diamond Chest',   priceGram: '99.99', deliveryFeeGram: '0.06', totalPayGram: '100.05', baseA9: 195000,  maxA9: 195000,  maxBoostPct: 0, maxBoostA9: 0, guaranteedCardsZh: '1×T4 + 5×T3', guaranteedCardsEn: '1×T4 + 5×T3', rareDropZh: '5% 额外 T5', rareDropEn: '5% extra T5', requiredAssists: 0 },
-  { skuId: 'chest_legendary', tier: 'legendary', zh: '传说宝箱', en: 'Legendary Chest', priceGram: '500',   deliveryFeeGram: '0.06', totalPayGram: '500.06', baseA9: 1025000, maxA9: 1025000, maxBoostPct: 0, maxBoostA9: 0, guaranteedCardsZh: '5×T4', guaranteedCardsEn: '5×T4', rareDropZh: '35% 额外 T5', rareDropEn: '35% extra T5', requiredAssists: 0 }
+  { skuId: 'chest_bronze',    tier: 'bronze',    zh: '青铜宝箱', en: 'Bronze Chest',    priceGram: '0.99',  deliveryFeeGram: '0.06', totalPayGram: '1.05',   baseA9: 1500,    maxA9: 1500,    maxBoostPct: 0, maxBoostA9: 0, cardCounts: { T2: 1, T1: 2 }, bonusCardOdds: { T2: 0.05 }, guaranteedCardsZh: '1×T2 + 2×T1', guaranteedCardsEn: '1×T2 + 2×T1', rareDropZh: '5% 额外 T2', rareDropEn: '5% extra T2', requiredAssists: 0 },
+  { skuId: 'chest_silver',    tier: 'silver',    zh: '白银宝箱', en: 'Silver Chest',    priceGram: '4.99',  deliveryFeeGram: '0.06', totalPayGram: '5.05',   baseA9: 8000,    maxA9: 8000,    maxBoostPct: 0, maxBoostA9: 0, cardCounts: { T2: 6 }, bonusCardOdds: { T3: 0.12 }, guaranteedCardsZh: '6×T2', guaranteedCardsEn: '6×T2', rareDropZh: '12% 额外 T3', rareDropEn: '12% extra T3', requiredAssists: 0 },
+  { skuId: 'chest_gold',      tier: 'gold',      zh: '黄金宝箱', en: 'Gold Chest',      priceGram: '9.99',  deliveryFeeGram: '0.06', totalPayGram: '10.05',  baseA9: 17500,   maxA9: 17500,   maxBoostPct: 0, maxBoostA9: 0, cardCounts: { T3: 1, T2: 4 }, bonusCardOdds: { T3: 0.15, T4: 0.01 }, guaranteedCardsZh: '1×T3 + 4×T2', guaranteedCardsEn: '1×T3 + 4×T2', rareDropZh: '15% T3 · 1% T4', rareDropEn: '15% T3 · 1% T4', requiredAssists: 0 },
+  { skuId: 'chest_platinum',  tier: 'platinum',  zh: '白金宝箱', en: 'Platinum Chest',  priceGram: '19.99', deliveryFeeGram: '0.06', totalPayGram: '20.05',  baseA9: 37000,   maxA9: 37000,   maxBoostPct: 0, maxBoostA9: 0, cardCounts: { T3: 3 }, bonusCardOdds: { T4: 0.08 }, guaranteedCardsZh: '3×T3', guaranteedCardsEn: '3×T3', rareDropZh: '8% 额外 T4', rareDropEn: '8% extra T4', requiredAssists: 0 },
+  { skuId: 'chest_diamond',   tier: 'diamond',   zh: '钻石宝箱', en: 'Diamond Chest',   priceGram: '99.99', deliveryFeeGram: '0.06', totalPayGram: '100.05', baseA9: 195000,  maxA9: 195000,  maxBoostPct: 0, maxBoostA9: 0, cardCounts: { T4: 1, T3: 5 }, bonusCardOdds: { T5: 0.05 }, guaranteedCardsZh: '1×T4 + 5×T3', guaranteedCardsEn: '1×T4 + 5×T3', rareDropZh: '5% 额外 T5', rareDropEn: '5% extra T5', requiredAssists: 0 },
+  { skuId: 'chest_legendary', tier: 'legendary', zh: '传说宝箱', en: 'Legendary Chest', priceGram: '500',   deliveryFeeGram: '0.06', totalPayGram: '500.06', baseA9: 1025000, maxA9: 1025000, maxBoostPct: 0, maxBoostA9: 0, cardCounts: { T4: 5 }, bonusCardOdds: { T5: 0.35 }, guaranteedCardsZh: '5×T4', guaranteedCardsEn: '5×T4', rareDropZh: '35% 额外 T5', rareDropEn: '35% extra T5', requiredAssists: 0 }
 ];
 
 const demoChestStore = {
@@ -1162,7 +1163,28 @@ export function demoBuyChest(state, skuId, _openMode = 'INSTANT', userId = state
       demoPredictionActivate(userId, state.user.address, state);
     }
   }
-  const orderId = `CM-${Date.now().toString().slice(-4)}`;
+  const inventory = ensureDemoQuestCards();
+  const orderId = `CM-${Date.now()}-${++inventory.seq}`;
+  const counts = { ...pack.cardCounts };
+  for (const [tier, chance] of Object.entries(pack.bonusCardOdds)) {
+    const supply = inventory.supplyCaps[tier];
+    if (Math.random() < chance * (state.round?.inFirst6h ? 1.5 : 1) && (!supply || supply.remaining > 0)) {
+      counts[tier] = (counts[tier] || 0) + 1;
+      if (supply) {
+        supply.remaining -= 1;
+        supply.mintedCount += 1;
+      }
+    }
+  }
+  const now = Math.floor(Date.now() / 1000);
+  for (const [tier, count] of Object.entries(counts)) {
+    for (let i = 0; i < count; i++) {
+      const seq = ++inventory.seq;
+      const serialNo = tier === 'T4' || tier === 'T5' ? seq : null;
+      const card = makeDemoQuestCard(`qc_demo_shop_${seq}`, tier, true, 'CHEST', now, serialNo);
+      inventory.cards.unshift({ ...card, sourceRef: orderId });
+    }
+  }
   state.market.records.unshift({
     id: orderId,
     skuId: pack.skuId,
@@ -1171,6 +1193,7 @@ export function demoBuyChest(state, skuId, _openMode = 'INSTANT', userId = state
     baseA9: pack.baseA9,
     bonusA9,
     totalA9,
+    cardDeliveryStatus: 'DONE',
     statusCode: 'COMPLETED',
     status: '演示合并直发到账',
     statusEn: 'Demo Direct Payout Credited',
@@ -1628,33 +1651,34 @@ const demoQuestCardsStore = {
   seq: 100,
 };
 
+function makeDemoQuestCard(id, tier, tradable, sourceKind, now, serialNo = null) {
+  const sp = DEMO_QC_TIERS[tier];
+  return {
+    cardId: id,
+    serialNo,
+    ownerUserId: 'demo_user_01',
+    ownerWalletKey: 'UQ...489f',
+    tier,
+    labelZh: sp.zh,
+    labelEn: sp.en,
+    faceValueRaw: sp.faceValueRaw,
+    tradable,
+    fusable: Boolean(tradable && sp.fusableTo),
+    sourceKind,
+    status: 'OWNED',
+    lockedRoundId: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 function ensureDemoQuestCards() {
   if (demoQuestCardsStore.initialized) return demoQuestCardsStore;
   const now = Math.floor(Date.now() / 1000);
-  const mk = (id, tier, tradable, sourceKind, serialNo = null) => {
-    const sp = DEMO_QC_TIERS[tier];
-    return {
-      cardId: id,
-      serialNo,
-      ownerUserId: 'demo_user_01',
-      ownerWalletKey: 'UQ...489f',
-      tier,
-      labelZh: sp.zh,
-      labelEn: sp.en,
-      faceValueRaw: sp.faceValueRaw,
-      tradable,
-      fusable: Boolean(tradable && sp.fusableTo),
-      sourceKind,
-      status: 'OWNED',
-      lockedRoundId: null,
-      createdAt: now - 300,
-      updatedAt: now - 300,
-    };
-  };
   const cards = [];
-  for (let i = 1; i <= 12; i += 1) cards.push(mk(`qc_demo_t1_${i}`, 'T1', true, 'CHEST'));
-  for (let i = 1; i <= 3; i += 1) cards.push(mk(`qc_demo_t2_${i}`, 'T2', true, 'CHEST'));
-  cards.push(mk('qc_demo_t3_1', 'T3', true, 'CHEST'));
+  for (let i = 1; i <= 12; i += 1) cards.push(makeDemoQuestCard(`qc_demo_t1_${i}`, 'T1', true, 'CHEST', now - 300));
+  for (let i = 1; i <= 3; i += 1) cards.push(makeDemoQuestCard(`qc_demo_t2_${i}`, 'T2', true, 'CHEST', now - 300));
+  cards.push(makeDemoQuestCard('qc_demo_t3_1', 'T3', true, 'CHEST', now - 300));
   demoQuestCardsStore.cards = cards;
 
   demoQuestCardsStore.listings = [
@@ -1689,6 +1713,7 @@ export function demoQuestCardsMine() {
     summaryByTier,
     newbieClaimed: s.newbieClaimed,
     discountVouchers: [],
+    pendingStakeIntents: [],
   };
 }
 
@@ -1919,4 +1944,51 @@ export function demoBuyQuestCardListing(listingId, state = null) {
   s.cards.unshift(bought);
   s.recentTrades.unshift({ listingId: l.listingId, tier: l.tier, askA9Raw: l.askA9Raw, filledAt: now });
   return { listing: { ...l }, card: { ...bought } };
+}
+
+/** 演示模式：核销本轮选入的 1–3 张冲关卡，同步标记 lockedRoundId 与 CONSUMED 状态并记入账本 */
+export function demoConsumeStakeCards(cardIds = [], roundId = 3, state = null, expectedAmountRaw = null) {
+  const s = ensureDemoQuestCards();
+  const ids = [...new Set((Array.isArray(cardIds) ? cardIds : []).map((x) => String(x || '').trim()).filter(Boolean))];
+  const rId = Number(roundId) || 3;
+  const usedInRound = s.cards.filter((c) => Number(c.lockedRoundId) === rId && (c.status === 'CONSUMED' || c.status === 'LOCKED_IN_ROUND'));
+  if (usedInRound.length + ids.length > 3) {
+    throw new Error(`本轮已使用 ${usedInRound.length}/3 个卡槽，剩余 ${Math.max(0, 3 - usedInRound.length)} 个卡槽`);
+  }
+  const usedNewbie = usedInRound.filter((c) => c.sourceKind === 'NEWBIE_FREE').length;
+  const targets = ids.map((id) => s.cards.find((c) => c.cardId === id && c.status === 'OWNED')).filter(Boolean);
+  if (targets.length !== ids.length) throw new Error('所选冲关卡状态已变更，请重新选卡');
+  const addNewbie = targets.filter((c) => c.sourceKind === 'NEWBIE_FREE').length;
+  if (usedNewbie + addNewbie > 1) {
+    throw new Error('每轮最多使用 1 张新人卡，其余卡槽请使用可交易冲关卡');
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const totalFaceRaw = targets.reduce((sum, card) => sum + BigInt(card.faceValueRaw), 0n);
+  if (!targets.length || (expectedAmountRaw !== null && totalFaceRaw !== expectedAmountRaw)) {
+    throw new Error('锁仓额度与所选卡片不符，请重新选卡');
+  }
+  for (const c of targets) {
+    c.status = 'CONSUMED';
+    c.lockedRoundId = rId;
+    c.updatedAt = now;
+  }
+  if (state?.ledger) {
+    const wholeA9 = Number(totalFaceRaw / 1_000_000_000n).toLocaleString('en-US');
+    state.ledger.unshift({
+      id: `QC-${Date.now().toString().slice(-4)}`,
+      type: `第 ${rId} 关冲关卡参赛（${targets.length} 张）`,
+      source: targets.map((c) => c.tier).join(' + '),
+      amount: `${wholeA9} A9`,
+      status: '演示已核销',
+      time: '刚刚',
+      cat: 'user',
+    });
+  }
+  return {
+    roundId: rId,
+    consumedIds: ids,
+    totalFaceRaw: totalFaceRaw.toString(),
+    usedSlots: usedInRound.length + ids.length,
+    remainingSlots: Math.max(0, 3 - (usedInRound.length + ids.length)),
+  };
 }

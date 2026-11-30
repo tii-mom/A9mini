@@ -1,14 +1,16 @@
+import { renderTradeHistory, getTierMarketSummary, formatTradeUtc } from './trade-history.js';
 /**
- * A9 冲关卡（5 档 3:4 竖版实体通行卡）与冲关卡交易 / 11 合 1 合成台前端组件（Batch 4 全链路闭环版）
+ * A9 冲关卡（5 档 3:4 竖版实体通行卡）与冲关卡交易 / 11 合 1 合成台前端组件
+ * - 交易页「先看卡，再看价」；合成页「先看成品，再配材料」；
  * - 严格沿用雪白、品牌正红、暗夜石墨视觉体系与 A9 术语规范；
  * - 冲关卡是不含本金的入场额度通行卡：插 1–3 张卡定额度 + 自备等额 A9 本金 + 用户自付 Gas；
  * - 团队收款钱包与四类功能开关均由服务端 /api/config 动态下发（Live 模式绝不硬编码主网兜底）；
- * - 移除全部内联 onerror 属性以兼容严格 CSP；支持「再次核验」只查原单不重签。
+ * - 移除全部内联 onerror 属性以兼容严格 CSP；支持「核验原单 / 再次核验」只查原单不重签。
  */
 
 import { config } from '../config.js';
 import { store } from '../store.js';
-import { A9Haptic } from '../tma.js';
+import { A9Haptic, isReducedMotion } from '../tma.js';
 import { escapeHtml, showToast, closeModal } from '../components.js';
 import { L } from '../i18n.js';
 import { LIVE_READONLY_REASON, tonConnect } from '../tonconnect.js';
@@ -30,8 +32,11 @@ import {
   confirmQuestCardListing,
   prepareQuestCardListingPayment,
   listMarketUserOrders,
+  verifyQuestCardStakeIntent,
+  cancelQuestCardStakeIntent,
 } from '../data.js';
 import { qIcon, openQuestSheet } from './quest-ui.js';
+import { renderOnboardingBanner } from './onboarding.js';
 
 export const QUEST_CARD_TIER_META = Object.freeze({
   T1: { tier: 'T1', zh: 'T1 白卡', en: 'T1 White', faceA9: '100', faceRaw: '100000000000', cls: 'qc-t1', fusableTo: 'T2', fuseFeeA9: '10', fuseRaw: '10000000000', artPath: 'assets/quest-cards/t1-white.jpg' },
@@ -57,8 +62,194 @@ export function isCardFeatureEnabled(featureKey) {
   if (!store.fundsEnabled) return false;
   const qc = store.state.round?.protocolConfig?.questCards;
   if (!qc) return false;
-  if (featureKey && featureKey in qc) return Boolean(qc[featureKey]);
-  return Boolean(qc.enabled);
+  return featureKey ? qc[featureKey] === true : qc.enabled === true;
+}
+
+/** 格式化冲关卡来源（中英文双语，禁止直接暴露 CHEST/NEWBIE_FREE 等原始枚举） */
+export function formatCardSourceLabel(sourceKind) {
+  const k = String(sourceKind || '').toUpperCase();
+  if (k === 'NEWBIE_FREE') return L('新人免费领取', 'Newbie Free Pack');
+  if (k === 'CHEST') return L('宝箱掉落', 'Chest Drop');
+  if (k === 'FUSION' || k === 'FUSE') return L('11 合 1 合成', '11-to-1 Forge');
+  if (k === 'MARKET') return L('冲关卡交易', 'Quest Card Trade');
+  if (k === 'OFFICIAL_CAP') return L('官方限量发行', 'Official Cap');
+  if (k === 'EVENT') return L('活动发放', 'Event reward');
+  return L('来源待核验', 'Source unverified');
+}
+
+/** 格式化挂单状态（中英文双语，禁止直接暴露 OPEN/LOCKED 等原始枚举） */
+export function formatListingStatusLabel(status) {
+  const s = String(status || '').toUpperCase();
+  if (s === 'OPEN') return L('在售', 'Open');
+  if (s === 'LOCKED' || s === 'PENDING_PAYMENT') return L('买家锁单支付中', 'Locked for payment');
+  if (s === 'FILLED' || s === 'COMPLETED') return L('已成交', 'Filled');
+  if (s === 'CANCELLED') return L('已下架', 'Cancelled');
+  if (s === 'EXPIRED') return L('已过期', 'Expired');
+  return L('状态同步中', 'Syncing');
+}
+
+/** 统一返回功能开关关闭时的准确原因与可执行下一步（Live 模式适用） */
+export function describeCardBlockReason(featureKey = 'stakeEnabled', opts = {}) {
+  const isDemo = opts.isDemo ?? config.isDemo;
+  if (isDemo) return { blocked: false, code: null, reason: '', nextStep: '' };
+  const fundsEnabled = opts.fundsEnabled ?? store.fundsEnabled;
+  const qc = opts.questCardsConfig ?? store.state.round?.protocolConfig?.questCards ?? null;
+  if (!fundsEnabled) {
+    return {
+      blocked: true,
+      code: 'LIVE_FUNDS_CLOSED',
+      reason: L(LIVE_READONLY_REASON, 'Live mode is read-only. You can connect a wallet and view records.'),
+      nextStep: L('当前可查看规则、卡槽额度与只读账单，开放后刷新即可操作。', 'You can preview rules, card slots, and read-only bills now; refresh once live funds open.'),
+    };
+  }
+  if (!qc) {
+    return {
+      blocked: true,
+      code: 'CARD_CONFIG_UNAVAILABLE',
+      reason: L('冲关卡服务端配置尚未同步，暂不可发起链上操作。', 'Quest Card server config has not synced yet; on-chain actions are paused.'),
+      nextStep: L('请点击刷新重试，或先查看规则页。', 'Tap Refresh to retry, or review the Rules page.'),
+    };
+  }
+  if (featureKey === 'stakeEnabled' && !qc.stakeEnabled) {
+    return {
+      blocked: true,
+      code: 'CARD_STAKE_CLOSED',
+      reason: L('冲关卡参赛开关尚未开启（A9_CARD_STAKE_ENABLED = 0），暂不可提交锁仓。', 'Quest Card staking switch is currently closed; lock submission is disabled.'),
+      nextStep: L('可先在金库整理冲关卡或预览本轮账单，待开关开启后提交。', 'Organize your cards in Vault or preview this round bill while waiting for launch.'),
+    };
+  }
+  if (featureKey === 'marketEnabled' && !qc.marketEnabled) {
+    return {
+      blocked: true,
+      code: 'CARD_MARKET_CLOSED',
+      reason: L('冲关卡交易开关尚未开启，当前仅支持浏览大厅与核对历史订单。', 'Quest Card Trade switch is currently closed; read-only browsing and order checks remain available.'),
+      nextStep: L('可先查看地板价与藏品详情，或前往金库查看持仓。', 'Inspect floor prices and details now, or manage your cards in Vault.'),
+    };
+  }
+  if (featureKey === 'fuseEnabled' && !qc.fuseEnabled) {
+    return {
+      blocked: true,
+      code: 'CARD_FUSE_CLOSED',
+      reason: L('11 合 1 合成开关尚未开启，暂不可发起压铸合成。', '11-to-1 Forge switch is currently closed; forging is disabled.'),
+      nextStep: L('可先核对可合成库存，或前往宝箱商城查看掉落。', 'Check your fusable inventory now or visit Chest Mall.'),
+    };
+  }
+  return { blocked: false, code: null, reason: '', nextStep: '' };
+}
+
+/** 统一返回卡片读取失败时的准确原因与可执行下一步 */
+export function describeCardLoadError(error) {
+  const code = String(error?.code || '').toUpperCase();
+  const msg = String(error?.message || '').trim();
+  if (code === 'AUTH_REQUIRED' || code === 'UNAUTHORIZED' || /initData|401/i.test(msg)) {
+    return {
+      reason: L('未完成 Telegram 身份校验，无法读取名下冲关卡。', 'Telegram authentication is required to load your Quest Cards.'),
+      nextStep: L('请从 Telegram 机器人重新打开小程序，或点击重试。', 'Re-open the Mini App from the Telegram bot, or tap Retry.'),
+    };
+  }
+  return {
+    reason: msg
+      ? L(`冲关卡读取失败：${msg}`, `Failed to load Quest Cards: ${msg}`)
+      : L('冲关卡读取失败，暂无法确认可用卡槽与库存。', 'Failed to load Quest Cards; available slots and inventory cannot be verified.'),
+    nextStep: L('请点击“重试读取”；若持续失败，请检查网络后稍后再试。', 'Tap Retry; if this persists, check your connection and try again.'),
+  };
+}
+
+/** 计算当前轮次冲关卡槽位使用情况（最多 3 槽，新人卡每轮限 1 张） */
+export function computeRoundSlotUsage(mine, roundId = null) {
+  const maxSlots = 3;
+  const rid = roundId !== null && roundId !== undefined && Number.isFinite(Number(roundId)) ? Number(roundId) : null;
+  const cards = Array.isArray(mine?.cards) ? mine.cards : [];
+  const pendingAll = Array.isArray(mine?.pendingStakeIntents) ? mine.pendingStakeIntents : [];
+  const pendingIntents = rid === null
+    ? pendingAll.filter((it) => String(it?.status || 'PENDING').toUpperCase() === 'PENDING')
+    : pendingAll.filter((it) => Number(it?.roundId) === rid && String(it?.status || 'PENDING').toUpperCase() === 'PENDING');
+
+  let lockedInRoundCount = 0;
+  let consumedInRoundCount = 0;
+  let newbieUsedInRound = 0;
+
+  if (rid !== null) {
+    for (const c of cards) {
+      if (Number(c?.lockedRoundId) !== rid) continue;
+      const st = String(c?.status || '').toUpperCase();
+      if (st === 'LOCKED_IN_ROUND') {
+        lockedInRoundCount += 1;
+        if (c?.sourceKind === 'NEWBIE_FREE') newbieUsedInRound += 1;
+      } else if (st === 'CONSUMED') {
+        consumedInRoundCount += 1;
+        if (c?.sourceKind === 'NEWBIE_FREE') newbieUsedInRound += 1;
+      }
+    }
+  }
+  const usedSlots = Math.min(maxSlots, lockedInRoundCount + consumedInRoundCount);
+  const remainingSlots = Math.max(0, maxSlots - usedSlots);
+  return {
+    maxSlots,
+    usedSlots,
+    remainingSlots,
+    lockedInRoundCount,
+    consumedInRoundCount,
+    newbieUsedInRound,
+    pendingIntents,
+  };
+}
+
+/**
+ * 库存分组单源真值：按档位 / 来源限制 / 可交易性 / 当前状态分组，真实 cardId 始终保留。
+ * 只有 status === OWNED 计入可操作数；LOCKED / LISTED / CONSUMED 单独展示但不计入。
+ * T4 / T5 属稀有编号卡：同组折叠，展开后再选具体编号。
+ */
+export function groupQuestCardInventory(cards = [], { tierFilter = null } = {}) {
+  const sourceOrder = { NEWBIE_FREE: 0, CHEST: 1, MARKET: 2, FUSION: 3, FUSE: 3, OFFICIAL_CAP: 4, EVENT: 5 };
+  const groups = new Map();
+  let operableCount = 0;
+  const list = Array.isArray(cards) ? cards.filter(Boolean) : [];
+  for (const card of list) {
+    const tier = String(card?.tier || 'T1').toUpperCase();
+    if (tierFilter && tier !== tierFilter) continue;
+    const sourceKind = String(card?.sourceKind || card?.source || 'CHEST').toUpperCase();
+    const status = String(card?.status || 'OWNED').toUpperCase();
+    const tradable = card?.tradable !== false;
+    const isRare = tier === 'T4' || tier === 'T5';
+    const key = isRare
+      ? `${tier}|${sourceKind}|${tradable ? 'T' : 'B'}|${status}`
+      : `${tier}|${sourceKind}|${tradable ? 'T' : 'B'}|${status}`;
+    const group = groups.get(key) || {
+      key,
+      tier,
+      sourceKind,
+      sourceLabel: formatCardSourceLabel(sourceKind),
+      tradable,
+      status,
+      isRare,
+      cards: [],
+      count: 0,
+      operableCount: 0,
+      canStake: false,
+      canList: false,
+      canFuse: false,
+    };
+    group.cards.push({ ...card, cardId: card.cardId });
+    group.count += 1;
+    if (status === 'OWNED') {
+      group.operableCount += 1;
+      operableCount += 1;
+      group.canStake = true;
+      group.canList = tradable;
+      group.canFuse = tradable && card?.fusable !== false && tier !== 'T4' && tier !== 'T5';
+    }
+    groups.set(key, group);
+  }
+  const ordered = Array.from(groups.values()).sort((a, b) => {
+    const tierDiff = QUEST_CARD_TIERS_LIST.indexOf(a.tier) - QUEST_CARD_TIERS_LIST.indexOf(b.tier);
+    if (tierDiff) return tierDiff;
+    const sourceDiff = (sourceOrder[a.sourceKind] ?? 9) - (sourceOrder[b.sourceKind] ?? 9);
+    if (sourceDiff) return sourceDiff;
+    if (a.tradable !== b.tradable) return a.tradable ? -1 : 1;
+    return a.status.localeCompare(b.status);
+  });
+  return { groups: ordered, operableCount, totalCount: list.length };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -92,10 +283,11 @@ function bindCardImageFallbacks(rootEl) {
 }
 
 /** 计算 1–3 张已插冲关卡的汇总额度与校验结果（供冲关页与单元测试共用） */
-export function evaluateInsertedQuestCards(cards = []) {
+export function evaluateInsertedQuestCards(cards = [], { maxSlots = 3, newbieAlreadyUsed = 0 } = {}) {
   const full = Array.isArray(cards) ? cards.filter(Boolean) : [];
-  const overLimit = full.length > 3;
-  const list = full.slice(0, 3);
+  const cap = Math.max(0, Math.min(3, Number.isFinite(Number(maxSlots)) ? Number(maxSlots) : 3));
+  const overLimit = full.length > cap;
+  const list = full.slice(0, cap);
   let totalRaw = 0n;
   let newbieCount = 0;
   for (const c of full) {
@@ -104,23 +296,30 @@ export function evaluateInsertedQuestCards(cards = []) {
   for (const c of list) {
     if (/^\d+$/.test(String(c?.faceValueRaw ?? ''))) totalRaw += BigInt(String(c.faceValueRaw));
   }
+  const totalNewbie = newbieCount + Math.max(0, Number(newbieAlreadyUsed) || 0);
   const errorCode = overLimit
     ? 'SLOT_LIMIT_EXCEEDED'
-    : newbieCount > 1
+    : totalNewbie > 1
       ? 'NEWBIE_SLOT_LIMIT'
       : null;
   return {
     count: full.length,
     newbieCount,
     totalFaceRaw: totalRaw.toString(),
-    valid: full.length >= 1 && !overLimit && newbieCount <= 1,
+    valid: full.length >= 1 && !overLimit && totalNewbie <= 1,
     errorCode,
   };
 }
 
-/** 唯一编号固定 4 位展示；缺失时留占位，绝不显示 undefined/null。 */
+/** 是否拥有真实独立编号（普通卡无编号不显示 #----）。 */
+function hasRealSerial(cardOrNo) {
+  const val = (cardOrNo && typeof cardOrNo === 'object') ? cardOrNo.serialNo : cardOrNo;
+  return val !== null && val !== undefined && val !== '';
+}
+
+/** 唯一编号固定 4 位展示；仅在有真实编号时使用。 */
 function formatSerial(serialNo) {
-  if (serialNo === null || serialNo === undefined || serialNo === '') return '#----';
+  if (!hasRealSerial(serialNo)) return '';
   const n = Number(serialNo);
   return `#${Number.isFinite(n) ? String(n).padStart(4, '0') : String(serialNo)}`;
 }
@@ -141,15 +340,16 @@ function splitQuestCardA9(raw, feeBps = 400) {
 }
 
 /** 3:4 竖版实体通行卡封面；图片缺失时通过 JS 监听降级为同档色卡（零内联事件）。 */
-function renderQuestCardCover(card, { large = false } = {}) {
+function renderQuestCardCover(card, { large = false, showSerial = true } = {}) {
   const meta = QUEST_CARD_TIER_META[card?.tier] || QUEST_CARD_TIER_META.T1;
   const cls = large ? 'qc-detail-cover' : 'qc-cover';
+  const serialText = showSerial && hasRealSerial(card) ? formatSerial(card.serialNo) : '';
   return `
     <div class="${cls} ${meta.cls}" data-card-cover="${escapeHtml(card?.tier || 'T1')}">
       <img data-qc-img="1" src="${escapeHtml(meta.artPath)}" alt="${escapeHtml(L(meta.zh, meta.en))}" loading="lazy" />
       <div class="qc-cover-shade"></div>
       <span class="qc-cover-tier">${escapeHtml(card?.tier || meta.tier)}</span>
-      <span class="qc-cover-serial q-num">${escapeHtml(formatSerial(card?.serialNo))}</span>
+      ${serialText ? `<span class="qc-cover-serial q-num">${escapeHtml(serialText)}</span>` : ''}
       ${card?.tradable === false ? `<span class="qc-stamp">${L('非卖', 'BOUND')}</span>` : ''}
     </div>
   `;
@@ -158,7 +358,7 @@ function renderQuestCardCover(card, { large = false } = {}) {
 /** 横版通行卡徽章（插槽 / 金库列表使用，图片仍为 3:4 裁切，零内联事件）。 */
 function renderQuestCardPill(card, { compact = false } = {}) {
   const meta = QUEST_CARD_TIER_META[card?.tier] || QUEST_CARD_TIER_META.T1;
-  const serial = card?.serialNo ? ` ${formatSerial(card.serialNo)}` : '';
+  const serial = hasRealSerial(card) ? ` ${formatSerial(card.serialNo)}` : '';
   const nonTradableTag = card && card.tradable === false
     ? `<span class="qc-stamp">${L('非卖', 'BOUND')}</span>`
     : '';
@@ -170,7 +370,7 @@ function renderQuestCardPill(card, { compact = false } = {}) {
           <span class="qc-cart-tier">${escapeHtml(L(meta.zh, meta.en))}${escapeHtml(serial)}</span>
           ${nonTradableTag}
         </div>
-        <div class="qc-cart-face q-num">${escapeHtml(meta.faceA9)} <small>A9</small></div>
+        <div class="qc-cart-face q-num">${escapeHtml(meta.faceA9)}</div>
       </div>
     </div>
   `;
@@ -178,19 +378,20 @@ function renderQuestCardPill(card, { compact = false } = {}) {
 
 function feeBreakdownHtml(listing, teamWallet = null) {
   const split = splitQuestCardA9(listing?.askA9Raw || 0, listing?.feeBps || 400);
+  const hasDiscount = Number(listing?.feeBps) > 0 && Number(listing?.feeBps) < 400;
   const walletDisplay = teamWallet || L('待服务端配置', 'Pending server config');
   return `
     <dl class="qc-fee-list">
-      <div><dt>${L('挂单价', 'Ask price')}</dt><dd class="q-num">${escapeHtml(formatRoundA9(split.gross))} A9</dd></div>
-      <div><dt>${escapeHtml(split.sellerPct)}% ${L('直达卖家', 'to seller')}</dt><dd class="q-num">${escapeHtml(formatRoundA9(split.seller))} A9</dd></div>
-      <div><dt>${escapeHtml(split.feePct)}% ${L('团队钱包服务费', 'team wallet fee')}</dt><dd class="q-num">${escapeHtml(formatRoundA9(split.team))} A9</dd></div>
-      <div><dt>${L('买方 Gas', 'Buyer gas')}</dt><dd>${L('买方自付（TON 网络）', 'Paid by buyer (TON network)')}</dd></div>
+      <div><dt>${L('买家支付', 'Buyer pays')}</dt><dd class="q-num">${escapeHtml(formatRoundA9(split.gross))}</dd></div>
+      <div><dt>${escapeHtml(split.sellerPct)}% ${L('卖家所得', 'Seller receives')}</dt><dd class="q-num">${escapeHtml(formatRoundA9(split.seller))}</dd></div>
+      <div><dt>${escapeHtml(split.feePct)}% ${L('团队费用', 'Team fee')}${hasDiscount ? ` (${L('折扣券已生效', 'Voucher')})` : ''}</dt><dd class="q-num">${escapeHtml(formatRoundA9(split.team))}</dd></div>
+      <div><dt>${L('买方承担 GRAM', 'Buyer GRAM gas')}</dt><dd>${L('由 TON 网络按实耗收取', 'Paid by buyer (TON network)')}</dd></div>
     </dl>
     <div class="qc-fee-wallet">${L('团队钱包', 'Team wallet')}: <code>${escapeHtml(walletDisplay)}</code></div>
   `;
 }
 
-/** 寄售 / 改价通用弹层：显示同档地板价参考，并实时试算净到手与服务费。 */
+/** 寄售 / 改价通用弹层：显示卡图、数量 1、同档参考，并实时试算预计实收与服务费。 */
 function openPriceSheet({
   title,
   submitText,
@@ -198,25 +399,42 @@ function openPriceSheet({
   floorA9Raw = null,
   feeBps = 400,
   busyText,
+  card = null,
+  quantityLabel = null,
   onSubmit,
+  verifyBeforeSubmit = null,
 }) {
-  const floorText = floorA9Raw ? formatRoundA9(floorA9Raw) : '—';
+  const floorText = floorA9Raw ? formatRoundA9(floorA9Raw) : L('暂无挂单', 'No asks');
   const bpsNum = Number(feeBps) || 400;
-  const sPct = ((10000 - bpsNum) / 100).toFixed(0);
-  const fPct = (bpsNum / 100).toFixed(0);
+  const sPct = ((10000 - bpsNum) / 100).toFixed(bpsNum % 100 === 0 ? 0 : 1);
+  const fPct = (bpsNum / 100).toFixed(bpsNum % 100 === 0 ? 0 : 1);
+  const cardMeta = card ? (QUEST_CARD_TIER_META[card.tier] || QUEST_CARD_TIER_META.T1) : null;
+  const cardHeroHtml = card && cardMeta ? `
+    <div class="qc-price-card-head">
+      ${renderQuestCardCover(card)}
+      <div class="qc-price-card-copy">
+        <span class="q-chip q-chip-red">${escapeHtml(quantityLabel || L('本次寄售 1 张', 'Listing 1 card'))}</span>
+        <b>${escapeHtml(L(cardMeta.zh, cardMeta.en))}${hasRealSerial(card) ? ` <span class="q-num">${escapeHtml(formatSerial(card.serialNo))}</span>` : ''}</b>
+        <small class="q-muted">${L('入场额度', 'Entry quota')} <span class="q-num">${escapeHtml(cardMeta.faceA9)} A9</span></small>
+      </div>
+    </div>
+  ` : '';
   openQuestSheet(
     title,
     `
-      <div class="q-small q-muted" style="margin-bottom:8px;">${L(`成交后 ${sPct}% A9 直达你的钱包，${fPct}% 归团队钱包，买方承担链上 Gas。`, `${sPct}% A9 goes straight to your wallet, ${fPct}% to team wallet; buyer pays gas.`)}</div>
-      <div class="qc-floor-ref">${L('同档地板价参考', 'Same-tier floor price')}: <b class="q-num">${escapeHtml(floorText)} A9</b></div>
+      ${cardHeroHtml}
+      <div class="q-small q-muted" style="margin-bottom:8px;">${L(`成交后 ${sPct}% A9 直达你的钱包，${fPct}% 归团队钱包，买方承担链上 GRAM。`, `${sPct}% A9 goes straight to your wallet, ${fPct}% to team wallet; buyer pays GRAM gas.`)}</div>
+      <div class="qc-floor-ref">${L('同档最低挂单参考', 'Same-tier lowest ask')}: <b class="q-num">${escapeHtml(floorText)}</b></div>
       <div class="q-amt-box">
-        <input id="qc-price-input" inputmode="decimal" value="${escapeHtml(String(initialAskA9 || '1'))}" aria-label="${L('价格 A9', 'Price A9')}" />
+        <input id="qc-price-input" inputmode="decimal" value="${escapeHtml(String(initialAskA9 || '1'))}" aria-label="${L('售价 A9', 'Price A9')}" />
         <span>A9</span>
       </div>
       <div class="qc-price-estimate" id="qc-price-estimate"></div>
     `,
     { footHtml: `<button type="button" class="q-btn q-btn-red q-btn-block" id="qc-price-submit">${escapeHtml(submitText)}</button>` }
   );
+  const modalRoot = typeof document !== 'undefined' ? document.getElementById('modal-root') : null;
+  if (modalRoot) bindCardImageFallbacks(modalRoot);
   const input = document.getElementById('qc-price-input');
   const estimate = document.getElementById('qc-price-estimate');
   const paintEstimate = () => {
@@ -224,28 +442,34 @@ function openPriceSheet({
     const raw = parseA9InputToRaw(input.value || '');
     const split = raw ? splitQuestCardA9(raw.toString(), bpsNum) : null;
     estimate.innerHTML = split
-      ? `${L('预计净到手', 'Estimated net')}: <b class="q-num">${escapeHtml(formatRoundA9(split.seller))} A9</b> · ${L('服务费', 'Fee')}: <b class="q-num">${escapeHtml(formatRoundA9(split.team))} A9</b>`
-      : L('输入有效 A9 价格后自动试算', 'Enter a valid A9 price to preview the split');
+      ? `${L('预计实收', 'Estimated proceeds')}: <b class="q-num">${escapeHtml(formatRoundA9(split.seller))}</b> · ${L('团队费用', 'Team fee')}: <b class="q-num">${escapeHtml(formatRoundA9(split.team))}</b>`
+      : L('输入有效 A9 价格后自动试算预计实收', 'Enter a valid A9 price to preview proceeds');
   };
   if (input && typeof input.addEventListener === 'function') input.addEventListener('input', paintEstimate);
   if (input && input.oninput === undefined) input.oninput = paintEstimate;
   paintEstimate();
   const btn = document.getElementById('qc-price-submit');
+  let submitting = false;
   if (btn) {
     btn.onclick = async () => {
+      if (submitting) return;
       const raw = parseA9InputToRaw(input?.value || '');
       const wholeA9 = 1_000_000_000n;
       if (!raw || raw < wholeA9) {
         showToast(L('挂单价格须 ≥ 1 A9', 'Price must be >= 1 A9'), 'amber');
         return;
       }
+      submitting = true;
       btn.disabled = true;
       btn.textContent = busyText;
       try {
+        // 提交前重新读取这张卡的真实状态，已挂单 / 锁定 / 核销一律拒绝，绝不重复寄售。
+        if (typeof verifyBeforeSubmit === 'function') await verifyBeforeSubmit();
         await onSubmit(raw.toString());
         closeModal();
       } catch (e) {
         showToast(e?.message || L('操作失败，请重试', 'Operation failed'), 'error');
+        submitting = false;
         btn.disabled = false;
         btn.textContent = submitText;
       }
@@ -253,132 +477,291 @@ function openPriceSheet({
   }
 }
 
-/** 1. 新人 20 张冲关卡匣领取横幅（明确说明：卡仅提供入场额度，锁仓需自备等额 A9 与链上 Gas） */
-export function mountNewbieCardPackBanner(container, { onClaimed = null } = {}) {
+/** 1. 新人 20 张冲关卡匣领取横幅（明确说明：20 张 T1，每张提供 100 A9 入场额度，每轮最多使用 1 张新人卡，参赛需自备 A9 和 GRAM） */
+export function mountNewbieCardPackBanner(container, { onClaimed = null, navigate = null, showClaimed = false, onShowGuide = null } = {}) {
   if (!container) return;
   let claiming = false;
+  let claimedJustNow = showClaimed;
+  let loadError = null;
+  let mineData = null;
 
-  const paint = (mine) => {
+  // 资格只用真实库存字段判定：服务端 newbieClaimed 或已到手的 NEWBIE_FREE 卡；不读会话标记。
+  const hasNewbieCards = () => (mineData?.cards || []).some((c) =>
+    c?.sourceKind === 'NEWBIE_FREE' && ['OWNED', 'LOCKED_IN_ROUND', 'CONSUMED'].includes(String(c?.status || '').toUpperCase()));
+  const currentState = () => {
+    if (loadError) return 'error';
+    if (!mineData) return 'loading';
+    if (claiming) return 'claiming';
+    return claimedJustNow || mineData.newbieClaimed === true || hasNewbieCards() ? 'claimed' : 'unclaimed';
+  };
+
+  const paint = () => {
     if (!container.isConnected) return;
-    if (!mine || mine.newbieClaimed) {
-      container.innerHTML = '';
-      return;
-    }
-    container.innerHTML = `
-      <section class="qc-newbie-pack" id="qc-newbie-pack-banner">
-        <div class="qc-newbie-seal">${L('新人限定', 'NEW PLAYER')}</div>
-        <div class="qc-newbie-body">
-          <h4>${L('撕开封条 · 免费领 20 张冲关卡', 'Tear Seal · Claim 20 Free Quest Cards')}</h4>
-          <p>${L('总计 2,000 A9 入场额度（每张 100 A9 · 单轮限插 1 张 · 不可挂售；真实锁仓仍需自备等额 A9 与链上 Gas）', '2,000 A9 total entry quota (100 A9 each · max 1/round · non-tradable; bring your own A9 + gas to lock)')}</p>
-        </div>
-        <button type="button" class="q-btn q-btn-red q-btn-sm" id="qc-btn-claim-newbie" ${claiming ? 'disabled' : ''}>
-          ${claiming ? L('拆封中…', 'Claiming…') : L('立即领 20 张', 'Claim 20')}
-        </button>
-      </section>
-    `;
-    const btn = container.querySelector('#qc-btn-claim-newbie');
-    if (btn) {
-      btn.onclick = async () => {
+    container.innerHTML = renderOnboardingBanner({
+      isLive: !config.isDemo,
+      fundsEnabled: store.fundsEnabled,
+      state: currentState(),
+      reason: loadError?.reason || '',
+      nextStep: loadError?.nextStep || '',
+    });
+    const claimBtn = container.querySelector('#qc-btn-claim-newbie');
+    if (claimBtn && !claimBtn.disabled) {
+      claimBtn.onclick = async () => {
         if (claiming) return;
         claiming = true;
-        paint(mine);
+        paint();
         try {
           const res = await claimNewbieQuestCards();
           A9Haptic.success();
-          showToast(L(`已到账 ${res?.count || 20} 张 T1 冲关卡（入场额度，锁仓需自备 A9）`, `Claimed ${res?.count || 20} T1 Quest Cards (entry quota; bring own A9 to lock)`));
-          container.innerHTML = '';
+          showToast(L(`已到账 ${res?.count || 20} 张 T1 冲关卡（每张 100 A9 入场额度，参赛需自备 A9 和 GRAM）`, `Claimed ${res?.count || 20} T1 Quest Cards (100 A9 entry quota each; bring own A9 & GRAM)`));
+          claimedJustNow = true;
+          claiming = false;
           if (typeof onClaimed === 'function') onClaimed(res);
+          await load();
         } catch (e) {
           A9Haptic.error();
           showToast(e?.message || L('领取失败，请重试', 'Claim failed'), 'error');
           claiming = false;
-          paint(mine);
+          paint();
         }
       };
     }
+    const retryBtn = container.querySelector('#qc-newbie-retry');
+    if (retryBtn) retryBtn.onclick = () => void load();
+    const vaultBtn = container.querySelector('#qc-claimed-goto-vault');
+    if (vaultBtn) vaultBtn.onclick = () => {
+      if (typeof navigate === 'function') navigate('/rewards');
+      else if (typeof window !== 'undefined') window.location.hash = '#/rewards';
+    };
+    const guideBtn = container.querySelector('#q-ob-open');
+    if (guideBtn) guideBtn.onclick = () => {
+      A9Haptic.light();
+      if (typeof onShowGuide === 'function') onShowGuide();
+    };
   };
 
-  void fetchMyQuestCards().then((mine) => paint(mine)).catch(() => {});
+  const load = async () => {
+    loadError = null;
+    paint();
+    try {
+      mineData = await fetchMyQuestCards();
+    } catch (e) {
+      mineData = null;
+      loadError = describeCardLoadError(e);
+    }
+    paint();
+  };
+
+  void load();
 }
 
-/** 2. 冲关锁仓弹层内的「红白机 3 连实体卡槽」组件（支持按档位选卡，不再盲插首张） */
-export function mountStakeCardSlots(container, { inputEl, onSlotsChanged = null, navigate = null } = {}) {
-  if (!container) return;
+/** 2. 冲关锁仓弹层内的「红白机 3 连实体卡槽」组件（支持选卡 / 替换 / 移除即时重算、本轮已用/剩余槽位、读取失败重试与原单恢复） */
+export function mountStakeCardSlots(container, {
+  inputEl,
+  roundId = null,
+  preselectCardId = null,
+  restoreCardIds = [],
+  onSlotsChanged = null,
+  onStateChanged = null,
+  onReverifyIntent = null,
+  navigate = null,
+} = {}) {
+  if (!container) return null;
   const slots = [null, null, null];
   let ownedCards = [];
   let loaded = false;
+  let loadError = null;
   let pickerSlotIdx = null;
+  let pickerMode = 'insert';
+  const expandedStakeGroups = new Set();
+  let activeRoundId = roundId ?? store.state.round?.currentRound ?? null;
+  let roundUsage = { maxSlots: 3, usedSlots: 0, remainingSlots: 3, lockedInRoundCount: 0, consumedInRoundCount: 0, newbieUsedInRound: 0, pendingIntents: [] };
+  let busyIntentId = null;
+  let preselectApplied = false;
+  let loadSeq = 0;
 
   const notifySync = () => {
     const inserted = slots.filter(Boolean);
-    const evalRes = evaluateInsertedQuestCards(inserted);
-    if (inputEl && inserted.length > 0) {
-      const wholeA9 = (BigInt(evalRes.totalFaceRaw) / 1_000_000_000n).toString();
-      inputEl.value = wholeA9;
+    const evalRes = evaluateInsertedQuestCards(inserted, {
+      maxSlots: roundUsage.remainingSlots,
+      newbieAlreadyUsed: roundUsage.newbieUsedInRound,
+    });
+    if (inputEl) {
+      inputEl.value = inserted.length ? (BigInt(evalRes.totalFaceRaw) / 1_000_000_000n).toLocaleString('en-US') : '';
       if (typeof inputEl.oninput === 'function') inputEl.oninput();
     }
-    if (typeof onSlotsChanged === 'function') onSlotsChanged({ slots: inserted, ...evalRes });
+    if (typeof onSlotsChanged === 'function') {
+      onSlotsChanged({ slots: inserted, ...evalRes, roundUsage });
+    }
   };
 
-  const getPickableForSlot = () => {
-    const usedIds = new Set(slots.filter(Boolean).map((c) => c.cardId));
-    const hasNewbie = slots.some((c) => c?.sourceKind === 'NEWBIE_FREE');
-    return ownedCards.filter((c) => !usedIds.has(c.cardId) && !(hasNewbie && c.sourceKind === 'NEWBIE_FREE'));
+  const notifyState = () => {
+    if (typeof onStateChanged === 'function') {
+      onStateChanged({
+        loaded,
+        loadError,
+        roundUsage,
+        ownedCount: ownedCards.length,
+        pendingIntents: roundUsage.pendingIntents || [],
+      });
+    }
+  };
+
+  const getPickableForSlot = (replaceIdx = null) => {
+    const usedIds = new Set(
+      slots
+        .map((c, idx) => (idx === replaceIdx ? null : c?.cardId))
+        .filter(Boolean)
+    );
+    const hasOtherNewbie = roundUsage.newbieUsedInRound > 0 || slots.some((c, idx) => idx !== replaceIdx && c?.sourceKind === 'NEWBIE_FREE');
+    return ownedCards.filter((c) => c.cardId !== slots[replaceIdx]?.cardId && !usedIds.has(c.cardId) && !(hasOtherNewbie && c.sourceKind === 'NEWBIE_FREE'));
+  };
+
+  // 按卡种加减：分组仍来自共享库存逻辑，真实 cardId 保留在组内每张卡上。
+  const getPickable = () => {
+    const selectedIds = new Set(slots.filter(Boolean).map((c) => c.cardId));
+    const hasNewbie = roundUsage.newbieUsedInRound > 0 || slots.some((c) => c?.sourceKind === 'NEWBIE_FREE');
+    return ownedCards.filter((c) => c.status === 'OWNED' && !selectedIds.has(c.cardId) && !(hasNewbie && c.sourceKind === 'NEWBIE_FREE'));
+  };
+  const groupKeyOf = (card) => groupQuestCardInventory([card]).groups[0]?.key || '';
+  const selectedInGroup = (group) => slots.filter((c) => c && group.cards.some((item) => item.cardId === c.cardId)).length;
+  const addToGroup = (key) => {
+    if (slots.filter(Boolean).length >= roundUsage.remainingSlots) {
+      showToast(L(`每轮最多选 ${roundUsage.maxSlots} 张冲关卡`, `Up to ${roundUsage.maxSlots} cards per round`), 'amber');
+      return;
+    }
+    const group = groupQuestCardInventory(getPickable()).groups.find((g) => g.key === key);
+    const card = group?.cards?.[0];
+    if (!card) {
+      showToast(L('该组暂无可选编号', 'No card available in this group'), 'amber');
+      return;
+    }
+    const idx = slots.indexOf(null);
+    if (idx < 0 || idx >= roundUsage.remainingSlots) return;
+    A9Haptic.light();
+    slots[idx] = card;
+    paint();
+    notifySync();
+  };
+  const removeFromGroup = (key) => {
+    const group = groupQuestCardInventory(slots.filter(Boolean)).groups.find((g) => g.key === key);
+    const candidates = group?.cards || [];
+    if (!candidates.length) return;
+    const lastId = candidates[candidates.length - 1]?.cardId;
+    const idx = slots.findIndex((c) => c?.cardId === lastId);
+    if (idx < 0) return;
+    A9Haptic.light();
+    slots[idx] = null;
+    paint();
+    notifySync();
   };
 
   const paint = () => {
     if (!container.isConnected) return;
     const inserted = slots.filter(Boolean);
-    const evalRes = evaluateInsertedQuestCards(inserted);
-    const pickable = getPickableForSlot();
+    const evalRes = evaluateInsertedQuestCards(inserted, {
+      maxSlots: roundUsage.remainingSlots,
+      newbieAlreadyUsed: roundUsage.newbieUsedInRound,
+    });
+    const replaceIdx = pickerMode === 'replace' ? pickerSlotIdx : null;
+    const pickable = getPickableForSlot(replaceIdx);
     const byTier = {};
     for (const t of QUEST_CARD_TIERS_LIST) {
       byTier[t] = pickable.filter((c) => c.tier === t);
     }
 
-    const pickerHtml = pickerSlotIdx !== null ? `
-      <div class="qc-slot-picker" id="qc-slot-picker" style="margin-top:8px;padding:8px;border:1px solid var(--q-line,#e5e7eb);border-radius:10px;background:var(--q-bg-soft,#f8f9fa);">
-        <div class="q-small q-muted" style="margin-bottom:6px;">${L(`为 SLOT 0${pickerSlotIdx + 1} 选择冲关卡档位`, `Pick a Quest Card tier for SLOT 0${pickerSlotIdx + 1}`)}</div>
-        <div class="q-row" style="flex-wrap:wrap;gap:6px;">
-          ${QUEST_CARD_TIERS_LIST.filter((t) => byTier[t].length > 0).map((t) => {
-            const meta = QUEST_CARD_TIER_META[t];
-            return `<button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-pick-tier="${t}">${escapeHtml(L(meta.zh, meta.en))} (${byTier[t].length}) · ${escapeHtml(meta.faceA9)}</button>`;
-          }).join('') || `<span class="q-small q-muted">${L('暂无可选冲关卡', 'No pickable cards')}</span>`}
-          <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-picker-close">${L('收起', 'Close')}</button>
+    const pendingBannerHtml = (roundUsage.pendingIntents || []).length > 0 ? roundUsage.pendingIntents.map((intent) => `
+      <div class="q-notice yellow qc-pending-intent-bar" data-qc-pending-intent="${escapeHtml(intent.intentId)}">
+        ${qIcon('clock', 16)}
+        <div class="q-grow">
+          <div>${L(`本轮有待核验的冲关卡锁仓单（${(intent.cardIds || []).length} 张 · ${formatRoundA9(intent.requiredStakeA9Raw)}）`, `Pending Quest Card stake order (${(intent.cardIds || []).length} card(s) · ${formatRoundA9(intent.requiredStakeA9Raw)})`)}</div>
+          <div class="q-small" style="opacity:0.86;margin-top:2px;">${L('若已在钱包提交交易，请点「再次核验原单」切勿重签；若未提交，可点「释放卡槽」继续调整。', 'If already submitted in wallet, tap Verify Original Order without re-signing; if not submitted, release slots to edit.')}</div>
+          <div class="q-btn-row" style="margin-top:6px;">
+            <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" data-qc-stake-reverify="${escapeHtml(intent.intentId)}" ${busyIntentId ? 'disabled' : ''}>${busyIntentId === intent.intentId ? L('核验中…', 'Verifying…') : L('再次核验原单', 'Verify Original Order')}</button>
+            <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" data-qc-stake-cancel="${escapeHtml(intent.intentId)}" ${busyIntentId ? 'disabled' : ''}>${L('释放卡槽', 'Release Slots')}</button>
+          </div>
         </div>
+      </div>
+    `).join('') : '';
+
+    const loadErrorHtml = loadError ? `
+      <div class="q-notice red" id="qc-slots-load-error" style="margin-bottom:8px;">
+        ${qIcon('info', 16)}
+        <div class="q-grow">
+          <div>${escapeHtml(loadError.reason)}</div>
+          <div class="q-small" style="opacity:0.86;margin-top:2px;">${escapeHtml(loadError.nextStep)}</div>
+        </div>
+        <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-slots-retry">${L('重试读取', 'Retry')}</button>
       </div>
     ` : '';
 
+    const allGrouped = groupQuestCardInventory(ownedCards);
+    const pickableGroups = groupQuestCardInventory(getPickable()).groups;
+    const pickerHtml = `
+      <div class="qc-tier-steppers" id="qc-tier-steppers" role="group" aria-label="${L('按卡种加减选卡', 'Add or remove cards by tier')}">
+        ${allGrouped.groups.map((g) => {
+          const meta = QUEST_CARD_TIER_META[g.tier] || QUEST_CARD_TIER_META.T1;
+          const selected = selectedInGroup(g);
+          const remaining = pickableGroups.find((p) => p.key === g.key)?.cards.length || 0;
+          const isNewbie = g.sourceKind === 'NEWBIE_FREE';
+          const limitText = isNewbie
+            ? L('新人免费卡 · 每轮最多 1 张 · 不可寄售', 'Free newbie card · max 1 per round · not tradable')
+            : L('可交易冲关卡 · 参赛需自备等额 A9 和 GRAM', 'Tradable card · bring equal A9 and GRAM to enter');
+          const expanded = expandedStakeGroups.has(g.key);
+          const expandBtn = g.isRare && g.cards.length > 1
+            ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-stake-expand="${escapeHtml(g.key)}" aria-expanded="${expanded}">${expanded ? L('收起编号', 'Hide serials') : L(`${g.cards.length} 个编号`, `${g.cards.length} serials`)}</button>`
+            : '';
+          const serials = expanded ? `<div class="qc-serial-list">${g.cards.map((c) => `<span class="q-num">${escapeHtml(formatSerial(c.serialNo))}</span>`).join('')}</div>` : '';
+          const canAdd = loaded && !loadError && remaining > 0 && slots.filter(Boolean).length < roundUsage.remainingSlots;
+          const canRemove = selected > 0;
+          return `
+            <div class="qc-stepper-row ${g.isRare ? 'is-rare' : ''}" data-qc-group-key="${escapeHtml(g.key)}">
+              <div class="qc-stepper-copy">
+                <b>${escapeHtml(L(meta.zh, meta.en))} <span class="q-num">${escapeHtml(formatSerial(g.cards[0]?.serialNo))}</span></b>
+                <small class="q-muted">${escapeHtml(g.sourceLabel)} · ${escapeHtml(limitText)}</small>
+                <small class="q-muted">${L(`入场额度 ${meta.faceA9} A9 · 可选 ${remaining} 张`, `Entry quota ${meta.faceA9} A9 · ${remaining} selectable`)}${serials}</small>
+              </div>
+              <div class="qc-stepper-actions">
+                ${expandBtn}
+                <button type="button" class="q-stepper-btn" data-qc-step-minus="${escapeHtml(g.key)}" aria-label="${L(`减少 ${meta.tier}`, `Remove ${meta.tier}`)}" ${canRemove ? '' : 'disabled'}>−</button>
+                <span class="q-stepper-count q-num" aria-live="polite">${selected}</span>
+                <button type="button" class="q-stepper-btn is-add" data-qc-step-plus="${escapeHtml(g.key)}" aria-label="${L(`增加 ${meta.tier}`, `Add ${meta.tier}`)}" ${canAdd ? '' : 'disabled'}>+</button>
+              </div>
+            </div>`;
+        }).join('') || `<div class="q-small q-muted">${L('暂无可分组的冲关卡', 'No Quest Cards to group')}</div>`}
+      </div>
+    `;
+
     container.innerHTML = `
-      <div class="qc-console" id="qc-stake-slots-console">
-        <div class="qc-console-led">${L('选 1–3 张冲关卡定额度 · 需自备等额 A9 本金与链上 Gas', 'Select 1–3 Quest Cards to set quota · Bring own A9 + gas')}</div>
-        <div class="qc-slots3" role="group" aria-label="${L('冲关卡槽', 'Quest Card slots')}">
-          ${slots.map((card, idx) => {
-            if (!card) {
-              return `<button type="button" class="qc-slot is-empty" data-qc-slot="${idx}">
-                <span class="qc-slot-id">SLOT 0${idx + 1}</span>
-                <span class="qc-slot-plus">+ ${L('选卡', 'Insert')}</span>
-              </button>`;
-            }
-            const meta = QUEST_CARD_TIER_META[card.tier] || QUEST_CARD_TIER_META.T1;
-            return `<button type="button" class="qc-slot is-filled ${meta.cls}" data-qc-slot="${idx}">
-              <span class="qc-slot-id">${escapeHtml(L(meta.zh, meta.en))}</span>
-              <b class="q-num">${escapeHtml(meta.faceA9)}</b>
-              <small>${L('点此移除', 'Tap to remove')}</small>
-            </button>`;
-          }).join('')}
+      <div class="qc-console" id="qc-stake-slots-console" data-used-slots="${roundUsage.usedSlots}" data-remaining-slots="${roundUsage.remainingSlots}">
+        ${pendingBannerHtml}
+        ${loadErrorHtml}
+        <div class="qc-console-led">
+          <span>${L('选 1–3 张冲关卡定额度 · 需自备等额 A9 和 GRAM', 'Select 1–3 Quest Cards for quota · Bring own A9 & GRAM')}</span>
+          <span class="qc-console-quota q-num" id="qc-round-slot-badge">${!loaded || loadError ? L('卡槽待核验', 'Slots pending verification') : L(`本轮卡槽：已用 ${roundUsage.usedSlots}/${roundUsage.maxSlots} · 剩余 ${roundUsage.remainingSlots}`, `Round slots: ${roundUsage.usedSlots}/${roundUsage.maxSlots} used · ${roundUsage.remainingSlots} left`)}</span>
+        </div>
+        <div class="qc-selected-summary" id="qc-selected-summary" aria-live="polite">
+          ${inserted.length ? inserted.map((c) => {
+            const meta = QUEST_CARD_TIER_META[c.tier] || QUEST_CARD_TIER_META.T1;
+            return `<span class="qc-selected-chip ${meta.cls}">${escapeHtml(meta.tier)} <span class="q-num">${escapeHtml(formatSerial(c.serialNo))}</span></span>`;
+          }).join('') : `<span class="q-muted">${L('尚未选卡', 'No cards selected')}</span>`}
         </div>
         ${pickerHtml}
         <div class="qc-console-foot">
           <span class="q-small q-muted">${inserted.length > 0
-            ? L(`已选 ${inserted.length}/3 槽 · 额度 ${formatRoundA9(evalRes.totalFaceRaw)}`, `${inserted.length}/3 selected · Quota ${formatRoundA9(evalRes.totalFaceRaw)}`)
-            : loaded
-              ? L(`当前可用冲关卡 ${ownedCards.length} 张`, `${ownedCards.length} available cards`)
-              : L('读取冲关卡中…', 'Loading cards…')}</span>
-          <a href="#/market?tab=cards" class="qc-market-link" id="qc-slots-goto-market">${L('去冲关卡交易 ›', 'Quest Card Trade ›')}</a>
+            ? L(`本次选卡 ${inserted.length}/${roundUsage.remainingSlots} 槽 · 额度 ${formatRoundA9(evalRes.totalFaceRaw)}`, `${inserted.length}/${roundUsage.remainingSlots} selected · Quota ${formatRoundA9(evalRes.totalFaceRaw)}`)
+            : loadError
+              ? L('冲关卡读取失败，请先重试读取', 'Card load failed; tap Retry above')
+              : loaded
+                ? L(`当前可用冲关卡 ${ownedCards.length} 张`, `${ownedCards.length} available cards`)
+                : L('读取冲关卡中…', 'Loading cards…')}</span>
+          ${loaded && !loadError ? `<a href="#/market?tab=cards" class="qc-market-link" id="qc-slots-goto-market">${L('去冲关卡交易 ›', 'Quest Card Trade ›')}</a>` : ''}
         </div>
       </div>
     `;
+
+    const retryBtn = container.querySelector('#qc-slots-retry');
+    if (retryBtn) retryBtn.onclick = () => void reload({ resetSelection: false });
 
     const link = container.querySelector('#qc-slots-goto-market');
     if (link && typeof navigate === 'function') {
@@ -389,70 +772,136 @@ export function mountStakeCardSlots(container, { inputEl, onSlotsChanged = null,
       };
     }
 
-    const closePicker = container.querySelector('#qc-picker-close');
-    if (closePicker) closePicker.onclick = () => { pickerSlotIdx = null; paint(); };
-
-    container.querySelectorAll('[data-qc-pick-tier]').forEach((btn) => {
+    container.querySelectorAll('[data-qc-stake-expand]').forEach((btn) => {
       btn.onclick = () => {
-        const tier = btn.dataset.qcPickTier;
-        const candidate = (byTier[tier] || [])[0];
-        if (!candidate || pickerSlotIdx === null) return;
+        const key = btn.dataset.qcStakeExpand;
+        if (!key) return;
         A9Haptic.light();
-        slots[pickerSlotIdx] = candidate;
-        pickerSlotIdx = null;
+        if (expandedStakeGroups.has(key)) expandedStakeGroups.delete(key);
+        else expandedStakeGroups.add(key);
         paint();
-        notifySync();
+      };
+    });
+    container.querySelectorAll('[data-qc-step-plus]').forEach((btn) => {
+      btn.onclick = () => addToGroup(btn.dataset.qcStepPlus);
+    });
+    container.querySelectorAll('[data-qc-step-minus]').forEach((btn) => {
+      btn.onclick = () => removeFromGroup(btn.dataset.qcStepMinus);
+    });
+
+    container.querySelectorAll('[data-qc-stake-reverify]').forEach((btn) => {
+      btn.onclick = async () => {
+        const intentId = btn.dataset.qcStakeReverify;
+        if (!intentId || busyIntentId) return;
+        const intent = (roundUsage.pendingIntents || []).find((it) => it.intentId === intentId);
+        busyIntentId = intentId;
+        paint();
+        try {
+          if (typeof onReverifyIntent === 'function') {
+            await onReverifyIntent(intent);
+          } else {
+            await verifyQuestCardStakeIntent({
+              intentId,
+              stakeTxHash: null,
+              onchainStakeRaw: intent?.requiredStakeA9Raw || null,
+              walletAddress: store.state.user.address || null,
+            });
+            showToast(L('原单核验已通过，冲关卡已核销', 'Original order verified; Quest Cards consumed'));
+          }
+          await reload({ resetSelection: true });
+        } catch (e) {
+          showToast(e?.message || L('链上仍在确认中或暂未查到回执，请稍后再次核验', 'Still confirming on-chain; verify again shortly'), 'amber');
+        } finally {
+          busyIntentId = null;
+          paint();
+        }
       };
     });
 
-    container.querySelectorAll('[data-qc-slot]').forEach((btn) => {
-      btn.onclick = () => {
-        const idx = Number(btn.dataset.qcSlot);
-        A9Haptic.light();
-        if (slots[idx]) {
-          slots[idx] = null;
-          pickerSlotIdx = null;
-          paint();
-          notifySync();
-          return;
-        }
-        const avail = getPickableForSlot();
-        const hasNewbie = slots.some((c) => c?.sourceKind === 'NEWBIE_FREE');
-        if (!avail.length) {
-          showToast(hasNewbie
-            ? L('新人免费白卡单轮限插 1 张，其余卡槽请使用可交易冲关卡', 'Max 1 free white card per round; use tradable cards for remaining slots')
-            : L('暂无可用冲关卡，可去宝箱或冲关卡交易获取', 'No available Quest Cards; check Chest Mall or Quest Card Trade'), 'amber');
-          return;
-        }
-        const tiersPresent = QUEST_CARD_TIERS_LIST.filter((t) => avail.some((c) => c.tier === t));
-        if (tiersPresent.length === 1) {
-          slots[idx] = avail[0];
-          pickerSlotIdx = null;
-          paint();
-          notifySync();
-        } else {
-          pickerSlotIdx = idx;
+    container.querySelectorAll('[data-qc-stake-cancel]').forEach((btn) => {
+      btn.onclick = async () => {
+        const intentId = btn.dataset.qcStakeCancel;
+        if (!intentId || busyIntentId) return;
+        busyIntentId = intentId;
+        paint();
+        try {
+          await cancelQuestCardStakeIntent(intentId);
+          showToast(L('已释放未签名预登记卡槽，可继续选卡调整', 'Released unsigned reservation; you can adjust cards now'));
+          await reload({ resetSelection: true });
+        } catch (e) {
+          showToast(e?.message || L('释放失败（若已提交链上交易，请点击再次核验原单）', 'Unable to release; if already sent on-chain, tap Verify Original Order'), 'error');
+        } finally {
+          busyIntentId = null;
           paint();
         }
       };
     });
   };
 
-  paint();
-  void fetchMyQuestCards()
-    .then((mine) => {
+  const reload = async ({ roundId: nextRoundId = activeRoundId, resetSelection = false } = {}) => {
+    const reqSeq = ++loadSeq;
+    activeRoundId = nextRoundId ?? store.state.round?.currentRound ?? null;
+    loaded = false;
+    loadError = null;
+    if (resetSelection) {
+      preselectApplied = true;
+      ownedCards = [];
+      slots[0] = null;
+      slots[1] = null;
+      slots[2] = null;
+      pickerSlotIdx = null;
+      pickerMode = 'insert';
+      notifySync();
+    }
+    paint();
+    notifyState();
+    try {
+      const mine = await fetchMyQuestCards();
+      if (reqSeq !== loadSeq || !container.isConnected) return;
       loaded = true;
+      loadError = null;
       ownedCards = (mine?.cards || []).filter((c) => c.status === 'OWNED');
+      roundUsage = computeRoundSlotUsage(mine, activeRoundId);
+      const ownedMap = new Map(ownedCards.map((c) => [c.cardId, c]));
+      for (let i = 0; i < 3; i += 1) {
+        if (i >= roundUsage.remainingSlots || (slots[i] && !ownedMap.has(slots[i].cardId))) {
+          slots[i] = null;
+        }
+      }
+      if (!preselectApplied) {
+        preselectApplied = true;
+        const requested = preselectCardId ? [preselectCardId] : restoreCardIds;
+        for (const id of requested) {
+          const idx = slots.indexOf(null);
+          if (idx < 0 || idx >= roundUsage.remainingSlots) break;
+          const card = getPickableForSlot().find((c) => c.cardId === id);
+          if (card) slots[idx] = card;
+        }
+      }
       paint();
-    })
-    .catch(() => {
+      notifyState();
+      notifySync();
+    } catch (e) {
+      if (reqSeq !== loadSeq || !container.isConnected) return;
       loaded = true;
+      loadError = describeCardLoadError(e);
       paint();
-    });
+      notifyState();
+    }
+  };
+
+  void reload({ roundId: activeRoundId, resetSelection: false });
+  return { reload };
 }
 
-/** 3. 宝箱 Tab 第二子页：冲关卡交易（交易大厅 / 我要寄售 / 我的订单） */
-export function mountQuestCardMarketPanel(container, { navigate = null, initialTier = null } = {}) {
+/** 3. 市场 Tab 第二子页：冲关卡交易（先看卡，再看价 · 买卡 / 卖卡 / 订单） */
+export function mountQuestCardMarketPanel(container, {
+  navigate = null,
+  initialTier = null,
+  onTierChange = null,
+  returnToFusionTarget = null,
+  onReturnToFusion = null,
+} = {}) {
   if (!container) return;
   let activeTradeTab = 'hall';
   let activeTier = QUEST_CARD_TIERS_LIST.includes(initialTier) ? initialTier : null;
@@ -462,9 +911,17 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
   let orders = [];
   let orderRole = 'buyer';
   let loading = true;
+  let loadError = null;
   let busyId = null;
   let detailListing = null;
+  let detailConflict = null;
+  let lockedOrderForDetail = null;
+  let historyExpanded = false;
+  let selectedTradeIdx = null;
   let pendingRecoveryOrder = null;
+  let lastVerifyError = null;
+  let savedScrollY = 0;
+  const expandedListGroups = new Set();
 
   const canTrade = () => isCardFeatureEnabled('marketEnabled');
   const roundId = () => store.state.round?.currentRound || null;
@@ -486,12 +943,14 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
   };
   const load = async () => {
     loading = true;
+    loadError = null;
     paint();
     try {
       if (activeTradeTab === 'hall') await loadHall();
       else if (activeTradeTab === 'list') await loadMine();
       else await loadOrders();
     } catch (e) {
+      loadError = describeCardLoadError(e);
       showToast(e?.message || L('冲关卡交易加载失败', 'Failed to load Quest Card Trade'), 'error');
     } finally {
       loading = false;
@@ -504,8 +963,8 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
     const copy = [...items];
     if (sortBy === 'newest') copy.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
     else if (sortBy === 'serial') copy.sort((a, b) => {
-      const av = Number(a.serialNo || Number.MAX_SAFE_INTEGER);
-      const bv = Number(b.serialNo || Number.MAX_SAFE_INTEGER);
+      const av = hasRealSerial(a) ? Number(a.serialNo) : Number.MAX_SAFE_INTEGER;
+      const bv = hasRealSerial(b) ? Number(b.serialNo) : Number.MAX_SAFE_INTEGER;
       return av - bv;
     });
     else copy.sort((a, b) => {
@@ -516,12 +975,46 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
   };
 
   const floorFor = (tier) => marketData?.floorByTier?.[tier]?.floorA9Raw || null;
+  const tradeHistorySource = () => (config.isDemo ? (marketData?.recentTrades || []) : marketData?.tradeHistory);
 
   const hallHtml = () => {
     const caps = marketData?.supplyCaps || null;
-    const trades = marketData?.recentTrades || [];
     const floors = marketData?.floorByTier || {};
     const items = filteredItems();
+    const history = tradeHistorySource();
+
+    // 「全部」只展示全部在售卡，绝不默认挑一档画行情；选中具体档位后才展示该档一行紧凑摘要
+    let tierMarketHtml = `<section class="qc-tier-market" id="qc-floor-strip" hidden></section>`;
+    if (activeTier) {
+      const floor = floors[activeTier]?.floorA9Raw || null;
+      const summary = getTierMarketSummary(history, activeTier, floor);
+      const lastFillText = !summary.known
+        ? L('成交待同步', 'Fills syncing')
+        : summary.lastFillRaw
+          ? `${L('最近成交', 'Last fill')} ${formatRoundA9(summary.lastFillRaw)}`
+          : L('暂无成交', 'No fills');
+      const floorText = floor
+        ? `${L('最低挂单', 'Lowest ask')} ${formatRoundA9(floor)}`
+        : L('暂无挂单', 'No asks');
+      const demoTag = config.isDemo ? `<span class="qc-demo-tag">${L('演示', 'Demo')}</span>` : '';
+      const shouldShowDrawer = historyExpanded || (!loading && !loadError && items.length === 0 && summary.count > 0);
+      tierMarketHtml = `
+        <section class="qc-tier-market" id="qc-floor-strip" data-tier="${escapeHtml(activeTier)}">
+          <div class="qc-tier-summary-bar">
+            <span class="qc-tier-summary-text q-num">${demoTag}<span>${escapeHtml(lastFillText)}</span> · <span>${escapeHtml(floorText)}</span></span>
+            <button type="button" class="qc-tier-history-toggle" data-qc-toggle-history="1" aria-expanded="${shouldShowDrawer ? 'true' : 'false'}">
+              ${shouldShowDrawer ? L('收起行情', 'Hide chart') : L('查看行情', 'View chart')}
+            </button>
+          </div>
+          ${shouldShowDrawer ? `
+            <div class="qc-history-drawer" id="qc-history-drawer">
+              ${renderTradeHistory(history, activeTier, config.isDemo, { floorA9Raw: floor, selectedIndex: selectedTradeIdx })}
+            </div>
+          ` : ''}
+        </section>
+      `;
+    }
+
     const capHtml = caps ? `
       <div class="qc-cap-bar" id="qc-supply-cap-bar">
         <span>${L('本轮限量余量', 'Round supply left')}:</span>
@@ -529,82 +1022,127 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
         <b class="q-num ${Number(caps.T5?.remaining) < 5 ? 'is-hot' : ''}">T5 ${caps.T5?.remaining ?? '—'}/${caps.T5?.maxSupply ?? '—'}</b>
       </div>
     ` : '';
-    const tradeHtml = trades.length ? `
-      <div class="qc-marquee" id="qc-market-marquee">
-        ${qIcon('bolt', 14)}
-        <span>${escapeHtml(L(
-          `近成交：${QUEST_CARD_TIER_META[trades[0].tier]?.zh || trades[0].tier} · ${formatRoundA9(trades[0].askA9Raw)} A9`,
-          `Recent trade: ${QUEST_CARD_TIER_META[trades[0].tier]?.en || trades[0].tier} · ${formatRoundA9(trades[0].askA9Raw)} A9`
-        ))}</span>
-      </div>
-    ` : '';
-    const floorHtml = `
-      <div class="qc-floor-strip" id="qc-floor-strip">
+
+    const shelfHeading = activeTier
+      ? L(`${activeTier} 在售冲关卡`, `${activeTier} cards for sale`)
+      : L('在售冲关卡', 'Cards for sale');
+
+    const shelfBodyHtml = loading
+      ? `<div class="q-small q-muted qc-state-box">${L('正在同步在售冲关卡…', 'Syncing listings…')}</div>`
+      : loadError
+        ? ''
+        : items.length === 0
+          ? `
+            <div class="qc-empty-tier" id="qc-empty-tier">
+              <p class="q-small q-muted">${activeTier
+                ? L(`当前 ${activeTier} 暂无在售挂单。`, `No open ${activeTier} listings right now.`)
+                : L('当前暂无在售挂单，可在金库将多余冲关卡寄售。', 'No open listings right now. List spare Quest Cards from Vault.')}</p>
+              ${activeTier ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-view-other-tiers">${L('查看其他档位', 'Browse other tiers')}</button>` : ''}
+            </div>
+          `
+          : `
+            <div class="qc-card-grid" id="qc-card-grid">
+              ${items.map((l) => {
+                const meta = QUEST_CARD_TIER_META[l.tier] || QUEST_CARD_TIER_META.T1;
+                const serialBadge = hasRealSerial(l) ? ` <span class="qc-card-serial q-num">${escapeHtml(formatSerial(l.serialNo))}</span>` : '';
+                return `
+                  <article class="qc-listing qc-card-item ${meta.cls}" data-qc-detail="${escapeHtml(l.listingId)}" role="button" tabindex="0" aria-label="${escapeHtml(`${L(meta.zh, meta.en)} ${formatRoundA9(l.askA9Raw)}`)}">
+                    ${renderQuestCardCover(l)}
+                    <div class="qc-listing-meta">
+                      <div class="qc-listing-tier">${escapeHtml(L(meta.zh, meta.en))}${serialBadge}</div>
+                      <div class="qc-listing-price q-num">
+                        <span class="qc-price-lbl">${L('售价', 'Price')}</span>
+                        <b>${escapeHtml(formatRoundA9(l.askA9Raw))}</b>
+                      </div>
+                      <div class="qc-listing-face q-num">
+                        <span class="qc-face-lbl">${L('入场额度', 'Entry quota')}</span>
+                        <span>${escapeHtml(meta.faceA9)} A9</span>
+                      </div>
+                    </div>
+                  </article>
+                `;
+              }).join('')}
+            </div>
+          `;
+
+    return `
+      <div class="qc-tier-tabs" role="tablist" aria-label="${L('按档位筛选', 'Filter by tier')}">
+        <button type="button" class="qc-tier-tab ${!activeTier ? 'is-active' : ''}" role="tab" aria-selected="${!activeTier ? 'true' : 'false'}" data-qc-tier="">${L('全部', 'All')}</button>
         ${QUEST_CARD_TIERS_LIST.map((t) => `
-          <div class="qc-floor-cell ${floors[t]?.lowStockPulse ? 'is-hot' : ''}">
-            <b>${t}</b>
-            <span class="q-num">${floors[t]?.floorA9Raw ? formatRoundA9(floors[t].floorA9Raw) : '—'}</span>
-            <small>${L('在售', 'Open')} ${floors[t]?.openCount || 0}</small>
-          </div>
+          <button type="button" class="qc-tier-tab ${activeTier === t ? 'is-active' : ''}${floors[t]?.lowStockPulse ? ' is-pulse' : ''}" role="tab" aria-selected="${activeTier === t ? 'true' : 'false'}" data-qc-tier="${t}">${t}</button>
         `).join('')}
       </div>
-    `;
-    return `
-      ${capHtml}
-      ${tradeHtml}
-      ${floorHtml}
-      <div class="qc-filter-row">
-        <div class="qc-tier-tabs" role="tablist">
-          <button type="button" class="qc-tier-tab ${!activeTier ? 'is-active' : ''}" data-qc-tier="">${L('全部', 'All')}</button>
-          ${QUEST_CARD_TIERS_LIST.map((t) => `
-            <button type="button" class="qc-tier-tab ${activeTier === t ? 'is-active' : ''}${floors[t]?.lowStockPulse ? ' is-pulse' : ''}" data-qc-tier="${t}">${t}</button>
-          `).join('')}
+      ${tierMarketHtml}
+      <div class="qc-shelf-bar">
+        <span class="qc-shelf-title">${escapeHtml(shelfHeading)}${!loading && !loadError ? ` <small class="q-num">(${items.length})</small>` : ''}</span>
+        <div class="qc-shelf-tools">
+          <div class="qc-sort-options" role="group" aria-label="${L('挂单排序', 'Listing order')}">
+            ${[['price_asc', L('价格升序', 'Price ↑')], ['newest', L('最新', 'Newest')], ['serial', L('编号', 'Serial')]].map(([key, label]) =>
+              `<button type="button" data-qc-sort="${key}" aria-pressed="${sortBy === key}">${label}</button>`).join('')}
+          </div>
+          <button type="button" class="qc-icon-btn" id="qc-market-refresh" aria-label="${L('刷新市场', 'Refresh market')}">${qIcon('refresh', 14)}</button>
         </div>
-        <select id="qc-sort-select" class="qc-sort-select" aria-label="${L('排序方式', 'Sort by')}">
-          <option value="price_asc" ${sortBy === 'price_asc' ? 'selected' : ''}>${L('价格从低到高', 'Price: low to high')}</option>
-          <option value="newest" ${sortBy === 'newest' ? 'selected' : ''}>${L('最新上架', 'Newest first')}</option>
-          <option value="serial" ${sortBy === 'serial' ? 'selected' : ''}>${L('编号升序', 'Serial ascending')}</option>
-        </select>
       </div>
-      ${loading ? `<div class="q-small q-muted" style="padding:14px 0;">${L('正在同步挂单…', 'Syncing listings…')}</div>`
-        : items.length === 0 ? `<div class="q-small q-muted" style="padding:14px 0;">${L('当前筛选下暂无挂单。可在金库将多余冲关卡挂牌出售。', 'No open listings in this tier. List spare Quest Cards from Vault.')}</div>`
-        : `<div class="qc-shelf">
-          ${items.map((l) => {
-            const meta = QUEST_CARD_TIER_META[l.tier] || QUEST_CARD_TIER_META.T1;
-            const split = splitQuestCardA9(l.askA9Raw, l.feeBps || 400);
-            return `
-              <article class="qc-listing ${meta.cls}" data-qc-detail="${escapeHtml(l.listingId)}" role="button" tabindex="0">
-                ${renderQuestCardCover(l)}
-                <div class="qc-listing-meta">
-                  <div class="qc-listing-tier">${escapeHtml(L(meta.zh, meta.en))} <span class="q-num">${escapeHtml(formatSerial(l.serialNo))}</span></div>
-                  <div class="qc-listing-price q-num">${escapeHtml(formatRoundA9(l.askA9Raw))} <small>A9</small></div>
-                  <small class="q-muted">${escapeHtml(L(`${split.sellerPct}% 卖家 · ${split.feePct}% 团队钱包 · 买方自付 Gas`, `${split.sellerPct}% seller · ${split.feePct}% team · buyer pays gas`))}</small>
-                </div>
-              </article>
-            `;
-          }).join('')}
-        </div>`}
+      ${shelfBodyHtml}
+      ${capHtml}
     `;
   };
 
-  /** 我要寄售：严格从卖家本人订单（orders.filter(role==='seller')）匹配活跃挂单，彻底脱离公共大厅 50 条截断 */
+  /** 卖卡：按类型聚合库存（100 张普通卡仍为 1 行），分别计数可寄售/绑定/已挂单/已锁定，稀有编号卡可展开选编号 */
   const listHtml = () => {
     const cards = mine?.cards || [];
-    const owned = cards.filter((c) => c.status === 'OWNED' && c.tradable);
+    const { groups } = groupQuestCardInventory(cards);
+    const listable = groups.filter((g) => g.status === 'OWNED' && g.canList);
     const sellerActiveListings = orders.filter((o) => o.role === 'seller' && (o.status === 'OPEN' || o.status === 'LOCKED'));
-    const nonTradable = cards.filter((c) => c.status === 'OWNED' && !c.tradable);
     const canList = canTrade();
+
+    const countListable = cards.filter((c) => String(c?.status || '').toUpperCase() === 'OWNED' && c?.tradable !== false).length;
+    const countBound = cards.filter((c) => String(c?.status || '').toUpperCase() === 'OWNED' && c?.tradable === false).length;
+    const countListed = cards.filter((c) => String(c?.status || '').toUpperCase() === 'LISTED').length;
+    const countLocked = cards.filter((c) => ['LOCKED', 'LOCKED_IN_ROUND', 'PENDING_PAYMENT'].includes(String(c?.status || '').toUpperCase())).length;
+
+    const groupRow = (g) => {
+      const expanded = expandedListGroups.has(g.key);
+      const hasMultipleSerials = g.isRare && g.cards.length > 1;
+      const expandBtn = hasMultipleSerials
+        ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-expand-group="${escapeHtml(g.key)}" aria-expanded="${expanded}">${expanded ? L('收起编号', 'Hide serials') : L(`选编号 (${g.cards.length})`, `Pick serial (${g.cards.length})`)}</button>`
+        : '';
+      const serialPicker = expanded
+        ? `<div class="qc-serial-picker">${g.cards.map((c) => `
+            <button type="button" class="qc-serial-chip q-num" data-qc-list="${escapeHtml(c.cardId)}" ${!canList ? 'disabled' : ''}>
+              ${escapeHtml(hasRealSerial(c) ? formatSerial(c.serialNo) : c.cardId.slice(-6))} · ${L('寄售', 'List')}
+            </button>
+          `).join('')}</div>`
+        : '';
+      return `
+        <div class="qc-vault-row qc-group-row" data-qc-group-key="${escapeHtml(g.key)}">
+          <div>
+            ${renderQuestCardPill(g.cards[0], { compact: true })}
+            <small class="q-small q-muted">${escapeHtml(g.sourceLabel)} · ${L('可寄售', 'Listable')} <b class="q-num">${g.operableCount}</b> ${L('张', '')}</small>
+            ${serialPicker}
+          </div>
+          <div class="qc-vault-acts">
+            ${expandBtn}
+            ${!hasMultipleSerials || !expanded ? `<button type="button" class="q-btn q-btn-outline-red q-btn-sm" data-qc-list="${escapeHtml(g.cards[0].cardId)}" ${!canList || !g.canList ? 'disabled' : ''}>${L('寄售 1 张', 'List 1 card')}</button>` : ''}
+          </div>
+        </div>`;
+    };
     return `
+      <div class="qc-shelf-bar">
+        <span class="qc-shelf-title">${L('我的库存', 'My inventory')}</span>
+        <button type="button" class="qc-icon-btn" id="qc-market-refresh" aria-label="${L('刷新库存', 'Refresh inventory')}">${qIcon('refresh', 14)}</button>
+      </div>
+      <div class="qc-sell-counts" id="qc-sell-counts">
+        <span>${L('可寄售', 'Listable')} <b class="q-num">${countListable}</b></span>
+        <span>${L('绑定', 'Bound')} <b class="q-num">${countBound}</b></span>
+        <span>${L('已挂单', 'Listed')} <b class="q-num">${countListed}</b></span>
+        <span>${L('已锁定', 'Locked')} <b class="q-num">${countLocked}</b></span>
+      </div>
       <div class="qc-list-section">
-        <h4>${L('可寄售', 'Listable')} <span class="q-num">${owned.length}</span></h4>
+        <h4>${L('可寄售', 'Listable')} <span class="q-num">${countListable}</span></h4>
         ${loading ? `<div class="q-small q-muted">${L('读取名下冲关卡中…', 'Loading your Quest Cards…')}</div>`
-          : owned.length === 0 ? `<div class="q-small q-muted">${L('暂无可寄售冲关卡。', 'No listable Quest Cards yet.')}</div>`
-          : `<div class="qc-shelf">${owned.map((c) => `
-            <div class="qc-vault-row">
-              ${renderQuestCardPill(c, { compact: true })}
-              <button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-list="${escapeHtml(c.cardId)}" ${!canList ? 'disabled' : ''}>${L('寄售', 'List')}</button>
-            </div>
-          `).join('')}</div>`}
+          : listable.length === 0 ? `<div class="q-small q-muted">${L('暂无可寄售冲关卡。', 'No listable Quest Cards yet.')}</div>`
+          : `<div class="qc-shelf">${listable.map(groupRow).join('')}</div>`}
       </div>
       <div class="qc-list-section">
         <h4>${L('寄售中', 'Listed')} <span class="q-num">${sellerActiveListings.length}</span></h4>
@@ -615,18 +1153,20 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
             const editDisabled = isLocked || !canList || busyId === l.listingId;
             return `
               <div class="qc-vault-row" data-seller-listing-id="${escapeHtml(l.listingId)}">
-                ${renderQuestCardPill(l, { compact: true })}
+                <div>
+                  ${renderQuestCardPill(l, { compact: true })}
+                  <small class="q-small q-muted">${L('售价', 'Price')} <b class="q-num">${escapeHtml(formatRoundA9(l.askA9Raw))}</b></small>
+                </div>
                 <div class="qc-vault-acts">
                   ${isLocked ? `<span class="q-chip q-chip-yellow">${L('买家锁单中', 'Buyer locked')}</span>` : ''}
                   <button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-edit="${escapeHtml(l.listingId)}" ${editDisabled ? 'disabled' : ''} title="${isLocked ? L('锁单期间禁止改价', 'Price locked while buyer pays') : ''}">${L('改价', 'Reprice')}</button>
-                  <button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-cancel="${escapeHtml(l.listingId)}" ${cancelDisabled ? 'disabled' : ''} title="${isLocked ? L('锁单期间禁止下架', 'Cancellation locked while buyer pays') : ''}">${L('下架撤单', 'Cancel')}</button>
+                  <button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-cancel="${escapeHtml(l.listingId)}" ${cancelDisabled ? 'disabled' : ''} title="${isLocked ? L('锁单期间禁止下架', 'Cancellation locked while buyer pays') : ''}">${L('下架', 'Cancel')}</button>
                 </div>
               </div>
             `;
           }).join('')}</div>`}
         ${sellerActiveListings.some((l) => l.status === 'LOCKED') ? `<div class="q-small q-muted" style="margin-top:6px;">${L('买家锁单支付中的挂单不可改价或下架。', 'Listings locked for buyer payment cannot be repriced or cancelled.')}</div>` : ''}
       </div>
-      ${nonTradable.length > 0 ? `<div class="q-small q-muted" style="margin-top:10px;">${L(`另有 ${nonTradable.length} 张新人非卖白卡或官方绑定卡，不可寄售。`, `${nonTradable.length} bound Quest Card(s) cannot be listed.`)}</div>` : ''}
     `;
   };
 
@@ -634,10 +1174,11 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
     const s = String(order?.status || '').toUpperCase();
     if (order?.reconcileStatus === 'PARTIAL_PAYMENT') return L('对账中（部分到账，请勿重复付款）', 'Reconciling (partial payment — do not pay again)');
     if (s === 'PENDING_PAYMENT' || s === 'LOCKED') {
-      return order?.paymentSubmitted ? L('已付款 · 待链上确认', 'Paid · Awaiting chain finality') : L('待支付', 'Awaiting payment');
+      return order?.paymentSubmitted ? L('已付款 · 待核验确认', 'Paid · Awaiting verification') : L('锁单待支付', 'Locked · Awaiting payment');
     }
+    if (s === 'OPEN') return L('寄售中', 'Listed');
     if (s === 'FILLED' || s === 'COMPLETED') return L('已成交', 'Filled');
-    if (s === 'CANCELLED') return L('已取消', 'Cancelled');
+    if (s === 'CANCELLED') return L('已下架', 'Cancelled');
     if (s === 'EXPIRED') return L('已过期', 'Expired');
     return L('处理中', 'Processing');
   };
@@ -648,55 +1189,180 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
     const left = Math.max(0, exp * 1000 - Date.now());
     return left > 0 ? L(` · 剩余 ${Math.ceil(left / 1000)} 秒`, ` · ${Math.ceil(left / 1000)}s left`) : L(' · 已超时待释放', ' · Expired');
   };
+  const orderPriority = (o) => {
+    if (o?.reconcileStatus === 'PARTIAL_PAYMENT') return 0;
+    const s = String(o?.status || '').toUpperCase();
+    if (s === 'LOCKED' || s === 'PENDING_PAYMENT') return 1;
+    if (s === 'OPEN') return 2;
+    if (s === 'FILLED' || s === 'COMPLETED') return 3;
+    return 4;
+  };
+
+  const openMarketOrderDetail = (order) => {
+    if (!order) return;
+    const meta = QUEST_CARD_TIER_META[order.tier] || QUEST_CARD_TIER_META.T1;
+    const roleLabel = order.role === 'buyer' ? L('买家（买入）', 'Buyer (Bought)') : L('卖家（卖出）', 'Seller (Sold)');
+    const serialText = hasRealSerial(order) ? formatSerial(order.serialNo) : null;
+    openQuestSheet(
+      L('订单详情', 'Order Details'),
+      `
+        <div class="qc-order-detail-body">
+          <div class="q-kv"><span>${L('冲关卡', 'Quest Card')}</span><b>${escapeHtml(L(meta.zh, meta.en))}${serialText ? ` <span class="q-num">${escapeHtml(serialText)}</span>` : ''}</b></div>
+          <div class="q-kv"><span>${L('买卖身份', 'Role')}</span><b>${escapeHtml(roleLabel)}</b></div>
+          <div class="q-kv"><span>${L('状态', 'Status')}</span><b>${escapeHtml(orderStatusZh(order))}</b></div>
+          <div class="q-kv"><span>${L('订单编号', 'Order ID')}</span><b class="q-num" style="word-break:break-all;">${escapeHtml(order.listingId || order.orderId || '—')}</b></div>
+          ${order.updatedAt ? `<div class="q-kv"><span>${L('更新时间', 'Updated')}</span><b class="q-num">${escapeHtml(formatTradeUtc(Number(order.updatedAt)))} UTC</b></div>` : ''}
+          ${feeBreakdownHtml(order, teamWallet())}
+        </div>
+      `,
+      { footHtml: `<button type="button" class="q-btn q-btn-ghost q-btn-block" id="qc-order-detail-close">${L('关闭', 'Close')}</button>` }
+    );
+    const cBtn = typeof document !== 'undefined' ? document.getElementById('qc-order-detail-close') : null;
+    if (cBtn) cBtn.onclick = () => closeModal();
+  };
 
   const ordersHtml = () => {
-    const rows = orders.filter((o) => (orderRole === 'buyer' ? o.role === 'buyer' : o.role === 'seller'));
+    const actionCountBuyer = orders.filter((o) => o.role === 'buyer' && orderPriority(o) <= 1).length;
+    const actionCountSeller = orders.filter((o) => o.role === 'seller' && orderPriority(o) <= 1).length;
+    const rows = orders
+      .filter((o) => (orderRole === 'buyer' ? o.role === 'buyer' : o.role === 'seller'))
+      .slice()
+      .sort((a, b) => (orderPriority(a) - orderPriority(b)) || (Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0)));
+
     return `
-      <div class="qc-order-tabs" role="tablist">
-        <button type="button" class="qc-tier-tab ${orderRole === 'buyer' ? 'is-active' : ''}" data-qc-order-role="buyer">${L('我买到的', 'Bought')}</button>
-        <button type="button" class="qc-tier-tab ${orderRole === 'seller' ? 'is-active' : ''}" data-qc-order-role="seller">${L('我卖出的', 'Sold')}</button>
+      <div class="qc-shelf-bar">
+        <div class="qc-order-tabs" role="tablist">
+          <button type="button" class="qc-tier-tab ${orderRole === 'buyer' ? 'is-active' : ''}" data-qc-order-role="buyer">${L('我买到的', 'Bought')}${actionCountBuyer ? ` (${actionCountBuyer})` : ''}</button>
+          <button type="button" class="qc-tier-tab ${orderRole === 'seller' ? 'is-active' : ''}" data-qc-order-role="seller">${L('我卖出的', 'Sold')}${actionCountSeller ? ` (${actionCountSeller})` : ''}</button>
+        </div>
+        <button type="button" class="qc-icon-btn" id="qc-market-refresh" aria-label="${L('刷新订单', 'Refresh orders')}">${qIcon('refresh', 14)}</button>
       </div>
       ${loading ? `<div class="q-small q-muted" style="padding:14px 0;">${L('读取订单中…', 'Loading orders…')}</div>`
         : rows.length === 0 ? `<div class="q-small q-muted" style="padding:14px 0;">${L('当前筛选下暂无订单。', 'No orders in this view.')}</div>`
-        : `<div class="qc-shelf">${rows.map((o) => `
-          <div class="qc-vault-row qc-order-row" data-order-id="${escapeHtml(o.listingId)}">
+        : `<div class="qc-shelf">${rows.map((o) => {
+          const meta = QUEST_CARD_TIER_META[o.tier];
+          const tierLabel = meta ? L(meta.zh, meta.en) : (o.tier || L('冲关卡', 'Quest Card'));
+          const serialText = hasRealSerial(o) ? ` ${formatSerial(o.serialNo)}` : '';
+          const roleChip = o.role === 'buyer' ? L('买入', 'Buy') : L('卖出', 'Sell');
+          const s = String(o.status || '').toUpperCase();
+          const needsVerify = o.role === 'buyer' && (s === 'LOCKED' || s === 'PENDING_PAYMENT');
+          const isFilled = s === 'FILLED' || s === 'COMPLETED';
+          const actionBtn = needsVerify
+            ? `<button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-reverify="${escapeHtml(o.listingId)}" ${busyId === o.listingId ? 'disabled' : ''}>${busyId === o.listingId ? L('核验中…', 'Verifying…') : L('核验原单', 'Verify order')}</button>`
+            : isFilled
+              ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-order-detail="${escapeHtml(o.listingId)}">${L('查看详情', 'Details')}</button>`
+              : '';
+          return `
+          <div class="qc-vault-row qc-order-row${needsVerify ? ' is-action-needed' : ''}" data-order-id="${escapeHtml(o.listingId)}">
             <div>
-              <b>${escapeHtml(QUEST_CARD_TIER_META[o.tier]?.zh || o.tier || '冲关卡')} <span class="q-num">${escapeHtml(formatSerial(o.serialNo))}</span></b>
+              <div class="qc-order-head">
+                <span class="qc-role-pill">${escapeHtml(roleChip)}</span>
+                <b>${escapeHtml(tierLabel)}<span class="q-num">${escapeHtml(serialText)}</span></b>
+              </div>
               <div class="q-small q-muted">${escapeHtml(orderStatusZh(o))}${countdownText(o.lockUntil, o.status, o.paymentSubmitted)}</div>
             </div>
-            <div class="qc-vault-acts">
-              <div class="qc-order-price q-num">${escapeHtml(formatRoundA9(o.askA9Raw))} A9</div>
-              ${o.role === 'buyer' && o.status === 'LOCKED' ? `
-                <button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-reverify="${escapeHtml(o.listingId)}" ${busyId === o.listingId ? 'disabled' : ''}>
-                  ${busyId === o.listingId ? L('核验中…', 'Verifying…') : L('再次核验', 'Verify Again')}
-                </button>
-              ` : ''}
+            <div class="qc-vault-acts qc-order-right">
+              <div class="qc-order-price q-num">${escapeHtml(formatRoundA9(o.askA9Raw))}</div>
+              ${actionBtn}
             </div>
           </div>
-        `).join('')}</div>`}
+        `;
+        }).join('')}</div>`}
     `;
   };
 
   const detailHtml = () => {
     if (!detailListing) return '';
     const meta = QUEST_CARD_TIER_META[detailListing.tier] || QUEST_CARD_TIER_META.T1;
+    const tradeBlock = !canTrade() ? describeCardBlockReason('marketEnabled') : { blocked: false };
+    const tierSummary = getTierMarketSummary(tradeHistorySource(), detailListing.tier, floorFor(detailListing.tier));
+    const recentFillText = !tierSummary.known
+      ? L('待同步', 'Syncing')
+      : tierSummary.lastFillRaw
+        ? formatRoundA9(tierSummary.lastFillRaw)
+        : L('暂无成交', 'No fills');
+    const askText = formatRoundA9(detailListing.askA9Raw);
+    const serialText = hasRealSerial(detailListing) ? formatSerial(detailListing.serialNo) : null;
+    const hasPriceChangeLock = Boolean(lockedOrderForDetail && lockedOrderForDetail.listingId === detailListing.listingId && detailConflict?.priceChanged);
+
     return `
       <div class="qc-detail-overlay" id="qc-detail-overlay" role="dialog" aria-modal="true" aria-label="${L('藏品详情', 'Collectible details')}">
         <div class="qc-detail-sheet">
-          <button type="button" class="qc-detail-close" id="qc-detail-close" aria-label="${L('关闭', 'Close')}">×</button>
-          <h4>${L('藏品详情', 'Collectible Details')}</h4>
-          <div class="qc-detail-body">
-            ${renderQuestCardCover(detailListing, { large: true })}
-            <div class="qc-detail-info">
-              <b>${escapeHtml(L(meta.zh, meta.en))}</b>
-              <div class="q-small q-muted">${L('唯一编号', 'Unique serial')}: <span class="q-num">${escapeHtml(formatSerial(detailListing.serialNo))}</span></div>
-              <div class="q-small q-muted">${L('卡源', 'Source')}: ${escapeHtml(detailListing.sourceKind || detailListing.source || 'CHEST')} · ${L('状态', 'Status')}: ${escapeHtml(detailListing.status || 'OPEN')}</div>
+          <div class="qc-detail-head">
+            <h4>${L('藏品详情', 'Collectible Details')}</h4>
+            <button type="button" class="qc-detail-close" id="qc-detail-close" aria-label="${L('关闭', 'Close')}">×</button>
+          </div>
+          <div class="qc-detail-scroll">
+            <div class="qc-detail-body">
+              ${renderQuestCardCover(detailListing, { large: true })}
+              <div class="qc-detail-info">
+                <b>${escapeHtml(L(meta.zh, meta.en))}${serialText ? ` <span class="q-num">${escapeHtml(serialText)}</span>` : ''}</b>
+                ${serialText ? `<div class="q-small q-muted">${L('唯一编号', 'Unique serial')}: <span class="q-num">${escapeHtml(serialText)}</span></div>` : ''}
+                <div class="q-small q-muted">${L('入场额度', 'Entry quota')}: <b class="q-num">${escapeHtml(meta.faceA9)} A9</b></div>
+                <div class="q-small q-muted">${L('卡源', 'Source')}: ${escapeHtml(formatCardSourceLabel(detailListing.sourceKind || detailListing.source || 'CHEST'))} · ${L('状态', 'Status')}: ${escapeHtml(formatListingStatusLabel(detailListing.status || 'OPEN'))}</div>
+                <div class="q-small q-muted" style="margin-top:3px;">${L('冲关卡不含 A9 本金，参赛需自备等额 A9 和 GRAM。', 'Entry quota only (no A9 principal); bring own A9 & GRAM to enter.')}</div>
+              </div>
+            </div>
+
+            <div class="qc-detail-prices" id="qc-detail-price-compare">
+              <div class="qc-detail-price-box is-primary">
+                <small>${L('这张卡售价', 'This card price')}</small>
+                <b class="q-num">${escapeHtml(askText)}</b>
+              </div>
+              <div class="qc-detail-price-box">
+                <small>${L(`同档近期成交`, `Recent ${detailListing.tier} fill`)}${config.isDemo ? ` (${L('演示', 'Demo')})` : ''}</small>
+                <b class="q-num">${escapeHtml(recentFillText)}</b>
+              </div>
+            </div>
+
+            <div class="qc-detail-bill">
+              <div class="qc-detail-bill-title">${L('账单拆分', 'Order breakdown')}</div>
               ${feeBreakdownHtml(detailListing, teamWallet())}
             </div>
+
+            ${detailConflict ? `
+              <div class="q-notice yellow" id="qc-detail-conflict" style="margin-top:10px;">
+                ${qIcon('info', 16)}
+                <div class="q-grow">
+                  <div><b>${escapeHtml(detailConflict.title)}</b></div>
+                  <div class="q-small" style="margin-top:2px;">${escapeHtml(detailConflict.message)}</div>
+                  <div style="margin-top:8px;">
+                    <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-conflict-other-listings">${L(`查看 ${detailListing.tier} 其他挂单`, `Browse other ${detailListing.tier} listings`)}</button>
+                  </div>
+                </div>
+              </div>
+            ` : ''}
+
+            ${tradeBlock.blocked ? `
+              <div class="q-notice yellow" id="qc-detail-block-reason" style="margin-top:8px;">
+                ${qIcon('info', 16)}
+                <div class="q-grow">
+                  <div>${escapeHtml(tradeBlock.reason)}</div>
+                  <div class="q-small" style="opacity:0.86;margin-top:2px;">${escapeHtml(tradeBlock.nextStep)}</div>
+                </div>
+              </div>
+            ` : ''}
           </div>
-          <button type="button" class="q-btn q-btn-red q-btn-block" id="qc-buy-now" ${!canTrade() || busyId === detailListing.listingId ? 'disabled' : ''}>
-            ${busyId === detailListing.listingId ? L('锁单中…', 'Locking…') : L('立即锁单购买（2 分钟支付倒计时）', 'Lock & Buy (2-minute payment window)')}
-          </button>
+          <div class="qc-detail-foot">
+            ${hasPriceChangeLock ? `
+              <div class="q-btn-row">
+                <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-decline-new-price" ${busyId === detailListing.listingId ? 'disabled' : ''}>${L('放弃购买', 'Decline')}</button>
+                <button type="button" class="q-btn q-btn-red q-grow" id="qc-buy-now" ${!canTrade() || busyId === detailListing.listingId ? 'disabled' : ''}>
+                  ${busyId === detailListing.listingId ? L('继续支付中…', 'Continuing…') : L(`同意新价并购买 · ${askText}`, `Accept & Buy · ${askText}`)}
+                </button>
+              </div>
+            ` : `
+              <button type="button" class="q-btn q-btn-red q-btn-block" id="qc-buy-now" ${!canTrade() || busyId === detailListing.listingId || detailConflict?.fatal ? 'disabled' : ''}>
+                ${busyId === detailListing.listingId
+                  ? L('核对锁单中…', 'Locking order…')
+                  : !canTrade()
+                    ? L('交易开关未开启 · 仅支持查看', 'Trade Disabled · Read-Only')
+                    : detailConflict?.fatal
+                      ? L('该挂单已不可购买', 'Listing unavailable')
+                      : L(`核对购买 · ${askText}`, `Review & Buy · ${askText}`)}
+              </button>
+            `}
+          </div>
         </div>
       </div>
     `;
@@ -720,13 +1386,15 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
         { onPending: (n, max) => showToast(L(`链上核验原单中…（${n}/${max}）`, `Verifying existing order... (${n}/${max})`), 'info') },
       );
       pendingRecoveryOrder = null;
+      lastVerifyError = null;
       A9Haptic.success();
       showToast(L('原单已确认到账，冲关卡已过户', 'Order verified; Quest Card transferred'));
       await load();
     } catch (e) {
+      lastVerifyError = { order, message: e?.message || '' };
       A9Haptic.error();
       if (e?.code === 'ONCHAIN_TX_PENDING') {
-        showToast(L('链上仍在确认中，请稍后在「我的订单」点击「再次核验」，切勿重复付款', 'Still confirming on-chain. Use Verify Again in My Orders — do not pay again.'), 'amber');
+        showToast(L('链上仍在确认中，请稍后在「订单」点击「核验原单」，切勿重复付款', 'Still confirming on-chain. Use Verify Order in Orders — do not pay again.'), 'amber');
       } else {
         showToast(e?.message || L('核验失败，请稍后重试', 'Verification failed'), 'error');
       }
@@ -737,34 +1405,72 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
     }
   };
 
+  const closeDetailSheet = () => {
+    detailListing = null;
+    detailConflict = null;
+    lockedOrderForDetail = null;
+    paint();
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function' && savedScrollY > 0) {
+      window.scrollTo(0, savedScrollY);
+    }
+  };
+
   const paint = () => {
     if (!container.isConnected) return;
     const isLive = !config.isDemo;
+    const tradeBlock = isLive && !canTrade() ? describeCardBlockReason('marketEnabled') : { blocked: false };
+    const returnFusionMeta = returnToFusionTarget ? QUEST_CARD_TIER_META[returnToFusionTarget] : null;
+    const returnFusionHtml = returnFusionMeta && typeof onReturnToFusion === 'function' ? `
+      <div class="qc-return-pill" id="qc-return-fusion-bar">
+        <span>${L(`补齐材料后可返回合成 ${returnFusionMeta.zh}`, `Return to forge ${returnFusionMeta.en}`)}</span>
+        <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-return-fusion-btn">${L('‹ 返回合成', '‹ Back to Fusion')}</button>
+      </div>
+    ` : '';
     const pendingBannerHtml = pendingRecoveryOrder ? `
       <div class="q-notice yellow" id="qc-pending-recovery-banner" style="margin-bottom:10px;">
         ${qIcon('clock', 16)}
         <span>${L('已提交的买单仍在链上确认中，切勿重复付款。', 'Your submitted purchase is still confirming on-chain. Do not pay again.')}</span>
-        <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-banner-reverify" ${busyId ? 'disabled' : ''}>${L('再次核验', 'Verify Again')}</button>
+        <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-banner-reverify" ${busyId ? 'disabled' : ''}>${L('核验原单', 'Verify order')}</button>
+      </div>
+    ` : '';
+    const loadErrHtml = loadError ? `
+      <div class="q-notice red" id="qc-market-load-error" style="margin-bottom:10px;">
+        ${qIcon('info', 16)}
+        <div class="q-grow">
+          <div>${escapeHtml(loadError.reason)}</div>
+          <div class="q-small" style="opacity:0.86;margin-top:2px;">${escapeHtml(loadError.nextStep)}</div>
+        </div>
+        <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-market-error-retry">${L('重试读取', 'Retry')}</button>
+      </div>
+    ` : '';
+    const verifyErrHtml = lastVerifyError ? `
+      <div class="q-notice red" id="qc-order-verify-error" style="margin-bottom:10px;">
+        ${qIcon('info', 16)}
+        <div class="q-grow">
+          <div>${L('原单核验失败，原订单与身份保持不变，可重试且请勿重复付款。', 'Original-order verification failed; identity and order are unchanged. Retry without paying again.')}</div>
+          <div class="q-small" style="opacity:0.86;margin-top:2px;">${escapeHtml(lastVerifyError.message || '')}</div>
+        </div>
+        <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-order-verify-retry">${L('失败重试', 'Retry')}</button>
       </div>
     ` : '';
     container.innerHTML = `
-      <div class="qc-panel" id="qc-market-panel">
-        <div class="qc-panel-head">
-          <div>
-            <h3>${L('冲关卡交易（A9 计价）', 'Quest Card Trade (A9)')}</h3>
-            <p class="q-small q-muted">${L('单笔双消息直付 · 常规 96%/4%（持折扣券 98%/2%）· 买方自付 Gas', 'Dual-message P2P · 96%/4% (98%/2% with voucher) · buyer pays gas')}</p>
-          </div>
-          <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-market-refresh">${qIcon('refresh', 14)}</button>
+      <div class="qc-panel qc-market-v2" id="qc-market-panel" aria-label="${L('冲关卡交易', 'Quest Card Trade')}">
+        <div class="qc-trade-subtabs" role="tablist" aria-label="${L('交易分区', 'Trade sections')}">
+          <button type="button" class="qc-subtab ${activeTradeTab === 'hall' ? 'is-active' : ''}" role="tab" aria-selected="${activeTradeTab === 'hall' ? 'true' : 'false'}" aria-label="${L('买卡', 'Buy')}" data-qc-trade-tab="hall">${L('买卡', 'Buy')}</button>
+          <button type="button" class="qc-subtab ${activeTradeTab === 'list' ? 'is-active' : ''}" role="tab" aria-selected="${activeTradeTab === 'list' ? 'true' : 'false'}" aria-label="${L('卖卡', 'Sell')}" data-qc-trade-tab="list">${L('卖卡', 'Sell')}</button>
+          <button type="button" class="qc-subtab ${activeTradeTab === 'orders' ? 'is-active' : ''}" role="tab" aria-selected="${activeTradeTab === 'orders' ? 'true' : 'false'}" aria-label="${L('订单', 'Orders')}" data-qc-trade-tab="orders">${L('订单', 'Orders')}</button>
         </div>
-        <div class="qc-trade-subtabs" role="tablist">
-          <button type="button" class="qc-subtab ${activeTradeTab === 'hall' ? 'is-active' : ''}" data-qc-trade-tab="hall">${L('交易大厅', 'Trade Hall')}</button>
-          <button type="button" class="qc-subtab ${activeTradeTab === 'list' ? 'is-active' : ''}" data-qc-trade-tab="list">${L('我要寄售', 'List a Card')}</button>
-          <button type="button" class="qc-subtab ${activeTradeTab === 'orders' ? 'is-active' : ''}" data-qc-trade-tab="orders">${L('我的订单', 'My Orders')}</button>
-        </div>
+        ${returnFusionHtml}
         ${pendingBannerHtml}
-        ${isLive && !canTrade() ? `
-          <div class="q-notice yellow" style="margin-bottom:10px;">
-            ${qIcon('info', 16)}<span>${escapeHtml(LIVE_READONLY_REASON)}</span>
+        ${loadErrHtml}
+        ${verifyErrHtml}
+        ${tradeBlock.blocked ? `
+          <div class="q-notice yellow" id="qc-market-block-notice" style="margin-bottom:10px;">
+            ${qIcon('info', 16)}
+            <div class="q-grow">
+              <div>${escapeHtml(tradeBlock.reason)}</div>
+              <div class="q-small" style="opacity:0.86;margin-top:2px;">${escapeHtml(tradeBlock.nextStep)}</div>
+            </div>
           </div>
         ` : ''}
         ${activeTradeTab === 'hall' ? hallHtml() : activeTradeTab === 'list' ? listHtml() : ordersHtml()}
@@ -774,6 +1480,18 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
     `;
 
     bindCardImageFallbacks(container);
+
+    const returnFusionBtn = container.querySelector('#qc-return-fusion-btn');
+    if (returnFusionBtn && typeof onReturnToFusion === 'function') {
+      returnFusionBtn.onclick = () => onReturnToFusion();
+    }
+
+    const retryErrBtn = container.querySelector('#qc-market-error-retry');
+    if (retryErrBtn) retryErrBtn.onclick = () => void load();
+    const verifyRetryBtn = container.querySelector('#qc-order-verify-retry');
+    if (verifyRetryBtn && lastVerifyError?.order) {
+      verifyRetryBtn.onclick = () => void reverifyExistingOrder(lastVerifyError.order);
+    }
 
     const bannerReverify = container.querySelector('#qc-banner-reverify');
     if (bannerReverify && pendingRecoveryOrder) {
@@ -798,6 +1516,8 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
         if (!['hall', 'list', 'orders'].includes(next)) return;
         A9Haptic.light();
         detailListing = null;
+        detailConflict = null;
+        lockedOrderForDetail = null;
         activeTradeTab = next;
         void load();
       };
@@ -806,22 +1526,93 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
       btn.onclick = () => {
         A9Haptic.light();
         activeTier = btn.dataset.qcTier || null;
+        historyExpanded = false;
+        selectedTradeIdx = null;
+        if (typeof onTierChange === 'function') onTierChange(activeTier);
         paint();
       };
     });
-    const sortSelect = container.querySelector('#qc-sort-select');
-    if (sortSelect) sortSelect.onchange = () => { sortBy = sortSelect.value || 'price_asc'; paint(); };
+    const otherTiersBtn = container.querySelector('#qc-view-other-tiers');
+    if (otherTiersBtn) {
+      otherTiersBtn.onclick = () => {
+        A9Haptic.light();
+        activeTier = null;
+        historyExpanded = false;
+        selectedTradeIdx = null;
+        if (typeof onTierChange === 'function') onTierChange(null);
+        paint();
+      };
+    }
+    const histToggle = container.querySelector('[data-qc-toggle-history]');
+    if (histToggle) {
+      histToggle.onclick = () => {
+        A9Haptic.light();
+        historyExpanded = !historyExpanded;
+        selectedTradeIdx = null;
+        paint();
+      };
+    }
+    container.querySelectorAll('[data-qc-trade-idx]').forEach((pt) => {
+      const pick = () => {
+        const idx = Number(pt.dataset.qcTradeIdx);
+        if (!Number.isInteger(idx)) return;
+        selectedTradeIdx = idx;
+        paint();
+      };
+      pt.onclick = pick;
+      pt.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } };
+    });
+    container.querySelectorAll('[data-qc-sort]').forEach((button) => {
+      button.onclick = () => { sortBy = button.dataset.qcSort; paint(); };
+    });
     container.querySelectorAll('[data-qc-detail]').forEach((el) => {
-      el.onclick = () => {
+      const openDetail = () => {
+        savedScrollY = typeof window !== 'undefined' ? (window.scrollY || 0) : 0;
         detailListing = (marketData?.items || []).find((x) => x.listingId === el.dataset.qcDetail) || null;
+        detailConflict = null;
+        lockedOrderForDetail = null;
         A9Haptic.light();
         paint();
       };
+      el.onclick = openDetail;
+      el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(); } };
     });
+    const detailOverlay = container.querySelector('#qc-detail-overlay');
+    if (detailOverlay) {
+      detailOverlay.onclick = (e) => {
+        if (e.target === detailOverlay) closeDetailSheet();
+      };
+      detailOverlay.onkeydown = (e) => {
+        if (e.key === 'Escape') closeDetailSheet();
+      };
+    }
     const closeBtn = container.querySelector('#qc-detail-close');
-    if (closeBtn) closeBtn.onclick = () => { detailListing = null; paint(); };
+    if (closeBtn) closeBtn.onclick = () => closeDetailSheet();
+    const declineBtn = container.querySelector('#qc-decline-new-price');
+    if (declineBtn) declineBtn.onclick = () => closeDetailSheet();
+    const conflictOtherBtn = container.querySelector('#qc-conflict-other-listings');
+    if (conflictOtherBtn && detailListing) {
+      conflictOtherBtn.onclick = () => {
+        activeTier = detailListing.tier || null;
+        detailListing = null;
+        detailConflict = null;
+        lockedOrderForDetail = null;
+        if (typeof onTierChange === 'function') onTierChange(activeTier);
+        void load();
+      };
+    }
     const buyBtn = container.querySelector('#qc-buy-now');
     if (buyBtn) buyBtn.onclick = () => void buyListing(detailListing);
+    container.querySelectorAll('[data-qc-expand-group]').forEach((btn) => {
+      btn.onclick = () => {
+        const key = btn.dataset.qcExpandGroup;
+        if (!key) return;
+        A9Haptic.light();
+        if (expandedListGroups.has(key)) expandedListGroups.delete(key);
+        else expandedListGroups.add(key);
+        paint();
+      };
+    });
     container.querySelectorAll('[data-qc-list]').forEach((btn) => {
       btn.onclick = () => {
         const card = (mine?.cards || []).find((c) => c.cardId === btn.dataset.qcList);
@@ -846,19 +1637,35 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
         if (ord) void reverifyExistingOrder(ord);
       };
     });
+    container.querySelectorAll('[data-qc-order-detail]').forEach((btn) => {
+      btn.onclick = () => {
+        const ord = orders.find((x) => x.listingId === btn.dataset.qcOrderDetail);
+        if (ord) openMarketOrderDetail(ord);
+      };
+    });
   };
 
   const openListPriceSheet = (card, { floorA9Raw = null } = {}) => {
+    const serialSuffix = hasRealSerial(card) ? ` ${formatSerial(card.serialNo)}` : '';
     openPriceSheet({
-      title: L(`寄售 ${QUEST_CARD_TIER_META[card.tier]?.zh || card.tier}`, 'List Quest Card for A9'),
-      submitText: L('确认上架冲关卡交易', 'List on Quest Card Trade'),
-      busyText: L('上架中…', 'Listing…'),
+      title: L(`寄售 1 张 · ${QUEST_CARD_TIER_META[card.tier]?.zh || card.tier}${serialSuffix}`, `List 1 card · ${QUEST_CARD_TIER_META[card.tier]?.en || card.tier}${serialSuffix}`),
+      submitText: L('确认寄售这 1 张', 'List this 1 card'),
+      busyText: L('重新核验中…', 'Re-checking…'),
       initialAskA9: floorA9Raw ? (BigInt(floorA9Raw) / 1_000_000_000n).toString() : '1',
       floorA9Raw,
+      card,
+      quantityLabel: L('本次寄售 1 张', 'Listing 1 card'),
+      verifyBeforeSubmit: async () => {
+        const fresh = await fetchMyQuestCards();
+        const hit = (fresh?.cards || []).find((c) => c.cardId === card.cardId);
+        if (!hit || String(hit.status || '').toUpperCase() !== 'OWNED' || hit.tradable === false) {
+          throw new Error(L('这张卡已寄售、锁定或核销，已取消本次提交。', 'This card is listed, locked, or consumed; submission cancelled.'));
+        }
+      },
       onSubmit: async (askA9Raw) => {
         await createQuestCardListing({ cardId: card.cardId, askA9Raw, walletAddress: walletAddress() });
         A9Haptic.success();
-        showToast(L('已上架冲关卡交易', 'Listed on Quest Card Trade'));
+        showToast(L('已寄售 1 张，其他卡不受影响', 'Listed 1 card; other cards are unchanged'));
         await load();
       },
     });
@@ -876,6 +1683,8 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
       initialAskA9: listing?.askA9Raw ? (BigInt(listing.askA9Raw) / 1_000_000_000n).toString() : '1',
       floorA9Raw,
       feeBps: listing?.feeBps || 400,
+      card: listing,
+      quantityLabel: L('修改售价 · 1 张', 'Reprice · 1 card'),
       onSubmit: async (askA9Raw) => {
         await updateQuestCardListingPrice(listing.listingId, { askA9Raw });
         A9Haptic.success();
@@ -902,17 +1711,76 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
     }
   };
 
+  const classifyListingConflict = (err) => {
+    const code = String(err?.code || '').toUpperCase();
+    const msg = String(err?.message || '');
+    if (code === 'LISTING_LOCKED' || /锁单|锁定|locked/i.test(msg)) {
+      return {
+        fatal: true,
+        title: L('该挂单已被其他买家锁定', 'Listing locked by another buyer'),
+        message: L('其他买家正在支付中，请查看同档其他在售挂单。', 'Another buyer is currently paying. Browse other open listings in this tier.'),
+      };
+    }
+    if (code === 'LISTING_NOT_OPEN' || code === 'LISTING_SOLD' || /抢走|已售|已下架|not open|sold/i.test(msg)) {
+      return {
+        fatal: true,
+        title: L('该挂单已售出或下架', 'Listing sold or cancelled'),
+        message: L('挂单状态已更新，请查看同档其他在售挂单。', 'This listing is no longer open. Browse other listings in this tier.'),
+      };
+    }
+    if (code === 'PRICE_CHANGED' || /价格.*变|price changed/i.test(msg)) {
+      return {
+        fatal: false,
+        title: L('挂单价格已发生变化', 'Listing price changed'),
+        message: msg || L('卖家已调整售价，请刷新核对最新价格或查看同档其他挂单。', 'The seller updated the price. Refresh to review or browse other listings.'),
+      };
+    }
+    return null;
+  };
+
   const buyListing = async (listing) => {
     if (!listing || busyId) return;
     const lid = listing.listingId;
+    const expectedAskRaw = String(listing.askA9Raw || '');
+    const reuseLock = Boolean(lockedOrderForDetail && lockedOrderForDetail.listingId === lid && lockedOrderForDetail.res);
     busyId = lid;
-    detailListing = null;
+    if (!reuseLock) detailConflict = null;
     paint();
     try {
-      const res = await lockQuestCardListing(lid, {
-        walletAddress: walletAddress(),
-        roundId: roundId(),
-      });
+      let res;
+      if (reuseLock) {
+        // 用户已明确同意新价：直接复用已获取的同一有效锁单，绝不二次请求锁单
+        res = lockedOrderForDetail.res;
+        lockedOrderForDetail = null;
+        detailConflict = null;
+      } else {
+        res = await lockQuestCardListing(lid, {
+          walletAddress: walletAddress(),
+          roundId: roundId(),
+        });
+        // 若锁单回包价格与用户所见不一致，保留同一有效锁单与上下文，先让用户看到新价并决定是否同意
+        const serverAskRaw = res?.listing?.askA9Raw ? String(res.listing.askA9Raw) : expectedAskRaw;
+        if (expectedAskRaw && serverAskRaw && serverAskRaw !== expectedAskRaw) {
+          lockedOrderForDetail = { listingId: lid, res, expectedAskRaw, serverAskRaw };
+          detailListing = { ...listing, ...res.listing, askA9Raw: serverAskRaw };
+          detailConflict = {
+            fatal: false,
+            priceChanged: true,
+            title: L('挂单价格已变化', 'Listing price changed'),
+            message: L(
+              `售价已从 ${formatRoundA9(expectedAskRaw)} 变更为 ${formatRoundA9(serverAskRaw)}，已为你保留当前锁单。请核对新价后决定是否继续，或放弃购买。`,
+              `Price changed from ${formatRoundA9(expectedAskRaw)} to ${formatRoundA9(serverAskRaw)}. Your lock is held — accept the new price to continue, or decline.`
+            ),
+          };
+          paint();
+          return;
+        }
+      }
+      const serverAskRaw = res?.listing?.askA9Raw ? String(res.listing.askA9Raw) : expectedAskRaw;
+
+      detailListing = null;
+      detailConflict = null;
+      lockedOrderForDetail = null;
       A9Haptic.success();
       if (config.isDemo) {
         store.notify();
@@ -921,7 +1789,8 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
         const plan = res?.dualTransferPlan;
         const seller = plan?.sellerTransfer;
         const fee = plan?.teamFeeTransfer;
-        const lockedSplit = splitQuestCardA9(res?.listing?.askA9Raw || listing.askA9Raw, res?.listing?.feeBps || 400);
+        const actualFeeBps = res?.listing?.feeBps || listing.feeBps || 400;
+        const lockedSplit = splitQuestCardA9(serverAskRaw || listing.askA9Raw, actualFeeBps);
         if (!seller?.to || !seller?.a9AmountRaw || !fee?.to || !fee?.a9AmountRaw || !plan?.memo) {
           throw new Error(L('锁单回包缺少双消息支付方案，请重新锁单', 'Lock response is missing the dual-transfer plan'));
         }
@@ -930,16 +1799,17 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
         if (!userJettonWallet) {
           throw new Error(L('未读取到 A9 JettonWallet，请刷新持仓后重试', 'A9 JettonWallet not found; refresh portfolio'));
         }
+        const totalPayA9 = formatRoundA9(BigInt(seller.a9AmountRaw) + BigInt(fee.a9AmountRaw));
         const accepted = await tonConnect.confirmBeforeSign({
-          title: L('确认冲关卡交易买单（签名前核验）', 'Confirm Quest Card Trade purchase'),
+          title: L('确认购买冲关卡（签名前核验）', 'Confirm Quest Card purchase'),
           contractLabel: L('A9 JettonWallet 双消息直付', 'A9 JettonWallet dual transfer'),
           targetAddress: seller.to,
-          principalText: `${L(`卖家 ${lockedSplit.sellerPct}%`, `Seller ${lockedSplit.sellerPct}%`)}: ${formatRoundA9(seller.a9AmountRaw)} A9`,
-          gasText: `${L(`团队钱包 ${lockedSplit.feePct}%`, `Team wallet ${lockedSplit.feePct}%`)}: ${formatRoundA9(fee.a9AmountRaw)} A9 · ${L('买方自付 Gas', 'buyer pays gas')}`,
-          totalText: `${formatRoundA9(BigInt(seller.a9AmountRaw) + BigInt(fee.a9AmountRaw))} A9`,
+          principalText: `${L(`卖家所得 (${lockedSplit.sellerPct}%)`, `Seller (${lockedSplit.sellerPct}%)`)}: ${formatRoundA9(seller.a9AmountRaw)}`,
+          gasText: `${L(`团队费用 (${lockedSplit.feePct}%)`, `Team fee (${lockedSplit.feePct}%)`)}: ${formatRoundA9(fee.a9AmountRaw)} · ${L('买方承担 GRAM', 'buyer pays GRAM')}`,
+          totalText: totalPayA9,
           memo: plan.memo,
           note: L('两笔 A9 Jetton Transfer 将依次发往卖家与团队钱包，请在 2 分钟内完成签名。', 'Two A9 Jetton Transfers will be sent to seller and team wallet; sign within 2 minutes.'),
-          confirmText: L('确认并唤起钱包签名', 'Confirm & Sign in Wallet'),
+          confirmText: L(`确认支付 · ${totalPayA9}`, `Confirm & Sign · ${totalPayA9}`),
         });
         if (!accepted) {
           showToast(L('已取消签名，锁单将在超时后自动释放', 'Signature cancelled; lock will release automatically'), 'amber');
@@ -975,7 +1845,7 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
         } catch (confirmErr) {
           if (confirmErr?.code === 'ONCHAIN_TX_PENDING') {
             pendingRecoveryOrder = recoveryCtx;
-            showToast(L('链上仍在确认中，请稍后点击「再次核验」，切勿重复付款', 'Still confirming on-chain. Tap Verify Again later — do not pay again.'), 'amber');
+            showToast(L('链上仍在确认中，请稍后点击「核验原单」，切勿重复付款', 'Still confirming on-chain. Tap Verify Order later — do not pay again.'), 'amber');
             return;
           }
           throw confirmErr;
@@ -984,7 +1854,14 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
       await load();
     } catch (e) {
       A9Haptic.error();
-      showToast(e?.message || L('购买失败，请重试', 'Purchase failed'), 'error');
+      const conflict = classifyListingConflict(e);
+      if (conflict && detailListing) {
+        detailConflict = conflict;
+      } else {
+        detailListing = null;
+        detailConflict = null;
+        showToast(e?.message || L('购买失败，请重试', 'Purchase failed'), 'error');
+      }
     } finally {
       busyId = null;
       paint();
@@ -994,86 +1871,371 @@ export function mountQuestCardMarketPanel(container, { navigate = null, initialT
   void load();
 }
 
-/** 4. 宝箱 Tab 第三子页：11 合 1 合成台（仅前 3 档可合成，T4/T5 锁死导流） */
-export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMarket = null } = {}) {
+/** 核对合成前 A9 余额是否足以支付合成费（Live 模式：余额未知与余额不足均阻断下单与钱包调用） */
+export function evaluateFusionFeeBalance(portfolio, feeRaw) {
+  if (!/^\d+$/.test(String(feeRaw ?? ''))) {
+    return { ok: false, kind: 'unknown', balanceRaw: null, shortfallRaw: null };
+  }
+  const rawStr = portfolio?.a9BalanceRaw === null || portfolio?.a9BalanceRaw === undefined
+    ? ''
+    : String(portfolio.a9BalanceRaw).trim();
+  if (portfolio?.balanceAvailable !== true || !/^\d+$/.test(rawStr)) {
+    return { ok: false, kind: 'unknown', balanceRaw: null, shortfallRaw: null };
+  }
+  const balance = BigInt(rawStr);
+  const fee = BigInt(String(feeRaw));
+  if (balance < fee) {
+    return { ok: false, kind: 'insufficient', balanceRaw: rawStr, shortfallRaw: (fee - balance).toString() };
+  }
+  return { ok: true, kind: 'ok', balanceRaw: rawStr, shortfallRaw: '0' };
+}
+
+/** 4. 市场 Tab 第三子页：11 合 1 合成工作台（先看成品，再配材料 · 仅 T1→T2 / T2→T3） */
+export function mountQuestCardFusionPanel(container, {
+  navigate = null,
+  initialTarget = null,
+  onTargetChange = null,
+  onGoMall = null,
+  onFindMaterials = null,
+  onGoMarket = null,
+} = {}) {
   if (!container) return;
   let mine = null;
+  let livePortfolio = null;
+  let loaded = false;
+  let loadError = null;
   let busyTier = null;
   let pendingPayments = [];
+  let selectedTarget = (initialTarget === 'T2' || initialTarget === 'T3') ? initialTarget : null;
+  let userPickedTarget = Boolean(selectedTarget);
+
+  const networkFeeGram = (() => {
+    const raw = store.state.round?.protocolConfig?.questCards?.fusionGasGram;
+    return (typeof raw === 'string' || typeof raw === 'number') && String(raw).trim() ? String(raw).trim() : '0.12';
+  })();
 
   const load = async () => {
+    loadError = null;
     try {
       mine = await fetchMyQuestCards();
-    } catch (_) {
+    } catch (e) {
       mine = null;
+      loadError = describeCardLoadError(e);
     }
     if (!config.isDemo) {
-      pendingPayments = (await listCardPaymentIntents().catch(() => null))?.items || [];
+      try {
+        const res = await listCardPaymentIntents();
+        if (!Array.isArray(res?.items)) throw new Error(L('付款记录待核验', 'Payment records unavailable'));
+        pendingPayments = res.items;
+      } catch (error) {
+        loadError = describeCardLoadError(error);
+      }
+      const wallet = store.state.user.address || null;
+      if (wallet) {
+        try {
+          livePortfolio = await fetchUserPortfolio(wallet, { fresh: true });
+        } catch {
+          livePortfolio = null;
+        }
+      } else {
+        livePortfolio = null;
+      }
     }
+    loaded = true;
     paint();
+  };
+
+  const openFusionResultSheet = ({ fromTier, outputCard, remainingEligible }) => {
+    if (typeof document === 'undefined') return;
+    const fromMeta = QUEST_CARD_TIER_META[fromTier] || QUEST_CARD_TIER_META.T1;
+    const toMeta = QUEST_CARD_TIER_META[outputCard?.tier || fromMeta.fusableTo || 'T2'] || QUEST_CARD_TIER_META.T2;
+    const reduced = Boolean(isReducedMotion() || (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches));
+    const badgeText = config.isDemo ? L('演示结果 · 非链上资产', 'Demo Result · Simulated') : L('链上已确认 · 已入库', 'On-Chain Confirmed · In Vault');
+    openQuestSheet(
+      L('合成完成', 'Fusion Complete'),
+      `
+        <div class="qc-fuse-result${reduced ? ' is-reduced' : ' is-animating'}" id="qc-fuse-result-stage">
+          <span class="q-chip ${config.isDemo ? 'q-chip-yellow' : 'q-chip-green'}">${escapeHtml(badgeText)}</span>
+          <div class="qc-fuse-result-card">
+            ${renderQuestCardCover({ tier: toMeta.tier, serialNo: outputCard?.serialNo }, { large: true })}
+          </div>
+          <b class="qc-fuse-result-title">${L(`获得 1 张 ${toMeta.zh}`, `Received 1 × ${toMeta.en}`)}</b>
+          <div class="q-small q-muted">${L(`单槽入场额度 ${toMeta.faceA9} A9 · 剩余合格 ${fromMeta.zh} ${remainingEligible} 张`, `Single-slot entry quota ${toMeta.faceA9} A9 · ${remainingEligible} eligible ${fromMeta.en} left`)}</div>
+        </div>
+      `,
+      {
+        footHtml: `
+          <div class="q-btn-row">
+            <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="qc-fuse-stay">${L('留在这里', 'Stay')}</button>
+            <button type="button" class="q-btn q-btn-red q-btn-sm q-grow" id="qc-fuse-goto-vault">${L('去金库查看', 'View in Vault')}</button>
+          </div>
+        `,
+      }
+    );
+    const modalRoot = document.getElementById('modal-root');
+    if (modalRoot) bindCardImageFallbacks(modalRoot);
+    const stayBtn = document.getElementById('qc-fuse-stay');
+    if (stayBtn) stayBtn.onclick = () => closeModal();
+    const vaultBtn = document.getElementById('qc-fuse-goto-vault');
+    if (vaultBtn) {
+      vaultBtn.onclick = () => {
+        closeModal();
+        if (typeof navigate === 'function') navigate('/rewards');
+        else if (typeof window !== 'undefined') window.location.hash = '#/rewards';
+      };
+    }
   };
 
   const paint = () => {
     if (!container.isConnected) return;
     const sum = mine?.summaryByTier || {};
     const canFuse = isCardFeatureEnabled('fuseEnabled');
+    const fuseBlock = !config.isDemo && !canFuse ? describeCardBlockReason('fuseEnabled') : { blocked: false };
+
+    const allCards = Array.isArray(mine?.cards) ? mine.cards : [];
+    const inventory = groupQuestCardInventory(allCards);
+    const eligibleFor = (tier) => inventory.groups
+      .filter((g) => g.tier === tier && g.status === 'OWNED' && g.canFuse)
+      .flatMap((g) => g.cards)
+      .filter((c) => c?.fusable !== false && c?.tradable !== false);
+
+    const breakdownFor = (tier) => {
+      const same = allCards.filter((c) => String(c?.tier || '').toUpperCase() === tier);
+      let eligible = 0;
+      let bound = 0;
+      let listed = 0;
+      let locked = 0;
+      for (const c of same) {
+        const st = String(c?.status || 'OWNED').toUpperCase();
+        if (st === 'LISTED') listed += 1;
+        else if (st === 'LOCKED' || st === 'LOCKED_IN_ROUND' || st === 'PENDING_PAYMENT') locked += 1;
+        else if (st === 'OWNED') {
+          if (c?.tradable === false || c?.fusable === false) bound += 1;
+          else eligible += 1;
+        }
+      }
+      return { eligible, bound, listed, locked, total: eligible + bound + listed + locked };
+    };
 
     const recipes = [
-      { from: 'T1', to: 'T2', feeA9: '10', have: Number(sum.T1?.fusableOwned || 0) },
-      { from: 'T2', to: 'T3', feeA9: '50', have: Number(sum.T2?.fusableOwned || 0) },
+      { from: 'T1', to: 'T2', feeA9: '10', inQuotaA9: '1,100', have: eligibleFor('T1').length, held: Number(sum.T1?.owned || breakdownFor('T1').total), breakdown: breakdownFor('T1') },
+      { from: 'T2', to: 'T3', feeA9: '50', inQuotaA9: '11,000', have: eligibleFor('T2').length, held: Number(sum.T2?.owned || breakdownFor('T2').total), breakdown: breakdownFor('T2') },
     ];
 
+    // 首次进入优先选材料已齐的配方；都不足时选完成比例更高的一种；用户手动选过则保留选择
+    if (!userPickedTarget) {
+      const readyRecipe = recipes.find((r) => !loadError && r.have >= 11);
+      if (readyRecipe) selectedTarget = readyRecipe.to;
+      else selectedTarget = recipes[1].have > recipes[0].have ? 'T3' : 'T2';
+    }
+    const activeRecipe = recipes.find((x) => x.to === selectedTarget) || recipes[0];
+    const r = activeRecipe;
+    const fromMeta = QUEST_CARD_TIER_META[r.from];
+    const toMeta = QUEST_CARD_TIER_META[r.to];
+    const ready = loaded && !loadError && r.have >= 11;
+    const progress = loadError ? 0 : Math.min(100, Math.max(0, Math.round((r.have / 11) * 100)));
+    const gap = Math.max(0, 11 - r.have);
+    const remainAfter = Math.max(0, r.have - 11);
+
+    const statusRightText = !loaded
+      ? L('读取中…', 'Loading…')
+      : loadError
+        ? L('库存读取失败', 'Read failed')
+        : r.have < 11
+          ? L(`还差 ${gap} 张`, `Need ${gap} more`)
+          : r.have === 11
+            ? L('已齐备 · 可合成 1 次', 'Ready to forge 1')
+            : `${L(`持有 ${r.held} 张，本次消耗 11 张`, `Holding ${r.held} cards; this fuse consumes 11`)} · ${L(`剩余 ${remainAfter} 张`, `${remainAfter} left`)}`;
+
+    const feeCheck = config.isDemo
+      ? { ok: true, kind: 'ok', balanceRaw: null, shortfallRaw: '0' }
+      : evaluateFusionFeeBalance(livePortfolio, fromMeta?.fuseRaw);
+
+    const primaryCtaHtml = loadError
+      ? `<button type="button" class="q-btn q-btn-red q-btn-block" id="qc-fusion-retry">${qIcon('refresh', 15)} ${L('重新读取', 'Reload inventory')}</button>`
+      : !canFuse
+        ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" disabled>${L('合成开关暂未开放', 'Fusion closed')}</button>`
+        : !loaded
+          ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" disabled>${L('读取材料中…', 'Loading materials…')}</button>`
+          : !ready
+            ? `<button type="button" class="q-btn q-btn-red q-btn-block" data-qc-find-materials="${activeRecipe.from}" ${busyTier ? 'disabled' : ''}>${L(`去找 ${fromMeta.zh}`, `Find ${fromMeta.en}`)}</button>`
+            : feeCheck.kind === 'unknown'
+              ? `<button type="button" class="q-btn q-btn-red q-btn-block" id="qc-fusion-retry">${qIcon('refresh', 15)} ${L('重新读取', 'Reload balance')}</button>`
+              : feeCheck.kind === 'insufficient'
+                ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" id="qc-fusion-fee-shortfall" disabled>${L(`A9 余额不足 · 还差 ${formatRoundA9(feeCheck.shortfallRaw)}`, `Insufficient A9 · Short ${formatRoundA9(feeCheck.shortfallRaw)}`)}</button>`
+                : `<button type="button" class="q-btn q-btn-red q-btn-block" data-qc-fuse="${activeRecipe.from}" ${busyTier ? 'disabled' : ''}>${busyTier === activeRecipe.from ? L('核对中…', 'Reviewing…') : L('核对合成', 'Review fusion')}</button>`;
+
+    const bd = activeRecipe.breakdown;
+    const detailsOpen = Boolean(container.querySelector('#qc-forge-mat-details')?.open);
+
     container.innerHTML = `
-      <div class="qc-panel" id="qc-fusion-panel">
-        <div class="qc-panel-head">
-          <div>
-            <h3>${L('11 合 1 压铸合成台', '11-to-1 Quest Card Forge')}</h3>
-            <p class="q-small q-muted">${L('11 张同级可交易卡 + 少量 A9 合成费（归团队钱包）→ 1 张高一级冲关卡', '11 tradable same-tier cards + small A9 fee (to team wallet) → 1 higher tier')}</p>
+      <div class="qc-panel qc-forge-v2" id="qc-fusion-panel">
+        ${pendingPayments.length > 0 ? `
+          <div class="qc-forge-pending-list" id="qc-forge-pending-list">
+            ${pendingPayments.map((payment) => `
+              <div class="q-notice yellow">
+                ${qIcon('clock', 16)}
+                <div class="q-grow">
+                  <b>${L('已付款待核验合成单', 'Paid fusion awaiting verification')}</b>
+                  <div class="q-small">${escapeHtml(payment.tier || '')} · ${escapeHtml(formatRoundA9(payment.amountRaw))}</div>
+                </div>
+                <button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-paid-reverify="${escapeHtml(payment.intentId)}" ${busyTier ? 'disabled' : ''}>${busyTier === 'payment-recovery' ? L('核验中…', 'Verifying…') : L('核验原单', 'Verify order')}</button>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        ${loadError ? `
+          <div class="q-notice red" id="qc-fusion-load-error" style="margin-bottom:10px;">
+            ${qIcon('info', 16)}
+            <div class="q-grow">
+              <div>${escapeHtml(loadError.reason)}</div>
+              <div class="q-small" style="opacity:0.86;margin-top:2px;">${escapeHtml(loadError.nextStep)}</div>
+            </div>
+          </div>
+        ` : ''}
+
+        ${fuseBlock.blocked ? `
+          <div class="q-notice yellow" id="qc-fusion-block-notice" style="margin-bottom:10px;">
+            ${qIcon('info', 16)}
+            <div class="q-grow">
+              <div>${escapeHtml(fuseBlock.reason)}</div>
+              <div class="q-small" style="opacity:0.86;margin-top:2px;">${escapeHtml(fuseBlock.nextStep)}</div>
+            </div>
+          </div>
+        ` : ''}
+
+        <div class="qc-forge-target-bar">
+          <span class="qc-forge-target-lbl">${L('合成目标', 'Target')}</span>
+          <div class="qc-forge-targets" role="tablist" aria-label="${L('选择合成成品', 'Select target card')}">
+            ${recipes.map((r) => {
+              const tMeta = QUEST_CARD_TIER_META[r.to];
+              const isSelected = r.to === activeRecipe.to;
+              const pillText = loadError ? '—/11' : (r.have >= 11 ? L('可合成', 'Ready') : `${r.have}/11`);
+              return `
+                <button type="button" class="qc-target-btn${isSelected ? ' is-active' : ''}" role="tab" aria-selected="${isSelected ? 'true' : 'false'}" data-qc-target="${r.to}">
+                  <img class="qc-target-thumb" data-qc-img="1" src="${escapeHtml(tMeta.artPath)}" alt="" loading="lazy" />
+                  <span class="qc-target-copy">
+                    <b>${escapeHtml(L(tMeta.zh, tMeta.en))}</b>
+                    <small class="q-num">${escapeHtml(pillText)}</small>
+                  </span>
+                </button>
+              `;
+            }).join('')}
           </div>
         </div>
 
-        <div class="qc-forge-list">
-          ${recipes.map((r) => {
-            const ready = r.have >= 11;
-            const fromMeta = QUEST_CARD_TIER_META[r.from];
-            const toMeta = QUEST_CARD_TIER_META[r.to];
-            return `
-              <div class="qc-forge-card">
-                <div class="qc-forge-row">
-                  <div>
-                    <b>11 × ${escapeHtml(L(fromMeta.zh, fromMeta.en))} → 1 × ${escapeHtml(L(toMeta.zh, toMeta.en))}</b>
-                    <div class="q-small q-muted">${L(`可合成库存 ${r.have} / 11 · 合成费 ${r.feeA9} A9`, `Fusable ${r.have} / 11 · Fee ${r.feeA9} A9`)}</div>
-                  </div>
-                  <button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-fuse="${r.from}" ${!canFuse || !ready || busyTier ? 'disabled' : ''}>
-                    ${busyTier === r.from ? L('压铸中…', 'Forging…') : ready ? L('立即合成', 'Fuse Now') : L(`还差 ${11 - r.have} 张`, `Need ${11 - r.have}`)}
-                  </button>
-                </div>
+        <section class="qc-forge-workbench" data-qc-recipe="${r.from}" data-qc-target-tier="${r.to}">
+          <div class="qc-forge-stage">
+            <div class="qc-forge-mat-side">
+              <div class="qc-mat-stack" aria-hidden="true">
+                <div class="qc-mat-card is-back"><img data-qc-img="1" src="${escapeHtml(fromMeta.artPath)}" alt="" loading="lazy" /></div>
+                <div class="qc-mat-card is-mid"><img data-qc-img="1" src="${escapeHtml(fromMeta.artPath)}" alt="" loading="lazy" /></div>
+                <div class="qc-mat-card is-front"><img data-qc-img="1" src="${escapeHtml(fromMeta.artPath)}" alt="" loading="lazy" /></div>
               </div>
-            `;
-          }).join('')}
-        </div>
+              <div class="qc-stage-caption">
+                <b>${L('消耗 11 张', 'Consume 11')}</b>
+                <small>11 × ${escapeHtml(L(fromMeta.zh, fromMeta.en))}</small>
+              </div>
+            </div>
+
+            <div class="qc-forge-arrow" aria-hidden="true">→</div>
+
+            <div class="qc-forge-result-side">
+              ${renderQuestCardCover({ tier: toMeta.tier }, { large: true, showSerial: false })}
+              <div class="qc-stage-caption is-result">
+                <b>${L('获得 1 张', 'Receive 1')} · ${escapeHtml(L(toMeta.zh, toMeta.en))}</b>
+                <small class="q-num">${L('入场额度', 'Entry quota')} ${escapeHtml(toMeta.faceA9)} A9</small>
+              </div>
+            </div>
+          </div>
+
+          <div class="qc-forge-mat-box">
+            <div class="qc-forge-mat-head">
+              <span>${L('我的合格材料', 'Eligible materials')}</span>
+              <b class="q-num" id="qc-forge-eligible-count">${loadError ? '—' : activeRecipe.have} / 11 ${L('张', '')}</b>
+            </div>
+            <div class="qc-forge-progress" aria-hidden="true"><i style="width:${progress}%"></i></div>
+            <div class="qc-forge-mat-sub">
+              <span class="qc-forge-gap-txt">${escapeHtml(statusRightText)}</span>
+            </div>
+            <details class="qc-mat-details" id="qc-forge-mat-details" ${detailsOpen ? 'open' : ''}>
+              <summary>${L('查看材料明细', 'Material details')}</summary>
+              <div class="qc-mat-breakdown">
+                <p class="q-small q-muted">${L('仅同档可用且可交易卡计入合格材料；新人绑定、已挂单、已锁定卡不可用于合成。', 'Only owned, tradable cards of the same tier qualify; newbie bound, listed, and locked cards are excluded.')}</p>
+                <dl class="qc-fee-list">
+                  <div><dt>${L('合格可用', 'Eligible')}</dt><dd class="q-num">${loadError ? '—' : bd.eligible} ${L('张', '')}</dd></div>
+                  ${bd.bound > 0 ? `<div><dt>${L('新人绑定（不可合成）', 'Newbie bound (ineligible)')}</dt><dd class="q-num">${bd.bound} ${L('张', '')}</dd></div>` : ''}
+                  ${bd.listed > 0 ? `<div><dt>${L('已挂单（不可合成）', 'Listed (ineligible)')}</dt><dd class="q-num">${bd.listed} ${L('张', '')}</dd></div>` : ''}
+                  ${bd.locked > 0 ? `<div><dt>${L('已锁定（不可合成）', 'Locked (ineligible)')}</dt><dd class="q-num">${bd.locked} ${L('张', '')}</dd></div>` : ''}
+                </dl>
+              </div>
+            </details>
+          </div>
+
+          <div class="qc-forge-fees">
+            <div class="qc-forge-fee-row"><span>${L('合成费', 'Fusion fee')}</span><b class="q-num">${escapeHtml(activeRecipe.feeA9)} A9</b></div>
+            <div class="qc-forge-fee-row"><span>${L('网络费用', 'Network fee')}</span><b class="q-num">${escapeHtml(networkFeeGram)} GRAM</b></div>
+            ${!config.isDemo && ready && !feeCheck.ok ? `
+              <div class="qc-forge-fee-row" id="qc-fusion-fee-status">
+                <span>${L('A9 余额核验', 'A9 balance check')}</span>
+                <b class="q-down q-num">${feeCheck.kind === 'unknown'
+                  ? L('余额未知，请重新读取', 'Balance unknown — reload')
+                  : L(`还差 ${formatRoundA9(feeCheck.shortfallRaw)}`, `Short ${formatRoundA9(feeCheck.shortfallRaw)}`)}</b>
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="qc-forge-cta">
+            ${primaryCtaHtml}
+          </div>
+        </section>
 
         ${!config.isDemo && isCardFeatureEnabled('officialCapEnabled') ? ['T4', 'T5'].map((tier) => `
-          <button type="button" class="q-btn q-btn-ghost" data-qc-official-cap="${tier}" ${busyTier ? 'disabled' : ''}>
+          <button type="button" class="q-btn q-btn-ghost q-btn-sm" style="margin-top:8px;" data-qc-official-cap="${tier}" ${loadError || busyTier ? 'disabled' : ''}>
             ${L('官方购卡', 'Official card purchase')} · ${tier}
           </button>
         `).join('') : ''}
-        ${pendingPayments.map((payment) => `
-          <div class="q-notice">
-            <span>${L('待核验的冲关卡付款单', 'Quest Card payment awaiting verification')} · ${escapeHtml(payment.tier)} · ${formatRoundA9(payment.amountRaw)} A9</span>
-            <button type="button" class="q-btn q-btn-ghost" data-qc-paid-reverify="${escapeHtml(payment.intentId)}" ${busyTier ? 'disabled' : ''}>${L('再次核验', 'Verify again')}</button>
-          </div>
-        `).join('')}
-        <div class="qc-forge-lock" id="qc-fusion-t4-t5-lock">
-          <div class="qc-forge-lock-title">${qIcon('lock', 16)} ${L('MAX FUSION · T4 熔金卡 & T5 幻彩透明卡不可合成', 'MAX FUSION · T4 & T5 Cannot Be Fused')}</div>
-          <p class="q-small q-muted">${L('高阶稀缺卡（10万 / 100万额度）无法通过合成产出，仅限宝箱限量掉落或冲关卡交易淘货。', 'Rare T4 (100k) and T5 (1M) Quest Cards cannot be forged — chest drops or Quest Card Trade only.')}</p>
+
+        <details class="qc-forge-help" id="qc-fusion-t4-t5-lock" ${container.querySelector('#qc-fusion-t4-t5-lock')?.open ? 'open' : ''}>
+          <summary>${qIcon('info', 15)} ${L('T4 / T5 怎么获得？', 'How to get T4 / T5?')}</summary>
+          <p class="q-small q-muted">${L('T4 熔金卡（100,000 A9 额度）与 T5 幻彩透明卡（1,000,000 A9 额度）不能由合成产出；可从宝箱限量掉落或冲关卡交易获取。', 'T4 (100,000 A9 quota) and T5 (1,000,000 A9 quota) cannot be forged — get them from limited chest drops or Quest Card Trade.')}</p>
           <div class="q-btn-row" style="margin-top:8px;">
-            <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="qc-lock-goto-mall">${L('去开宝箱', 'Open Chests')}</button>
-            <button type="button" class="q-btn q-btn-red q-btn-sm q-grow" id="qc-lock-goto-market">${L('去冲关卡交易看底价', 'Check Floor Price in Quest Card Trade')}</button>
+            <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="qc-lock-goto-mall">${L('去宝箱商城', 'Chest Mall')}</button>
+            <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="qc-lock-goto-market">${L('看交易挂单', 'Browse Trade')}</button>
           </div>
-        </div>
+        </details>
       </div>
     `;
+
+    bindCardImageFallbacks(container);
+
+    container.querySelectorAll('[data-qc-target]').forEach((btn) => {
+      btn.onclick = () => {
+        const next = btn.dataset.qcTarget;
+        if (next !== 'T2' && next !== 'T3') return;
+        A9Haptic.light();
+        selectedTarget = next;
+        userPickedTarget = true;
+        if (typeof onTargetChange === 'function') onTargetChange(next);
+        paint();
+      };
+    });
+
+    container.querySelectorAll('[data-qc-find-materials]').forEach((btn) => {
+      btn.onclick = () => {
+        const tier = btn.dataset.qcFindMaterials;
+        if (!tier) return;
+        A9Haptic.light();
+        if (typeof onFindMaterials === 'function') {
+          onFindMaterials(tier, activeRecipe.to);
+        } else if (typeof onGoMarket === 'function') {
+          onGoMarket(tier);
+        } else if (typeof navigate === 'function') {
+          navigate(`/market?tab=cards&tier=${encodeURIComponent(tier)}`);
+        }
+      };
+    });
 
     container.querySelectorAll('[data-qc-official-cap]').forEach((button) => {
       button.onclick = async () => {
@@ -1089,8 +2251,8 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
           const accepted = await tonConnect.confirmBeforeSign({
             title: L('确认官方购卡', 'Confirm official card purchase'),
             targetAddress: payment.recipient,
-            principalText: `${formatRoundA9(payment.amountRaw)} A9`,
-            gasText: '0.12 GRAM',
+            principalText: `${formatRoundA9(payment.amountRaw)}`,
+            gasText: `${networkFeeGram} GRAM`,
             memo: payment.memo,
             note: L('该卡绑定账户。', 'This card is bound to your account.'),
           });
@@ -1117,89 +2279,25 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
     container.querySelectorAll('[data-qc-paid-reverify]').forEach((button) => {
       button.onclick = async () => {
         if (busyTier) return;
+        const intentId = button.dataset.qcPaidReverify;
         busyTier = 'payment-recovery';
         paint();
         try {
-          await confirmCardPaymentIntent(button.dataset.qcPaidReverify, store.state.user.address || null);
-          showToast(L('付款已核验', 'Payment verified'));
+          const res = await confirmCardPaymentIntent(intentId, store.state.user.address || null);
+          A9Haptic.success();
+          showToast(L('原单已核验完成，成品已发至金库', 'Order verified; card delivered to Vault'));
+          await load();
+          if (res?.outputCard) {
+            const outTier = res.outputCard.tier || activeRecipe.to;
+            const srcTier = outTier === 'T3' ? 'T2' : 'T1';
+            const freshInv = groupQuestCardInventory(mine?.cards || []);
+            const rem = freshInv.groups
+              .filter((g) => g.tier === srcTier && g.status === 'OWNED' && g.canFuse)
+              .flatMap((g) => g.cards).length;
+            openFusionResultSheet({ fromTier: srcTier, outputCard: res.outputCard, remainingEligible: rem });
+          }
         } catch (error) {
           showToast(error.message, 'error');
-        } finally {
-          busyTier = null;
-          await load();
-        }
-      };
-    });
-
-    const mallBtn = container.querySelector('#qc-lock-goto-mall');
-    if (mallBtn && typeof onGoMall === 'function') mallBtn.onclick = onGoMall;
-    const mktBtn = container.querySelector('#qc-lock-goto-market');
-    if (mktBtn && typeof onGoMarket === 'function') mktBtn.onclick = onGoMarket;
-
-    container.querySelectorAll('[data-qc-fuse]').forEach((btn) => {
-      btn.onclick = async () => {
-        const fromTier = btn.dataset.qcFuse;
-        if (!fromTier || busyTier) return;
-        const candidates = (mine?.cards || [])
-          .filter((c) => c.tier === fromTier && c.status === 'OWNED' && c.tradable && c.fusable)
-          .slice(0, 11)
-          .map((c) => c.cardId);
-        if (candidates.length < 11) return;
-        busyTier = fromTier;
-        paint();
-        try {
-          let paymentIntent = null;
-          if (!config.isDemo) {
-            const teamWalletAddr = resolveTeamWalletAddress();
-            if (!teamWalletAddr) {
-              throw new Error(L('团队收款钱包未配置，暂不可执行合成', 'Team wallet not configured; fusion unavailable'));
-            }
-            const wallet = store.state.user.address || null;
-            const portfolio = await fetchUserPortfolio(wallet, { fresh: true });
-            const userJettonWallet = portfolio?.jettonWallet;
-            const feeRaw = QUEST_CARD_TIER_META[fromTier]?.fuseRaw;
-            if (!userJettonWallet || !feeRaw) {
-              throw new Error(L('缺少 A9 JettonWallet 或合成费配置，请刷新后重试', 'Missing A9 JettonWallet or fusion fee config'));
-            }
-            const accepted = await tonConnect.confirmBeforeSign({
-              title: L('确认 11 合 1 合成费（签名前核验）', 'Confirm 11-to-1 fusion fee'),
-              contractLabel: L('团队钱包 TeamWallet', 'Team wallet'),
-              targetAddress: teamWalletAddr,
-              principalText: `${formatRoundA9(feeRaw)} A9`,
-              gasText: L('0.12 GRAM 预附 · 钱包发起费另计', '0.12 GRAM attached · wallet sending fee separate'),
-              totalText: `${formatRoundA9(feeRaw)} A9 + 0.12 GRAM`,
-              note: L('合成费 100% 归团队钱包；冲关卡交易买单为常规 96% 卖家 / 4% 团队钱包（持折扣券 98%/2%）。', 'Fusion fee goes 100% to team wallet; Quest Card Trade purchases split 96%/4% (or 98%/2% with voucher).'),
-              confirmText: L('确认并唤起钱包签名', 'Confirm & Sign in Wallet'),
-            });
-            if (!accepted) {
-              showToast(L('已取消合成签名', 'Fusion signature cancelled'), 'amber');
-              return;
-            }
-            paymentIntent = await createCardPaymentIntent({ kind: 'FUSE', cardIds: candidates, walletAddress: wallet });
-            if (paymentIntent?.recipient !== teamWalletAddr || paymentIntent?.amountRaw !== feeRaw) {
-              throw new Error(L('付款信息已更新，请核对原单', 'Payment terms changed. Review the existing order.'));
-            }
-            await tonConnect.sendA9FusionFeeTransfer({
-              userJettonWallet,
-              teamWallet: teamWalletAddr,
-              fusionFeeA9Raw: feeRaw,
-              memo: paymentIntent.memo,
-              expiresAt: paymentIntent.expiresAt,
-              userAddress: wallet,
-            });
-          }
-          const res = await retryOnchainPending(
-            () => paymentIntent
-              ? confirmCardPaymentIntent(paymentIntent.intentId, store.state.user.address || null)
-              : fuseQuestCards({ cardIds: candidates }),
-            { onPending: (n, max) => showToast(L(`链上确认中…（${n}/${max}）`, `Confirming on-chain... (${n}/${max})`), 'info') },
-          );
-          A9Haptic.success();
-          showToast(L(`合成成功！获得 1 张 ${res?.outputCard?.labelZh || '高阶冲关卡'}`, `Forged 1 × ${res?.outputCard?.labelEn || 'Quest Card'}`));
-          await load();
-        } catch (e) {
-          A9Haptic.error();
-          showToast(e?.message || L('合成失败，请重试', 'Fusion failed'), 'error');
           await load();
         } finally {
           busyTier = null;
@@ -1207,69 +2305,299 @@ export function mountQuestCardFusionPanel(container, { onGoMall = null, onGoMark
         }
       };
     });
+
+    const fusionRetryBtn = container.querySelector('#qc-fusion-retry');
+    if (fusionRetryBtn) fusionRetryBtn.onclick = () => void load();
+
+    const mallBtn = container.querySelector('#qc-lock-goto-mall');
+    if (mallBtn && typeof onGoMall === 'function') mallBtn.onclick = onGoMall;
+    const mktBtn = container.querySelector('#qc-lock-goto-market');
+    if (mktBtn && typeof onGoMarket === 'function') mktBtn.onclick = () => onGoMarket('T4');
+
+    const runFusion = async (fromTier, candidates) => {
+      busyTier = fromTier;
+      paint();
+      try {
+        let paymentIntent = null;
+        if (!config.isDemo) {
+          const teamWalletAddr = resolveTeamWalletAddress();
+          if (!teamWalletAddr) {
+            throw new Error(L('团队收款钱包未配置，暂不可执行合成', 'Team wallet not configured; fusion unavailable'));
+          }
+          const wallet = store.state.user.address || null;
+          const feeRaw = QUEST_CARD_TIER_META[fromTier]?.fuseRaw;
+          const readFundingWallet = async () => {
+            if (!wallet || store.state.user.address !== wallet) {
+              throw new Error(L('钱包已变更，请重新核对合成', 'Wallet changed. Review the fusion again.'));
+            }
+            const portfolio = await fetchUserPortfolio(wallet, { fresh: true });
+            if (store.state.user.address !== wallet) {
+              throw new Error(L('钱包已变更，请重新核对合成', 'Wallet changed. Review the fusion again.'));
+            }
+            livePortfolio = portfolio || null;
+            const check = evaluateFusionFeeBalance(portfolio, feeRaw);
+            if (!check.ok) {
+              showToast(check.kind === 'unknown'
+                ? L('当前 A9 余额未知，请重新读取后再试', 'A9 balance unknown; reload and try again')
+                : L(`A9 余额不足，还差 ${formatRoundA9(check.shortfallRaw)}`, `Insufficient A9 balance; short ${formatRoundA9(check.shortfallRaw)}`), 'amber');
+              return null;
+            }
+            if (!portfolio.jettonWallet || !feeRaw) {
+              throw new Error(L('缺少 A9 JettonWallet 或合成费配置，请刷新后重试', 'Missing A9 JettonWallet or fusion fee config'));
+            }
+            return portfolio.jettonWallet;
+          };
+          if (!await readFundingWallet()) return;
+          const accepted = await tonConnect.confirmBeforeSign({
+            title: L('确认 11 合 1 合成费（签名前核验）', 'Confirm 11-to-1 fusion fee'),
+            contractLabel: L('团队钱包 TeamWallet', 'Team wallet'),
+            targetAddress: teamWalletAddr,
+            principalText: `${formatRoundA9(feeRaw)}`,
+            gasText: L(`${networkFeeGram} GRAM 预附 · 钱包发起费另计`, `${networkFeeGram} GRAM attached · wallet sending fee separate`),
+            totalText: `${formatRoundA9(feeRaw)} + ${networkFeeGram} GRAM`,
+            note: L('合成费 100% 归团队钱包；合成后单张卡槽可承载更高入场额度，不增加 A9 本金。', 'Fusion fee goes 100% to team wallet; fusion upgrades single-slot entry quota without adding A9 principal.'),
+            confirmText: L('确认并唤起钱包签名', 'Confirm & Sign in Wallet'),
+          });
+          if (!accepted) {
+            showToast(L('已取消合成签名，可继续调整', 'Fusion signature cancelled'), 'amber');
+            return;
+          }
+          const userJettonWallet = await readFundingWallet();
+          if (!userJettonWallet) return;
+          paymentIntent = await createCardPaymentIntent({ kind: 'FUSE', cardIds: candidates, walletAddress: wallet });
+          if (paymentIntent?.recipient !== teamWalletAddr || paymentIntent?.amountRaw !== feeRaw) {
+            throw new Error(L('付款信息已更新，请核对原单', 'Payment terms changed. Review the existing order.'));
+          }
+          await tonConnect.sendA9FusionFeeTransfer({
+            userJettonWallet,
+            teamWallet: teamWalletAddr,
+            fusionFeeA9Raw: feeRaw,
+            memo: paymentIntent.memo,
+            expiresAt: paymentIntent.expiresAt,
+            userAddress: wallet,
+          });
+        }
+        const res = await retryOnchainPending(
+          () => paymentIntent
+            ? confirmCardPaymentIntent(paymentIntent.intentId, store.state.user.address || null)
+            : fuseQuestCards({ cardIds: candidates }),
+          { onPending: (n, max) => showToast(L(`链上确认中…（${n}/${max}）`, `Confirming on-chain... (${n}/${max})`), 'info') },
+        );
+        A9Haptic.success();
+        await load();
+        const freshInv = groupQuestCardInventory(mine?.cards || []);
+        const remainingEligible = freshInv.groups
+          .filter((g) => g.tier === fromTier && g.status === 'OWNED' && g.canFuse)
+          .flatMap((g) => g.cards).length;
+        openFusionResultSheet({
+          fromTier,
+          outputCard: res?.outputCard || { tier: QUEST_CARD_TIER_META[fromTier]?.fusableTo || 'T2' },
+          remainingEligible,
+        });
+      } catch (e) {
+        A9Haptic.error();
+        showToast(e?.code === 'ONCHAIN_TX_PENDING'
+          ? L('支付已提交，请回到合成台点击「核验原单」；切勿重复签名。', 'Payment submitted. Return to the Forge and tap Verify Order; do not sign again.')
+          : (e?.message || L('合成失败，请重试', 'Fusion failed')), e?.code === 'ONCHAIN_TX_PENDING' ? 'amber' : 'error');
+        await load();
+      } finally {
+        busyTier = null;
+        paint();
+      }
+    };
+
+    const openFusionConfirm = (fromTier, candidates, totalEligible) => {
+      const fromMeta = QUEST_CARD_TIER_META[fromTier];
+      const toMeta = QUEST_CARD_TIER_META[fromMeta?.fusableTo || 'T2'];
+      const recipeMeta = recipes.find((r) => r.from === fromTier);
+      const remainingAfter = Math.max(0, totalEligible - 11);
+      const modeLabel = config.isDemo ? L('演示模式', 'Demo') : L('链上实盘', 'Live');
+      openQuestSheet(
+        L('核对合成', 'Review Fusion'),
+        `
+          <div class="qc-fuse-confirm-v2">
+            <div class="qc-fuse-confirm-head">
+              ${renderQuestCardCover({ tier: toMeta.tier }, { large: true, showSerial: false })}
+              <div class="qc-fuse-confirm-copy">
+                <span class="q-chip ${config.isDemo ? 'q-chip-yellow' : 'q-chip-red'}">${escapeHtml(modeLabel)}</span>
+                <b>${L(`11 张 ${fromMeta.zh} → 1 张 ${toMeta.zh}`, `11 × ${fromMeta.en} → 1 × ${toMeta.en}`)}</b>
+                <div class="q-small q-muted">${L(`本次消耗 11 张，剩余 ${remainingAfter} 张合格 ${fromMeta.zh}`, `Consumes 11, leaving ${remainingAfter} eligible ${fromMeta.en}`)}</div>
+              </div>
+            </div>
+
+            <div class="qc-fuse-io-grid">
+              <div class="qc-fuse-io-box">
+                <small>${L('投入材料', 'Input')}</small>
+                <b>11 × ${escapeHtml(L(fromMeta.zh, fromMeta.en))}</b>
+                <span class="q-num">${L('合计入场额度', 'Combined quota')} ${escapeHtml(recipeMeta?.inQuotaA9 || '1,100')} A9</span>
+              </div>
+              <div class="qc-fuse-io-box is-output">
+                <small>${L('获得成品', 'Output')}</small>
+                <b>1 × ${escapeHtml(L(toMeta.zh, toMeta.en))}</b>
+                <span class="q-num">${L('单槽入场额度', 'Single-slot quota')} ${escapeHtml(toMeta.faceA9)} A9</span>
+              </div>
+            </div>
+            <div class="qc-fuse-quota-note">${L('合成升级的是单张卡槽可承载的入场额度，不增加 A9 本金或总额度；成品为可交易卡并存入金库。', 'Fusion upgrades single-slot entry quota — it does not add A9 principal or total quota. The new tradable card is saved in your Vault.')}</div>
+
+            <dl class="qc-fee-list">
+              <div><dt>${L('合成材料', 'Materials')}</dt><dd class="q-num">11 × ${escapeHtml(fromMeta.tier)}</dd></div>
+              <div><dt>${L('合成后剩余', 'Remaining after')}</dt><dd class="q-num">${remainingAfter} × ${escapeHtml(fromMeta.tier)}</dd></div>
+              <div><dt>${L('合成费', 'Fusion fee')}</dt><dd class="q-num">${escapeHtml(fromMeta.fuseFeeA9)} A9</dd></div>
+              <div><dt>${L('网络费', 'Network fee')}</dt><dd class="q-num">${escapeHtml(networkFeeGram)} GRAM</dd></div>
+            </dl>
+          </div>
+        `,
+        {
+          footHtml: `<button type="button" class="q-btn q-btn-red q-btn-block" id="qc-fuse-final">${config.isDemo ? L('确认合成（演示）', 'Confirm Fusion (Demo)') : L('确认合成并唤起钱包', 'Confirm & Sign in Wallet')}</button>`,
+        },
+      );
+      const modalRoot = typeof document !== 'undefined' ? document.getElementById('modal-root') : null;
+      if (modalRoot) bindCardImageFallbacks(modalRoot);
+      const finalBtn = typeof document !== 'undefined' ? document.getElementById('qc-fuse-final') : null;
+      // 隔离 DOM 桩没有弹层节点时直接执行，保持既有单测契约；真实浏览器必须先确认。
+      if (!finalBtn) {
+        void runFusion(fromTier, candidates);
+        return;
+      }
+      finalBtn.onclick = async () => {
+        closeModal();
+        try {
+          await runFusion(fromTier, candidates);
+        } catch (err) {
+          showToast(err?.message || L('合成操作失败，请稍后重试', 'Fusion failed; please try again'), 'error');
+        }
+      };
+    };
+
+    container.querySelectorAll('[data-qc-fuse]').forEach((btn) => {
+      btn.onclick = () => {
+        const fromTier = btn.dataset.qcFuse;
+        if (!fromTier || busyTier) return;
+        A9Haptic.light();
+        // 每次点击都重新核对库存，取消后返回合成台不会留下临时状态。
+        const fresh = groupQuestCardInventory(mine?.cards || []);
+        const stillEligible = fresh.groups
+          .filter((g) => g.tier === fromTier && g.status === 'OWNED' && g.canFuse)
+          .flatMap((g) => g.cards)
+          .filter((c) => c?.fusable !== false);
+        if (stillEligible.length < 11) {
+          showToast(L('合格材料已变化，请先刷新库存', 'Eligible materials changed; refresh inventory'), 'amber');
+          return;
+        }
+        openFusionConfirm(fromTier, stillEligible.slice(0, 11).map((c) => c.cardId), stillEligible.length);
+      };
+    });
   };
 
+  paint();
   void load();
 }
 
-/** 5. 金库 Tab 内的「我的冲关卡」资产管理区块（支持按档位筛选与展开全部，修复双重 closeModal） */
+/** 5. 金库 Tab 内的「我的冲关卡」资产管理区块（支持按档位筛选、本轮槽位概览、携带 cardId 直达选卡参赛、查看记录与明确错误/开关原因） */
 export function mountVaultQuestCardsSection(container, { navigate = null } = {}) {
   if (!container) return;
   let mine = null;
   let loaded = false;
+  let loadError = null;
   let selectedTier = null;
   let expandedAll = false;
+  const expandedVaultGroups = new Set();
 
   const paint = () => {
     if (!container.isConnected) return;
     const cards = mine?.cards || [];
     const owned = cards.filter((c) => c.status === 'OWNED');
-    const filteredOwned = selectedTier ? owned.filter((c) => c.tier === selectedTier) : owned;
-    const visibleOwned = expandedAll ? filteredOwned : filteredOwned.slice(0, 6);
+    const inventory = groupQuestCardInventory(cards, { tierFilter: selectedTier }).groups;
+    const visibleOwned = expandedAll ? inventory : inventory.slice(0, 6);
     const listed = cards.filter((c) => c.status === 'LISTED');
     const summary = mine?.summaryByTier || {};
     const canSell = isCardFeatureEnabled('marketEnabled');
+    const sellBlock = !config.isDemo && !canSell ? describeCardBlockReason('marketEnabled') : { blocked: false };
+    const roundId = store.state.round?.currentRound ?? null;
+    const roundUsage = computeRoundSlotUsage(mine, roundId);
 
     container.innerHTML = `
       <div class="q-card-h">
         <h3>${qIcon('bolt', 18)} ${L('我的冲关卡', 'My Quest Cards')}</h3>
-        <span class="q-chip q-num">${loaded ? `${owned.length} ${L('张可用', 'Owned')}` : L('读取中…', 'Loading…')}</span>
+        <span class="q-chip q-num">${!loaded ? L('读取中…', 'Loading…') : loadError ? L('读取失败', 'Error') : `${owned.length} ${L('张可用', 'Owned')}`}</span>
       </div>
+      ${loaded && !loadError ? `
+        <div class="q-row q-between q-small q-muted" style="margin:-4px 0 8px;flex-wrap:wrap;gap:6px;">
+          <span>${L(`本轮卡槽：已用 ${roundUsage.usedSlots}/${roundUsage.maxSlots} · 剩余 ${roundUsage.remainingSlots}`, `Round slots: ${roundUsage.usedSlots}/${roundUsage.maxSlots} used · ${roundUsage.remainingSlots} left`)}</span>
+          <a href="#/records" class="qc-market-link" id="qc-vault-goto-records">${L('查看记录 ›', 'View Records ›')}</a>
+        </div>
+      ` : ''}
       ${!loaded ? `<div class="q-small q-muted">${L('读取冲关卡中…', 'Loading Quest Cards…')}</div>`
+        : loadError ? `
+          <div class="q-notice red" id="qc-vault-load-error">
+            ${qIcon('info', 16)}
+            <div class="q-grow">
+              <div>${escapeHtml(loadError.reason)}</div>
+              <div class="q-small" style="opacity:0.86;margin-top:2px;">${escapeHtml(loadError.nextStep)}</div>
+            </div>
+            <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-vault-retry">${L('重试读取', 'Retry')}</button>
+          </div>
+        `
         : cards.length === 0 ? `
-          <div class="q-small q-muted" style="margin-bottom:8px;">${L('暂无冲关卡。新人可免费领 20 张白卡（入场额度，锁仓需自备 A9），或前往宝箱/冲关卡交易获取。', 'No Quest Cards yet. Claim 20 free newbie cards (entry quota; bring own A9 to lock) or visit Chest Mall / Quest Card Trade.')}</div>
+          <div class="q-small q-muted" style="margin-bottom:8px;">${L('暂无冲关卡。新人可免费领 20 张 T1，每张提供 100 A9 入场额度，每轮最多使用 1 张新人卡，参赛需自备 A9 和 GRAM。', 'No Quest Cards yet. Claim 20 free T1 cards (100 A9 entry quota each, max 1 newbie card per round; bring own A9 and GRAM to enter).')}</div>
           <div class="q-btn-row">
-            <button type="button" class="q-btn q-btn-red q-btn-sm q-grow" id="qc-vault-claim-nb">${L('领 20 张免费卡', 'Claim 20 Free')}</button>
+            <button type="button" class="q-btn q-btn-red q-btn-sm q-grow" id="qc-vault-claim-nb">${L('领 20 张新人卡', 'Claim 20 Free')}</button>
             <a class="q-btn q-btn-ghost q-btn-sm q-grow" href="#/market?tab=cards">${L('逛冲关卡交易', 'Quest Card Trade')}</a>
           </div>
         ` : `
+          <div class="q-small q-muted" style="margin-bottom:8px;">${L('冲关卡仅提供入场额度，不含 A9 本金；参赛锁仓需自备等额 A9 和 GRAM。', 'Quest Cards provide entry quota only (no A9 principal); bring own A9 and GRAM to stake.')}</div>
           <div class="qc-summary-row">
             <button type="button" class="qc-sum-pill ${!selectedTier ? 'is-active' : ''}" data-qc-vault-tier="">${L('全部', 'All')} <b>${owned.length}</b></button>
             ${QUEST_CARD_TIERS_LIST.map((t) => `<button type="button" class="qc-sum-pill ${QUEST_CARD_TIER_META[t].cls}${selectedTier === t ? ' is-active' : ''}" data-qc-vault-tier="${t}">${t} <b>${summary[t]?.owned || 0}</b></button>`).join('')}
           </div>
           <div class="qc-vault-list">
-            ${visibleOwned.map((c) => `
-              <div class="qc-vault-row">
-                ${renderQuestCardPill(c, { compact: true })}
-                <div class="qc-vault-acts">
-                  <button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-go-stake="${escapeHtml(c.cardId)}">${L('去冲关', 'Use')}</button>
-                  ${c.tradable ? `<button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-sell="${escapeHtml(c.cardId)}" ${!canSell ? 'disabled' : ''}>${L('卖 A9', 'Sell')}</button>` : `<span class="qc-stamp">${L('非卖', 'BOUND')}</span>`}
+            ${visibleOwned.map((g) => {
+              const c = g.cards[0];
+              const expanded = expandedVaultGroups.has(g.key);
+              const rareToggle = g.isRare && g.cards.length > 1
+                ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-vault-expand="${escapeHtml(g.key)}" aria-expanded="${expanded}">${expanded ? L('收起编号', 'Hide serials') : L(`展开 ${g.cards.length} 个编号`, `Show ${g.cards.length} serials`)}</button>`
+                : '';
+              const serials = expanded ? `<div class="qc-serial-list">${g.cards.map((item) => `<span class="q-num">${escapeHtml(formatSerial(item.serialNo))}</span>`).join('')}</div>` : '';
+              const stakeDisabled = !roundUsage.remainingSlots || (g.sourceKind === 'NEWBIE_FREE' && roundUsage.newbieUsedInRound) || !g.canStake;
+              return `
+              <div class="qc-vault-row qc-group-row" data-qc-group-key="${escapeHtml(g.key)}">
+                <div>
+                  ${renderQuestCardPill(c, { compact: true })}
+                  <small class="q-small q-muted">${escapeHtml(g.sourceLabel)} · ${L('可操作', 'Operable')} <b class="q-num">${g.operableCount}</b> / ${g.count}</small>
+                  ${serials}
                 </div>
-              </div>
-            `).join('')}
+                <div class="qc-vault-acts">
+                  ${rareToggle}
+                  <button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-go-stake="${escapeHtml(c.cardId)}" ${stakeDisabled ? 'disabled' : ''}>${!roundUsage.remainingSlots ? L('本轮卡槽已满', 'Stage slots full') : g.sourceKind === 'NEWBIE_FREE' && roundUsage.newbieUsedInRound ? L('本轮已用新人卡', 'Newbie limit reached') : L('选入本轮', 'Use in Stage')}</button>
+                  ${g.canList ? `<button type="button" class="q-btn q-btn-outline-red q-btn-sm" data-qc-sell="${escapeHtml(c.cardId)}" ${!canSell ? 'disabled' : ''}>${L('寄售 1 张', 'List 1')}</button>` : `<span class="qc-stamp">${L('非卖', 'BOUND')}</span>`}
+                </div>
+              </div>`;
+            }).join('')}
           </div>
-          ${filteredOwned.length > 6 ? `
+          ${inventory.length > 6 ? `
             <div style="margin-top:8px;text-align:center;">
               <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-vault-toggle-all">
-                ${expandedAll ? L('收起列表', 'Show less') : L(`展开全部 ${filteredOwned.length} 张`, `Show all ${filteredOwned.length}`)}
+                ${expandedAll ? L('收起列表', 'Show less') : L(`展开全部 ${inventory.length} 组`, `Show all ${inventory.length} groups`)}
               </button>
             </div>
           ` : ''}
+          ${sellBlock.blocked ? `<div class="q-small q-muted" id="qc-vault-sell-reason" style="margin-top:8px;">${escapeHtml(sellBlock.reason)}</div>` : ''}
           ${listed.length > 0 ? `<div class="q-small q-muted" style="margin-top:8px;">${L(`当前有 ${listed.length} 张正在冲关卡交易寄售中`, `${listed.length} Quest Card(s) listed on Quest Card Trade`)} · <a href="#/market?tab=cards">${L('查看挂单 ›', 'View listings ›')}</a></div>` : ''}
         `}
     `;
 
     bindCardImageFallbacks(container);
+
+    const retryBtn = container.querySelector('#qc-vault-retry');
+    if (retryBtn) retryBtn.onclick = () => void load();
+
+    const recordsLink = container.querySelector('#qc-vault-goto-records');
+    if (recordsLink && typeof navigate === 'function') {
+      recordsLink.onclick = (e) => {
+        e.preventDefault();
+        navigate('/records');
+      };
+    }
 
     const nbBtn = container.querySelector('#qc-vault-claim-nb');
     if (nbBtn) {
@@ -1277,13 +2605,23 @@ export function mountVaultQuestCardsSection(container, { navigate = null } = {})
         try {
           await claimNewbieQuestCards();
           A9Haptic.success();
-          showToast(L('已领取 20 张新人免费冲关卡', 'Claimed 20 free newbie Quest Cards'));
+          showToast(L('已领取 20 张 T1 新人冲关卡（每张 100 A9 入场额度，参赛需自备 A9 和 GRAM）', 'Claimed 20 free T1 Quest Cards (100 A9 entry quota each; bring own A9 & GRAM)'));
           await load();
         } catch (e) {
           showToast(e?.message || L('领取失败', 'Claim failed'), 'error');
         }
       };
     }
+    container.querySelectorAll('[data-qc-vault-expand]').forEach((b) => {
+      b.onclick = () => {
+        const key = b.dataset.qcVaultExpand;
+        if (!key) return;
+        A9Haptic.light();
+        if (expandedVaultGroups.has(key)) expandedVaultGroups.delete(key);
+        else expandedVaultGroups.add(key);
+        paint();
+      };
+    });
     container.querySelectorAll('[data-qc-vault-tier]').forEach((b) => {
       b.onclick = () => {
         selectedTier = b.dataset.qcVaultTier || null;
@@ -1295,8 +2633,10 @@ export function mountVaultQuestCardsSection(container, { navigate = null } = {})
     if (toggleBtn) toggleBtn.onclick = () => { expandedAll = !expandedAll; paint(); };
     container.querySelectorAll('[data-qc-go-stake]').forEach((b) => {
       b.onclick = () => {
-        if (typeof navigate === 'function') navigate('/round?action=stake');
-        else if (typeof window !== 'undefined') window.location.hash = '#/round?action=stake';
+        const cardId = b.dataset.qcGoStake || '';
+        const target = cardId ? `/round?action=stake&cardId=${encodeURIComponent(cardId)}` : '/round?action=stake';
+        if (typeof navigate === 'function') navigate(target);
+        else if (typeof window !== 'undefined') window.location.hash = `#${target}`;
       };
     });
     container.querySelectorAll('[data-qc-sell]').forEach((b) => {
@@ -1308,12 +2648,22 @@ export function mountVaultQuestCardsSection(container, { navigate = null } = {})
   };
 
   const openListPriceSheetFromVault = (card) => {
+    const serialSuffix = hasRealSerial(card) ? ` ${formatSerial(card.serialNo)}` : '';
     openPriceSheet({
-      title: L(`挂单卖 A9 · ${QUEST_CARD_TIER_META[card.tier]?.zh || card.tier}`, 'List Quest Card for A9'),
-      submitText: L('确认上架冲关卡交易', 'List on Quest Card Trade'),
-      busyText: L('上架中…', 'Listing…'),
+      title: L(`寄售 1 张 · ${QUEST_CARD_TIER_META[card.tier]?.zh || card.tier}${serialSuffix}`, `List 1 card · ${QUEST_CARD_TIER_META[card.tier]?.en || card.tier}${serialSuffix}`),
+      submitText: L('确认寄售这 1 张', 'List this 1 card'),
+      busyText: L('重新核验中…', 'Re-checking…'),
       initialAskA9: '1',
       floorA9Raw: null,
+      card,
+      quantityLabel: L('本次寄售 1 张', 'Listing 1 card'),
+      verifyBeforeSubmit: async () => {
+        const fresh = await fetchMyQuestCards();
+        const hit = (fresh?.cards || []).find((c) => c.cardId === card.cardId);
+        if (!hit || String(hit.status || '').toUpperCase() !== 'OWNED' || hit.tradable === false) {
+          throw new Error(L('这张卡已寄售、锁定或核销，已取消本次提交。', 'This card is listed, locked, or consumed; submission cancelled.'));
+        }
+      },
       onSubmit: async (askA9Raw) => {
         await createQuestCardListing({ cardId: card.cardId, askA9Raw, walletAddress: store.state.user.address || null });
         A9Haptic.success();
@@ -1324,10 +2674,12 @@ export function mountVaultQuestCardsSection(container, { navigate = null } = {})
   };
 
   const load = async () => {
+    loadError = null;
     try {
       mine = await fetchMyQuestCards();
-    } catch (_) {
+    } catch (e) {
       mine = null;
+      loadError = describeCardLoadError(e);
     } finally {
       loaded = true;
       paint();

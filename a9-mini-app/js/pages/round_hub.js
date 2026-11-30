@@ -64,7 +64,7 @@ async function syncMyRoundPositionCard(root, onQualifiedChange = null) {
     return;
   }
   try {
-    const port = await fetchUserPortfolio(user.address);
+    const port = await fetchUserPortfolio(user.address, { fresh: true });
     if (!mount.isConnected || store.state.user.address !== user.address) return;
     // Live 锁仓期余额不足 100 A9 时显示「去宝箱商城」次按钮；balanceAvailable 非 true 或 raw 缺失绝不误判
     const hasConfirmedBal = port?.balanceAvailable === true && port?.a9BalanceRaw !== null && port?.a9BalanceRaw !== undefined;

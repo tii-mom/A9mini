@@ -690,7 +690,7 @@ class A9TonConnect {
   /** 统一签名前透明化风控确认卡（自动读取当前协议网络并交由 openTxRiskConfirmModal 呈现）。 */
   async confirmBeforeSign(spec = {}) {
     const network = spec.network || store.state.round?.protocolConfig?.network || config.network || 'mainnet';
-    return openTxRiskConfirmModal({ ...spec, network });
+    return openTxRiskConfirmModal({ ...spec, network, isDemo: config.isDemo });
   }
 
   /**

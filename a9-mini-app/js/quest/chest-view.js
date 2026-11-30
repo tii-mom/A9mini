@@ -139,7 +139,7 @@ export function describePresaleOrderStatus(order) {
   const status = normalizePresaleOrderStatus(order);
   const table = {
     PENDING_PAYMENT: { group: 'unpaid', inFlight: false, zh: '待支付', en: 'Awaiting Payment', bannerZh: '你有待支付宝箱订单，完成链上转账后将自动进入发币队列。', bannerEn: 'You have an unpaid chest order; transfer GRAM to enter the payout queue.' },
-    PAYMENT_CONFIRMED: { group: 'payout', inFlight: true, zh: '支付已确认 · 排队发币', en: 'Payment Confirmed · Queuing A9', bannerZh: '支付已确认，正在排队直发固定 A9 额度与保底冲关卡，到账后自动开箱。', bannerEn: 'Payment confirmed; queuing fixed A9 payout and guaranteed Quest Cards. Chest theater will open once settled.' },
+    PAYMENT_CONFIRMED: { group: 'payout', inFlight: true, zh: '支付已确认 · 排队发币', en: 'Payment Confirmed · Queuing A9', bannerZh: '支付已确认，A9 正在排队发往钱包。冲关卡发放进度可在订单详情查看。', bannerEn: 'Payment confirmed. A9 is queued for your wallet. Check card delivery in the order details.' },
     PAYOUT_PENDING: { group: 'payout', inFlight: true, zh: '发币排队中', en: 'Payout Queued', bannerZh: '订单已进入热钱包发币队列，到账后自动开箱。', bannerEn: 'Payout queued for hot-wallet dispatch; theater opens automatically on settlement.' },
     PAYOUT_SENT: { group: 'payout', inFlight: true, zh: '发币已发送 · 等待确认', en: 'Payout Sent · Confirming', bannerZh: '热钱包已发送 A9，正在核验链上最终确认，到账后自动开箱。', bannerEn: 'A9 payout sent; awaiting on-chain finality before opening chest.' },
     PAYOUT_RETRY: { group: 'payout', inFlight: true, zh: '发币重试中', en: 'Payout Retrying', bannerZh: '热钱包发币正在自动重试确认中，请耐心等待（绝不重复扣款）。', bannerEn: 'Hot-wallet payout is retrying automatically; awaiting confirmation.' },
@@ -156,6 +156,17 @@ export function describePresaleOrderStatus(order) {
   };
   const meta = table[status] || { group: 'unknown', inFlight: false, zh: '状态待核实', en: status || 'Pending' };
   return { status, ...meta, label: L(meta.zh, meta.en) };
+}
+
+// The payout receipt and the card fulfillment job settle independently.
+function cardDeliveryLabel(order) {
+  switch (order.cardDeliveryStatus) {
+    case 'DONE': return L('已发至金库', 'Delivered to Vault');
+    case 'PENDING': return L('发卡处理中', 'Card delivery in progress');
+    case 'NEEDS_REVIEW': return L('发卡待人工核查', 'Card delivery under review');
+    default:
+      return L('发放状态待核验', 'Delivery unverified');
+  }
 }
 
 /** 校验并计算宝箱随机加赠数学期望（严格校验权重和 = 100%） */
@@ -472,6 +483,10 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
   let marketInitialTier = /^T[1-5]$/.test(String(query?.tier || '').toUpperCase())
     ? String(query.tier).toUpperCase()
     : null;
+  let fusionSelectedTarget = /^T[23]$/.test(String(query?.target || '').toUpperCase())
+    ? String(query.target).toUpperCase()
+    : null;
+  let fusionReturnTarget = null;
   const goBackToStake = () => {
     A9Haptic.light();
     if (typeof navigate === 'function') navigate('/round?action=stake');
@@ -600,7 +615,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         title: `${title.toUpperCase()} · #${oid.slice(-6)}`,
         settlement,
         label: BigInt(settlement.bonusA9Raw) > 0n ? L('已到账 · 随机加赠生效', 'Settled · Bonus Credited') : L('已到账 · 保底直发', 'Settled · Base Payout'),
-        note: L(`订单 ${oid} 已确认直发至你的钱包。`, `Order ${oid} settled straight to your wallet.`),
+        note: L(`订单 ${oid} 的 A9 已到钱包。`, `A9 for order ${oid} reached your wallet.`) + (order.skuId ? ` ${L('冲关卡', 'Quest Cards')} · ${cardDeliveryLabel(order)}` : ''),
         secondaryAction: buildReturnToStakeAction(),
       },
     });
@@ -823,7 +838,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         <div class="q-grid2" style="margin:12px 0;">
           <div class="q-stat"><small>${isFixedA9 ? L('固定到账 A9', 'Fixed A9 Payout') : L('保底', 'Guaranteed')}</small><b class="q-num">${fmtIntOrDash(baseA9)}</b>${baseA9 === null ? '' : '<span>A9</span>'}</div>
           ${isFixedA9
-            ? `<div class="q-stat"><small>${L('附赠冲关卡', 'Quest Cards')}</small><b class="q-num">${escapeHtml(guaranteedCards || L('可交易冲关卡', 'Tradable Cards'))}</b>${rareDropText ? `<span>${escapeHtml(rareDropText)}</span>` : ''}</div>`
+            ? `<div class="q-stat"><small>${L('附赠冲关卡（仅入场额度）', 'Quest Cards (Quota Only)')}</small><b class="q-num">${escapeHtml(guaranteedCards || L('可交易冲关卡', 'Tradable Cards'))}</b>${rareDropText ? `<span>${escapeHtml(rareDropText)}</span>` : ''}</div>`
             : `<div class="q-stat"><small>${L('最高可得', 'Maximum')}</small><b class="q-num">${fmtIntOrDash(maxTotal)}</b>${maxTotal === null ? '' : `<span>A9 · +${fmtIntOrDash(maxBoost)}</span>`}</div>`}
         </div>
         <div class="q-kv"><span>${L('箱价', 'Chest Price')}</span><b class="q-num" id="q-buy-chest-price">${priceText ? `${priceText} GRAM` : '—'}</b></div>
@@ -841,7 +856,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         ` : ''}
         <div class="q-foot-note">
           ${isFixedA9
-            ? L('固定 A9 额度直发钱包，并同步发放对应保底冲关卡与稀缺卡掉落机会（A9 市值随市场波动，另计）；钱包发起费由 TON 网络另行收取，逾期或异常退款固定扣除 0.03 GRAM。', 'Fixed A9 amount is sent straight to your wallet along with guaranteed Quest Cards and rare card drop chance (market value fluctuates separately). Wallet tx fee is paid separately; expired or anomalous refunds deduct 0.03 GRAM.')
+            ? L('固定 A9 额度直发钱包，保底冲关卡与抽中的稀缺卡发至金库；冲关卡不含 A9 本金，仅提供冲关入场额度，参赛锁仓需自备等额 A9 和 GRAM（A9 市值随市场波动，另计）；钱包发起费由 TON 网络另行收取，逾期或异常退款固定扣除 0.03 GRAM。', 'Fixed A9 goes to your wallet. Guaranteed cards and any rare drops go to your Vault. Quest Cards provide entry quota only (no A9 principal); entering a round requires your own matching A9 and GRAM gas (market value fluctuates separately). Wallet tx fee is separate; expired or anomalous refunds deduct 0.03 GRAM.')
             : L('保底与随机加赠按 A9 代币数量合并直发钱包（A9 市值随市场波动，另计）；钱包发起费由 TON 网络另行收取，逾期或异常退款固定扣除 0.03 GRAM。', 'Base and bonus are sent together in A9 token units (market value fluctuates separately). Wallet tx fee is paid to TON separately; expired or anomalous refunds deduct 0.03 GRAM.')}
         </div>
         ${blockMsg ? `<div class="q-notice yellow" style="margin-top:10px;">${qIcon('info', 16)}<span>${escapeHtml(blockMsg)}</span></div>` : ''}
@@ -888,7 +903,9 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
               baseA9: receipt.baseA9,
               bonusA9: receipt.bonusA9,
               label: L('演示开箱', 'Demo Chest'),
-              note: L('演示模式：已模拟保底 + 加赠直发到账。', 'Demo mode: simulated direct wallet payout.'),
+              note: isFixedA9
+                ? L('固定 A9 已到演示钱包，冲关卡可在演示金库查看。', 'Fixed A9 reached your demo wallet. View your Quest Cards in the demo Vault.')
+                : L('演示 A9 已到钱包。', 'A9 reached your demo wallet.'),
               secondaryAction: buildReturnToStakeAction(),
             });
             return;
@@ -913,7 +930,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             gasText: orderDeliveryFee === '—' && feeText ? `${feeText} GRAM` : orderDeliveryFee,
             totalText: orderPayment,
             memo: order.memo || '',
-            note: L('支付确认后需等待热钱包自动发币并结算真实加赠金额，到账后自动播放开箱剧场。', 'After signing, wait for on-chain payment confirmation and hot-wallet payout before opening theater plays.'),
+            note: isFixedA9 ? L('A9 发往钱包，保底冲关卡发至金库，可在订单详情分别核验。', 'A9 goes to your wallet and guaranteed Quest Cards go to your Vault. Track both in order details.') : L('支付确认后需等待热钱包自动发币并结算真实加赠金额，到账后自动播放开箱剧场。', 'After signing, wait for on-chain payment confirmation and hot-wallet payout before opening theater plays.'),
           });
           if (!ok) {
             if (explicitlyCancelled && orderKey(order)) confirmedUnsentOrders.set(unsentKey, { network: config.network, at: Date.now() });
@@ -1063,10 +1080,11 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         `
           <div id="q-chest-order-detail-sheet" data-order-id="${escapeHtml(targetId)}" data-order-status="${escapeHtml(desc.status)}" data-order-settled-trusted="${desc.trustedSettled ? '1' : '0'}" data-support-configured="${supportUrl ? '1' : '0'}">
             <div class="q-kv"><span>${L('订单编号', 'Order ID')}</span><b class="q-num" id="q-order-detail-id" style="word-break:break-all;">${escapeHtml(targetId || '—')}</b></div>
-            <div class="q-kv"><span>${L('当前状态', 'Status')}</span><b>${escapeHtml(desc.displayLabel)}</b></div>
+            <div class="q-kv"><span>${L('A9 付款与发币状态', 'Payment and A9 payout')}</span><b>${escapeHtml(desc.displayLabel)}</b></div>
             <div class="q-kv"><span>${L('商品与配送合计', 'Total Paid (incl. delivery)')}</span><b class="q-num">${escapeHtml(payGramText)}</b></div>
             ${desc.group === 'refund' ? `<div class="q-kv"><span>${L('退款金额', 'Refund Amount')}</span><b class="q-num">${escapeHtml(fmtRawGramOrDash(curOrder.refundTonNano))}</b></div>` : ''}
-            <div class="q-kv"><span>${L('对应 A9 数量', 'A9 Amount')}</span><b class="q-num">${escapeHtml(a9Display)}</b></div>
+            <div class="q-kv"><span>${L('钱包对应 A9 数量', 'Wallet payout amount')}</span><b class="q-num">${escapeHtml(a9Display)}</b></div>
+            ${curOrder.skuId && (desc.status === 'COMPLETED' || curOrder.cardDeliveryStatus) ? `<div class="q-kv" id="q-order-card-delivery"><span>${L('冲关卡 · 金库', 'Quest Cards · Vault')}</span><b>${escapeHtml(cardDeliveryLabel(curOrder))}</b></div>` : ''}
             ${curOrder.memo ? `<div class="q-kv"><span>Memo</span><b class="q-num" style="word-break:break-all;">${escapeHtml(curOrder.memo)}</b></div>` : ''}
             ${isPendingPay ? `<div class="q-kv"><span>${L('到期时间', 'Expires At')}</span><b class="q-num">${escapeHtml(expText)}</b></div>` : ''}
             ${txHash ? `
@@ -1374,7 +1392,8 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             ${chestArtSvg(tierName, 34)}
             <div>
               <span class="q-who">${escapeHtml(L(skuHit?.zh || '宝箱', skuHit?.en || 'Chest'))}</span>
-              <small>${escapeHtml(meta.displayLabel)}</small>
+              <small>${escapeHtml(meta.trustedSettled ? L('A9 已到钱包', 'A9 delivered to wallet') : meta.displayLabel)}</small>
+              ${o.skuId && meta.status === 'COMPLETED' ? `<small>${L('冲关卡', 'Quest Cards')} · ${escapeHtml(cardDeliveryLabel(o))}</small>` : ''}
             </div>
             <span class="q-amt q-num">${escapeHtml(meta.amountDisplay)} ›</span>
           </div>`;
@@ -1384,10 +1403,10 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
 
     root.innerHTML = `
       <div class="q-view" id="quest-chest-view" data-chest-subtab="${escapeHtml(activeSubTab)}">
-        <div class="qc-subtabs" id="q-chest-subtabs" role="tablist" aria-label="${L('宝箱与冲关卡分区', 'Chest & Quest Card Sections')}">
-          <button type="button" class="qc-subtab${activeSubTab === 'mall' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'mall' ? 'true' : 'false'}" data-chest-tab="mall">${L('宝箱商城', 'Chest Mall')}</button>
-          <button type="button" class="qc-subtab${activeSubTab === 'cards' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'cards' ? 'true' : 'false'}" data-chest-tab="cards">${L('冲关卡交易', 'Quest Card Trade')}</button>
-          <button type="button" class="qc-subtab${activeSubTab === 'fuse' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'fuse' ? 'true' : 'false'}" data-chest-tab="fuse">${L('11合1合成', '11-to-1 Forge')}</button>
+        <div class="qc-subtabs" id="q-chest-subtabs" role="tablist" aria-label="${L('市场三级入口', 'Market sections')}">
+          <button type="button" class="qc-subtab${activeSubTab === 'mall' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'mall' ? 'true' : 'false'}" aria-label="${L('宝箱', 'Chests')}" data-chest-tab="mall">${qIcon('chest', 15)}<span>${L('宝箱', 'Chests')}</span></button>
+          <button type="button" class="qc-subtab${activeSubTab === 'cards' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'cards' ? 'true' : 'false'}" aria-label="${L('交易', 'Trade')}" data-chest-tab="cards">${qIcon('store', 15)}<span>${L('交易', 'Trade')}</span></button>
+          <button type="button" class="qc-subtab${activeSubTab === 'fuse' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'fuse' ? 'true' : 'false'}" aria-label="${L('合成', 'Fusion')}" data-chest-tab="fuse">${qIcon('bolt', 15)}<span>${L('合成', 'Fusion')}</span></button>
         </div>
         <div id="qc-chest-subtab-host"${activeSubTab === 'mall' ? ' style="display:none;"' : ''}></div>
         <div id="q-chest-mall-body"${activeSubTab !== 'mall' ? ' style="display:none;"' : ''}>
@@ -1398,7 +1417,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           </div>
           <h2>${L('宝箱商城', 'Chest Mall')}</h2>
           <p>${isFixedA9Mall
-            ? L('固定 A9 额度直发钱包 + 保底赠可交易冲关卡（另付 0.06 GRAM 配送费）', 'Fixed A9 delivered straight to wallet + guaranteed Quest Cards (+0.06 GRAM delivery)')
+            ? L('固定 A9 额度直发钱包 + 保底可交易冲关卡发至金库（另付 0.06 GRAM 配送费）', 'Fixed A9 delivered straight to wallet + guaranteed Quest Cards delivered to Vault (+0.06 GRAM delivery)')
             : L('保底 + 纯区间随机加赠，合并一笔直发钱包（另付 0.06 GRAM 配送费）', 'Guaranteed base + random bonus delivered straight to wallet (+0.06 GRAM delivery)')}</p>
           <span class="q-art">${chestArtSvg('gold', 78)}</span>
           ${freeBannerHtml}
@@ -1506,27 +1525,91 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     `;
 
     const subtabHost = root.querySelector('#qc-chest-subtab-host');
-    const switchSubTab = (nextTab) => {
+    const buildMarketHash = (tab, { tier = null, target = null } = {}) => {
+      const currentHash = typeof window !== 'undefined' && window.location ? String(window.location.hash || '') : '';
+      const params = new URLSearchParams(currentHash.includes('?') ? currentHash.slice(currentHash.indexOf('?') + 1) : '');
+      if (tab === 'mall') {
+        params.delete('tab');
+        params.delete('tier');
+        params.delete('target');
+      } else {
+        params.set('tab', tab);
+        if (tab === 'cards' && tier) params.set('tier', tier);
+        else params.delete('tier');
+        if (tab === 'fuse' && target) params.set('target', target);
+        else params.delete('target');
+      }
+      const qs = params.toString();
+      return `#/market${qs ? `?${qs}` : ''}`;
+    };
+    const syncHashQuery = ({ tier = marketInitialTier, target = fusionSelectedTarget } = {}) => {
+      if (typeof window === 'undefined' || !window.location || !window.history?.replaceState) return;
+      const currentHash = String(window.location.hash || '');
+      const nextHash = buildMarketHash(activeSubTab, { tier, target });
+      if (currentHash !== nextHash) {
+        window.history.replaceState({ a9MarketTab: activeSubTab, tier: activeSubTab === 'cards' ? tier : null, target: activeSubTab === 'fuse' ? target : null }, '', nextHash);
+      }
+    };
+    const switchSubTab = (nextTab, { tier = null, target = null } = {}) => {
       if (nextTab !== 'mall' && nextTab !== 'cards' && nextTab !== 'fuse') return;
-      if (activeSubTab === nextTab) return;
+      if (activeSubTab === nextTab && (!tier || tier === marketInitialTier)) return;
       activeSubTab = nextTab;
       A9Haptic.light();
+      // 三级入口写入 hash 历史：浏览器返回可回到上一级入口；规范路径统一为 #/market?tab=...
+      if (typeof window !== 'undefined' && window.location && window.history?.pushState) {
+        const currentHash = String(window.location.hash || '');
+        const resolvedTarget = target || fusionSelectedTarget || null;
+        const targetHash = buildMarketHash(nextTab, { tier, target: resolvedTarget });
+        if (currentHash !== targetHash) {
+          window.history.pushState({ a9MarketTab: nextTab, tier: nextTab === 'cards' ? tier : null, target: nextTab === 'fuse' ? resolvedTarget : null }, '', targetHash);
+        }
+      }
       paint();
     };
     root.querySelectorAll('[data-chest-tab]').forEach((btn) => {
       btn.onclick = () => {
-        if (btn.dataset.chestTab === 'cards') marketInitialTier = null;
+        if (btn.dataset.chestTab === 'cards') {
+          marketInitialTier = null;
+          fusionReturnTarget = null;
+        }
         switchSubTab(btn.dataset.chestTab);
       };
     });
     if (subtabHost && activeSubTab === 'cards') {
-      void mountQuestCardMarketPanel(subtabHost, { navigate, initialTier: marketInitialTier });
+      void mountQuestCardMarketPanel(subtabHost, {
+        navigate,
+        initialTier: marketInitialTier,
+        onTierChange: (nextTier) => {
+          marketInitialTier = nextTier || null;
+          syncHashQuery({ tier: marketInitialTier });
+        },
+        returnToFusionTarget: fusionReturnTarget,
+        onReturnToFusion: () => {
+          if (fusionReturnTarget) fusionSelectedTarget = fusionReturnTarget;
+          fusionReturnTarget = null;
+          switchSubTab('fuse', { target: fusionSelectedTarget });
+        },
+      });
     } else if (subtabHost && activeSubTab === 'fuse') {
       void mountQuestCardFusionPanel(subtabHost, {
+        navigate,
+        initialTarget: fusionSelectedTarget,
+        onTargetChange: (nextTarget) => {
+          fusionSelectedTarget = nextTarget;
+          syncHashQuery({ target: nextTarget });
+        },
         onGoMall: () => switchSubTab('mall'),
-        onGoMarket: () => {
-          marketInitialTier = 'T4';
-          switchSubTab('cards');
+        onFindMaterials: (tier, targetTier) => {
+          fusionSelectedTarget = targetTier || fusionSelectedTarget;
+          fusionReturnTarget = targetTier || fusionSelectedTarget;
+          syncHashQuery({ target: fusionSelectedTarget });
+          marketInitialTier = tier;
+          switchSubTab('cards', { tier });
+        },
+        onGoMarket: (tier = 'T4') => {
+          fusionReturnTarget = null;
+          marketInitialTier = tier;
+          switchSubTab('cards', { tier });
         },
       });
     }

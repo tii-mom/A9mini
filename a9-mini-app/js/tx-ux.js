@@ -77,6 +77,7 @@ export function openTxRiskConfirmModal({
   contractLabel,
   targetAddress,
   network = 'mainnet',
+  isDemo = false,
   principalText,
   gasText,
   totalText,
@@ -129,11 +130,15 @@ export function openTxRiskConfirmModal({
     };
     const onModalClosed = () => finish(false, { close: false, reason: 'dismissed' });
 
-    const addrStr = String(targetAddress || '').trim();
+    const addrStr = isDemo ? '' : String(targetAddress || '').trim();
     const explorerUrl = buildTonviewerUrl(addrStr, network);
     const blockedReason = String(insufficientReason || '').trim();
     const isNetTest = String(network || '').trim().toLowerCase() === 'testnet';
-    const netLabel = isNetTest ? 'TON TESTNET' : 'TON MAINNET';
+    const netLabel = isDemo ? L('演示', 'DEMO') : (isNetTest ? 'TON TESTNET' : 'TON MAINNET');
+    const actionLabel = blockedReason
+      ? L('无法继续 · 请先满足前置条件', 'Blocked · Check Requirements')
+      : isDemo ? L('确认演示操作', 'Confirm Demo Action')
+        : (confirmText || L('确认并前往钱包签名', 'Confirm & Sign in Wallet'));
 
     const confirmBodyHtml = `
       <div class="sub-tile" style="margin-bottom:10px;">
@@ -141,20 +146,20 @@ export function openTxRiskConfirmModal({
           <span class="num-xs text-muted">${escapeHtml(contractLabel || L('目标链上地址', 'Target Address'))}</span>
           <span class="chip ${isNetTest ? 'chip-amber' : 'chip-cyan'} mono">${netLabel}</span>
         </div>
-        <div class="row-between" style="gap:8px;">
+        ${isDemo ? `<div class="num-xs text-sec">${L('本次仅更新演示数据。', 'Only demo balances and records will change.')}</div>` : `<div class="row-between" style="gap:8px;">
           <span class="mono num-sm" style="font-weight:700;" title="${escapeHtml(addrStr)}">${escapeHtml(shortAddress(addrStr, 8, 6))}</span>
           <div class="row-start" style="gap:6px;">
             ${addrStr ? `<button class="pill-trigger neutral" id="tx-confirm-copy-addr" type="button">${icon('copy', 11)} ${L('复制', 'Copy')}</button>` : ''}
             ${explorerUrl ? `<a class="pill-trigger" href="${escapeHtml(explorerUrl)}" target="_blank" rel="noopener noreferrer">${L('链上查验', 'Tonviewer')} ${icon('external', 11)}</a>` : ''}
           </div>
-        </div>
+        </div>`}
       </div>
 
       <div class="card" style="padding:10px 12px;margin-bottom:10px;">
         <div class="check-list">
           ${principalText ? `<div class="check-row"><span class="text-sec">${L('本金 / 资产', 'Principal / Asset')}</span><span class="mono" style="font-weight:700;">${escapeHtml(principalText)}</span></div>` : ''}
           ${gasText ? `<div class="check-row"><span class="text-sec">${L('链上 Gas / 手续费', 'On-Chain Gas / Fee')}</span><span class="mono text-sec">${escapeHtml(gasText)}</span></div>` : ''}
-          ${totalText ? `<div class="check-row"><span class="text-sec">${L('本次合计签名', 'Total Signature')}</span><span class="mono text-green" style="font-weight:800;">${escapeHtml(totalText)}</span></div>` : ''}
+          ${totalText ? `<div class="check-row"><span class="text-sec">${isDemo ? L('模拟合计', 'Simulated total') : L('本次合计签名', 'Total Signature')}</span><span class="mono text-green" style="font-weight:800;">${escapeHtml(totalText)}</span></div>` : ''}
           ${memo ? `<div class="check-row"><span class="text-sec">Memo</span><span class="mono num-xs">${escapeHtml(memo)}</span></div>` : ''}
         </div>
       </div>
@@ -171,7 +176,7 @@ export function openTxRiskConfirmModal({
     const confirmActionsHtml = `
       <div class="col-gap">
         <button class="btn ${blockedReason ? 'btn-secondary' : 'btn-primary'}" id="tx-confirm-ok" type="button" ${blockedReason ? 'disabled' : ''}>
-          ${icon(blockedReason ? 'lock' : 'bolt', 16)} ${escapeHtml(blockedReason ? L('无法继续 · 请先满足前置条件', 'Blocked · Check Requirements') : (confirmText || L('确认并前往钱包签名', 'Confirm & Sign in Wallet')))}
+          ${icon(blockedReason ? 'lock' : 'bolt', 16)} ${escapeHtml(actionLabel)}
         </button>
         <button class="btn btn-secondary" id="tx-confirm-cancel" type="button">${inDrawerMode ? L('返回修改', 'Back to Edit') : L('取消', 'Cancel')}</button>
       </div>
@@ -243,7 +248,7 @@ export function openTxRiskConfirmModal({
       (blockedReason ? backBtn : okBtn)?.focus?.({ preventScroll: true });
     }
     A9TMA.bindMainButton({
-      text: blockedReason ? L('无法继续 · 请先满足前置条件', 'Blocked · Check Requirements') : (confirmText || L('确认并前往钱包签名', 'Confirm & Sign in Wallet')),
+      text: actionLabel,
       enabled: !blockedReason,
       onClick: () => { if (!blockedReason) { A9Haptic.medium(); finish(true, { close: true, reason: 'confirm' }); } },
     });

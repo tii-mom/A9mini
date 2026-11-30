@@ -100,7 +100,7 @@ test('5c: index.html 静态首屏入口集合与 plaza.js 渲染入口集合 100
   assert.deepEqual(renderedEntries, ['#/market', '#/rewards', '#/rules']);
   assert.ok(indexHtml.includes('href="#/round"') && indexHtml.includes('冲关'), 'index.html dock must expose 冲关');
   assert.ok(indexHtml.includes('href="#/rewards"') && indexHtml.includes('金库'), 'index.html dock must expose 金库');
-  assert.ok(indexHtml.includes('href="#/market"') && indexHtml.includes('宝箱'), 'index.html dock must expose 宝箱');
+  assert.ok(indexHtml.includes('href="#/market"') && indexHtml.includes('市场'), 'index.html dock must expose 市场');
   assert.ok(indexHtml.includes('href="#/team"') && indexHtml.includes('战队'), 'index.html dock must expose 战队');
   assert.ok(out.renderedHtml.includes('style="white-space:nowrap;">700,000,000 A9</span>'), 'pool amount and A9 unit must stay nowrap');
 

@@ -206,7 +206,7 @@ export function renderCity(root, navigate) {
   const curRoundId = r.currentRound;
   const syncMyStatusAndAction = async () => {
     const [pfRes, promoRes] = await Promise.allSettled([
-      fetchUserPortfolio(addr),
+      fetchUserPortfolio(addr, { fresh: true }),
       fetchPromoBalance(addr),
     ]);
     if (!root.isConnected || addr !== store.state.user.address) return;

@@ -8,6 +8,7 @@
  * 5. 全局红线：quest 视图代码与 quest.css 零禁用词、零 Emoji、零静态导入 demo-data.js、零 font-size < 11px
  */
 
+import { attachStakeCard } from '../tests/stake-slot-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -959,9 +960,11 @@ test('docs/18 #2 [P1]: Crossing First-6H cutoff while final confirm modal is ope
     renderStageView(liveRoot, () => {});
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(typeof openBtn.onclick, 'function');
+    const select = attachStakeCard(makeEl, store, 'T3', 10000);
     openBtn.onclick();
-    inp.value = '10000';
-    inp.oninput();
+    await select();
+    // The bill uses the selected card at the cutoff.
+    assert.equal(inp.value, '10,000');
     assert.equal(winValEl.textContent, '+18,124.85 A9');
     assert.equal(winSubEl.textContent, '本金全退；奖金 20% 秒提 3,624.97 A9，其余 14,499.88 A9 在 14 天内解锁。');
     assert.match(summaryEl.innerHTML, /预计每 1 A9 可分.*1\.81 A9/);
@@ -972,6 +975,7 @@ test('docs/18 #2 [P1]: Crossing First-6H cutoff while final confirm modal is ope
     // First confirm crosses First-6H cutoff -> blocked (0 sends), bill updates to 9,000 / 1,000
     await submitBtn.onclick();
     assert.equal(liveSendCalls, 0, 'Must NOT send stake when First-6H crosses during final confirm');
+    await new Promise((r) => setImmediate(r));
     assert.equal(loseValEl.textContent, '退 9,000 A9');
     assert.equal(loseSubEl.textContent, '止损销毁 1,000 A9');
     assert.match(byId.get('modal-root').innerHTML, /id="q-stake-phase-badge">普通 10% 止损/);
@@ -1406,6 +1410,7 @@ test('audit fix #4: Live stake re-verifies fresh a9BalanceRaw before signing; in
     store.update((s) => {
       s.user.connected = true;
       s.user.address = 'EQ_BAL_RECHECK';
+      s.settings.language = 'zh-CN';
       s.round.currentRound = 14;
       s.round.rawState = 'STAKING_OPEN';
       s.round.stakeOpenAt = nowSec - 1000;
@@ -1450,9 +1455,9 @@ test('audit fix #4: Live stake re-verifies fresh a9BalanceRaw before signing; in
     rootA.querySelector = (sel) => (sel === '#q-open-stake' ? openBtn : null);
     renderStageView(rootA, () => {});
     await new Promise((r) => setTimeout(r, 25));
+    const selectA = attachStakeCard(makeEl, store, 'T3', 10000);
     openBtn.onclick();
-    inp.value = '10000';
-    inp.oninput();
+    await selectA();
     await submitBtn.onclick();
     assert.equal(confirmCalls, 0, 'insufficient fresh balance must block before confirmBeforeSign');
     assert.equal(sendCalls, 0, 'insufficient fresh balance must block sendV15StakeA9 (0 calls)');
@@ -1474,13 +1479,13 @@ test('audit fix #4: Live stake re-verifies fresh a9BalanceRaw before signing; in
     rootB.querySelector = (sel) => (sel === '#q-open-stake' ? openBtn : null);
     renderStageView(rootB, () => {});
     await new Promise((r) => setTimeout(r, 25));
+    const selectB = attachStakeCard(makeEl, store, 'T3', 10000);
     openBtn.onclick();
-    inp.value = '1000';
-    inp.oninput();
+    await selectB();
     await submitBtn.onclick();
     assert.equal(confirmCalls, 0, 'missing fresh balance must block before confirmBeforeSign');
     assert.equal(sendCalls, 0, 'missing fresh balance must block sendV15StakeA9 (0 calls)');
-    assert.equal(availEl.textContent, '—');
+    assert.equal(availEl.textContent, '余额未知');
     rootB.isConnected = false;
     void errEl;
   } finally {
@@ -1878,6 +1883,7 @@ test('ux batch 2 #3: Vault splits ticket accounting into structured .q-tk-ledger
   assert.match(rootSingle.innerHTML, /class="q-tk-ledger"/);
   rootSingle.isConnected = false;
 
+  store.state.user.address = 'EQ_VAULT_MULTIPLE';
   // Multiple tickets -> filter bar shown & switches between actionable and cleared
   globalThis.fetch = async (url) => ({
     ok: true,
@@ -2244,121 +2250,19 @@ test('acceptance fix #1: Demo Vault Stage 2 ticket builds from demo-data.js sing
   execFileSync(process.execPath, args, { cwd: join(APP_DIR, '..'), stdio: 'pipe' });
 });
 
-test('acceptance fix #2: Demo consecutive two-stake maintains exact 9-decimal BigInt balance (1,000 -> 100.123456789 -> 899.876543211 -> Max -> 0) and legacy ticket compatibility', async () => {
-  const { execFileSync } = await import('node:child_process');
-  const script = `
-    import assert from 'node:assert/strict';
-    const storage = new Map([['a9_ui_prefs_v1', JSON.stringify({ settings: { language: 'zh-CN', themeMode: 'light' } })]]);
-    globalThis.localStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) };
-    globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-    const byId = new Map();
-    const makeEl = (id = '', extra = {}) => {
-      const classes = new Set();
-      const el = {
-        id, value: '', textContent: '', innerHTML: '', className: '', disabled: false, isConnected: true,
-        dataset: {}, style: { setProperty() {} },
-        classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) },
-        setAttribute() {}, focus() {},
-        remove() { el.isConnected = false; if (el.id && byId.get(el.id) === el) byId.delete(el.id); },
-        querySelector: (s) => (s.startsWith('#') ? byId.get(s.slice(1)) || null : null),
-        querySelectorAll: () => [],
-        ...extra,
-      };
-      if (id) byId.set(id, el);
-      return el;
-    };
-    const chipBtns = [
-      makeEl('c100', { dataset: { qChip: '100' } }),
-      makeEl('c1k', { dataset: { qChip: '1000' } }),
-      makeEl('cmax', { dataset: { qChip: '1000', qChipMax: '1' } }),
-    ];
-    globalThis.window = {
-      __A9_CONFIG__: { mode: 'demo', network: 'testnet', apiBase: 'https://api.example.invalid', liveFundsEnabled: false },
-      location: { href: 'https://app.example.invalid/?mode=demo#/round', origin: 'https://app.example.invalid', search: '?mode=demo', hash: '#/round' },
-      addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, scrollTo() {},
-    };
-    globalThis.document = {
-      documentElement: { dataset: { theme: 'light' }, lang: 'zh-CN' },
-      body: { dataset: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {} },
-      addEventListener() {}, removeEventListener() {},
-      getElementById: (id) => byId.get(id) || null,
-      querySelector: (s) => (s.startsWith('#') ? byId.get(s.slice(1)) || null : null),
-      querySelectorAll: (s) => (s === '[data-q-chip]' ? chipBtns : []),
-      createElement: () => makeEl(''),
-    };
-    makeEl('modal-root');
-
-    const { store } = await import('./a9-mini-app/js/store.js');
-    const { tonConnect } = await import('./a9-mini-app/js/tonconnect.js');
-    const { formatRoundA9 } = await import('./a9-mini-app/js/data.js');
-    const demoMod = await import('./a9-mini-app/js/demo-data.js');
-    const { renderStageView } = await import('./a9-mini-app/js/quest/stage-view.js');
-
-    await store.ensureDemoReady();
-    // Simulate setting balance to 1,000 A9 (even if only a9Available is mutated directly)
-    store.state.user.a9Available = 1000;
-    store.state.certificates = store.state.certificates.filter((c) => c.round !== store.state.round.currentRound);
-    tonConnect.confirmBeforeSign = async () => true;
-
-    const openBtn = makeEl('q-open-stake');
-    const inp = makeEl('q-stake-input', { value: '100' });
-    const errEl = makeEl('q-stake-err');
-    const submitBtn = makeEl('q-stake-submit');
-    const winValEl = makeEl('q-oc-win-val');
-    const winSubEl = makeEl('q-oc-win-sub');
-    const loseValEl = makeEl('q-oc-lose-val');
-    const loseSubEl = makeEl('q-oc-lose-sub');
-    const summaryEl = makeEl('q-stake-summary');
-
-    const root = {
-      isConnected: true,
-      innerHTML: '',
-      querySelector: (s) => (s === '#q-open-stake' ? openBtn : null),
-      querySelectorAll: () => [],
-    };
-    renderStageView(root, () => {});
-    await new Promise((r) => setTimeout(r, 20));
-
-    // Stake #1: lock 100.123456789 A9 from 1,000 A9 balance
-    openBtn.onclick();
-    inp.value = '100.123456789';
-    inp.oninput();
-    assert.equal(submitBtn.disabled, false);
-    await submitBtn.onclick();
-
-    assert.equal(store.state.user.a9AvailableRaw, '899876543211');
-    assert.equal(formatRoundA9(store.state.user.a9AvailableRaw), '899.876543211 A9');
-    assert.match(root.innerHTML, /100\\.123456789 A9/);
-
-    // Stake #2: reopen stake sheet -> displays exact 899.876543211 A9, Max fills exact 899.876543211
-    openBtn.onclick();
-    assert.match(byId.get('modal-root').innerHTML, /899\\.876543211 A9/);
-    assert.equal(chipBtns[2].dataset.qChip, '899.876543211');
-    chipBtns[2].onclick();
-    assert.equal(inp.value, '899.876543211');
-    assert.equal(submitBtn.disabled, false);
-    await submitBtn.onclick();
-
-    assert.equal(store.state.user.a9AvailableRaw, '0');
-    assert.equal(store.state.user.a9Available, 0);
-    const activeCerts = store.state.certificates.filter((c) => c.round === store.state.round.currentRound && c.status === 'observation');
-    assert.equal(activeCerts.length, 2);
-    const totalRaw = activeCerts.reduce((sum, c) => sum + demoMod.demoCertAmountRaw(c), 0n);
-    assert.equal(totalRaw, 1000_000_000_000n);
-    assert.match(root.innerHTML, /id="q-my-pos-card"[\\s\\S]*?1,000 A9/);
-
-    // Legacy Demo certificate compatibility (only stakeTon, no amountRaw)
-    store.state.certificates.push({ id: 'LEGACY-CERT', round: store.state.round.currentRound, stakeTon: 250.5, status: 'observation' });
-    const withLegacyRaw = store.state.certificates
-      .filter((c) => c.round === store.state.round.currentRound && c.status === 'observation')
-      .reduce((sum, c) => sum + demoMod.demoCertAmountRaw(c), 0n);
-    assert.equal(withLegacyRaw, 1250_500_000_000n);
-
-    root.isConnected = false;
-    void errEl; void winValEl; void winSubEl; void loseValEl; void loseSubEl; void summaryEl;
-  `;
-  const args = process.execPath.endsWith('bun') ? ['-e', script] : ['--input-type=module', '-e', script];
-  execFileSync(process.execPath, args, { cwd: join(APP_DIR, '..'), stdio: 'pipe' });
+test('Demo card stakes preserve a fractional balance and legacy ticket precision', async () => {
+  const { demoFundsStake, demoCertAmountRaw, demoQuestCardsMine } = await import('./demo-data.js');
+  const state = { user: { a9Available: 1000.123456789, a9AvailableRaw: '1000123456789' }, round: { currentRound: 21 }, certificates: [], ledger: [] };
+  const cards = demoQuestCardsMine().cards.filter((c) => c.tradable && c.status === 'OWNED' && c.tier === 'T1').slice(0, 2);
+  assert.equal(cards.length, 2);
+  const amountRaw = '100000000000';
+  for (const card of cards) {
+    assert.ok(demoFundsStake(state, 100, { amountRaw, cardIds: [card.cardId] }));
+  }
+  assert.equal(state.user.a9AvailableRaw, '800123456789');
+  assert.equal(state.certificates.length, 2);
+  assert.deepEqual(state.certificates.map(demoCertAmountRaw), [100000000000n, 100000000000n]);
+  assert.equal(demoCertAmountRaw({ stakeTon: 250.5 }), 250500000000n);
 });
 
 test('p2 fix: Demo Vault hero card, ticket claimable, and confirm sheet use unified ticket & time rule after waiting 3s (both fixed Day-0 and dynamic vesting)', async () => {
@@ -2884,6 +2788,7 @@ test('rc1-07: Vault promo card renders readable error + retry button and blocks 
         return { ok: false, error: { code: String(url).includes('/api/promo/balance/') ? 'WALLET_NOT_VERIFIED' : 'UPSTREAM_TIMEOUT' } };
       },
     });
+    store.state.user.address = 'EQ_PROMO_NEEDS_VERIFY';
     const verifyBtn = makeEl('q-promo-verify');
     const rootVerify = makeRoot();
     rootVerify.querySelector = (sel) => sel === '#q-promo-verify' ? verifyBtn : null;
@@ -2901,6 +2806,7 @@ test('rc1-07: Vault promo card renders readable error + retry button and blocks 
     }
 
     // Case B: In-flight lock active -> clicking claim promo makes 0 calls to /api/promo/claim-intent
+    store.state.user.address = 'EQ_PROMO_PENDING_TX';
     let intentCalls = 0;
     globalThis.fetch = async (url) => {
       if (String(url).includes('/api/promo/claim-intent')) {

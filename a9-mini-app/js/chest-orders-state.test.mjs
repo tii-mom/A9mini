@@ -355,7 +355,7 @@ test('C1: Live Chest View renders all 5 distinct order states (disconnected, loa
             return {
               ok: true,
               data: [
-                { orderId: 'ord_C1_1', skuId: 'chest_bronze', status: 'COMPLETED', baseA9Raw: String(1500n * A9), bonusA9Raw: String(50n * A9), totalA9Raw: String(1550n * A9) },
+                { orderId: 'ord_C1_1', skuId: 'chest_bronze', status: 'COMPLETED', cardDeliveryStatus: 'PENDING', baseA9Raw: String(1500n * A9), bonusA9Raw: String(50n * A9), totalA9Raw: String(1550n * A9) },
               ],
               ts: Date.now(),
             };
@@ -371,6 +371,9 @@ test('C1: Live Chest View renders all 5 distinct order states (disconnected, loa
     assert.match(cardReady, /class="q-chip q-num">1</);
     assert.match(cardReady, /data-order-id="ord_C1_1"/);
     assert.match(cardReady, /1,550 A9/);
+    assert.match(cardReady, /A9 已到钱包/);
+    assert.match(cardReady, /冲关卡 · 发卡处理中/);
+    assert.doesNotMatch(cardReady, /已发至金库/);
     root2.isConnected = false;
   } finally {
     tonConnect.openConnectModal = origOpenConnect;

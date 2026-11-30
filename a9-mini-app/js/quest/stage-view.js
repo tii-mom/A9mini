@@ -34,6 +34,7 @@ import {
   cancelWarmup,
   fetchRoundReport,
   createHistoricalRoundLoader,
+  fetchMyQuestCards,
   createQuestCardStakeIntent,
   prepareQuestCardStakeSigning,
   verifyQuestCardStakeIntent,
@@ -51,6 +52,9 @@ import {
 import {
   mountStakeCardSlots,
   mountNewbieCardPackBanner,
+  computeRoundSlotUsage,
+  describeCardBlockReason,
+  describeCardLoadError,
 } from './quest-cards-ui.js';
 
 let stageViewSeq = 0;
@@ -361,14 +365,19 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     portfolioLoading: false,
     portfolioStatus: isLive ? 'loading' : 'ready',
     portfolioError: null,
+    cardsMine: null,
+    cardsLoading: true,
+    cardsError: null,
     warmup: null,
     warmupLoading: false,
     warmupError: null,
     warmupBusy: false,
     selectedFlagIdx: null,
+    claimedPackWallet: null,
     onboardStep: 0,
     onboardDismissed: hasSeenOnboarding(),
     autoAction: String(query?.action || '').trim().toLowerCase(),
+    autoCardId: String(query?.cardId || '').trim() || null,
     autoStakeOpened: false,
     dlType: (rawDlType === 'bet' || rawDlType === 'round' || rawDlType === 'burn') ? rawDlType : (dlRoundId !== null ? 'round' : ''),
     dlRoundId,
@@ -416,7 +425,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     return tickets.find((t) => finiteOrNull(t.roundId) === rid && !t.exited) || null;
   };
 
-  const openStakePreviewSheet = (ui, restoredAmount = null, { previewOnly = false } = {}) => {
+  const openStakePreviewSheet = (ui, restoredAmount = null, { previewOnly = false, calculator = false, preselectCardId = null, restoreCardIds = [] } = {}) => {
     const r = store.state.round;
     const u = store.state.user;
     if (!u.connected && !previewOnly) {
@@ -424,6 +433,16 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       return;
     }
     let activeFirst6h = Boolean(ui.inFirst6h);
+    let sheetWallet = u.address || null;
+    let sheetRoundId = r.currentRound ?? null;
+    let cardsLoadError = null;
+    let cardsReady = false;
+    let selectionValid = false;
+    let submittedOrder = null;
+    let balanceRequest = 0;
+    let availRefreshing = false;
+    let activeStep = calculator ? 2 : 1; // 示例账单直接看核对页；真实选卡先选卡再核对。
+
     const readDemoAvailRaw = () => {
       const demoMod = peekDemoModule();
       if (demoMod?.demoGetAvailableRaw) return demoMod.demoGetAvailableRaw(u);
@@ -485,11 +504,17 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const initCalc = calculateStakePreview({
       view: r,
       existingTicket: getCurrentRoundTicket(),
-      addAmountRaw: readAmount(defaultVal) ?? 0n,
+      addAmountRaw: calculator ? readAmount(defaultVal) ?? 0n : 0n,
       inFirst6h: activeFirst6h,
     });
     const initBill = renderBillHtml(initCalc);
-    const canFunds = store.fundsEnabled && !previewOnly;
+    const openBlock = !previewOnly ? describeCardBlockReason('stakeEnabled') : {
+      blocked: true,
+      code: 'PREVIEW_ONLY',
+      reason: L(LIVE_READONLY_REASON, 'Live mode is read-only. You can connect a wallet and view records.'),
+      nextStep: L('当前为只读账单预览，可核对额度、奖金与止损比例。', 'Read-only bill preview; inspect quota, reward estimate, and stop-loss terms.'),
+    };
+    const canFunds = store.fundsEnabled && !previewOnly && !openBlock.blocked;
 
     const stakeDeadlineText = () => {
       const remaining = toMs(r.stakeCloseAt) - serverNowMs();
@@ -502,25 +527,32 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       L(`锁仓参赛 · 第 ${r.currentRound ?? '—'} 关`, `Lock A9 · Stage ${r.currentRound ?? '—'}`),
       `
         <div class="q-stake-content">
+        <div class="q-stake-stepbar" role="tablist" aria-label="${L('锁仓步骤', 'Lock steps')}">
+          <button type="button" id="q-stake-step-1" role="tab" aria-selected="${activeStep === 1}" data-q-stake-step="1" class="${activeStep === 1 ? 'is-active' : ''}">${L('1 · 选卡', '1 · Cards')}</button>
+          <button type="button" id="q-stake-step-2" role="tab" aria-selected="${activeStep === 2}" data-q-stake-step="2" class="${activeStep === 2 ? 'is-active' : ''}">${L('2 · 核对账单', '2 · Review')}</button>
+        </div>
+        <div id="q-stake-pane-1" class="q-stake-pane" ${activeStep === 1 ? '' : 'hidden'}>
         <div class="q-notice ${activeFirst6h ? 'red' : 'gray'}" id="q-stake-phase-notice">
           ${qIcon('clock', 16)}
           <span id="q-stake-phase-text">${escapeHtml(stakeDeadlineText())}</span>
         </div>
 
-        <div id="qc-stake-slots-host"></div>
+        <div id="q-stake-submitted-box"></div>
+        ${calculator ? '' : '<div id="qc-stake-slots-host"></div>'}
 
         <div class="q-amt-box">
-          <input id="q-stake-input" inputmode="decimal" autocomplete="off" value="${escapeHtml(readAmount(defaultVal) === null ? String(defaultVal) : formatAmount(readAmount(defaultVal)))}" aria-label="${L('锁仓数量 A9', 'Lock amount A9')}" />
+          <input id="q-stake-input" ${calculator ? '' : 'readonly'} placeholder="${L('请选择冲关卡', 'Select cards')}" inputmode="decimal" autocomplete="off" value="${!calculator ? '' : escapeHtml(readAmount(defaultVal) === null ? String(defaultVal) : formatAmount(readAmount(defaultVal)))}" aria-label="${L('锁仓数量 A9', 'Lock amount A9')}" />
           <span>A9</span>
         </div>
 
         <div class="q-row q-between q-small q-muted" style="margin-inline:2px;">
-          <span>${L('可用', 'Available')}: <b id="q-stake-avail" class="q-num" style="color:var(--q-ink);">${availRaw !== null ? formatRoundA9(availRaw.toString()) : '—'}</b></span>
+          <span>${L('可用', 'Available')}: <b id="q-stake-avail" class="q-num" style="color:var(--q-ink);">${availRaw !== null ? formatRoundA9(availRaw.toString()) : L('余额未知', 'Unknown')}</b></span>
           <span id="q-stake-err" style="color:var(--q-red-ink);font-weight:700;"></span>
         </div>
+        <div id="q-stake-avail-unknown"></div>
         <div id="q-stake-zero-cta"></div>
 
-        <div class="q-qchips">
+        ${calculator ? `<div class="q-qchips">
           ${[100, 1000, 10000, 50000].map((v) => {
             const over = availRaw !== null && (BigInt(v) * 1_000_000_000n > availRaw);
             return `<button type="button" data-q-chip="${v}" ${over ? 'disabled' : ''}>${formatNum(v, 0)}</button>`;
@@ -529,8 +561,10 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         </div>
 
         <input class="q-stake-slider" id="q-stake-slider" type="range" min="0" max="1000" value="0"
-          aria-label="${L('调整锁仓数量', 'Adjust lock amount')}" ${availRaw === null || availRaw <= minRaw ? 'disabled' : ''} />
+          aria-label="${L('调整锁仓数量', 'Adjust lock amount')}" ${availRaw === null || availRaw <= minRaw ? 'disabled' : ''} />` : ''}
 
+        </div>
+        <div id="q-stake-pane-2" class="q-stake-pane" ${activeStep === 2 ? '' : 'hidden'}>
         <div id="q-stake-breakdown">${initBill.breakdownHtml}</div>
 
         <div class="q-ocs">
@@ -547,29 +581,164 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         </div>
 
         <div id="q-stake-summary">${initBill.summaryRows}</div>
-        <div class="q-foot-note">${L('最低锁仓 100 A9。奖金随总锁仓量变化，最高为本金的 5×。', 'Minimum 100 A9. Rewards vary with total stake and are capped at 5× principal.')}</div>
-        ${!canFunds ? `<div class="q-notice yellow">${qIcon('info', 16)}<span>${escapeHtml(LIVE_READONLY_REASON)}</span></div>` : ''}
+        <div class="q-foot-note">${L('冲关卡仅提供入场额度，锁仓需自备等额 A9 和 GRAM。最低锁仓 100 A9，奖金随总锁仓量变化，最高为本金的 5×。', 'Quest Cards provide entry quota only; bring your own A9 and GRAM. Minimum 100 A9. Rewards vary with total stake and are capped at 5× principal.')}</div>
+        ${openBlock.blocked ? `
+          <div class="q-notice yellow" id="q-stake-block-notice">
+            ${qIcon('info', 16)}
+            <div class="q-grow">
+              <div>${escapeHtml(openBlock.reason)}</div>
+              <div class="q-small" style="opacity:0.86;margin-top:2px;">${escapeHtml(openBlock.nextStep)}</div>
+            </div>
+          </div>
+        ` : ''}
+        </div>
         </div>
       `,
       {
         badgeHtml: `<span class="q-chip ${activeFirst6h ? 'q-chip-red' : ''}" id="q-stake-phase-badge">${activeFirst6h ? L('头矿 5% 止损', 'First 6H · 5%') : L('普通 10% 止损', 'Standard · 10%')}</span>`,
-        footHtml: `<button class="q-btn q-btn-red q-btn-block" id="q-stake-submit" type="button" ${!canFunds ? 'disabled' : ''}>${qIcon('lock', 18)} ${canFunds ? L('确认锁仓', 'Confirm Lock') : L('当前只读 · 暂未开放锁仓', 'Read-Only · Locking Disabled')}</button>`,
+        footHtml: `
+          <div class="q-stake-foot-row">
+            <button class="q-btn q-btn-ghost q-grow" id="q-stake-back" type="button" ${activeStep === 2 ? '' : 'hidden'}>${L('上一步 · 改选卡', 'Back · Edit cards')}</button>
+            <button class="q-btn q-btn-ghost q-grow" id="q-stake-next" type="button" ${activeStep === 1 ? '' : 'hidden'}>${L('下一步 · 核对账单', 'Next · Review bill')}</button>
+            <button class="q-btn q-btn-red q-grow" id="q-stake-submit" type="button" ${!canFunds || activeStep !== 2 ? 'disabled' : ''} ${activeStep === 2 ? '' : 'hidden'}>${qIcon('lock', 18)} ${canFunds ? L('确认锁仓', 'Confirm Lock') : L('当前只读 · 暂未开放锁仓', 'Read-Only · Locking Disabled')}</button>
+          </div>`,
       }
     );
 
     const inp = document.getElementById('q-stake-input');
     const slider = document.getElementById('q-stake-slider');
+    const submittedBox = document.getElementById('q-stake-submitted-box');
+    const availUnknownEl = document.getElementById('q-stake-avail-unknown');
     let selectedCardSlots = [];
-    const slotsHost = document.getElementById('qc-stake-slots-host');
-    if (slotsHost) {
-      mountStakeCardSlots(slotsHost, {
-        inputEl: inp,
-        navigate,
-        onSlotsChanged: (res) => {
-          selectedCardSlots = Array.isArray(res?.slots) ? res.slots : [];
-        },
-      });
-    }
+    let slotsCtrl = null;
+
+    const step1Tab = document.getElementById('q-stake-step-1');
+    const step2Tab = document.getElementById('q-stake-step-2');
+    const pane1 = document.getElementById('q-stake-pane-1');
+    const pane2 = document.getElementById('q-stake-pane-2');
+    const nextBtn = document.getElementById('q-stake-next');
+    const backBtn = document.getElementById('q-stake-back');
+    const paintSteps = () => {
+      if (step1Tab) { step1Tab.classList.toggle('is-active', activeStep === 1); step1Tab.setAttribute?.('aria-selected', activeStep === 1 ? 'true' : 'false'); }
+      if (step2Tab) { step2Tab.classList.toggle('is-active', activeStep === 2); step2Tab.setAttribute?.('aria-selected', activeStep === 2 ? 'true' : 'false'); }
+      if (pane1) pane1.hidden = activeStep !== 1;
+      if (pane2) pane2.hidden = activeStep !== 2;
+      if (nextBtn) nextBtn.hidden = activeStep !== 1;
+      if (backBtn) backBtn.hidden = activeStep !== 2;
+      if (submitBtn) submitBtn.hidden = activeStep !== 2;
+      syncPreview();
+    };
+    const goStep = (next) => {
+      if (next === 2) {
+        const changed = sheetWallet !== store.state.user.address || sheetRoundId !== store.state.round.currentRound;
+        if (changed) {
+          showToast(L('钱包或轮次已变化，请重新选卡并核对', 'Wallet or round changed; select cards again'), 'amber');
+          activeStep = 1;
+          paintSteps();
+          return;
+        }
+      }
+      activeStep = next;
+      paintSteps();
+      if (next === 2 && pane2?.isConnected) pane2.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    };
+    if (step1Tab) step1Tab.onclick = () => goStep(1);
+    if (step2Tab) step2Tab.onclick = () => {
+      if (!calculator && selectedCardSlots.length === 0) {
+        showToast(L('请先按卡种加减选择至少 1 张冲关卡', 'Add at least 1 Quest Card first'), 'amber');
+        return;
+      }
+      goStep(2);
+    };
+    if (nextBtn) nextBtn.onclick = () => {
+      if (!calculator && selectedCardSlots.length === 0) {
+        showToast(L('请先按卡种加减选择至少 1 张冲关卡', 'Add at least 1 Quest Card first'), 'amber');
+        return;
+      }
+      goStep(2);
+    };
+    if (backBtn) backBtn.onclick = () => goStep(1);
+
+    const refreshLiveBalance = async () => {
+      if (!isLive || !store.state.user.connected || !store.state.user.address || availRefreshing) return;
+      const request = ++balanceRequest;
+      const reqWallet = store.state.user.address;
+      const reqRound = store.state.round.currentRound;
+      availRefreshing = true;
+      syncPreview();
+      try {
+        const pf = await fetchUserPortfolio(reqWallet, { fromRound: reqRound, toRound: reqRound, fresh: true });
+        if (!inp?.isConnected || request !== balanceRequest || reqWallet !== store.state.user.address || reqRound !== store.state.round.currentRound) return;
+        if (pf) local.portfolio = pf;
+        const freshStr = String(pf?.a9BalanceRaw ?? '');
+        if (/^\d+$/.test(freshStr)) {
+          availRaw = BigInt(freshStr);
+          const availEl = document.getElementById('q-stake-avail');
+          if (availEl) availEl.textContent = formatRoundA9(availRaw.toString());
+        }
+      } catch (_) {
+        showToast(L('余额刷新失败，请检查网络后重试', 'Failed to refresh balance; check network and retry'), 'error');
+      } finally {
+        if (request === balanceRequest) availRefreshing = false;
+        if (inp && inp.isConnected) syncPreview();
+      }
+    };
+
+    const renderSubmittedOrderBox = ({ intentId, amountA9Raw, wallet, roundId, verified = false }) => {
+      if (!submittedBox?.isConnected || wallet !== store.state.user.address || roundId !== store.state.round.currentRound) return;
+      submittedOrder = intentId;
+      submittedBox.innerHTML = verified ? `
+        <div class="q-notice blue" id="q-stake-verified-banner">
+          ${qIcon('check', 16)}
+          <div class="q-grow">
+            <div>${L(`原单已核验上链（${formatRoundA9(amountA9Raw)}）`, `Original order verified on-chain (${formatRoundA9(amountA9Raw)})`)}</div>
+            <div class="q-btn-row" style="margin-top:6px;">
+              <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-stake-goto-records">${L('查看记录 ›', 'View Records ›')}</button>
+            </div>
+          </div>
+        </div>
+      ` : `
+        <div class="q-notice yellow" id="q-stake-reverify-banner" data-intent-id="${escapeHtml(intentId || '')}">
+          ${qIcon('clock', 16)}
+          <div class="q-grow">
+            <div>${L(`交易已提交（${formatRoundA9(amountA9Raw)}），正在核验原单，请勿重复签名`, `Transaction submitted (${formatRoundA9(amountA9Raw)}). Verifying original order — do not re-sign.`)}</div>
+            <div class="q-btn-row" style="margin-top:6px;">
+              <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-stake-reverify-btn">${L('再次核验原单', 'Verify Original Order')}</button>
+              <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-stake-goto-records">${L('查看记录 ›', 'View Records ›')}</button>
+            </div>
+          </div>
+        </div>
+      `;
+      const recBtn = document.getElementById('q-stake-goto-records');
+      if (recBtn) recBtn.onclick = () => { A9Haptic.light(); closeModal(); navigate('/records'); };
+      const revBtn = document.getElementById('q-stake-reverify-btn');
+      if (revBtn && intentId) {
+        revBtn.onclick = async () => {
+          revBtn.disabled = true;
+          revBtn.textContent = L('核验中…', 'Verifying…');
+          try {
+            await verifyQuestCardStakeIntent({
+              intentId,
+              stakeTxHash: null,
+              onchainStakeRaw: amountA9Raw,
+              walletAddress: wallet,
+            });
+            A9Haptic.success();
+            showToast(L('原单核验通过，冲关卡已核销', 'Original order verified; Quest Cards consumed'));
+            renderSubmittedOrderBox({ intentId, amountA9Raw, wallet, roundId, verified: true });
+            void loadAuxData();
+            if (slotsCtrl) void slotsCtrl.reload({ roundId, resetSelection: true });
+          } catch (err) {
+            showToast(err?.message || L('链上仍在确认中，请稍后再次核验原单', 'Still confirming on-chain; verify again shortly'), 'amber');
+            if (revBtn.isConnected) {
+              revBtn.disabled = false;
+              revBtn.textContent = L('再次核验原单', 'Verify Original Order');
+            }
+          }
+        };
+      }
+    };
+
     const errEl = document.getElementById('q-stake-err');
     const submitBtn = document.getElementById('q-stake-submit');
     const winValEl = document.getElementById('q-oc-win-val');
@@ -630,14 +799,36 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       if (loseSubEl) loseSubEl.textContent = bill.loseSubText;
       if (summaryEl) summaryEl.innerHTML = bill.summaryRows;
       let errMsg = '';
-      if (addRaw === null && String(inp?.value || '').trim() !== '') {
+      if (cardsLoadError) {
+        errMsg = L('冲关卡读取失败，请先重试读取', 'Card load failed; tap Retry above');
+      } else if (addRaw === null && String(inp?.value || '').trim() !== '') {
         errMsg = L('请输入有效 A9 数量（最多 9 位小数）', 'Enter a valid A9 amount (max 9 decimals)');
       } else if (addRaw !== null && addRaw > 0n && addRaw < minRaw) {
         errMsg = L(`最低锁仓 ${PROTOCOL_SPECS.minStakeA9} A9`, `Minimum ${PROTOCOL_SPECS.minStakeA9} A9`);
       } else if (availRaw !== null && addRaw !== null && addRaw > availRaw) {
-        errMsg = L(`A9 可用余额不足（当前可用 ${formatRoundA9(availRaw.toString())}）`, `Insufficient A9 balance (${formatRoundA9(availRaw.toString())} available)`);
+        errMsg = L(`还差 ${formatRoundA9((addRaw - availRaw).toString())}`, `Short by ${formatRoundA9((addRaw - availRaw).toString())}`);
+      } else if (isLive && !calculator && availRaw === null && store.state.user.connected) {
+        errMsg = L('余额未知，请先刷新余额', 'Balance unknown; refresh balance first');
       }
       if (errEl) errEl.textContent = errMsg;
+      if (availUnknownEl) {
+        if (isLive && !calculator && availRaw === null && store.state.user.connected) {
+          availUnknownEl.innerHTML = `
+            <div class="q-notice yellow" id="q-stake-avail-unknown-notice">
+              ${qIcon('info', 16)}
+              <div class="q-grow">
+                <div>${L('当前 A9 可用余额未知，暂不可发起锁仓。', 'Your A9 available balance is currently unknown; locking is paused.')}</div>
+                <div class="q-small" style="opacity:0.86;margin-top:2px;">${L('请点击“刷新余额”重新核验钱包持仓。', 'Tap Refresh Balance to re-verify your wallet balance.')}</div>
+              </div>
+              <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-stake-refresh-avail" ${availRefreshing ? 'disabled' : ''}>${availRefreshing ? L('刷新中…', 'Refreshing…') : L('刷新余额', 'Refresh Balance')}</button>
+            </div>
+          `;
+          const refAvailBtn = document.getElementById('q-stake-refresh-avail');
+          if (refAvailBtn) refAvailBtn.onclick = () => void refreshLiveBalance();
+        } else {
+          availUnknownEl.innerHTML = '';
+        }
+      }
       const zeroCtaEl = document.getElementById('q-stake-zero-cta');
       if (zeroCtaEl) {
         if (availRaw !== null && availRaw < minRaw) {
@@ -663,9 +854,64 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         btn.setAttribute?.('aria-pressed', active ? 'true' : 'false');
       });
       if (submitBtn) {
-        submitBtn.disabled = !canFunds || addRaw === null || addRaw < minRaw || (availRaw !== null && addRaw > availRaw) || pendingTxManager.isLocked('stake');
+        const balanceBlocked = isLive && !calculator && availRaw === null && store.state.user.connected;
+        submitBtn.disabled = activeStep !== 2 || !canFunds || !cardsReady || !selectionValid || submittedOrder || Boolean(cardsLoadError) || balanceBlocked || addRaw === null || addRaw < minRaw || (availRaw !== null && addRaw > availRaw) || pendingTxManager.isLocked('stake');
       }
     };
+
+    const slotsHost = document.getElementById('qc-stake-slots-host');
+    if (slotsHost) {
+      slotsCtrl = mountStakeCardSlots(slotsHost, {
+        inputEl: inp,
+        roundId: sheetRoundId,
+        preselectCardId,
+        restoreCardIds,
+        navigate,
+        onSlotsChanged: (res) => {
+          selectionValid = res?.valid === true;
+          selectedCardSlots = Array.isArray(res?.slots) ? res.slots : [];
+          syncPreview();
+        },
+        onStateChanged: (st) => {
+          cardsReady = st?.loaded === true;
+          cardsLoadError = st?.loadError || null;
+          syncPreview();
+        },
+      });
+    }
+    paintSteps();
+
+    // 切换钱包或轮次时自动重新核验卡槽与余额
+    const unsubscribeSheet = typeof store.subscribe === 'function' ? store.subscribe(() => {
+      if (!inp || !inp.isConnected) {
+        unsubscribeSheet();
+        return;
+      }
+      const nextWallet = store.state.user.address || null;
+      const nextRound = store.state.round.currentRound ?? null;
+      if (nextWallet !== sheetWallet || nextRound !== sheetRoundId) {
+        sheetWallet = nextWallet;
+        sheetRoundId = nextRound;
+        selectedCardSlots = [];
+        selectionValid = false;
+        cardsReady = false;
+        submittedOrder = null;
+        activeStep = 1;
+        if (slotsCtrl) void slotsCtrl.reload({ roundId: sheetRoundId, resetSelection: true });
+        paintSteps();
+        if (submittedBox) submittedBox.innerHTML = '';
+        ++balanceRequest;
+        availRefreshing = false;
+        local.portfolio = null;
+        availRaw = isLive ? null : readDemoAvailRaw();
+        const availEl = document.getElementById('q-stake-avail');
+        if (availEl) availEl.textContent = availRaw !== null ? formatRoundA9(availRaw.toString()) : L('余额未知', 'Unknown');
+        showToast(L('检测到钱包或轮次切换，正在重新核验卡槽与余额…', 'Wallet or stage changed; re-verifying card slots and balance…'), 'info');
+        if (slotsCtrl) void slotsCtrl.reload({ roundId: sheetRoundId, resetSelection: true });
+        if (isLive && nextWallet) void refreshLiveBalance();
+        else syncPreview();
+      }
+    }) : () => {};
 
     if (inp) {
       inp.oninput = () => syncPreview();
@@ -690,28 +936,14 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     });
     syncPreview();
     if (isLive && availRaw === null && u.connected && u.address) {
-      const reqWallet = u.address;
-      const reqRound = r.currentRound;
-      fetchUserPortfolio(reqWallet, { fromRound: reqRound, toRound: reqRound })
-        .then((pf) => {
-          if (!inp || !inp.isConnected || reqWallet !== store.state.user.address) return;
-          if (pf) local.portfolio = pf;
-          const freshStr = String(pf?.a9BalanceRaw ?? '');
-          if (/^\d+$/.test(freshStr)) {
-            availRaw = BigInt(freshStr);
-            const availEl = document.getElementById('q-stake-avail');
-            if (availEl) availEl.textContent = formatRoundA9(availRaw.toString());
-            syncPreview();
-          }
-        })
-        .catch(() => {});
+      void refreshLiveBalance();
     }
 
     if (submitBtn) {
       submitBtn.onclick = async () => {
         const submittedAmount = inp?.value ?? '';
         const addRaw = readAmount(submittedAmount);
-        if (addRaw === null || addRaw < minRaw) return;
+        if (!canFunds || !cardsReady || !selectionValid || submittedOrder || cardsLoadError || addRaw === null || addRaw < minRaw) return;
         const livePhaseBefore = deriveRoundUiState({ detail: store.state.round, serverNowMs: serverNowMs() });
         if (livePhaseBefore.stage !== 'stake') {
           showToast(L('当前已离开锁仓期，无法提交锁仓', 'Locking window has closed'), 'amber');
@@ -748,13 +980,13 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             const availEl = document.getElementById('q-stake-avail');
             if (!/^\d+$/.test(freshAvailStr)) {
               availRaw = null;
-              if (availEl) availEl.textContent = '—';
+              if (availEl) availEl.textContent = L('余额未知', 'Unknown');
               throw new Error(L('可用余额待同步，请重试', 'Available balance unavailable. Please retry.'));
             }
             availRaw = BigInt(freshAvailStr);
             if (availEl) availEl.textContent = formatRoundA9(availRaw.toString());
             if (addRaw > availRaw) {
-              throw new Error(L(`A9 可用余额不足（当前可用 ${formatRoundA9(availRaw.toString())}）`, `Insufficient A9 balance (${formatRoundA9(availRaw.toString())} available)`));
+              throw new Error(L(`还差 ${formatRoundA9((addRaw - availRaw).toString())}`, `Short by ${formatRoundA9((addRaw - availRaw).toString())}`));
             }
           } catch (error) {
             showToast(error.message, 'error');
@@ -817,7 +1049,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
                 }
                 syncPreview();
               } else if (!modalOpen) {
-                openStakePreviewSheet(cancelPhase, submittedAmount);
+                openStakePreviewSheet(cancelPhase, submittedAmount, { restoreCardIds: selectedCardSlots.map((card) => card.cardId) });
                 if (Boolean(cancelPhase.inFirst6h) !== snapshotFirst6h) {
                   showToast(L('头矿 6 小时窗口已结束，已为你保留输入并更新为 10% 止损账单', 'First 6H ended; kept your input and updated to 10% stop-loss bill'), 'amber');
                 }
@@ -844,22 +1076,36 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         }
         if (Boolean(postPhase.inFirst6h) !== snapshotFirst6h) {
           if (!isLive) store.state.round.inFirst6h = Boolean(postPhase.inFirst6h);
-          openStakePreviewSheet(postPhase, submittedAmount);
+          openStakePreviewSheet(postPhase, submittedAmount, { restoreCardIds: selectedCardSlots.map((card) => card.cardId) });
           showToast(L('头矿 6 小时窗口已结束，已切换为普通仓（10% 止损），请核对新账单后重新确认', 'First 6H ended; switched to Standard (10% stop-loss). Review the updated bill and confirm again.'), 'amber');
           return;
         }
 
         if (!isLive) {
-          const cert = store.stakeTon(rawToPlainDecimal(addRaw), { inFirst6h: snapshotFirst6h, amountRaw: addRaw.toString() });
+          let cert;
+          try {
+            cert = store.stakeTon(rawToPlainDecimal(addRaw), {
+              inFirst6h: snapshotFirst6h, amountRaw: addRaw.toString(),
+              cardIds: selectedCardSlots.map((card) => card.cardId),
+            });
+          } catch (error) {
+            showToast(error.message, 'amber');
+            if (slotsCtrl) void slotsCtrl.reload({ roundId, resetSelection: true });
+            return;
+          }
           if (cert) {
             A9Haptic.success();
             A9Audio.confirm();
-            showToast(L(`[演示模式] 已锁仓 ${formatRoundA9(addRaw.toString())}`, `[Demo] Locked ${formatRoundA9(addRaw.toString())}`));
+            showToast(L(`[演示模式] 已锁仓 ${formatRoundA9(addRaw.toString())}，可在「记录」查看流水`, `[Demo] Locked ${formatRoundA9(addRaw.toString())}; view in Records`));
+            void loadAuxData();
             paint();
           }
           return;
         }
 
+        let createdIntentId = null;
+        let txSubmitted = false;
+        let signingStarted = false;
         try {
           const amountA9Raw = addRaw.toString();
           if (!postRound.stakingEnabled || postRound.stale || postRound.detailStale || postRound.detailLoading) {
@@ -887,7 +1133,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           const availElPost = document.getElementById('q-stake-avail');
           if (postPortfolio.balanceAvailable === false || !/^\d+$/.test(postAvailStr)) {
             availRaw = null;
-            if (availElPost) availElPost.textContent = '—';
+            if (availElPost) availElPost.textContent = L('余额未知', 'Unknown');
             syncPreview();
             throw new Error(L('最新可用余额未知，已取消发起锁仓', 'Latest available balance unknown; lock cancelled.'));
           }
@@ -910,12 +1156,16 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             throw new Error(L('选好 1–3 张可用冲关卡后再锁仓', 'Select 1–3 available Quest Cards before locking.'));
           }
           const intentRes = await createQuestCardStakeIntent({ roundId, cardIds: cardIdsToLock, walletAddress: wallet });
-          const createdIntentId = intentRes?.intentId;
+          createdIntentId = intentRes?.intentId || null;
           if (!createdIntentId || BigInt(intentRes.requiredStakeA9Raw ?? '0') !== BigInt(amountA9Raw)) {
-            if (createdIntentId) await cancelQuestCardStakeIntent(createdIntentId).catch(() => {});
+            if (createdIntentId) {
+              await cancelQuestCardStakeIntent(createdIntentId).catch(() => {});
+              createdIntentId = null;
+            }
             throw new Error(L('锁仓金额与冲关卡不一致，请重新选卡', 'The lock amount does not match the selected cards.'));
           }
           const signing = await prepareQuestCardStakeSigning(createdIntentId, wallet);
+          signingStarted = true;
           await tonConnect.sendV15StakeA9({
             userJettonWallet,
             roundController,
@@ -925,7 +1175,9 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             queryId: BigInt(intentRes.stakeQueryId),
             expiresAt: signing.expiresAt,
           });
+          txSubmitted = true;
           A9Haptic.success();
+          renderSubmittedOrderBox({ intentId: createdIntentId, amountA9Raw, wallet, roundId, verified: false });
           const tx = pendingTxManager.start({
             kind: 'stake',
             title: `第 ${roundId ?? '—'} 关锁仓`,
@@ -954,18 +1206,39 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
                     onchainStakeRaw: amountA9Raw,
                     walletAddress: wallet,
                   });
+                  renderSubmittedOrderBox({ intentId: createdIntentId, amountA9Raw, wallet, roundId, verified: true });
                 } catch (_) {
-                  // 核销网络瞬态失败时，服务端 PENDING 预登记单支持售后再次核销
+                  // 核销网络瞬态失败时，保留原单核验按钮支持再次核验
                 }
               }
               showToast(L('锁仓已确认上链！', 'Lock confirmed on-chain!'));
+              void loadAuxData();
               paint();
             },
           });
           showToast(L('锁仓交易已提交，正在核验链上回执…', 'Lock transaction sent, awaiting finality…'));
         } catch (e) {
           A9Haptic.error();
-          showToast(e?.message || L('发起锁仓失败，请重试', 'Lock transaction failed'), 'error');
+          if (createdIntentId && !txSubmitted) {
+            if (!signingStarted || e?.code === 'USER_REJECTED') {
+              try {
+                await cancelQuestCardStakeIntent(createdIntentId);
+                showToast(e?.code === 'USER_REJECTED'
+                  ? L('已取消签名并释放冲关卡槽，可继续调整选卡', 'Signature cancelled and card slots released')
+                  : (e?.message || L('发起锁仓失败，请重试', 'Lock request failed; retry')), 'amber');
+              } catch {
+                showToast(L('释放状态待核验，请刷新原单', 'Release pending verification; refresh original order'), 'amber');
+              }
+            } else {
+              activeStep = 1;
+              paintSteps();
+              renderSubmittedOrderBox({ intentId: createdIntentId, amountA9Raw: addRaw.toString(), wallet, roundId });
+              showToast(L('钱包响应中断，已回到选卡页，请核验原单', 'Wallet response interrupted; back to card step. Verify the original order'), 'amber');
+            }
+            if (slotsCtrl) void slotsCtrl.reload({ roundId, resetSelection: false });
+          } else {
+            showToast(e?.message || L('发起锁仓失败，请重试', 'Lock transaction failed'), 'error');
+          }
           if (submitBtn.isConnected) syncPreview();
         }
       };
@@ -1961,8 +2234,29 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-stage-goto-topup">${L('去宝箱补币 ›', 'Top up in Chest ›')}</button>
           </div>
         ` : ''}
-        ${!local.onboardDismissed ? renderOnboardingBanner({ isLive, fundsEnabled: store.fundsEnabled }) : ''}
-        <div id="qc-stage-newbie-host"></div>
+        <div id="qc-stage-newbie-host">${renderOnboardingBanner({ isLive, fundsEnabled: store.fundsEnabled, state: 'loading' })}</div>
+        ${(() => {
+          if (local.cardsError) {
+            return `
+              <div class="q-notice red" id="qc-stage-slot-error">
+                ${qIcon('info', 16)}
+                <div class="q-grow">
+                  <div>${escapeHtml(local.cardsError.reason)}</div>
+                  <div class="q-small" style="opacity:0.86;margin-top:2px;">${escapeHtml(local.cardsError.nextStep)}</div>
+                </div>
+                <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-stage-cards-retry">${L('重试读取', 'Retry')}</button>
+              </div>
+            `;
+          }
+          if (!local.cardsMine && local.cardsLoading) return '';
+          const slotUsage = computeRoundSlotUsage(local.cardsMine, roundId);
+          return `
+            <div class="qc-stage-slot-links" id="qc-stage-slot-summary">
+              ${ui.stage === 'stake' && slotUsage.usedSlots > 0 ? `<span>${L(`本轮剩余 ${slotUsage.remainingSlots} 个卡槽`, `${slotUsage.remainingSlots} slots left`)}</span>` : ''}
+              <a href="#/records" class="qc-market-link" id="qc-stage-goto-records">${L('参赛记录', 'Stage records')} ›</a>
+            </div>
+          `;
+        })()}
 
         ${isChargePriority ? raceCardHtml : ''}
         ${myPosHtml && !isChargePriority ? myPosHtml : ''}
@@ -1985,7 +2279,19 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     `;
 
     const newbieHost = root.querySelector('#qc-stage-newbie-host');
-    if (newbieHost) mountNewbieCardPackBanner(newbieHost);
+    if (newbieHost) mountNewbieCardPackBanner(newbieHost, {
+      navigate,
+      showClaimed: Boolean(u.address && local.claimedPackWallet === u.address),
+      onShowGuide: () => openOnboardingSheet(local.onboardStep),
+      onClaimed: () => {
+        local.claimedPackWallet = u.address;
+        void loadAuxData();
+      },
+    });
+    const stageCardsRetry = root.querySelector('#qc-stage-cards-retry');
+    if (stageCardsRetry) stageCardsRetry.onclick = () => void loadAuxData();
+    const stageGotoRecords = root.querySelector('#qc-stage-goto-records');
+    if (stageGotoRecords) stageGotoRecords.onclick = (e) => { e.preventDefault(); navigate('/records'); };
     if (pendingScrollSelector) {
       root.querySelector(pendingScrollSelector)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     }
@@ -2057,7 +2363,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     });
 
     const billExampleBtn = root.querySelector('#q-open-bill-example');
-    if (billExampleBtn) billExampleBtn.onclick = () => openStakePreviewSheet(ui, PROTOCOL_SPECS.minStakeA9, { previewOnly: true });
+    if (billExampleBtn) billExampleBtn.onclick = () => openStakePreviewSheet(ui, PROTOCOL_SPECS.minStakeA9, { previewOnly: true, calculator: true });
 
     const stageTopupBtn = root.querySelector('#q-stage-goto-topup');
     if (stageTopupBtn) stageTopupBtn.onclick = () => { A9Haptic.light(); navigate('/market?from=stake'); };
@@ -2073,12 +2379,14 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       const modalOpen = Boolean(modalRoot && modalRoot.classList && !modalRoot.classList.contains('hidden'));
       if (!modalOpen) {
         local.autoStakeOpened = true;
+        const preselectCardId = local.autoCardId;
+        local.autoCardId = null;
         try {
           if (typeof window !== 'undefined' && window.history?.replaceState && String(window.location.hash || '').includes('action=stake')) {
             window.history.replaceState(null, '', '#/round');
           }
         } catch (_) {}
-        openStakePreviewSheet(ui, null, { previewOnly: isLive && !store.fundsEnabled });
+        openStakePreviewSheet(ui, null, { previewOnly: isLive && !store.fundsEnabled, preselectCardId });
       }
     }
 
@@ -2134,11 +2442,14 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       local.portfolioStatus = 'idle';
       local.portfolioError = null;
     }
+    local.cardsLoading = true;
+    local.cardsError = null;
     const tasks = [
       (isLive && reqWallet) ? fetchUserPortfolio(reqWallet) : Promise.resolve(null),
       needWarmup ? fetchWarmupCurrent(null) : Promise.resolve(null),
+      fetchMyQuestCards(),
     ];
-    const [pfRes, wuRes] = await Promise.allSettled(tasks);
+    const [pfRes, wuRes, cardsRes] = await Promise.allSettled(tasks);
     const curWallet = store.state.user.connected ? store.state.user.address : null;
     if (seq !== stageViewSeq || reqAuxSeq !== auxSeq || !root.isConnected) return;
     if (isLive && reqWallet !== curWallet) return;
@@ -2154,6 +2465,14 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         local.portfolioStatus = 'error';
         local.portfolioError = pfRes.status === 'rejected' ? (pfRes.reason?.message || 'LOAD_FAILED') : 'EMPTY_PAYLOAD';
       }
+    }
+    local.cardsLoading = false;
+    if (cardsRes.status === 'fulfilled') {
+      local.cardsMine = cardsRes.value;
+      local.cardsError = null;
+    } else {
+      local.cardsMine = null;
+      local.cardsError = describeCardLoadError(cardsRes.reason);
     }
     if (needWarmup) {
       if (wuRes.status === 'fulfilled') {
