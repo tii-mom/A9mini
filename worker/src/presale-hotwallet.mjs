@@ -82,7 +82,9 @@ export const REFUND_GAS_FEE_NANO = 30_000_000n;     // 0.03 GRAM user-paid on-ch
 export const USER_FAULT_FEE_NANO = 50_000_000n;     // 0.05 GRAM optional higher user-fault fee
 export const REFERRAL_BPS = 6n;                      // 6% referral reward (percent, recalibrated in v16.1)
 export const ORDER_TTL_SEC = 30 * 60;               // unpaid order holds its reservation for 30 min
+export const MAX_UNPAID_ORDERS_PER_WALLET = 4;
 export const MAX_PAYOUT_ATTEMPTS = 5;
+export const PAYOUT_RETRY_BASE_SEC = 30;
 export const STALE_BROADCAST_SEC = 240;
 export const UNCONFIRMED_REVIEW_SEC = 3600;
 export const JETTON_TRANSFER_GAS_NANO = '50000000';
@@ -92,6 +94,20 @@ export class PresaleError extends Error {
     super(message);
     this.code = code;
   }
+}
+
+async function idempotentOrderId(walletKey, key) {
+  if (key === null || key === undefined) return null;
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(key)) {
+    throw new PresaleError('BAD_IDEMPOTENCY_KEY', 'idempotency key must contain 8 to 128 letters, digits, hyphens or underscores');
+  }
+  const bytes = new TextEncoder().encode(`a9-presale-v1\n${walletKey}\n${key}`);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(digest.slice(0, 16), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export function payoutRetryDelaySec(attempts) {
+  return PAYOUT_RETRY_BASE_SEC * (2 ** Math.min(4, Math.max(0, Number(attempts || 1) - 1)));
 }
 
 export const DEFAULT_INVENTORY_MAX_STALE_SEC = 120;
@@ -378,7 +394,7 @@ export class PresaleEngine {
     walletAddress,
     tonAmount,
     nowSec = Math.floor(Date.now() / 1000),
-    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null } = {},
+    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null } = {},
   ) {
     if (!walletAddress) throw new PresaleError('BAD_WALLET', 'walletAddress required');
     if (!this.open) throw new PresaleError('PRESALE_CLOSED', 'presale is closed');
@@ -434,6 +450,22 @@ export class PresaleEngine {
     const promoCardTier = refCardSpecs[0]?.tier || null;
     const promoCardCount = refCardSpecs[0]?.count || 0;
 
+    const stableOrderId = await idempotentOrderId(walletKey, idempotencyKey);
+    const existingOrder = async () => {
+      if (!stableOrderId) return null;
+      const existing = await this.repo.getOrder(stableOrderId);
+      if (!existing) return null;
+      if (existing.walletKey !== walletKey || existing.skuId !== resolvedSkuId ||
+          existing.openMode !== normMode || BigInt(existing.tonNano) !== tonNano ||
+          String(existing.referrerId || '') !== String(cleanRef || '')) {
+        throw new PresaleError('IDEMPOTENCY_CONFLICT', 'idempotency key was already used with different order details');
+      }
+      const reservation = typeof this.repo.getReservation === 'function' ? await this.repo.getReservation(stableOrderId) : null;
+      return this.formatOrder(existing, reservation);
+    };
+    const prior = await existingOrder();
+    if (prior) return prior;
+
     let validatedSnap = null;
     if (inventorySnapshot !== null && inventorySnapshot !== undefined) {
       validatedSnap = validateInventorySnapshot(inventorySnapshot, {
@@ -448,7 +480,7 @@ export class PresaleEngine {
       throw new PresaleError('INVENTORY_SNAPSHOT_UNAVAILABLE', 'fresh hot-wallet inventory snapshot is required to accept new orders');
     }
 
-    const orderId = randomHex(6);
+    const orderId = stableOrderId || randomHex(6);
     const order = {
       orderId,
       walletAddress,
@@ -509,6 +541,11 @@ export class PresaleEngine {
         questCardEngine: this.questCardEngine,
       });
       if (!outcome?.ok) {
+        const replay = await existingOrder();
+        if (replay) return replay;
+        if (outcome?.code === 'PENDING_ORDER_LIMIT') {
+          throw new PresaleError('PENDING_ORDER_LIMIT', 'too many unpaid orders for this wallet');
+        }
         if (outcome?.code === 'HOT_WALLET_LOW_INVENTORY') {
           throw new PresaleError('HOT_WALLET_LOW_INVENTORY', outcome.message || 'presale hot-wallet A9 inventory insufficient for concurrent orders');
         }
@@ -556,6 +593,28 @@ export class PresaleEngine {
   async getOrder(orderId) {
     const o = await this.repo.getOrder(orderId, { includeCardDelivery: true });
     return o ? this.formatOrder(o) : null;
+  }
+
+  async getIdempotentOrder(walletAddress, { idempotencyKey, skuId, amount, openMode = 'INSTANT', referrerId = null } = {}) {
+    const walletKey = addressKey(walletAddress);
+    const orderId = await idempotentOrderId(walletKey, idempotencyKey);
+    if (!orderId) return null;
+    const order = await this.repo.getOrder(orderId);
+    if (!order) return null;
+    let requestedAmount = null;
+    try {
+      if (amount !== undefined && amount !== null && amount !== '') requestedAmount = parseDecimalUnits(amount, 9);
+    } catch { throw new PresaleError('IDEMPOTENCY_CONFLICT', 'idempotency key was already used with different order details'); }
+    const requestedSku = skuId || (requestedAmount !== null ? CHEST_MALL_NANO_TO_SKU[requestedAmount.toString()] : null);
+    const ref = referrerId && addressKey(referrerId) !== walletKey ? String(referrerId).trim() : null;
+    if (order.walletKey !== walletKey || order.skuId !== requestedSku ||
+        order.openMode !== String(openMode || 'INSTANT').toUpperCase() ||
+        (requestedAmount !== null && BigInt(order.tonNano) !== requestedAmount) ||
+        String(order.referrerId || '') !== String(ref || '')) {
+      throw new PresaleError('IDEMPOTENCY_CONFLICT', 'idempotency key was already used with different order details');
+    }
+    const reservation = typeof this.repo.getReservation === 'function' ? await this.repo.getReservation(orderId) : null;
+    return this.formatOrder(order, reservation);
   }
 
   async listOrders(walletAddress) {
@@ -1148,6 +1207,10 @@ export class PresaleEngine {
     for (const p of await this.repo.listOpenPayouts()) {
       try {
         const age = nowSec - Number(p.updatedAt || 0);
+        if (p.status === PAYOUT_STATUS.RETRY && !p.ambiguous && age < payoutRetryDelaySec(p.attempts)) {
+          s.waiting += 1;
+          continue;
+        }
         // 1) Uncertain state: crash mid-broadcast, or a failed attempt that may have landed.
         if (p.status === PAYOUT_STATUS.RETRY && p.ambiguous && age < STALE_BROADCAST_SEC) {
           s.waiting += 1; // give a possibly-landed transfer time to appear before asking the chain
@@ -1394,6 +1457,7 @@ export class MemoryPresaleRepo {
     this.payouts = new Map();
     this.credits = new Map();
     this.cursors = new Map();
+    this.createOrderQueue = Promise.resolve();
   }
 
   _reserves(o, nowSec) {
@@ -1474,13 +1538,23 @@ export class MemoryPresaleRepo {
     return sum;
   }
 
-  async createOrderAtomic(order, reservation, { capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, questCardEngine = null }) {
+  async createOrderAtomic(order, reservation, options) {
+    const pending = this.createOrderQueue.then(() => this._createOrderAtomic(order, reservation, options));
+    this.createOrderQueue = pending.catch(() => {});
+    return pending;
+  }
+
+  async _createOrderAtomic(order, reservation, { capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, questCardEngine = null }) {
+    if (this.orders.has(order.orderId)) return { ok: false, code: 'ORDER_EXISTS' };
     const { reservedA9Raw, userReservedNano } = this._sumReservedSync(nowSec, order.walletKey);
     if (userQuotaNano !== null && userQuotaNano !== undefined && userReservedNano + BigInt(order.tonNano) > userQuotaNano) {
       return { ok: false, code: 'OVER_QUOTA' };
     }
     if (reservedA9Raw >= capA9Raw) return { ok: false, code: 'SOLD_OUT' };
     if (reservedA9Raw + BigInt(order.a9AmountRaw) > capA9Raw) return { ok: false, code: 'EXCEEDS_POOL' };
+    const unpaid = [...this.orders.values()].filter((o) => o.walletKey === order.walletKey &&
+      ['PENDING_PAYMENT', 'PENDING_TON'].includes(o.status) && (!o.expiresAt || Number(o.expiresAt) >= nowSec)).length;
+    if (unpaid >= MAX_UNPAID_ORDERS_PER_WALLET) return { ok: false, code: 'PENDING_ORDER_LIMIT' };
 
     const newPresaleNeed = BigInt(order.a9AmountRaw) + BigInt(reservation.reservedBonusRaw || 0n);
     if (inventorySnapshot?.presale) {

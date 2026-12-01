@@ -43,7 +43,7 @@ D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、�
 7. 冲关卡官方封顶价购卡开关 `A9_CARD_OFFICIAL_CAP_ENABLED = "0"`
 8. 冲关卡插卡参赛锁仓开关 `A9_CARD_STAKE_ENABLED = "0"`
 
-生产灰度继续使用 `A9_PILOT_MODE = "allowlist"` 与 `A9_PILOT_ALLOWLIST_TG_IDS`，出账心跳守卫保持 `A9_REQUIRE_RUNNER_HEARTBEAT = "1"`。
+生产灰度使用 `A9_PILOT_MODE = "allowlist"` 与 `A9_PILOT_ALLOWLIST_WALLETS`，出账心跳守卫保持 `A9_REQUIRE_RUNNER_HEARTBEAT = "1"`。生产钱包名单默认留空，须在获对应波次授权后配置；旧 Telegram ID 名单不作为钱包写操作放行依据。
 
 主网通关返佣和空投写入继续由 `V17_CHAIN_SETTLEMENT_UNAVAILABLE`（HTTP 503）保护，待链上终局核验的运行时入口单独验收。
 

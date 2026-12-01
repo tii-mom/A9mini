@@ -11,7 +11,7 @@
 | 1 | 正式域名 | 前端域名（如 `https://app.<domain>`）与 API 域名（如 `https://api.<domain>`） | Cloudflare DNS 接入正式域名并开启 HTTPS 代理 |
 | 2 | 正式 Telegram Bot | `A9_BOT_TOKEN`（Secret）、`A9_TG_WEBHOOK_SECRET`（Secret，>=16位）与 `A9_TG_BOT_HANDLE`（不含 `@`） | `@BotFather` 执行 `/newbot` 与 `/newapp` 绑定前端域名；`openssl rand -hex 24` 生成 Webhook Secret |
 | 3 | 主网 TonCenter Key | `TONCENTER_API_KEY`（Worker Secret）与 `TONCENTER_MAINNET_API_KEY`（Acton 1.1.0 主网 Key，建议 >= 10 RPS） | `@tonapibot` 或 toncenter.com 申请 Mainnet Key（CLI 会自动从 `TONCENTER_API_KEY` 映射） |
-| 4 | 主网钱包（7 个角色 / 当前锁定包 5 个独立 W5 + 1 个 2/3 多签） | 链上 5 角色（`deployer`、`treasury`、`keeper`、`roundOpener`、`teamWallet`）+ 波次 2 双独立热钱包（`presaleHotWallet`、`promoHotWallet`，严禁复用或混用）。当前锁定部署包 `ops/deploy-console/bundle-mainnet-v17.0.json` 中 `keeper` 与 `roundOpener` 已统一指向业主批准的 2/3 主网多签（`EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5`），**不得自行更换地址或重新生成主网钱包** | 主网统一按 **W5 (`v5r1`, `chain = -239`)** 实际地址与 `signer-manifest.json`（含公开 `StateInit`）核验；波次 1B 支持外部手机/硬件 W5 扫码控制台（`ops/deploy-console/server.mjs`）或本机独立 `v5r1` 签名来源；波次 3 轮次开轮/结算支持 `round-ops.mjs --export-multisig` 只读导出并由 2/3 多签双人审批；助记词离线冷备 |
+| 4 | 主网钱包 | 链上角色 `deployer`、`treasury`、`keeper`、`roundOpener`、`teamWallet` 与商城 `presaleHotWallet`。锁定部署包仍包含历史 `promoHotWallet` 角色供预检与历史对账；推广热钱包已退役，不承担新业务出账或启动注资。若同时配置历史推广与商城地址，二者必须不同。当前锁定部署包 `ops/deploy-console/bundle-mainnet-v17.0.json` 中 `keeper` 与 `roundOpener` 已统一指向业主批准的 2/3 主网多签（`EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5`），**不得自行更换地址或重新生成主网钱包** | 按锁定包、实际地址及 `signer-manifest.json`（含公开 `StateInit`）核验；波次 1B 支持外部手机/硬件 W5 扫码或本机独立 `v5r1` 签名来源；波次 3 可导出未签名多签提案供双人审批；助记词离线冷备 |
 | 5 | 团队多签/硬件地址 | `A9_TEAM_WALLET_ADDRESS`（主网部署 `RoundController` 时永久固化） | 硬件钱包或 TON Multisig 主网地址 |
 | 6 | 管理与 D1 Token | `A9_ADMIN_TOKEN`（Secret）与 `CLOUDFLARE_API_TOKEN`（仅 `Account: D1: Edit` 权限） | `openssl rand -hex 32` 与 Cloudflare Dashboard API Tokens |
 | 7 | 代币元数据 JSON | `A9_METADATA_URI`（如 `https://app.a9.lat/a9.json`） | 上传符合 TEP-64 的 `a9.json`（精度 9、名称、Logo）至正式前端静态域 |
@@ -21,7 +21,7 @@
 - `treasury`：`>= 3 GRAM`（`10,000,000,000 A9` 一次铸造弃权 + `8,200,000,000 A9` 注资 RoundController）
 - `keeper` / `roundOpener`（2/3 主网多签 `EQDtbJ...3vK5`）：`>= 3 GRAM`（启动前须完成 0.01 GRAM 2/3 自转自检）
 - `presaleHotWallet`：`>= 5 GRAM`（A9 发币与被动退款 Gas 垫底）
-- `promoHotWallet`：`>= 3 GRAM`（启动储备，用户每次 0.06 GRAM 找零持续净增）
+- 历史 `promoHotWallet` 只用于核对旧账，余额与未完成旧单未经独立授权不得处理。
 
 ---
 
@@ -33,10 +33,11 @@
 > **生产写操作红线**：本步中的**远程生产 D1 迁移（`--remote`）**与**生产 Worker Secrets 注入（`wrangler secret put`）**均直接写入生产 Cloudflare 环境，**必须由业主单独书面授权后方可执行**；未获单独授权前仅可进行本地只读预演与静态资产核对。
 
 1. **发布静态前端与元数据（含官网分域对齐）**：若独立官网（`a9-official-web/`）占根域 `https://a9.lat`，推荐 Mini App 部署至 `https://app.a9.lat` 并同步更新 `tonconnect-manifest.json` 的 `url`、`A9_PUBLIC_ORIGIN` 与 `A9_TON_PROOF_DOMAINS`，同时确保根域或静态域上的 `a9.json`、`tonconnect-manifest.json` 与 `assets/token/a9-token-2048.png` 返回 `HTTP 200` 且带 `Access-Control-Allow-Origin: *`（`a9-mini-app/_headers` 已内置）；确认 `window.__A9_CONFIG__.liveFundsEnabled = false`；
-2. **生产 D1 迁移（波次 1A 基础库 `0001..0015` + 仓库完整迁移 `0001..0018`，写生产库 · 须单独授权）**：
+2. **生产 D1 迁移（波次 1A 基础库 `0001..0015`，仓库迁移清单包括 `0001..0026`；写生产库须单独授权）**：
    - **分波次迁移口径**：
      - **波次 1A 基础库（`0001..0015`）**：覆盖主网只读基础设施、宝箱商城与 v17.0/v17.1 核心账本；
      - **后续增量迁移（`0016..0018`）**：`0016_v17_finality_snapshots.sql`（终局证据快照）、`0017_actuarial_reservations_and_vouchers.sql`（精算订单预留、48H 待激活凭证账本与存量对账表）、`0018_hot_wallet_payout_debits.sql`（热钱包出账扣账缓存）；**按环境 `d1_migrations` 已应用记录顺序补齐**，任何依赖 `0016–0018` 表的 Worker 或 Daemon 必须在对应迁移通过验收后方可启用（缺失 `0017` 时商城下单/开箱/结算返回 `503 MIGRATION_0017_REQUIRED`，缺失 `0018` 时商城新单返回 `503 MIGRATION_0018_REQUIRED`，热钱包扣账核验停止放行）。
+     - **冲关卡与钱包会话（`0019..0026`）**：`0019..0024` 覆盖冲关卡、市场、链上签名及付款核验；`0025_promo_to_quest_cards_v2.sql` 覆盖推广发卡配额、任务与配方快照；`0026_wallet_sessions.sql` 增加钱包证明挑战、钱包会话、6 位邀请码与旧身份映射审计。对待换绑、未绑定与冲突记录先核对审计状态，不把未迁移记录视为完成。仓库有迁移文件不代表任何远端环境已应用。
    - **迁移准备与备份**：记录当前 Worker 版本、D1 绑定与待迁移清单。暂停数据库写入并记下未完成的支付、退款和发奖。检查 D1 存储版本。支持 Time Travel 的库要在迁移前取书签，与 SQL 导出一起登记。
 ```bash
 wrangler d1 info a9mini-v15-prod --env production
@@ -51,7 +52,7 @@ A9_D1_RESTORE_DIR="$(mktemp -d)"
 wrangler d1 execute a9-restore-check --local --config "${A9_D1_ISOLATED_CONFIG:?set the isolated config path}" \
   --persist-to "$A9_D1_RESTORE_DIR" --file "${A9_D1_BACKUP_FILE:?set the secured SQL backup path}"
 ```
-   - **应用迁移**：在从已验收提交导出的专用目录核对清单。波次 1A 只含 `0001..0015`，完整升级含 `0001..0018`。备份恢复演练通过并取得逐文件书面授权后，才应用迁移。
+   - **应用迁移**：在从已验收提交导出的专用目录核对待应用清单。波次 1A 只含 `0001..0015`，后续按环境记录依序补齐。`migrations apply` 会应用该目录全部未应用迁移；仅当清单与授权范围完全一致，且备份恢复演练通过并取得逐文件书面授权后才执行。
 ```bash
 wrangler d1 migrations list a9mini-v15-prod --remote --env production
 wrangler d1 migrations apply a9mini-v15-prod --remote --env production
@@ -61,7 +62,7 @@ wrangler d1 migrations apply a9mini-v15-prod --remote --env production
 wrangler d1 time-travel restore a9mini-v15-prod --env production \
   --bookmark "${A9_D1_PRE_MIGRATION_BOOKMARK:?set the approved pre-migration bookmark}"
 ```
-   验收项：先备份存量库再按序执行对应波次迁移，确认 `promo_budget_ledger`（550,000,000 A9 6 槽位）、`stake_referral_credits`、`round_jackpot_draws`、`captain_founding_bonuses` 唯一索引、`user_notification_prefs` 及（完成 `0016–0018` 后）`v17_round_finality_snapshots`、`presale_order_reservations`、`pending_reward_vouchers`、`actuarial_reconciliation_items`、`hot_wallet_payout_debits` 所有表索引就绪、`PRAGMA integrity_check = ok`。
+   验收项：先备份存量库再按序执行对应波次迁移，确认关键表与索引、迁移记录和账实对账结果；完成 `0026` 后核查 `auth_wallet_proof_payloads`、`auth_wallet_sessions`、`referral_short_codes` 与 `wallet_identity_migration_audit`。在支持该检查的恢复演练环境确认 `PRAGMA integrity_check = ok`。
 3. **注入生产 Worker Secrets（写生产环境 · 须单独授权，严禁写入 wrangler.toml）**：
 ```bash
 cd /Users/yu1/Desktop/A9mini/worker
@@ -93,12 +94,12 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
 核验输出：
 - `JettonMaster` `totalSupply === 10,000,000,000 A9` 且 `mintable === false`（永久弃权）；
 - `RoundController` JettonWallet 余额精确为 `8,200,000,000 A9`，`currentRoundId === 0`，`teamWallet` 为正确的多签/硬件主网地址；
-- `treasury` 留存 `1,800,000,000 A9` 供后续划拨至独立预售热钱包、推广热钱包与 STON.fi 流动池。
+- `treasury` 留存 `1,800,000,000 A9`，后续商城库存与流动性划拨须另行授权；历史推广热钱包不承担新发奖励。
 
-### 1C. 回填主网合约地址并部署只读 Worker（三开关保持 `"0"`）
-> **关于预期的 `503 PRODUCTION_CONFIG_INCOMPLETE`**：生产 Worker 内置 Fail-Closed 安全门禁。在波次 1B 尚未部署主网合约并回填以下 4 个地址前，线上 `GET /api/config` 与 `GET /api/health` 返回 `503 PRODUCTION_CONFIG_INCOMPLETE` 属预期保护行为，须于本步回填地址并完成部署后再验收 `200 OK`。
+### 1C. 回填主网合约地址并部署只读 Worker（七项生产开关保持 `"0"`）
+> **关于预期的 `503 PRODUCTION_CONFIG_INCOMPLETE`**：生产 Worker 内置 Fail-Closed 安全门禁。在必需合约、商城地址和来源配置未就绪前，线上 `GET /api/config` 与 `GET /api/health` 可能返回该错误，须在获授权部署前完成配置核对。
 
-确认 `[env.production.vars]` 全部必填变量非空（尤其 `A9_TON_PROOF_DOMAINS` 与两枚独立热钱包地址，缺任一项均触发 fail-closed 503）：
+确认 `[env.production.vars]` 的必需网络、地址与来源配置；历史推广热钱包并非新业务出账的必填项：
 - `A9_NETWORK = "mainnet"`
 - `A9_PROTOCOL_VERSION = "v17"`
 - `A9_OBS_SECONDS = "43200"`、`A9_VESTING_SECONDS = "1209600"`、`A9_EARLY_WINDOW_SECONDS = "21600"`
@@ -110,8 +111,9 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
 - `A9_TON_PROOF_DOMAINS = "app.a9.lat"`
 - `A9_REQUIRE_RUNNER_HEARTBEAT = "1"`
 - `A9_BROADCAST_WHALE_MIN_GRAM = "50"`（先保留默认 50，待放量后按需调优）
-- `A9_JETTON_MASTER_ADDRESS` / `A9_ROUND_CONTROLLER_ADDRESS` / `A9_PROMO_HOT_WALLET_ADDRESS` / `A9_PRESALE_HOT_WALLET_ADDRESS`（两个热钱包地址必须严格不同）
-- `A9_PRESALE_OPEN = "0"`、`A9_CHEST_OPEN_ENABLED = "0"`、`A9_BROADCAST_ENABLED = "0"`
+- `A9_JETTON_MASTER_ADDRESS` / `A9_ROUND_CONTROLLER_ADDRESS` / `A9_PRESALE_HOT_WALLET_ADDRESS`；如保留 `A9_PROMO_HOT_WALLET_ADDRESS`，必须与商城地址不同。
+- `A9_PILOT_MODE = "allowlist"`、`A9_PILOT_ALLOWLIST_WALLETS = ""`；获授权灰度时再配置已核对的钱包地址，逗号分隔，空项或无效地址会拒绝受保护操作。
+- `A9_PRESALE_OPEN`、`A9_CHEST_OPEN_ENABLED`、`A9_BROADCAST_ENABLED`、`A9_CARD_MARKET_ENABLED`、`A9_CARD_FUSE_ENABLED`、`A9_CARD_OFFICIAL_CAP_ENABLED`、`A9_CARD_STAKE_ENABLED` 均为 `"0"`，前端 `liveFundsEnabled` 为 `false`。
 
 ```bash
 cd /Users/yu1/Desktop/A9mini/worker
@@ -121,15 +123,15 @@ npx wrangler deploy --env production
 ### 1D. 波次 1 必过验收项
 1. `GET https://api.<domain>/api/health` 返回 `200`，`checks.db.ok === true`；
 2. `GET https://api.<domain>/api/config` 返回 `network: "mainnet"`、`protocolVersion: "v17"`、`presaleHotWallet.open: false`、`chestMall.openEnabled: false`、6 档宝箱纯整数 SKU（含 500 GRAM 传说宝箱、不限个人购箱上限）、无伪造数据；
-3. 使用已鉴权且已绑定钱包的会话调用 `POST /api/presale/intent`（带 `skuId: "chest_bronze"`）返回 `400 PRESALE_CLOSED`（匿名请求先返回 `401`）；调用 `POST /api/chests/:id/open` 返回 `403 CHEST_OPEN_DISABLED`；
-4. 移动端 `390×844` 打开正式 Telegram Mini App，完成 Telegram `initData` 与 `ton_proof` 验签绑定，全站只读无报错。
+3. 核验关闭状态与空白名单下购箱、开箱等资金操作均被拒绝；具体错误可能先由认证、白名单或开关守卫返回；
+4. 移动端 `390×844` 打开 Web 和 Telegram 入口，完成 `ton_proof` 钱包验证，检查同一钱包会话与只读页面。
 
 ---
 
-## 2. 波次 2：开放宝箱商城 + 推广 0.06 GRAM 领币（零闯关合约风险冷启动）
+## 2. 波次 2：宝箱商城与推广冲关卡
 
 **前置门禁**：
-- `presaleHotWallet` 与 `promoHotWallet` 相互完全独立且均已从 `treasury` 划入当批 A9 库存与 GRAM 启动储备；
+- 已完成备份和迁移验收，`presaleHotWallet` 的当批 A9 库存与 GRAM 启动储备经单独授权准备；旧推广热钱包不再用于新奖励出账；
 - 独立签名主机已创建权限 `chmod 600` 的 `~/.config/a9-mainnet/daemon.env`，包含完整必填项：
   - `A9_NETWORK=mainnet`
   - `A9_PROTOCOL_VERSION=v17`
@@ -140,9 +142,8 @@ npx wrangler deploy --env production
   - `TONCENTER_V3_API_BASE=https://toncenter.com/api/v3`（可选，默认自动派生）
   - `TONCENTER_API_KEY=<mainnet_key>`（与 `TONCENTER_MAINNET_API_KEY=<mainnet_key>`）
   - `A9_JETTON_MASTER_ADDRESS=<master_addr>`
-  - `A9_PROMO_HOT_WALLET_ADDRESS=<promo_addr>` / `A9_PROMO_HOT_WALLET_NAME=<promo_wallet_name>`
   - `A9_PRESALE_HOT_WALLET_ADDRESS=<presale_addr>` / `A9_PRESALE_HOT_WALLET_NAME=<presale_wallet_name>`
-  - `A9_PRESALE_OPEN=1`、`A9_RUNNER_ID=mainnet-payout-daemon-1`、`A9_DAEMON_INTERVAL_MS=10000`、`A9_DAEMON_HEALTH_PORT=18788`
+  - `A9_RUNNER_ID=mainnet-payout-daemon-1`、`A9_DAEMON_INTERVAL_MS=10000`、`A9_DAEMON_HEALTH_PORT=18788`；需开启相关资金动作时须获得对应波次单独授权。
   - 若开启波次 2 战报播报：同时配置 `A9_BROADCAST_ENABLED=1`、`A9_BOT_TOKEN=<bot_token>`、`A9_TG_BOT_HANDLE=<BotUsername>`、`A9_PUBLIC_ORIGIN=https://app.a9.lat`、`A9_API_ORIGIN=https://api.a9.lat`、`A9_BROADCAST_WHALE_MIN_GRAM=50`
 
 ### 2.1 独立签名主机启动 `payout-daemon.mjs`
@@ -152,21 +153,20 @@ cd /Users/yu1/Desktop/A9mini/worker
 set -a && source ~/.config/a9-mainnet/daemon.env && set +a
 node src/payout-daemon.mjs --once
 ```
-确认输出无报错后，用守护进程（systemd / launchd / pm2）启动正式执行态：
+确认输出无报错且取得单独书面授权后，用守护进程（systemd / launchd / pm2）启动正式执行态：
 ```bash
 OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
   node src/payout-daemon.mjs --execute
 ```
 确认 `GET https://api.<domain>/api/health` 中 `data.checks.runnerHeartbeats[i]` 显示 `network: "mainnet"` 且 `meta.status: "ok"`、`meta.executeLive: true`。
 
-### 2.2 小额真钱冒烟验证与分步开闸（放量前必做）
-1. **第一步（开购箱 + 开箱入账，保持群播报关闭）**：将 Worker 变量置为 `A9_PRESALE_OPEN = "1"`、`A9_CHEST_OPEN_ENABLED = "1"`、`A9_BROADCAST_ENABLED = "0"` 并部署；前端部署配置开启 `window.__A9_CONFIG__.liveFundsEnabled = true`；
-2. 使用团队自有主网小号实测 4 笔真实小额闭环并逐项链上+库表对账：
-   - `0.99 GRAM`（实付 `1.05 GRAM` 含 `0.06 GRAM` 发币 Gas）青铜箱购箱 → 买家链上 A9 `JettonWallet` 实测收到合并直发的一笔 TEP-74（`1,500 A9` 保底本金 + 区间随机加赠 `0–1,000 A9`，实得 `1,500–2,500 A9`）、`presale_orders` 为 `COMPLETED`、`presale_payouts` 为 `CONFIRMED`、`presale_referral_credits` 记账推荐人 6% 佣金并同步扣减 `promo_budget_ledger`（`presale_promo` 槽位）后入 `promo_balances`（同时为邀请人进行中的免费箱幂等 `+3` 助力）；
-   - **免费宝箱开箱入账对账**：实测免费新手青铜宝箱（`200 A9`，0 助力免门槛秒开）调用 `POST /api/chests/:id/open` 返回 `200`（非 `403 CHEST_OPEN_DISABLED`），核对 `user_chests.status = 'OPENED'`、`chest_open_credits` 与 `promo_budget_ledger` 留痕、免费青铜箱精确入账 `prediction_rewards.pending_activation_raw`（且白银箱转为 `ACTIVE`）；
-   - 过期单晚付 / 异常直转退款 → 实测 `gram_refund_v15.tolk` 按退款规则扣除 `0.03 GRAM` 链上退回 Gas 后原路退回（支付 `1.05 GRAM` 退回 `1.02 GRAM`；异常直转 `0.99 GRAM` 退回 `0.96 GRAM`），`presale_orders` 为 `REFUNDED`、`presale_payouts` 为 `CONFIRMED`；
-   - **推广 0.06 GRAM 领币与最终到账对账**：推荐人/开箱领取人付 `0.06 GRAM` 发起领取 → 核对 `promo_claims.status = 'COMPLETED'`（带真实链上入账 `fee_tx_hash` 与出账 `payout_tx_hash`）、`promo_payouts.status = 'CONFIRMED'`（且 `promo_payouts.tx_hash === promo_claims.payout_tx_hash`）、`promo_balances.claimable_raw` 精确扣减且 `total_claimed_raw` 等额增加、**领取人主网 A9 `JettonWallet` 实测收到对应全部 A9 余额**、且 `promoHotWallet` GRAM 净增加（项目方 0 Gas 支出）。
-3. **第二步（Bot 注册冒烟 + 账实对平后开启 TG 播报）**：
+### 2.2 小额实测与分步开闸（放量前必做）
+1. 先在隔离测试环境完成订单、退款与发卡对账。生产实际资金动作、钱包灰度名单、开关和部署须取得对应波次单独书面授权；未获授权时前端与七项 Worker 生产开关保持关闭、心跳守卫保持开启。
+2. 获授权后使用批准的测试钱包按批准范围逐项核对：
+   - 青铜箱标价 `0.99 GRAM`，另付 `0.06 GRAM` 配送费；核对买家实际收到固定 `1,500 A9`，保底 `1×T2 + 2×T1` 冲关卡入金库，额外卡以实际发放结果为准。核对 `presale_orders`、`presale_payouts`、`quest_card_chest_jobs` 和链上交易。
+   - 购箱推荐人与免费助力箱奖励发冲关卡至金库；核对相应 `quest_card_promo_jobs`、`quest_card_promo_quotas` 与卡片记录，重试不得重复发放。新推广奖励不得写成可领取 A9。
+   - 核对逾期付款和异常转账的处理状态、费用与链上结果；不符合自动退款条件或状态不明的记录转人工核查。旧推广账本及旧单仅供历史对账。
+3. **Bot 注册冒烟与账实对平**：
    - 先干跑再授权注册 Bot Webhook（`https://api.<domain>/api/telegram/webhook`）、菜单命令（`/start`、`/status`、`/help`）与左下角 WebApp 菜单按钮：
 ```bash
 cd /Users/yu1/Desktop/A9mini/ops
@@ -179,7 +179,7 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES node scripts/setup-tg-bot.mjs --execute \
   --app-url https://app.<domain>
 ```
    - 冒烟 3 项必过：`POST /api/telegram/webhook` 缺或错 `X-Telegram-Bot-Api-Secret-Token` 必返 `401`；私聊 Bot 发送 `/start`、`/status`、`/help` 均收到零 Emoji 回复且 `/status` 无轮次时明确显示待核验；打开小程序【我的 -> 提醒与设置】验证「结算与领取」开关持久化、整点推送行显示「个人整点推送暂未开放」并置灰。
-   - 核验 D1 真实表 `presale_orders`、`presale_payouts`、`presale_referral_credits`、`user_chests`、`chest_assists`、`chest_open_credits`、`prediction_rewards`、`promo_balances`、`promo_claims`、`promo_payouts`、`user_notification_prefs`、`runner_heartbeats` 与链上余额 100% 一致后，再将 `A9_BROADCAST_ENABLED = "1"`（`A9_BROADCAST_WHALE_MIN_GRAM` 先保持 `"50"`）部署并正式放量。
+   - 核验商城订单、付款、卡片发放、通知及心跳记录与链上数据一致。历史 `promo_balances`、`promo_claims`、`promo_payouts` 保留只读对账；播报开关和放量需另行取得对应授权。
 
 ---
 
@@ -201,7 +201,7 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
   node scripts/round-ops.mjs --protocol v17 --profile mainnet --action open-round \
     --round 1 --twap 116000 --target 174000 --execute
 
-# 单笔结算（主网强制 12 根 --candles-file 与 --stake-close-at，自动与链上 get_round 交叉核验 target/stakeCloseAt；由 A9_KEEPER_WALLET 或 --signer 指定独立结算钱包；附 0.4 TON Gas）
+# 单笔结算（主网强制 12 根 --candles-file 与 --stake-close-at，自动与链上 get_round 交叉核验 target/stakeCloseAt；由 A9_KEEPER_WALLET 或 --signer 指定独立结算钱包；附 0.4 GRAM Gas）
 OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
   node scripts/round-ops.mjs --protocol v17 --profile mainnet --action settle-round \
     --round 1 --target 174000 --candles-file /path/to/r1-candles.json \
@@ -217,6 +217,14 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
 ## 4. 一键应急止损与回滚清单
 
 若发现任何异常（RPC 持续抖动、余额对账偏差、`NEEDS_REVIEW` 积压）：
-1. **30 秒关停新单入口**：将 Worker 变量 `A9_PRESALE_OPEN = "0"`、`A9_CHEST_OPEN_ENABLED = "0"`、`A9_BROADCAST_ENABLED = "0"` 重新部署（或前端将 `liveFundsEnabled` 置回 `false`）；
+1. **关停资金入口**：将前端 `liveFundsEnabled` 和七项 Worker 资金及播报开关全部关闭，保持 `A9_REQUIRE_RUNNER_HEARTBEAT = "1"`；按事故授权流程发布关闭配置；
 2. **保留 `payout-daemon.mjs` 在线或切回只读**：已支付未完成的订单会通过唯一 `queryId` 与 TonCenter v3 终局核验安全收尾或进入 `NEEDS_REVIEW`（绝不重复发币）；
 3. **人工核账后解锁**：通过带 `A9_ADMIN_TOKEN` 的管理接口核查异常记录与 `runner_heartbeats`，确认链上与 D1 完全对平后再恢复开放。
+
+## 5. 隔离候选环境准备（测试网）
+
+本节是准备与验收清单，不代表任何远端迁移或部署已执行。候选 Workers 绑定 `a9mini-v17-candidate`，先核对当前版本、D1 标识、环境变量和测试网地址，再按对应环境迁移记录评估待执行文件。远端迁移及候选部署应在备份、隔离恢复演练及人工确认后另行执行；`migrations apply` 会运行所有未应用文件。
+
+- 手工构建候选 Pages 发布目录时，确保 `a9-mini-app/functions/api/[[path]].js` 以相同相对路径包含在发布根目录中，以同源转发 `/api/*` 到候选 Worker。生成器的 `apiOrigin` 输入及构建产物 `js/runtime-config.js` 的 `apiBase` 均使用 `https://a9-v17-testnet-candidate.pages.dev`，并保留测试网、`lockMode`、测试 Bot 和经批准的候选资金开关配置。`ops/scripts/lib/candidate-pages-config.mjs` 只提供纯函数，不会自行构建或部署发布包。
+- Worker 的 `A9_PUBLIC_ORIGIN`、`A9_ALLOWED_ORIGINS`、`A9_TON_PROOF_DOMAINS` 与实际 Pages 域对应；`A9_PILOT_ALLOWLIST_WALLETS` 使用已核验测试钱包。不得以放开公开模式替代灰度名单。
+- 使用浏览器核验同源挑战、`__Host-a9_session`、邀请码、钱包回跳以及四种海报扫码落地；确认 Cookies、`Origin` 和认证请求头通过代理，认证响应不被缓存。真机测试中只使用测试网资产。

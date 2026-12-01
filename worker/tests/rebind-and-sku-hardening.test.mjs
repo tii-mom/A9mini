@@ -608,13 +608,14 @@ await test('T2-1 [API /api/presale/intent]: accepts ONLY the 6 valid SKUs; block
   assert.equal(mismatch.body.error.code, 'BAD_AMOUNT');
 
   // 5. All 6 valid SKUs succeed by skuId with exact catalog price & baseA9Raw, defaulting openMode to INSTANT
+  let skuIndex = 0;
   for (const sku of Object.values(CHEST_MALL_CATALOG)) {
     const r = await route({
       method: 'POST',
       pathname: '/api/presale/intent',
       headers,
       body: { skuId: sku.skuId },
-      nowSec,
+      nowSec: nowSec + (skuIndex++ * 1801),
     });
     assert.equal(r.status, 200, sku.skuId);
     assert.equal(r.body.data.skuId, sku.skuId);
@@ -631,7 +632,7 @@ await test('T2-1 [API /api/presale/intent]: accepts ONLY the 6 valid SKUs; block
     pathname: '/api/presale/intent',
     headers,
     body: { gramAmount: '4.99', openMode: 'BOOST' },
-    nowSec,
+    nowSec: nowSec + (skuIndex * 1801),
   });
   assert.equal(boostRes.status, 200);
   assert.equal(boostRes.body.data.skuId, 'chest_silver');

@@ -6,6 +6,7 @@ const PRODUCTION_BOT_HANDLE = 'A9_TonBot';
 const BOT_HANDLE_RE = /^[A-Za-z0-9_]{5,64}$/;
 
 export const CANDIDATE_TEST_BOT_HANDLE = 'A9_TestnetBot';
+export const CANDIDATE_PAGES_ORIGIN = 'https://a9-v17-testnet-candidate.pages.dev';
 
 function normalizeHandle(raw) {
   const s = String(raw || '').replace(/^@+/, '').trim();
@@ -37,6 +38,7 @@ export function buildCandidateRuntimeConfig({ apiOrigin, liveFundsEnabled, botHa
   if (typeof liveFundsEnabled !== 'boolean') throw new Error('liveFundsEnabled must be an explicit boolean');
   const apiBase = assertHttpsOrigin(apiOrigin, 'apiOrigin');
   assertNotProduction(apiBase, 'apiOrigin');
+  if (apiBase !== CANDIDATE_PAGES_ORIGIN) throw new Error('apiOrigin must be the candidate Pages origin for same-origin sessions');
   const handle = normalizeHandle(botHandle);
   if (!handle) throw new Error('botHandle must be a valid Telegram bot username');
   if (handle.toLowerCase() === PRODUCTION_BOT_HANDLE.toLowerCase()) throw new Error(`botHandle must not be the production handle ${PRODUCTION_BOT_HANDLE}`);

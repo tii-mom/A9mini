@@ -2102,8 +2102,16 @@ await test('W2-8: Security audit regressions (queryId rotation, cursor freeze, v
     verifier: async () => ({ state: 'FAILED', reason: 'BOUNCED' }),
   });
   assert.equal(seenPresaleQids.length, 1);
-  // Tick 3: RETRY -> rotates to a brand-new queryId, clears old txHash, and re-broadcasts
+  // Tick 3: retry waits until the 30-second delay has elapsed.
   await presale1.processPayouts(2030, {
+    a9Broadcaster: async (inst) => {
+      seenPresaleQids.push(inst.queryId);
+      return { txHash: `0xtx_${seenPresaleQids.length}` };
+    },
+    verifier: async () => ({ state: 'PENDING' }),
+  });
+  assert.equal(seenPresaleQids.length, 1);
+  await presale1.processPayouts(2050, {
     a9Broadcaster: async (inst) => {
       seenPresaleQids.push(inst.queryId);
       return { txHash: `0xtx_${seenPresaleQids.length}` };

@@ -53,7 +53,10 @@ export async function startLocalCandidate({ port = 8097, dataDir = resolve(homed
     const mfRuntime = runtimePackage('miniflare', miniflareModule);
     const { Miniflare } = mfRuntime;
     const { build } = runtimePackage('esbuild', esbuildModule);
-    const buildResult = await build({ entryPoints:[resolve(root,'worker/src/cf-worker.mjs')],bundle:true,format:'esm',platform:'browser',target:'es2022',external:['node:*'],write:false,logLevel:'silent' });
+    const buildResult = await build({
+      stdin: { contents: 'export { default } from "./worker/src/cf-worker.mjs";', resolveDir: root, sourcefile: 'local-candidate-entry.mjs' },
+      bundle:true,format:'esm',platform:'browser',target:'es2022',external:['node:*'],write:false,logLevel:'silent',
+    });
     const origin = `http://127.0.0.1:${port}`;
     const mfOptions = { modules:true,script:buildResult.outputFiles[0].text,compatibilityDate:'2026-11-01',compatibilityFlags:['nodejs_compat'],
       d1Databases:{DB:'a9-v17-local-only'},d1Persist:resolve(dataDir,'d1'),

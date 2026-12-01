@@ -1,4 +1,5 @@
 import { readPrincipal } from './data.js';
+import { referralUrl } from './referral-links.js';
 
 const root = document.documentElement;
 
@@ -126,7 +127,7 @@ document.querySelector('#paper-input-reset')?.addEventListener('click', () => {
 });
 updateScenarios();
 
-const miniAppHref = 'https://app.a9.lat/';
+const miniAppHref = referralUrl('https://app.a9.lat/');
 document.querySelectorAll('[data-miniapp-cta]').forEach((el) => {
   el.setAttribute('href', miniAppHref);
   el.setAttribute('target', '_blank');

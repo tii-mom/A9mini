@@ -26,15 +26,16 @@
 
     <h2>1. 我们收集的最少必要信息</h2>
     <ul>
-      <li><strong>Telegram 身份验证数据</strong>：通过 Telegram Mini App 官方 <code>initData</code> 签名校验获取你的 Telegram 用户 ID 与公开用户名，用于邀友归因、12H 预言、宝箱账本与可选轮次结算私聊通知。</li>
-      <li><strong>公开链上钱包地址</strong>：你通过 TON Connect 2.0 主动连接并经 <code>ton_proof</code> 验签绑定的公开 TON 钱包地址与公开链上交易记录。我们<strong>绝不</strong>收集或接触你的助记词与私钥。</li>
-      <li><strong>本地界面偏好</strong>：浏览器 <code>localStorage</code> 仅使用单一键 <code>a9_ui_prefs_v1</code> 保存语言、明暗主题与音效开关；不持久化保存资产余额或敏感凭据。</li>
+      <li><strong>钱包和公开链上数据</strong>：你通过 TON Connect 2.0 主动连接并经 <code>ton_proof</code> 验证的公开钱包地址、网络和公开链上交易记录，用于钱包会话、订单及奖励归属。我们<strong>绝不</strong>收集或接触你的助记词与私钥。</li>
+      <li><strong>Telegram 数据</strong>：使用 Telegram 入口或可选通知等功能时，可能处理 Telegram 用户 ID、公开用户名及通知设置。钱包是现行账户身份的依据。</li>
+      <li><strong>浏览器数据</strong>：<code>localStorage</code> 中 <code>a9_ui_prefs_v1</code> 保存界面设置及界面偏好，不保存资产余额或会话令牌。<code>sessionStorage</code> 用于同标签页的钱包连接恢复、邀请参数及在途交易状态。</li>
+      <li><strong>必要 Cookie</strong>：<code>__Host-a9_attempt</code> 用于钱包登录挑战，有效期 15 分钟；<code>__Host-a9_session</code> 用于已验证钱包会话，有效期 7 天；<code>__Host-a9_referral</code> 用于邀请归因，有效期 30 天。它们设置为 Secure、HttpOnly、SameSite=Lax，退出当前会话时清除。</li>
     </ul>
 
     <h2>2. 信息用途与权限控制</h2>
     <ul>
-      <li>用于核验链上入金/出账终局状态、发放直推返佣与待激活金库奖励、及防止女巫刷单与重放攻击。</li>
-      <li>你可以随时在小程序「我的 → 系统设置」中一键关闭轮次结算私聊提醒，或通过当前绑定钱包签名解除服务端钱包绑定。</li>
+      <li>用于核验链上入金/出账状态、管理订单和冲关卡奖励、邀请归因，以及防止重复提交与重放攻击。</li>
+      <li>你可以在小程序「我的 → 系统设置」中关闭轮次结算私聊提醒，也可以断开钱包并退出当前浏览器会话。链上公开记录不会因此删除。</li>
     </ul>
 
     <h2>3. 第三方与链上公开性</h2>
@@ -43,7 +44,7 @@
     <hr />
 
     <h2>English Summary</h2>
-    <p>A9 collects only the minimum data necessary to operate: verified Telegram <code>initData</code> user identifiers, your public TON wallet address verified via <code>ton_proof</code>, and public on-chain transaction records. We never access private keys or seed phrases. Local browser storage is limited strictly to UI preferences (<code>a9_ui_prefs_v1</code>). You may opt out of Telegram settlement alerts in Settings or unbind your wallet at any time.</p>
+    <p>A9 uses your public wallet address verified with <code>ton_proof</code>, network and public on-chain transaction records for wallet sessions, orders and rewards. Telegram identifiers and notification settings may be used for Telegram entry or optional notifications. We never access private keys or recovery phrases. <code>localStorage</code> holds UI preferences; <code>sessionStorage</code> supports wallet connection recovery, referral parameters and pending transaction state for the current tab. Necessary Secure, HttpOnly, SameSite=Lax cookies are <code>__Host-a9_attempt</code> (15 minutes), <code>__Host-a9_session</code> (7 days) and <code>__Host-a9_referral</code> (30 days). You may disable Telegram settlement alerts or disconnect your wallet and log out of the current browser session. Public on-chain records remain public.</p>
     <p><a href="/">← 返回 A9 / Back to App</a> · <a href="/terms.html">使用条款 / Terms of Use</a></p>
   </main>
 </body>

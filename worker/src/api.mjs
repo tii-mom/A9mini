@@ -887,6 +887,12 @@ export function createApiRouter({
         if (!skuId && (amount === undefined || amount === null || amount === '')) {
           return err('SKU_REQUIRED', 'skuId is required; only the 6 valid Chest Mall SKUs are accepted', 400);
         }
+        const idempotencyKey = extractHeader(headers, 'x-idempotency-key') || null;
+        const ref = await resolveReferrer(body?.referrerId, identity.network);
+        const previousRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
+        const requestedRef = socialStore ? (previousRef || ref) : null;
+        const existing = await presaleEngine.getIdempotentOrder(walletAddress, { idempotencyKey, skuId, amount, openMode, referrerId: requestedRef });
+        if (existing) return ok(existing);
         let inventorySnapshot = null;
         if (presaleEngine.open) {
           const matchedSku = resolveRequestedChestSku(skuId, amount);
@@ -904,10 +910,9 @@ export function createApiRouter({
             inventorySnapshot = hb.inventory;
           }
         }
-        const ref = await resolveReferrer(body?.referrerId, identity.network);
         if (socialStore && ref) await socialStore.bindReferral(walletAddress, ref, nowSec);
         const effectiveRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
-        return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, inventorySnapshot }));
+        return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, inventorySnapshot, idempotencyKey }));
       }
 
       const poMatch = method === 'GET' && pathname.match(/^\/api\/presale\/orders\/(.+)$/);
@@ -2260,6 +2265,7 @@ export function createApiRouter({
       if (e instanceof PresaleError && ['HOT_WALLET_LOW_INVENTORY', 'PROMO_WALLET_LOW_INVENTORY', 'INVENTORY_SNAPSHOT_UNAVAILABLE', 'INVENTORY_SNAPSHOT_STALE', 'INVENTORY_SNAPSHOT_MISMATCH', 'MIGRATION_0017_REQUIRED', 'MIGRATION_0018_REQUIRED'].includes(e.code)) {
         return err(e.code, e.message, 503);
       }
+      if (e instanceof PresaleError && ['IDEMPOTENCY_CONFLICT', 'PENDING_ORDER_LIMIT'].includes(e.code)) return err(e.code, e.message, 409);
       if (e instanceof PromoError || e instanceof PresaleError || e instanceof GrowthError || e instanceof V17RewardError) {
         return err(e.code, e.message, 400);
       }

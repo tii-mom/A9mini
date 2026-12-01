@@ -30,6 +30,19 @@ export function isTestnetEnv() {
   return net === 'testnet';
 }
 
+export function resolveWebShareOrigin(network, href) {
+  if (network !== 'testnet') return 'https://app.a9.lat';
+  try {
+    const current = new URL(href);
+    if (current.protocol !== 'https:' || ['app.a9.lat', 'a9.lat', 'www.a9.lat', 'api.a9.lat'].includes(current.hostname)) return '';
+    return current.origin;
+  } catch { return ''; }
+}
+
+export function webShareOrigin() {
+  return resolveWebShareOrigin(config.network, window.location.href);
+}
+
 export function getBotHandle() {
   const fromServer = store.state.round?.protocolConfig?.botHandle || store.state.round?.protocolConfig?.tgBotHandle;
   const fromGlobal = typeof window !== 'undefined' ? (window.__A9_CONFIG__?.botHandle || window.__A9_CONFIG__?.tgBotHandle) : '';
@@ -85,7 +98,8 @@ export function getShareRef() {
 
 export function buildWebInviteLink(ref = getShareRef()) {
   if (!/^[A-Z0-9]{6}$/i.test(ref)) return '';
-  return `https://app.a9.lat/?ref=${encodeURIComponent(ref.toUpperCase())}`;
+  const origin = webShareOrigin();
+  return origin ? `${origin}/?ref=${encodeURIComponent(ref.toUpperCase())}` : '';
 }
 
 /** Worker 动态 OG 短链：/c/:type/:id?ref=<uid> */
@@ -419,7 +433,9 @@ export async function openViralPosterSheet({ type = 'chest', context = {} } = {}
       <div class="card-title">${icon('share', 15, 'text-red')} ${L('生成裂变海报', 'Create Share Poster')}</div>
       <button class="icon-btn" id="q-viral-poster-close" type="button" aria-label="${L('关闭', 'Close')}">${icon('x', 15)}</button>
     </div>
-    <canvas class="poster-canvas q-viral-poster-canvas" id="q-viral-poster-canvas" width="1080" height="1920" aria-label="${L('1080 × 1920 裂变海报预览', '1080 × 1920 share poster preview')}"></canvas>
+    <canvas id="q-viral-poster-canvas" width="1080" height="1920" hidden></canvas>
+    <img class="poster-canvas q-viral-poster-canvas" id="q-viral-poster-image" alt="${L('裂变海报预览', 'Share poster preview')}">
+    <div class="q-small q-muted">${L('手机端可直接长按图片保存到相册', 'On mobile, touch and hold the image to save it.')}</div>
     <div class="q-small mono q-viral-poster-url" id="q-viral-poster-url">${escapeHtml(url)}</div>
     <div class="q-btn-row">
       <button class="q-btn q-btn-red q-grow" id="q-viral-poster-download" type="button">${icon('download', 15)} ${L('下载 PNG', 'Download PNG')}</button>
@@ -429,10 +445,14 @@ export async function openViralPosterSheet({ type = 'chest', context = {} } = {}
 
   const canvas = document.getElementById('q-viral-poster-canvas');
   const output = renderViralPoster(canvas, type, { ...context, ref });
+  const preview = document.getElementById('q-viral-poster-image');
+  if (preview && output) preview.src = canvas.toDataURL('image/png');
   const closeBtn = document.getElementById('q-viral-poster-close');
   if (closeBtn) closeBtn.onclick = closeModal;
   const downloadBtn = document.getElementById('q-viral-poster-download');
-  if (downloadBtn && output) downloadBtn.onclick = () => downloadPosterPng(canvas, `A9-${type}-${ref}.png`);
+  if (downloadBtn && output) downloadBtn.onclick = () => {
+    downloadPosterPng(canvas, `A9-${type}-${ref}.png`).catch(() => showToast(L('保存失败，请长按图片保存', 'Save failed. Touch and hold the image to save it.'), 'amber'));
+  };
   const copyBtn = document.getElementById('q-viral-poster-copy');
   if (copyBtn) copyBtn.onclick = () => copyText(url, L('海报短链已复制', 'Poster link copied'));
   return output ? { available: true, output } : { available: false, reason: 'RENDER_FAILED' };

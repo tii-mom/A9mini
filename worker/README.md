@@ -1,12 +1,13 @@
 # A9 Worker、冲关卡与宝箱商城出账
 
-Cloudflare Worker / D1 提供 v17 轮次读取、Telegram `initData` 与 `ton_proof` 身份验证、宝箱商城、冲关卡、集市及推广发卡接口。API 使用 `{ ok, data, ts }` 或 `{ ok: false, error }` 信封。小程序统一通过 `a9-mini-app/js/data.js` 读取。
+Cloudflare Worker / D1 提供 v17 轮次读取、`ton_proof` 钱包会话、宝箱商城、冲关卡、集市及推广发卡接口；Telegram 提供可选入口与通知。API 使用 `{ ok, data, ts }` 或 `{ ok: false, error }` 信封。小程序统一通过 `a9-mini-app/js/data.js` 读取。
 
 本页描述仓库实现。生产环境启用、远程 D1 迁移、密钥注入及真实签名仍按分波次授权执行。
 
 ## 宝箱商城与历史推广账本
 
 - 只有 `presale_hot_wallet` 承担项目方自动出账。六档付费箱（`0.99–500 GRAM`）的固定 A9 直发买家钱包，保底冲关卡和额外抽中的冲关卡入金库。配送费为 `0.06 GRAM`，异常或逾期退款沿用商城流程。
+- 每个钱包最多同时持有 4 笔仍有效的待支付订单；到期的未支付订单不再占用该数量名额和商城库存预留，相关发卡额度由后台到期处理释放。已支付订单不计入该待支付数量限制，也不设累计购箱次数上限；其他库存、渠道额度与安全门禁仍适用。重复提交可使用同一幂等键取回原订单，不同订单内容不得复用同一键。
 - `src/payout-daemon.mjs` 使用 `A9_PRESALE_HOT_WALLET_ADDRESS`、持久账本和 TonCenter 启动。执行模式另需明确配置商城签名钱包、A9 JettonMaster 及既有执行确认。旧推广热钱包配置无法启动推广扫描或出账。
 - 老客户端调用 `POST /api/promo/intent` 或 `POST /api/prediction/activate` 通过鉴权后收到 `410 PROMO_A9_RETIRED`。`GET /api/promo/balance/:wallet` 与 `GET /api/promo/claim/:id` 继续提供当前绑定钱包的历史账目。旧单响应标为 `payable: false`，没有付款地址。
 
@@ -34,7 +35,7 @@ Cloudflare Worker / D1 提供 v17 轮次读取、Telegram `initData` 与 `ton_pr
 - 队长在群核验及队员条件满足后可获 `3×T2` 可交易卡。预热宝箱默认按 2 至 5 位有效好友发 `2×T1` 至 `5×T1` 绑定卡，以该轮配置为准。
 - 通关返佣根据好友当轮真实锁仓额发可交易卡。按 `100,000 A9 → 1×T3`、`10,000 A9 → 1×T2`、`1,000 A9 → 1×T1` 从高到低分档。单个邀请人单轮最多 300 张 T1 等值（T2 等于 10 张 T1，T3 等于 100 张 T1）。
 - 普通轮次空投发 `1×T2`，大奖发 `1×T3`，均可交易。12H 预言的猜中和首次猜错保底均为 `1×T1` 绑定卡。通关返佣与轮次空投主网写入入口继续返回 `503 V17_CHAIN_SETTLEMENT_UNAVAILABLE`，等待链上终局校验入口独立验收。
-- 未能解析收卡人 Telegram 身份的通关返佣和轮次空投记为 `PENDING_BIND`，绑定对应钱包后经 `GET /api/cards/mine` 认领至金库。
+- 历史通关返佣和轮次空投中未能解析收卡钱包的记录保留为 `PENDING_BIND`，需按历史账本与身份映射审计核对，不能当作已经发卡。
 - `quest_card_promo_quotas` 按渠道和卡档限制发行。额度用尽时拒绝发卡。保底宝箱掉卡与购箱返佣分别使用 `quest_card_chest_jobs` 和 `quest_card_promo_jobs`，订单变为 `COMPLETED` 时由 D1 触发器写入任务。返佣按渠道和订单号去重，任务可补跑，通知与卡片均以实际发放结果为准。
 
 ## 合成、锁仓与集市
@@ -52,8 +53,9 @@ Cloudflare Worker / D1 提供 v17 轮次读取、Telegram `initData` 与 `ton_pr
 
 ## D1 迁移与私人告警
 
-- 已有库先核对迁移记录，再顺序补至 `0025_promo_to_quest_cards_v2.sql`。这次迁移增加发卡额度与任务、通关返佣上限、告警状态及合成配方快照字段，并回填切换前已完成订单的待发返佣。已记账或状态不明的旧返佣保留历史记录供核查。
-- 空库可用 `migrations/0001…0025` 顺序初始化。本地测试也可用 `schema.sql` 建空库并校验表和触发器一致。生产环境以已应用迁移记录为依据。
+- 已有库先核对迁移记录并按顺序补齐。[0025](migrations/0025_promo_to_quest_cards_v2.sql) 增加发卡额度与任务、通关返佣上限、告警状态及合成配方快照字段，并回填切换前已完成订单的待发返佣。[0026](migrations/0026_wallet_sessions.sql) 增加钱包证明挑战、钱包会话、6 位邀请码与旧身份映射审计；待换绑、未绑定及冲突记录需人工核查。已记账或状态不明的旧返佣保留历史记录供核查。
+- 空库按仓库的 `migrations/0001…0026` 清单顺序初始化。本地测试也可用 `schema.sql` 建空库并校验表和触发器一致。远端是否已应用以该环境迁移记录为依据；远程迁移须先备份、演练恢复并获得授权。
+- 钱包灰度写操作使用 `A9_PILOT_MODE=allowlist` 和 `A9_PILOT_ALLOWLIST_WALLETS`，地址以逗号分隔；空名单或包含无效地址会拒绝受保护的操作。生产默认空名单，旧 Telegram ID 名单不能代替钱包名单。
 - 私人 Telegram 告警使用 `A9_ADMIN_ALERT_TG_ID` 与 `A9_BOT_TOKEN`。未配置目标 ID 时保持静默。Worker 每分钟巡检守护进程是否超过 3 分钟未刷新心跳、商城热钱包可用库存和探测状态、商城订单或发卡任务的 `NEEDS_REVIEW` 队列、活跃轮次是否达到 `stakeCloseAt + observationSeconds`。
 - 库存默认低水位为 `0.10 GRAM` 和 `2,500 A9`，可通过 `A9_HOT_WALLET_MIN_GRAM_NANO` 与 `A9_PRESALE_MIN_A9_RAW` 配置。D1 记录告警状态，同类异常每 30 分钟最多提醒一次，恢复时提醒一次。结算提醒按轮去重，由本地控制台人工发起结算。
 

@@ -25,7 +25,7 @@ import {
   computeEffectiveStreak,
   buildProgressionSummary,
 } from './growth-engine.mjs';
-import { PresaleEngine, PresaleError, PRESALE_STATUS, REFERRAL_BPS, RESERVING_STATUSES } from './presale-hotwallet.mjs';
+import { PresaleEngine, PresaleError, PRESALE_STATUS, REFERRAL_BPS, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET } from './presale-hotwallet.mjs';
 import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU } from './chest-engine.mjs';
 import { PREDICTION_CARD_REWARDS } from './quest-card-engine.mjs';
 import { D1PromoBudgetLedger } from './promo-budget.mjs';
@@ -3286,6 +3286,13 @@ export class D1PresaleRepo {
            )`;
       const tailArgs = [addA9.hi, addA9.lo, addA9.lo, nowSec, capA9.hi, capA9.hi, capA9.lo];
 
+      const pendingAliases = addressAliases(o.walletAddress);
+      const pendingPlaceholders = pendingAliases.map(() => '?').join(', ');
+      whereClause += ` AND (SELECT COUNT(*) FROM presale_orders
+        WHERE (wallet_key = ? OR (wallet_key IS NULL AND wallet_address IN (${pendingPlaceholders})))
+          AND status IN ('PENDING_PAYMENT', 'PENDING_TON') AND (expires_at = 0 OR expires_at >= ?)) < ?`;
+      tailArgs.push(o.walletKey, ...pendingAliases, nowSec, MAX_UNPAID_ORDERS_PER_WALLET);
+
       if (hasUserQuota) {
         const addTon = split9(o.tonNano);
         const capTon = split9(userQuotaNano);
@@ -3436,6 +3443,7 @@ export class D1PresaleRepo {
         await this.db.batch(stmts);
         return { ok: true };
       } catch (e) {
+        if (await this.getOrder(o.orderId)) return { ok: false, code: 'ORDER_EXISTS' };
         if (!isNotNullOrConstraint(e)) throw e;
         // Check whether promo_budget_ledger CAS conflicted concurrently -> retry with fresh snapshot
         if (budgetPrep && budgetLedger && typeof budgetLedger.getBucket === 'function') {
@@ -3452,6 +3460,11 @@ export class D1PresaleRepo {
         }
         if (reservedA9Raw >= BigInt(capA9Raw)) return { ok: false, code: 'SOLD_OUT' };
         if (reservedA9Raw + BigInt(o.a9AmountRaw) > BigInt(capA9Raw)) return { ok: false, code: 'EXCEEDS_POOL' };
+        const pendingCount = await this.db.prepare(`SELECT COUNT(*) AS count FROM presale_orders
+          WHERE (wallet_key = ? OR (wallet_key IS NULL AND wallet_address IN (${pendingPlaceholders})))
+            AND status IN ('PENDING_PAYMENT', 'PENDING_TON') AND (expires_at = 0 OR expires_at >= ?)`)
+          .bind(o.walletKey, ...pendingAliases, nowSec).first();
+        if (Number(pendingCount?.count || 0) >= MAX_UNPAID_ORDERS_PER_WALLET) return { ok: false, code: 'PENDING_ORDER_LIMIT' };
         if (inventorySnapshot?.presale) {
           const usedPresale = await this._presaleOutstandingA9(nowSec, inventorySnapshot.presale);
           if (usedPresale + newPresaleNeed > inventorySnapshot.presale.a9Raw) {

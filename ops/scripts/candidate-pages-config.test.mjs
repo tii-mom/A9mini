@@ -8,8 +8,8 @@ import {
   renderRuntimeConfigJs,
 } from './lib/candidate-pages-config.mjs';
 
-const API = 'https://a9-v17-testnet-candidate.348421501.workers.dev';
 const PAGES = 'https://a9-v17-testnet-candidate.pages.dev';
+const API = PAGES;
 
 test('candidate runtime config is locked to live + lockMode + testnet with funds disabled and the test bot handle', () => {
   const cfg = buildCandidateRuntimeConfig({ apiOrigin: API, liveFundsEnabled: false });
@@ -47,10 +47,11 @@ test('candidate runtime config rejects the production bot handle, invalid handle
 
 test('candidate pages config never accepts production hosts or non-https origins', () => {
   for (const bad of ['https://api.a9.lat', 'https://app.a9.lat', 'http://a9-v17-testnet-candidate.348421501.workers.dev', 'https://user:pw@example.dev', 'https://example.dev/api']) {
-    assert.throws(() => buildCandidateRuntimeConfig({ apiOrigin: bad }), undefined, bad);
+    assert.throws(() => buildCandidateRuntimeConfig({ apiOrigin: bad, liveFundsEnabled: false }), undefined, bad);
   }
   assert.throws(() => buildCandidateManifest('https://app.a9.lat'), /production host/);
   assert.throws(() => buildCandidateTokenMetadata('https://app.a9.lat'), /production host/);
+  assert.throws(() => buildCandidateRuntimeConfig({ apiOrigin: 'https://a9-v17-testnet-candidate.348421501.workers.dev', liveFundsEnabled: false }), /same-origin/);
 });
 
 test('candidate manifest and token metadata point only at the candidate pages origin and the test bot', () => {

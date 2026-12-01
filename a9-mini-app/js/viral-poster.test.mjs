@@ -22,6 +22,7 @@ const {
   VIRAL_POSTER_SIZE,
 } = await import('./poster.js');
 const { renderWalletGuideSteps } = await import('./quest/onboarding.js');
+const { resolveWebShareOrigin } = await import('./share.js');
 
 const appRoot = fileURLToPath(new URL('.', import.meta.url));
 
@@ -85,6 +86,13 @@ test('poster landing URLs require real scene identifiers and preserve ref/from/c
   const src = readFileSync(new URL('./poster.js', import.meta.url), 'utf8');
   assert.match(src, /from '\.\/vendor\/qrcode\.js'/);
   assert.doesNotMatch(src, /api\.qrserver|chart\.googleapis\.com|goqr\.me/i);
+});
+
+test('testnet shares stay on the current HTTPS candidate and never point at production', () => {
+  assert.equal(resolveWebShareOrigin('testnet', 'https://candidate.example.test/?mode=live'), 'https://candidate.example.test');
+  assert.equal(resolveWebShareOrigin('testnet', 'https://app.a9.lat/'), '');
+  assert.equal(resolveWebShareOrigin('testnet', 'http://candidate.example.test/'), '');
+  assert.equal(resolveWebShareOrigin('mainnet', 'https://candidate.example.test/'), 'https://app.a9.lat');
 });
 
 test('wallet guide and Vault controls use the approved beginner steps and explicit cashout comparison', () => {

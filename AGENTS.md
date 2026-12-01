@@ -26,7 +26,7 @@
   6. 冲关卡阶梯合成开关 `A9_CARD_FUSE_ENABLED = "0"`。
   7. 冲关卡官方封顶价购卡开关：`A9_CARD_OFFICIAL_CAP_ENABLED = "0"`；
   8. 冲关卡插卡参赛锁仓开关：`A9_CARD_STAKE_ENABLED = "0"`；
-  - 辅助安全守卫：`A9_PILOT_MODE = "allowlist"`（配合 `A9_PILOT_ALLOWLIST_TG_IDS`）、`A9_REQUIRE_RUNNER_HEARTBEAT = "1"`；`wrangler.toml` 中保留的 `A9_PRESALE_RATE_A9_PER_TON` 与 `A9_PRESALE_MIN_ORDER_TON` 仅为历史兼容读取字段（固定 SKU 下单已拒绝旧汇率）。
+  - 辅助安全守卫：`A9_PILOT_MODE = "allowlist"`（配合 `A9_PILOT_ALLOWLIST_WALLETS`，生产名单默认留空）、`A9_REQUIRE_RUNNER_HEARTBEAT = "1"`；`wrangler.toml` 中保留的 `A9_PRESALE_RATE_A9_PER_TON` 与 `A9_PRESALE_MIN_ORDER_TON` 仅为历史兼容读取字段（固定 SKU 下单已拒绝旧汇率）。
 - `js/demo-data.js` 是唯一允许出现模拟资金数据的地方；`tx-ux.js` 仅使用 `sessionStorage` 追踪在途交易且实施全局单槽防重锁。
 - `localStorage` 键 `a9_ui_prefs_v1` 只存 `settings`、`user.profileMode`、`user.autoRenew`（键位兼容保留）。不得把余额、凭证、轮次、行情写入任何持久化存储。
 - 模式不写入 `localStorage`；URL 参数仅在未开启 `lockMode` 时优先于 `window.__A9_CONFIG__`。

@@ -155,6 +155,12 @@ export function sanitizeUserErrorMessage(errorOrCode, rawMessage = '', status = 
   if (code === 'BAD_RESPONSE') {
     return L('数据暂不可用，请稍后重试。', 'Response data unavailable. Please retry.');
   }
+  if (code === 'PENDING_ORDER_LIMIT') {
+    return L('待支付订单已达上限，请查看已有订单。', 'You have reached the unpaid order limit. Please check your existing orders.');
+  }
+  if (code === 'IDEMPOTENCY_CONFLICT') {
+    return L('订单请求与上次不一致，请重新下单。', 'Order request differs from the previous attempt. Please start again.');
+  }
   if ((typeof httpStatus === 'number' && httpStatus >= 500) || INTERNAL_ERROR_CODES.has(code) || INTERNAL_ERROR_PATTERN.test(candidate)) {
     return L('轮次暂不可用，请稍后重试或先看规则。', 'Round temporarily unavailable. Please retry or read the rules.');
   }
@@ -1511,12 +1517,35 @@ export async function fetchChestCritFeed(limit = 12) {
 }
 
 /** 宝箱商城下单（live 只读阶段统一拦截，不发网络订单请求） */
+const pendingChestIntents = new Map();
+
+function chestIntentKey(identity) {
+  const existing = pendingChestIntents.get(identity);
+  if (existing) return existing;
+  const source = globalThis.crypto;
+  if (!source?.getRandomValues) throw new ApiError('RANDOM_UNAVAILABLE', L('无法安全创建订单，请换用支持的钱包浏览器。', 'Cannot securely create an order in this browser.'));
+  const key = Array.from(source.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  if (pendingChestIntents.size >= 20) pendingChestIntents.delete(pendingChestIntents.keys().next().value);
+  pendingChestIntents.set(identity, key);
+  return key;
+}
+
 export async function requestChestPurchaseIntent({ walletAddress, skuId, openMode = 'INSTANT', referrerId = null }) {
   assertFundsAllowedInMode();
-  return request(ENDPOINTS.presaleIntent, {
-    method: 'POST',
-    body: withReferrer({ walletAddress, skuId, openMode }, referrerId)
-  });
+  const identity = JSON.stringify([config.network, walletAddress, skuId, openMode, referrerId]);
+  const key = chestIntentKey(identity);
+  try {
+    const order = await request(ENDPOINTS.presaleIntent, {
+      method: 'POST',
+      headers: { 'x-idempotency-key': key },
+      body: withReferrer({ walletAddress, skuId, openMode }, referrerId)
+    });
+    if (pendingChestIntents.get(identity) === key) pendingChestIntents.delete(identity);
+    return order;
+  } catch (error) {
+    if (error?.status >= 400 && error.status < 500 && error.status !== 408 && error.status !== 429 && pendingChestIntents.get(identity) === key) pendingChestIntents.delete(identity);
+    throw error;
+  }
 }
 
 /** 读取 Telegram 私聊结算提醒偏好（Demo 返回模拟，Live 无钱包会话时返回 null） */

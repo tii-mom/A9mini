@@ -284,9 +284,10 @@ class A9TonConnect {
         const returnEntry = resolveReturnEntry();
         this.returnEntry = returnEntry;
         this.returnEntryError = returnEntry ? null : 'WALLET_RETURN_ENTRY_MISSING';
+        const walletsListSource = new URL('/assets/tonconnect-wallets-v2.json', window.location.origin).href;
         const transport = typeof globalSDK.TonConnect === 'function'
-          ? { connector: new globalSDK.TonConnect({ manifestUrl, storage: bridgeStorage }) }
-          : { manifestUrl };
+          ? { connector: new globalSDK.TonConnect({ manifestUrl, storage: bridgeStorage, walletsListSource }) }
+          : { manifestUrl, walletsListSource };
         this.ui = new globalSDK.TonConnectUI({
           ...transport,
           uiPreferences: { theme: isDark ? 'DARK' : 'LIGHT' },

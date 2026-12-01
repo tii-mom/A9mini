@@ -1,3 +1,4 @@
+import { referralUrl } from './referral-links.js';
 import {
   PROTOCOL_SPECS,
   CHAIN_TELEMETRY,
@@ -1025,11 +1026,12 @@ for (const [id, amount] of [
 bindEvents();
 
 const miniAppHref = 'https://app.a9.lat/';
-const miniAppEntry = new URL(miniAppHref);
-const referralCode = new URLSearchParams(window.location.search).get('ref') || '';
-if (/^[A-Za-z0-9]{6}$/.test(referralCode)) miniAppEntry.searchParams.set('ref', referralCode.toUpperCase());
+const miniAppEntry = referralUrl(miniAppHref);
+document.querySelectorAll('a[href^="./redpaper/"]').forEach((el) => {
+  el.setAttribute('href', referralUrl(el.getAttribute('href')));
+});
 document.querySelectorAll('[data-miniapp-cta]').forEach((el) => {
-  el.setAttribute('href', miniAppEntry.href);
+  el.setAttribute('href', miniAppEntry);
   el.setAttribute('target', '_blank');
   el.setAttribute('rel', 'noopener noreferrer');
 });

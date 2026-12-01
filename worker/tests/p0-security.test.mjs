@@ -195,6 +195,27 @@ await test('pilot gates new intents by signed identity while existing orders set
   assert.equal((await buy()).status, 200);
 });
 
+await test('an idempotent order retry survives a later runner outage while new intents stay blocked', async () => {
+  const env = { ...ENV };
+  const { route } = buildRouter({ env });
+  const account = await makeV4R2Wallet();
+  const session = await proveWalletSession(route, account);
+  const headers = { ...session, 'x-idempotency-key': 'retry-order-key-123' };
+  const request = (body, h = headers) => route({ method: 'POST', pathname: '/api/presale/intent', headers: h, body, nowSec: 1000 });
+  const original = await request({ skuId: 'chest_bronze' });
+  assert.equal(original.status, 200);
+  env.A9_REQUIRE_RUNNER_HEARTBEAT = '1';
+  const retry = await request({ skuId: 'chest_bronze' });
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.data.orderId, original.body.data.orderId);
+  const conflict = await request({ skuId: 'chest_silver' });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.body.error.code, 'IDEMPOTENCY_CONFLICT');
+  const fresh = await request({ skuId: 'chest_bronze' }, { ...session, 'x-idempotency-key': 'new-order-key-456' });
+  assert.equal(fresh.status, 503);
+  assert.equal(fresh.body.error.code, 'PAYOUT_RUNNER_OFFLINE');
+});
+
 await test('repeated referral submissions keep the first-touch referrer; self-referral ignored', async () => {
   const { route, socialStore } = buildRouter();
   const wallets = await Promise.all([makeV4R2Wallet(), makeV4R2Wallet(), makeV4R2Wallet()]);
@@ -377,6 +398,26 @@ await test('exact decimal money: 1.99 / 5.99 / 13.99 GRAM x 2,002 = 3,983.98 / 1
 });
 
 for (const [name, make] of BACKENDS) {
+  await test(`[${name}] unpaid order limit and concurrent idempotent order creation`, async () => {
+    const e = await make({});
+    const wallet = 'EQ_ORDER_DEDUP';
+    const options = { skuId: 'chest_bronze', idempotencyKey: 'same-order-key-123' };
+    const same = await Promise.all(Array.from({ length: 8 }, () => e.createOrderIntent(wallet, null, 1000, options)));
+    assert.equal(new Set(same.map((order) => order.orderId)).size, 1);
+    assert.equal((await e.listOrders(wallet)).length, 1);
+    await assert.rejects(e.createOrderIntent(wallet, null, 1000, { ...options, skuId: 'chest_silver' }), { code: 'IDEMPOTENCY_CONFLICT' });
+    const others = await Promise.allSettled(Array.from({ length: 7 }, (_, i) => e.createOrderIntent(wallet, null, 1000, {
+      skuId: 'chest_bronze', idempotencyKey: `different-order-${i}`,
+    })));
+    assert.equal(others.filter((item) => item.status === 'fulfilled').length, 3);
+    assert.ok(others.filter((item) => item.status === 'rejected').every((item) => item.reason.code === 'PENDING_ORDER_LIMIT'));
+    assert.equal((await e.listOrders(wallet)).length, 4);
+    const replay = await e.createOrderIntent(wallet, null, 1001, options);
+    assert.equal(replay.orderId, same[0].orderId);
+    await e.createOrderIntent(wallet, null, 2801, { skuId: 'chest_bronze' });
+    assert.equal((await e.listOrders(wallet)).length, 5);
+  });
+
   await test(`[${name}] strict 6-tier SKU boundaries: non-SKU amounts rejected with UNKNOWN_SKU; valid SKU amounts stored exactly`, async () => {
     const e = await make({});
     const W = 'EQ_BOUNDS';
@@ -442,11 +483,13 @@ for (const [name, make] of BACKENDS) {
     assert.equal((await e.repo.listOpenPayouts())[0].attempts, 1);
     const ok = async () => { calls += 1; return { txHash: 'out-ok' }; };
     await e.processPayouts(1004, { a9Broadcaster: ok, verifier: async () => ({ state: 'CONFIRMED' }) });
+    assert.equal(calls, 1);
+    await e.processPayouts(1033, { a9Broadcaster: ok, verifier: async () => ({ state: 'CONFIRMED' }) });
     assert.equal(calls, 2);
     const done = await e.getOrder(o.orderId);
     assert.equal(done.status, PRESALE_STATUS.COMPLETED);
     assert.equal(done.payoutTxHash, 'out-ok');
-    await e.processPayouts(1005, { a9Broadcaster: ok, verifier: async () => ({ state: 'CONFIRMED' }) });
+    await e.processPayouts(1034, { a9Broadcaster: ok, verifier: async () => ({ state: 'CONFIRMED' }) });
     assert.equal(calls, 2);
   });
 
@@ -525,8 +568,10 @@ for (const [name, make] of BACKENDS) {
     await e.processPayouts(t, { refundBroadcaster: flaky });
     assert.equal((await e.getOrder(o.orderId)).status, PRESALE_STATUS.REFUND_PENDING);
     await e.processPayouts(t + 1, { refundBroadcaster: flaky });
+    assert.equal(n, 1);
+    await e.processPayouts(t + 30, { refundBroadcaster: flaky });
     assert.equal((await e.getOrder(o.orderId)).status, PRESALE_STATUS.REFUND_SENT);
-    await e.processPayouts(t + 2, { refundBroadcaster: flaky, verifier: async () => ({ state: 'CONFIRMED' }) });
+    await e.processPayouts(t + 31, { refundBroadcaster: flaky, verifier: async () => ({ state: 'CONFIRMED' }) });
     assert.equal((await e.getOrder(o.orderId)).status, PRESALE_STATUS.REFUNDED);
     assert.equal(n, 2);
   });
@@ -733,7 +778,7 @@ for (const [name, make] of BACKENDS) {
       },
       verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
     });
-    await e.processPayouts(1006, {
+    await e.processPayouts(1035, {
       refundBroadcaster: async (inst) => ({ txHash: `rf-${inst.payoutId}` }),
       verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
     });

@@ -4,7 +4,7 @@ import { L } from './i18n.js';
 import { stageLabel } from './pages/wealthverse.js';
 import qrcode from './vendor/qrcode.js';
 import { config } from './config.js';
-import { buildTmaDeepLink, getShareRef } from './share.js';
+import { buildTmaDeepLink, getShareRef, webShareOrigin } from './share.js';
 
 function finiteNumOrNull(val) {
   if (val === null || val === undefined || val === '') return null;
@@ -607,7 +607,9 @@ export function buildViralPosterUrl(type, { ref, chestId, roundId, teamId } = {}
   if (type === 'assist' && !chestId) return '';
   if (type === 'round' && (roundId === null || roundId === undefined || roundId === '')) return '';
   if (type === 'squad' && !teamId) return '';
-  const url = new URL('https://app.a9.lat/');
+  const origin = webShareOrigin();
+  if (!origin) return '';
+  const url = new URL('/', origin);
   url.searchParams.set('ref', String(ref).toUpperCase());
   url.searchParams.set('from', type);
   if (type === 'assist' && chestId) url.searchParams.set('chest', safePosterValue(chestId, 80));
@@ -820,10 +822,26 @@ export function renderViralPoster(canvas, type, context = {}) {
   return { type, width, height, ref, url };
 }
 
-export function downloadPosterPng(canvas, filename = 'A9-Poster.png') {
+export async function downloadPosterPng(canvas, filename = 'A9-Poster.png') {
   if (!canvas) return;
+  const dataUrl = canvas.toDataURL('image/png');
+  if (typeof File === 'function' && typeof navigator !== 'undefined' && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+    const bytes = Uint8Array.from(atob(dataUrl.split(',')[1]), (char) => char.charCodeAt(0));
+    const file = new File([bytes], filename, { type: 'image/png' });
+    const shareData = { files: [file] };
+    let canShare = false;
+    try { canShare = navigator.canShare(shareData); } catch { /* use download fallback */ }
+    if (canShare) {
+      try {
+        await navigator.share(shareData);
+        return;
+      } catch (error) {
+        if (error?.name === 'AbortError') return;
+      }
+    }
+  }
   const link = document.createElement('a');
   link.download = filename;
-  link.href = canvas.toDataURL('image/png');
+  link.href = dataUrl;
   link.click();
 }
