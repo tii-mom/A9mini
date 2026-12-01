@@ -9,18 +9,34 @@ if (window.__A9_CONFIG__?.fixture === true) {
   notice.textContent = '本地测试数据 / Local fixtures';
   document.body.prepend(notice);
 }
+let browserNavigation = null;
+if (document.documentElement.dataset.surface === 'browser') {
+  const tabbar = document.getElementById('app-tabbar');
+  if (tabbar) {
+    browserNavigation = document.createElement('aside');
+    browserNavigation.className = 'web-nav-column';
+    tabbar.before(browserNavigation);
+    browserNavigation.append(tabbar);
+  }
+}
+
 if (document.documentElement.dataset.entry === 'official') {
   const links = document.createElement('nav');
   links.className = 'web-document-links';
+  let linksSignature = '';
   const paintLinks = () => {
     const ref = new URLSearchParams(window.location.search).get('ref') || '';
     const query = /^[A-Za-z0-9]{6}$/.test(ref) ? `?ref=${ref.toUpperCase()}` : '';
+    const signature = `${L('规则与帮助', 'Rules and help')}|${query}`;
+    if (signature === linksSignature) return;
+    linksSignature = signature;
     links.setAttribute('aria-label', L('规则与帮助', 'Rules and help'));
     links.innerHTML = `<a href="#/rules">${L('规则与帮助', 'Rules and help')}</a><a href="/redpaper/${query}">${L('了解 A9', 'About A9')}</a>`;
   };
   paintLinks();
   store.subscribe(paintLinks);
-  document.getElementById('app-main')?.before(links);
+  if (browserNavigation) browserNavigation.append(links);
+  else document.getElementById('app-main')?.after(links);
 }
 
 const userAgent = navigator.userAgent || '';

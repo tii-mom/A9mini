@@ -981,6 +981,17 @@ export function mountStakeCardSlots(container, {
   return { reload, selectAmount, selectAll };
 }
 
+function formatOrderCreatedAt(value) {
+  const numeric = Number(value);
+  const timestamp = Number.isFinite(numeric)
+    ? (numeric > 0 ? (numeric < 1e12 ? numeric * 1000 : numeric) : NaN)
+    : Date.parse(String(value));
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime())
+    ? L('时间待同步', 'Time pending')
+    : date.toLocaleString(L('zh-CN', 'en-US'));
+}
+
 /** 3. 市场 Tab 第二子页：冲关卡交易（先看卡，再看价 · 买卡 / 卖卡 / 订单） */
 export function mountQuestCardMarketPanel(container, {
   navigate = null,
@@ -1349,7 +1360,7 @@ export function mountQuestCardMarketPanel(container, {
                 <b>${escapeHtml(tierLabel)}<span class="q-num">${escapeHtml(serialText)}</span></b>
               </div>
               <div class="q-small q-muted">${escapeHtml(orderStatusZh(o))}${countdownText(o.lockUntil, o.status, o.paymentSubmitted)}</div>
-              ${o.createdAt ? `<time class="q-small qc-order-time">${escapeHtml(new Date(Number(o.createdAt) > 1e12 ? Number(o.createdAt) : Number(o.createdAt) * 1000).toLocaleString(L('zh-CN', 'en-US')))}</time>` : ''}
+              ${o.createdAt ? `<time class="q-small qc-order-time">${escapeHtml(formatOrderCreatedAt(o.createdAt))}</time>` : ''}
             </div>
             <div class="qc-vault-acts qc-order-right">
               <div class="qc-order-price q-num">${escapeHtml(formatRoundA9(o.askA9Raw))}</div>

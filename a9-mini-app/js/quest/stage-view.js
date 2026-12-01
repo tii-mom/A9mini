@@ -2262,6 +2262,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             <span>${L(`3. 没涨够自动退回 ${ui.inFirst6h ? '95%' : '90%'} 本金`, `3. If missed, ${ui.inFirst6h ? '95%' : '90%'} of principal is refunded automatically`)}</span>
           </div>
           <a class="q-hero-rules-link" href="#/rules">${L('规则详情', 'Rule details')} ›</a>
+          ${ui.stage === 'stake' && !hasExistingPos ? heroStatPreviewHtml : ''}
           </details>
           ${roundBudget ? `<div class="q-hero-budget"><span>${roundBudget.label}</span><b class="q-num">${escapeHtml(roundBudget.amount)}</b></div>` : ''}
           ${(ui.stage === 'stake' || ui.stage === 'sealed' || ui.stage === 'charge') ? `
@@ -2276,7 +2277,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
               <span style="flex:12">${L('冲价 12 小时', 'Push 12H')}</span>
             </div>
           ` : ''}
-          ${heroStatPreviewHtml}
+          ${ui.stage === 'stake' && !hasExistingPos ? '' : heroStatPreviewHtml}
           `}
         </section>
         <div class="q-stage-workspace">

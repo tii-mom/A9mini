@@ -4366,15 +4366,8 @@ html[data-kb-open="true"] .app-tabbar {
 #quest-stage-view[data-stage="charge"] .q-stage-main,
 #quest-stage-view[data-stage="settling"] .q-stage-main { order: -1; }
 .q-stage-main > .q-card + .q-card { margin-top: 16px; }
-.q-stage-action-card .q-hero-divider { display: none; }
-.q-stage-action-card .q-hero-dcell small,
-.q-stage-action-card .q-hero-dcell b,
-.q-stage-action-card .q-hero-dsub { color: var(--q-ink); }
 .q-stage-action-card .q-hero-ctas { margin-top: 12px; }
 .q-stage-action-card .q-btn-white { color: #FFFFFF; background: var(--q-red); }
-.q-stage-action-card .q-hero-finish-meter { background: var(--q-surface-2); color: var(--q-ink); border-color: var(--q-line); }
-.q-stage-action-card .q-fm-title,
-.q-stage-action-card .q-fm-note { color: var(--q-ink); }
 #quest-stage-view > .q-hero { padding: 18px; }
 #quest-stage-view > .q-hero .q-hero-divider,
 #quest-stage-view > .q-hero .q-track,
@@ -4526,4 +4519,100 @@ html[data-kb-open="true"] .app-tabbar {
 }
 @media (max-width: 359px) {
   #q-pool-card .q-grid2 { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Readable controls and consistent touch/keyboard behavior. */
+.q-view { font-size: var(--fs-md); line-height: 1.5; }
+.q-view h2 { font-size: var(--fs-xl); }
+.q-card-h { flex-wrap: wrap; }
+.q-card-h h3 { min-width: 0; flex-wrap: wrap; }
+.q-view .q-small,
+.q-view .q-foot-note,
+.q-view .q-stat small,
+.q-view .q-stat span,
+.q-view .q-per,
+.q-view .q-team-invite-note,
+.q-sheet-body .q-foot-note { font-size: var(--fs-sm); line-height: 1.5; }
+.q-view .q-btn,
+.q-sheet-foot .q-btn,
+.q-sheet-body .q-btn { white-space: normal; height: auto; min-height: 44px; padding-block: 10px; overflow-wrap: anywhere; }
+.q-view .q-btn-sm { font-size: 13px; }
+.quest-shell-active .app-header a,
+.quest-shell-active .app-header .icon-btn,
+.qc-icon-btn,
+.qc-tier-tab,
+.q-tier-pill,
+.qc-sum-pill,
+.qc-sort-options button,
+.q-sheet-body button,
+button.q-chip,
+a.q-chip,
+.qc-market-link,
+.q-hero-rules-link { min-width: 44px; min-height: 44px; }
+.qc-icon-btn { display: inline-grid; place-items: center; flex-shrink: 0; }
+.qc-sort-options button { font-size: var(--fs-sm); }
+.qc-shelf-bar { flex-wrap: wrap; gap: 10px; }
+.qc-shelf-tools { margin-left: auto; }
+.qc-tier-tabs,
+.qc-summary-row { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-inline: contain; padding-bottom: 4px; scrollbar-width: thin; }
+.qc-tier-tabs > button,
+.qc-summary-row > button { flex: 0 0 auto; white-space: nowrap; }
+.qc-sum-pill { font-size: var(--fs-sm); color: var(--q-ink); }
+[data-theme="dark"] .qc-sum-pill:not(.is-active) { color: var(--q-ink); background: var(--q-surface-2); }
+[data-theme="dark"] .q-stage-action-card .q-btn-white { background: var(--q-red); color: #FFFFFF; }
+.q-view summary,
+.q-sheet-body summary { min-height: 44px; padding-block: 10px; cursor: pointer; }
+.q-view :is(a, button, input, summary, [tabindex]):focus-visible,
+.modal-root :is(a, button, input, summary, [tabindex]):focus-visible { outline: 3px solid var(--q-blue); outline-offset: 3px; }
+.q-race-point { width: 44px; height: 44px; }
+.q-flag { min-height: 44px; }
+.q-bill-cards { margin-block: 4px; }
+.q-amt-summary label { line-height: 1.5; }
+.q-how-to .q-hero-datarow { margin-top: 12px; }
+.q-view :is(.q-card, .qc-panel) { scroll-margin-top: 90px; }
+.web-nav-column { display: contents; }
+.web-document-links { justify-content: center; flex-wrap: wrap; padding: 16px 16px calc(104px + var(--wv-safe-bottom, 0px)); }
+.web-document-links a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding-inline: 8px; }
+.tma-shell:has(.web-document-links) .app-main:not(.no-tabbar) { padding-bottom: 24px; }
+
+@media (min-width: 640px) and (max-width: 959px) {
+  html[data-surface="browser"] .quest-shell-active .tma-shell { max-width: 800px; }
+  html[data-surface="browser"] .app-tabbar { max-width: 752px; }
+}
+@media (min-width: 960px) {
+  html[data-surface="browser"] .tma-shell:has(.web-nav-column) { grid-template-rows: auto minmax(0, 1fr); }
+  html[data-surface="browser"] .web-nav-column { display: flex; flex-direction: column; gap: 12px; grid-area: 2 / 1 / 3 / 2; position: sticky; top: 88px; align-self: start; padding-top: 20px; }
+  html[data-surface="browser"] .web-nav-column .app-tabbar { position: static; margin: 0; }
+  html[data-surface="browser"] .web-nav-column .web-document-links { padding: 0; justify-content: flex-start; gap: 4px; }
+  html[data-surface="browser"] .web-nav-column .web-document-links a { justify-content: flex-start; padding-inline: 12px; }
+  html[data-surface="browser"] .tma-shell:has(.web-nav-column) .app-main { grid-area: 2 / 2 / 3 / 3; padding-bottom: 48px; }
+  html[data-surface="browser"] .web-nav-column:has(.app-tabbar.hidden) { display: none; }
+  html[data-surface="browser"] .tma-shell:has(.app-tabbar.hidden) .app-main { grid-column: 1 / -1; }
+  html[data-surface="browser"] #q-race-card .q-flags { display: flex; overflow-x: auto; padding: 4px; }
+  html[data-surface="browser"] #q-race-card .q-flag { flex: 1 0 44px; }
+}
+@media (max-width: 359px) {
+  .q-ocs { grid-template-columns: minmax(0, 1fr); }
+  .q-stake-foot-row .q-btn { padding-inline: 8px; font-size: 13px; }
+  .qc-shelf-tools { width: 100%; justify-content: flex-end; }
+  .qc-forge-targets .qc-target-copy b { font-size: var(--fs-sm); }
+}
+
+.q-view a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
+.qc-sum-pill:not(.is-active) { color: var(--q-ink); }
+@media (max-width: 374px) {
+  .q-flags { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+.q-team-invite-panel .q-team-rebates dd { font-size: clamp(16px, 5vw, 22px); }
+@media (max-width: 639px) and (max-height: 700px) {
+  #quest-stage-view > .q-hero { padding: 10px 14px; }
+  #quest-stage-view > .q-hero .q-hero-top { margin-bottom: 6px; }
+  #quest-stage-view > .q-hero .q-hero-slogan { font-size: 16px; margin-block: 4px; }
+  #quest-stage-view > .q-hero .q-hero-count { font-size: 30px; margin-block: 2px; }
+  #quest-stage-view > .q-hero .q-hero-budget { display: none; }
+  #q-stage-action-card { padding: 10px 14px; }
+  #q-stage-action-card > h3 { margin: 0 0 8px; font-size: 15px; }
+  #q-stage-action-card > .q-small { display: none; }
+  #q-stage-action-card .q-hero-ctas { margin-top: 0; }
 }

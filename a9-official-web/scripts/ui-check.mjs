@@ -21,7 +21,7 @@ async function check(name, fn) {
   catch (error) { results.push({ name, passed: false, error: String(error) }); console.error(`FAIL ${name}: ${error}`); }
 }
 async function contextFor({ session = false, demo = false, language = 'zh-CN', theme = 'light', width = 1280, height = 800 } = {}) {
-  const context = await browser.newContext({ viewport: { width, height } });
+  const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' });
   context.setDefaultTimeout(8000);
   await context.addInitScript(({ language, theme }) => {
     localStorage.setItem('a9_ui_prefs_v1', JSON.stringify({ settings: { language, themeMode: theme, reducedMotion: true } }));
@@ -68,7 +68,7 @@ try {
     await new Promise(resolve => setTimeout(resolve, 150));
   }
   try { browser = await chromium.launch({ channel: 'chrome' }); } catch { browser = await chromium.launch(); }
-  const routes = ['round', 'rewards', 'market', 'market?tab=cards', 'market?tab=fuse', 'team', 'team/invite'];
+  const routes = ['round', 'rewards', 'market', 'market?tab=cards', 'market?tab=cards&sub=sell', 'market?tab=cards&sub=orders', 'market?tab=fuse', 'team', 'team/invite'];
   const viewports = [[1024, 768], [1280, 800], [1440, 900], [1920, 1080], [390, 844], [360, 640], [320, 568]];
   for (const [width, height] of viewports) {
     for (const language of ['zh-CN', 'en-US']) {
@@ -94,7 +94,19 @@ try {
               const panel = await page.locator(route.includes('cards') ? '#qc-market-panel' : route.includes('fuse') ? '#qc-fusion-panel' : '#q-chest-mall-body').boundingBox();
               assert.ok(panel.width >= main.width - 4, 'market panel must use its content region');
             }
+            const controls = await page.locator('.app-header button, .app-header a, .q-view button, .q-view a, .q-view summary').evaluateAll(elements => elements.filter(e => {
+              const r = e.getBoundingClientRect();
+              return r.width && r.height && !e.disabled && e.checkVisibility();
+            }).map(e => ({ tag: e.tagName, class: e.className, text: (e.innerText || e.getAttribute('aria-label') || '').trim(), width: e.getBoundingClientRect().width, height: e.getBoundingClientRect().height })));
+            for (const control of controls) assert.ok(control.width >= 43.9 && control.height >= 43.9, `small target ${JSON.stringify(control)}`);
+            const clipped = await page.locator('.q-btn, .qc-subtab, .qc-tier-tab, .qc-sum-pill').evaluateAll(elements => elements.filter(e => e.checkVisibility() && e.getClientRects().length && e.scrollWidth > e.clientWidth + 1).map(e => e.innerText));
+            assert.deepEqual(clipped, [], 'clipped control labels');
             if (route === 'round') {
+              if (width < 640 && height <= 700) {
+                const action = await page.locator('#q-open-stake').boundingBox();
+                const dock = await page.locator('#app-tabbar').boundingBox();
+                assert.ok(action.y + action.height <= dock.y - 4, 'primary lock action must be above the dock on short screens');
+              }
               const amountsFit = await page.locator('#q-pool-card .q-stat b').evaluateAll(elements => elements.every(e => {
                 const range = document.createRange();
                 range.selectNodeContents(e);
@@ -105,6 +117,31 @@ try {
             if (route === 'rewards') {
               const claim = page.locator('#q-tickets-card [data-q-tk-claim]').first();
               assert.ok(await claim.evaluate(e => e.scrollWidth <= e.clientWidth + 1), 'clipped claim label');
+              const contrasts = await page.locator('.qc-sum-pill').evaluateAll(elements => elements.map(e => {
+                const parse = css => {
+                  const values = css.match(/[0-9.]+/g).map(Number);
+                  return [values[0], values[1], values[2], values[3] ?? 1];
+                };
+                const composite = (front, back) => {
+                  const alpha = front[3] + back[3] * (1 - front[3]);
+                  if (!alpha) return [0, 0, 0, 0];
+                  return [0, 1, 2].map(i => (front[i] * front[3] + back[i] * back[3] * (1 - front[3])) / alpha).concat(alpha);
+                };
+                let backgroundColor = [0, 0, 0, 0];
+                for (let node = e; node && backgroundColor[3] < .999; node = node.parentElement) {
+                  backgroundColor = composite(backgroundColor, parse(getComputedStyle(node).backgroundColor));
+                }
+                backgroundColor = composite(backgroundColor, [255, 255, 255, 1]);
+                const foregroundColor = composite(parse(getComputedStyle(e).color), backgroundColor);
+                const luminance = rgb => {
+                  const channels = rgb.slice(0, 3).map(n => n / 255).map(n => n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4);
+                  return channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
+                };
+                const foreground = luminance(foregroundColor);
+                const background = luminance(backgroundColor);
+                return { text: e.innerText, ratio: (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05) };
+              }));
+              for (const item of contrasts) assert.ok(item.ratio >= 4.5, `filter contrast ${JSON.stringify(item)}`);
             }
             if (route === 'team/invite') {
               await page.locator('.q-invite-details').waitFor({ state: 'visible' });
@@ -131,6 +168,11 @@ try {
           await ready(page);
           await page.locator('#q-open-stake').click();
           await assertDialogLayout(page, width, height);
+          await page.locator('#q-sheet-close').focus();
+          await page.keyboard.press('Shift+Tab');
+          assert.equal(await page.evaluate(() => document.activeElement.id), 'q-stake-next');
+          await page.keyboard.press('Tab');
+          assert.equal(await page.evaluate(() => document.activeElement.id), 'q-sheet-close');
           await page.locator('#q-stake-next').click();
           await assertDialogLayout(page, width, height);
           await page.screenshot({ path: path.join(out, `lock-confirm-${width}-${language}-${theme}.png`) });
@@ -153,6 +195,7 @@ try {
           await page.locator('#q-flag-detail').waitFor();
           const chart = await page.locator('.q-race-chart-canvas').boundingBox();
           if (width >= 960) assert.ok(chart.height >= 300 && chart.height <= 360);
+          await page.evaluate(() => window.scrollTo(0, 0));
           await page.screenshot({ path: path.join(out, `push-${width}-${language}-${theme}.png`), fullPage: true });
         });
         await check(`demo scripts ${width} ${language} ${theme}`, () => assert.deepEqual(errors, []));
@@ -184,6 +227,49 @@ try {
       await page.goBack();
       await page.locator('#quest-stage-view').waitFor();
       await page.waitForFunction(() => window.scrollY >= 490);
+    });
+    await context.close();
+  }
+  {
+    const context = await contextFor({ demo: true });
+    const page = await context.newPage();
+    await ready(page);
+    await check('closing a dialog restores focus to a recreated trigger', async () => {
+      await page.locator('#q-open-stake').click();
+      await page.evaluate(() => {
+        const trigger = document.getElementById('q-open-stake');
+        trigger.replaceWith(trigger.cloneNode(true));
+      });
+      await page.keyboard.press('Escape');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'q-open-stake');
+    });
+    await check('document links retain keyboard focus across store notifications', async () => {
+      await page.locator('.web-document-links a').first().focus();
+      await page.evaluate(async () => (await import('/app/js/store.js')).store.update(() => {}));
+      assert.equal(await page.evaluate(() => document.activeElement.closest('.web-document-links') !== null), true);
+    });
+    await context.close();
+  }
+  for (const [width, height] of [[320, 568], [1440, 900]]) {
+    const context = await contextFor({ width, height });
+    const page = await context.newPage();
+    let configUnavailable = true;
+    await context.route('**/api/config*', route => configUnavailable
+      ? route.fulfill({ status: 503, json: { ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Temporarily unavailable' } } })
+      : route.continue());
+    await check(`live configuration failure and retry ${width}`, async () => {
+      await ready(page);
+      await page.locator('#a9-notice-retry').waitFor();
+      await page.locator('[data-round-notice="unavailable"]').waitFor();
+      assert.equal(await page.evaluate(async () => (await import('/app/js/config.js')).config.isDemo), false);
+      configUnavailable = false;
+      await page.locator('#a9-notice-retry').click();
+      await page.locator('#a9-round-status-notice').waitFor({ state: 'detached' });
+      await page.locator('#quest-stage-view').waitFor();
+      assert.equal(await page.evaluate(async () => (await import('/app/js/store.js')).store.fundsEnabled), false);
+      await ready(page, '#/market?tab=cards');
+      await page.locator('#qc-market-block-notice').waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     });
     await context.close();
   }
