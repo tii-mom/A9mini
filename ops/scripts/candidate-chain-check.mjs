@@ -10,7 +10,8 @@ const controller = 'kQCqh657Pt1LpQQWpherJOWcz6YG-wS_xpGFLMcRLxROgpm_';
 const client = new TonCenterClient({ apiBase: 'https://testnet.toncenter.com/api/v2', testnet: true });
 
 function readCandidateInput(file) {
-  const input = JSON.parse(readFileSync(file, 'utf8'));
+  const raw = (file === '/dev/stdin' || file === '-') ? readFileSync(0, 'utf8') : readFileSync(file, 'utf8');
+  const input = JSON.parse(raw);
   if (input.network !== 'testnet' || input.chainId !== '-3' ||
       normalizeTonAddress(input.targetContract) !== normalizeTonAddress(controller)) {
     throw new Error('Expected a Testnet package for the candidate RoundController');

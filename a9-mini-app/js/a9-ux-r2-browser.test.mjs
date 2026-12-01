@@ -149,6 +149,7 @@ test('r2 浏览器 · 中文市场两层导航、深链与选中内容一致', a
   await page.locator('#qc-market-panel').waitFor();
   await assertTradeNav(page, true);
   await page.locator('[data-qc-trade-tab="list"]').click();
+  await page.locator('#qc-market-panel').getByText(/寄售 1 张/).first().waitFor();
   assert.match(await page.locator('#qc-market-panel').innerText(), /可寄售/);
   assert.match(await page.locator('#qc-market-panel').innerText(), /寄售 1 张/);
 
