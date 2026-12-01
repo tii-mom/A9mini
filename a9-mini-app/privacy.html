@@ -29,7 +29,7 @@
       <li><strong>钱包和公开链上数据</strong>：你通过 TON Connect 2.0 主动连接并经 <code>ton_proof</code> 验证的公开钱包地址、网络和公开链上交易记录，用于钱包会话、订单及奖励归属。我们<strong>绝不</strong>收集或接触你的助记词与私钥。</li>
       <li><strong>Telegram 数据</strong>：使用 Telegram 入口或可选通知等功能时，可能处理 Telegram 用户 ID、公开用户名及通知设置。钱包是现行账户身份的依据。</li>
       <li><strong>浏览器数据</strong>：<code>localStorage</code> 中 <code>a9_ui_prefs_v1</code> 保存界面设置及界面偏好，不保存资产余额或会话令牌。<code>sessionStorage</code> 用于同标签页的钱包连接恢复、邀请参数及在途交易状态。</li>
-      <li><strong>必要 Cookie</strong>：<code>__Host-a9_attempt</code> 用于钱包登录挑战，有效期 15 分钟；<code>__Host-a9_session</code> 用于已验证钱包会话，有效期 7 天；<code>__Host-a9_referral</code> 用于邀请归因，有效期 30 天。它们设置为 Secure、HttpOnly、SameSite=Lax，退出当前会话时清除。</li>
+      <li><strong>必要 Cookie</strong>：<code>__Host-a9_attempt</code> 用于钱包登录挑战，有效期 15 分钟；<code>__Host-a9_session</code> 用于已验证钱包会话，有效期 7 天；<code>__Host-a9_referral</code> 用于邀请归因，有效期 30 天。三者均设置为 Secure、HttpOnly、SameSite=Lax 且不带 Domain。<strong>退出当前会话</strong>只吊销本浏览器的会话令牌；<strong>退出全部会话</strong>（<code>POST /api/auth/logout-all</code>，官网与小程序共用）会立即吊销该钱包在当前网络下的全部有效会话，其他浏览器下次请求即失效，同时清除上述三种 Cookie。管理员在获得授权后也可通过审计留痕的接口吊销指定钱包的全部会话。</li>
     </ul>
 
     <h2>2. 信息用途与权限控制</h2>
