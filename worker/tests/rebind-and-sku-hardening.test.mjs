@@ -12,7 +12,7 @@ import { PromoHotWalletEngine } from '../src/promo-hotwallet.mjs';
 import { D1PresaleStore, D1SocialStore } from '../src/d1-growth-store.mjs';
 import { PresaleHotWalletEngine, PRESALE_STATUS } from '../src/presale-hotwallet.mjs';
 import { CHEST_MALL_CATALOG } from '../src/chest-engine.mjs';
-import { TEST_BOT_TOKEN, tgHeaders, createSqliteD1, FRESH_SCHEMA } from './helpers/test-env.mjs';
+import { TEST_BOT_TOKEN, makeV5R1Wallet, proveWalletSession, TEST_APP_ORIGIN, createSqliteD1, FRESH_SCHEMA } from './helpers/test-env.mjs';
 
 let passed = 0;
 async function test(name, fn) {
@@ -24,7 +24,7 @@ async function test(name, fn) {
 const HOT = 'EQ_HARDEN_HOT';
 const ENV = { A9_PILOT_MODE: 'public',
   A9_BOT_TOKEN: TEST_BOT_TOKEN,
-  A9_TON_PROOF_DOMAINS: 'a9.example',
+  A9_TON_PROOF_DOMAINS: new URL(TEST_APP_ORIGIN).host,
   A9_NETWORK: 'testnet',
   A9_ADMIN_TOKEN: 'adm-harden',
 };
@@ -572,11 +572,10 @@ await test('T2-1 [API /api/presale/intent]: accepts ONLY the 6 valid SKUs; block
   const promoEngine = new D1PromoStore({ db, hotWalletAddress: HOT });
   const presaleEngine = new D1PresaleStore({ db, hotWalletAddress: HOT, open: true, defaultQuotaTon: 5000n });
   const socialStore = new D1SocialStore({ db });
-  const route = createApiRouter({ env: ENV, stateStore, identityStore, promoEngine, presaleEngine, socialStore });
+  const route = createApiRouter({ env: { ...ENV, A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN }, stateStore, identityStore, promoEngine, presaleEngine, socialStore });
 
   const nowSec = 1_770_000_000;
-  await identityStore.bindWallet('8001', 'EQ_SKU_BUYER', nowSec);
-  const headers = await tgHeaders(8001, { nowSec });
+  const headers = await proveWalletSession(route, await makeV5R1Wallet(), { nowSec });
 
   // 1. Missing both skuId and amount -> 400 SKU_REQUIRED
   const emptyRes = await route({ method: 'POST', pathname: '/api/presale/intent', headers, body: {}, nowSec });

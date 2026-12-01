@@ -12,7 +12,7 @@
 //   - Hardened replay protection (quest_card_used_tx_hashes), voucher freeze on lock, payment-submitted
 //     expiry guard, partial-payment reconciliation, stake intent TTL/cancel, and persistent chest drop plans.
 
-import { addressKey } from './ton-address.mjs';
+import { addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { randomHex } from './auth.mjs';
 
 export const A9_RAW = 1_000_000_000n;
@@ -114,6 +114,7 @@ export function getFusionRecipe(tier) {
 }
 
 export const PROMO_CARD_DEFAULT_QUOTAS = Object.freeze({
+  NEWBIE_FREE: Object.freeze({ T1: 300000 }),
   CHEST_REFERRAL: Object.freeze({ T1: 200000, T2: 80000, T3: 10000, T4: 1000 }),
   FREE_CHEST: Object.freeze({ T1: 300000, T2: 20000, T3: 1000 }),
   CAPTAIN_FOUNDING: Object.freeze({ T2: 10000 }),
@@ -664,6 +665,18 @@ export class QuestCardEngine {
         .map(formatCardRecord);
       return { claimed: false, alreadyClaimed: true, count: existing.length, cards: existing };
     }
+    const quota = this.promoQuotas.get('NEWBIE_FREE:T1');
+    if (!quota || quota.reservedCount + quota.mintedCount + NEWBIE_FREE_CARD_COUNT > quota.capCount) {
+      throw new QuestCardError('PROMO_CARD_QUOTA_EXHAUSTED', '新人冲关卡渠道额度已用完', 503);
+    }
+    quota.mintedCount += NEWBIE_FREE_CARD_COUNT;
+    quota.updatedAt = nowSec;
+    this.newbieClaims.set(uid, {
+      userId: uid,
+      walletKey: walletAddress ? addressKey(walletAddress) : null,
+      cardCount: NEWBIE_FREE_CARD_COUNT,
+      claimedAt: nowSec,
+    });
     const cards = [];
     for (let i = 0; i < NEWBIE_FREE_CARD_COUNT; i += 1) {
       const card = await this.mintCard(
@@ -680,12 +693,6 @@ export class QuestCardEngine {
       );
       cards.push(card);
     }
-    this.newbieClaims.set(uid, {
-      userId: uid,
-      walletKey: walletAddress ? addressKey(walletAddress) : null,
-      cardCount: cards.length,
-      claimedAt: nowSec,
-    });
     this._logEvent('NEWBIE_CLAIM', null, uid, { count: cards.length }, nowSec);
     return { claimed: true, alreadyClaimed: false, count: cards.length, cards };
   }
@@ -1078,29 +1085,20 @@ export class QuestCardEngine {
         summary.review += 1;
         continue;
       }
-      let uid = String(job.recipientUserId || '').trim();
-      let walletAddress = null;
-      if (!/^\d{1,20}$/.test(uid)) {
-        if (identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
-          const resolved = await identityStore.getTelegramUserIdByWallet(uid).catch(() => null);
-          if (resolved) {
-            walletAddress = uid;
-            uid = String(resolved);
-          } else {
-            job.status = 'NEEDS_REVIEW';
-            job.errorDetail = 'UNRESOLVABLE_RECIPIENT';
-            job.updatedAt = nowSec;
-            summary.review += 1;
-            continue;
-          }
-        } else {
-          job.status = 'NEEDS_REVIEW';
-          job.errorDetail = 'UNRESOLVABLE_RECIPIENT';
-          job.updatedAt = nowSec;
-          summary.review += 1;
-          continue;
-        }
+      const legacyId = String(job.recipientUserId || '').trim();
+      let walletAddress = normalizeTonAddress(legacyId);
+      if (!walletAddress && /^\d{1,20}$/.test(legacyId) && identityStore?.getBinding) {
+        const binding = await identityStore.getBinding(legacyId, nowSec, { promotePending: false }).catch(() => null);
+        if (!binding?.pending) walletAddress = normalizeTonAddress(binding?.walletAddress);
       }
+      if (!walletAddress) {
+        job.status = 'NEEDS_REVIEW';
+        job.errorDetail = 'UNRESOLVABLE_RECIPIENT';
+        job.updatedAt = nowSec;
+        summary.review += 1;
+        continue;
+      }
+      const uid = walletAddress;
       const dupCard = [...this.cards.values()].some((c) => c.sourceKind === job.channel && c.sourceRef === job.sourceRef);
       if (dupCard) {
         job.status = 'NEEDS_REVIEW';

@@ -1,3 +1,4 @@
+import { allowedBrowserOrigin } from './wallet-sessions.mjs';
 #!/usr/bin/env node
 // A9 Protocol v15 — Zero-dependency local Node HTTP API server (default 127.0.0.1:8799).
 // Automatically switches to live TonCenter sync when TONCENTER_API_BASE + A9_ROUND_CONTROLLER_ADDRESS are set.
@@ -212,17 +213,28 @@ const router = createApiRouter({ env: process.env, stateStore, promoEngine, pres
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${host}:${port}`);
+  const browserOrigin = allowedBrowserOrigin(req.headers.origin, process.env);
+  const cors = {
+    vary: 'Origin',
+    ...(browserOrigin ? { 'access-control-allow-origin': browserOrigin, 'access-control-allow-credentials': 'true' } : {}),
+  };
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
-      'access-control-allow-origin': '*',
+      ...cors,
       'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
       'access-control-allow-headers': 'content-type, authorization, x-a9-admin-token, x-telegram-init-data, x-idempotency-key',
     });
     res.end();
     return;
   }
+  if (!['GET', 'HEAD'].includes(req.method) && url.pathname.startsWith('/api/') &&
+      !url.pathname.startsWith('/api/admin/') && url.pathname !== '/api/telegram/webhook' && !browserOrigin) {
+    res.writeHead(403, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify({ ok: false, error: { code: 'ORIGIN_FORBIDDEN', message: 'request origin is not allowed' } }));
+    return;
+  }
   let body = null;
-  if (req.method === 'POST') {
+  if (['POST', 'PATCH', 'DELETE'].includes(req.method)) {
     const chunks = [];
     for await (const ch of req) chunks.push(ch);
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { body = {}; }
@@ -231,7 +243,9 @@ const server = createServer(async (req, res) => {
   const out = await router({ method: req.method, pathname: url.pathname, query, body, headers: req.headers, origin: url.origin });
   const headers = {
     'content-type': out.contentType || 'application/json; charset=utf-8',
-    'access-control-allow-origin': '*',
+    ...cors,
+    'cache-control': 'no-store',
+    ...(out.cookies?.length ? { 'set-cookie': out.cookies } : {}),
   };
   if (out.contentType?.startsWith('image/')) {
     headers['cache-control'] = 'public, max-age=60';

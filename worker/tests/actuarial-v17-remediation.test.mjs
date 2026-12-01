@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WalletSessions } from '../src/wallet-sessions.mjs';
 import { createApiRouter } from '../src/api.mjs';
 import { D1IdentityStore } from '../src/auth.mjs';
 import { D1ChestEngine } from '../src/d1-chest-store.mjs';
@@ -31,7 +32,7 @@ import { VOUCHER_TTL_MS } from '../src/growth-engine.mjs';
 import { resolvePredictionConfig, validateAdminPredictionPoolOverride, DEFAULT_PREDICTION_POOL_A9_RAW } from '../src/prediction-config.mjs';
 import { createD1HttpClient } from '../src/d1-http-client.mjs';
 import { D1V17RewardEngine } from '../src/v17-rewards.mjs';
-import { TEST_BOT_TOKEN, tgHeaders, createSqliteD1, createMiniflareD1, MIGRATIONS, PRE_0017_MIGRATIONS } from './helpers/test-env.mjs';
+import { TEST_BOT_TOKEN, TEST_APP_ORIGIN, makeV5R1Wallet, proveWalletSession, createSqliteD1, createMiniflareD1, MIGRATIONS, PRE_0017_MIGRATIONS } from './helpers/test-env.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKER_DIR = path.resolve(__dirname, '..');
@@ -73,7 +74,7 @@ function makeSnap(nowSec, { presaleA9Raw, promoA9Raw, network = 'testnet', jetto
   };
 }
 
-function buildD1Stack({ migrations = MIGRATIONS, budgetOverrides = null, requireInventorySnapshot = false, randomFn = null, envExtra = {}, dbOverride = null, runnerHeartbeatReader = null } = {}) {
+function buildD1Stack({ migrations = MIGRATIONS, budgetOverrides = null, requireInventorySnapshot = false, randomFn = null, envExtra = {}, dbOverride = null, runnerHeartbeatReader = null, walletSessions = undefined } = {}) {
   const db = dbOverride ?? createSqliteD1(migrations);
   if (budgetOverrides) {
     for (const [bucket, cap] of Object.entries(budgetOverrides)) {
@@ -118,6 +119,7 @@ function buildD1Stack({ migrations = MIGRATIONS, budgetOverrides = null, require
       A9_ADMIN_TOKEN: 'adm-v17',
       A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1',
       A9_NETWORK: 'testnet',
+      A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN,
       A9_ENVIRONMENT: 'candidate',
       ...envExtra,
     },
@@ -130,6 +132,7 @@ function buildD1Stack({ migrations = MIGRATIONS, budgetOverrides = null, require
     budgetLedger,
     v17RewardEngine,
     identityStore,
+    walletSessions,
     walletStateResolver: async () => ({ state: 'active' }),
     runnerHeartbeatReader,
   });
@@ -428,21 +431,22 @@ await test('Fresh schema.sql parity, missing 0017 fail-closed (HTTP 503), and 00
   }
 
   // 5b) Missing 0017 DB fails closed (HTTP 503 MIGRATION_0017_REQUIRED) on mall order, chest open, and prediction settle
-  const pre = buildD1Stack({ migrations: PRE_0017_MIGRATIONS });
-  await pre.identityStore.bindWallet('801', W('81'), 100);
+  const pre = buildD1Stack({ migrations: PRE_0017_MIGRATIONS, walletSessions: new WalletSessions() });
+  const wallet = await makeV5R1Wallet();
+  const headers = await proveWalletSession(pre.router, wallet, { nowSec: 1000 });
   const preOrderRes = await pre.router({
     method: 'POST', pathname: '/api/presale/intent',
-    headers: await tgHeaders(801, { nowSec: 1000 }),
+    headers,
     body: { skuId: 'chest_bronze' },
     nowSec: 1000,
   });
   assert.equal(preOrderRes.status, 503);
   assert.equal(preOrderRes.body.error.code, 'MIGRATION_0017_REQUIRED');
 
-  const stPre = await pre.chestEngine.claimStarterBronzeChests({ userId: '801', walletAddress: W('81') }, 1000);
+  const stPre = await pre.chestEngine.claimStarterBronzeChests({ userId: wallet.address, walletAddress: wallet.address }, 1000);
   const preChestRes = await pre.router({
     method: 'POST', pathname: `/api/chests/${stPre.chests[0].chestId}/open`,
-    headers: await tgHeaders(801, { nowSec: 1005 }),
+    headers,
     body: {},
     nowSec: 1005,
   });
@@ -1259,8 +1263,7 @@ await test('Public /api/config & getQuota remove legacy 2002/PROTOCOL_FIXED_QUOT
 await test('Missing 0018 blocks the authenticated mall endpoint before any order, reservation or budget write', async () => {
   const pre0018Migrations = MIGRATIONS.slice(0, 17);
   const nowSec = 10_000;
-  const tgUserId = 1801;
-  const wallet = W('81');
+  const wallet = await makeV5R1Wallet();
   const inventory = makeSnap(nowSec, { presaleA9Raw: 5_000n * A9, promoA9Raw: 500n * A9 });
   const backends = [
     ['SQLite', async () => ({ db: createSqliteD1(pre0018Migrations) })],
@@ -1276,6 +1279,7 @@ await test('Missing 0018 blocks the authenticated mall endpoint before any order
     try {
       const stack = buildD1Stack({
         dbOverride: db,
+        walletSessions: new WalletSessions(),
         requireInventorySnapshot: true,
         envExtra: { A9_REQUIRE_RUNNER_HEARTBEAT: '1' },
         runnerHeartbeatReader: async () => [{
@@ -1283,10 +1287,10 @@ await test('Missing 0018 blocks the authenticated mall endpoint before any order
           meta: { executeLive: true, inventory },
         }],
       });
-      await stack.identityStore.bindWallet(String(tgUserId), wallet, nowSec - 1);
+      const headers = await proveWalletSession(stack.router, wallet, { nowSec });
       const request = {
         method: 'POST', pathname: '/api/presale/intent',
-        headers: await tgHeaders(tgUserId, { nowSec }),
+        headers,
         body: { skuId: 'chest_bronze', referrerId: W('82'), inventorySnapshot: inventory }, nowSec,
       };
       const countOrders = () => db.prepare('SELECT COUNT(*) AS count FROM presale_orders').first();

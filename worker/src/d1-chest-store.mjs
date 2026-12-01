@@ -74,6 +74,15 @@ export class D1ChestEngine {
       return { created: false, chests: existing.results.map(rowToChest) };
     }
 
+    if (this.questCardEngine) {
+      for (const reward of FREE_CHEST_CARD_REWARDS.bronze) {
+        const quota = await this.questCardEngine.getPromoQuota('FREE_CHEST', reward.tier);
+        if (!quota || quota.remaining < reward.count) {
+          throw new ChestError('PROMO_CARD_QUOTA_EXHAUSTED', '新人宝箱发卡额度已用完', 503);
+        }
+      }
+    }
+
     const stmts = FREE_CHEST_CHAIN.map((spec, idx) =>
       this.db
         .prepare(

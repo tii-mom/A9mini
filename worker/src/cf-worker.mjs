@@ -1,3 +1,4 @@
+import { allowedBrowserOrigin, WalletSessions } from './wallet-sessions.mjs';
 // A9 Protocol v15 — Cloudflare Worker production/testnet entrypoint.
 // Automatically switches to D1 persistence when env.DB is bound; falls back to memory locally.
 import { createApiRouter } from './api.mjs';
@@ -34,33 +35,19 @@ function isStrictDeployEnv(env = {}) {
   return e === 'production' || e === 'candidate' || net === 'mainnet';
 }
 
-function resolveCorsOrigin(request, env = {}) {
-  const rawList = [
-    env.A9_PUBLIC_ORIGIN || '',
-    ...String(env.A9_ALLOWED_ORIGINS || '').split(','),
-  ]
-    .map((s) => s.trim().replace(/\/+$/, ''))
-    .filter(Boolean);
-  if (!rawList.length) {
-    // 生产与候选环境未配置 CORS 白名单时绝不退化为通配符 '*'
-    return isStrictDeployEnv(env) ? null : '*';
-  }
-  const reqOrigin = String(request?.headers?.get?.('origin') || '').trim().replace(/\/+$/, '');
-  if (reqOrigin) {
-    return rawList.includes(reqOrigin) ? reqOrigin : null;
-  }
-  return rawList[0];
+function resolveCorsOrigin(request, env) {
+  return allowedBrowserOrigin(request.headers.get('origin'), env);
 }
 
-function corsHeaders(contentType = 'application/json; charset=utf-8', extra = {}, origin = '*') {
+function corsHeaders(contentType = 'application/json; charset=utf-8', extra = {}, origin = null) {
   return {
     'content-type': contentType,
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
-    ...(origin ? { 'access-control-allow-origin': origin } : {}),
+    ...(origin ? { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true' } : {}),
     'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'access-control-allow-headers': 'content-type, authorization, x-a9-admin-token, x-telegram-init-data, x-idempotency-key',
-    ...(origin !== '*' ? { vary: 'Origin' } : {}),
+    vary: 'Origin',
     ...extra,
   };
 }
@@ -283,6 +270,7 @@ const memPredictionEngine = new PredictionEngine({ budgetLedger: memBudgetLedger
 const memProgressionEngine = new ProgressionEngine();
 const memV17RewardEngine = new V17RewardEngine();
 const memIdentityStore = new MemoryIdentityStore();
+const memWalletSessions = new WalletSessions();
 const memBroadcastLog = new MemoryBroadcastLog();
 // 按 `${apiBase}:${rcAddr}` 分桶存储链上缓存，防止同 isolate 多环境配置串数据
 const memChainCacheByTarget = new Map();
@@ -359,22 +347,22 @@ export function validateCandidateEnv(env = {}) {
         if (!String(env[key] || '').trim()) missing.push(key);
       }
     }
-    // 若开启兑换/购箱写入口，必须具备独立预售热钱包、Bot Token 与域名白名单
+    // 若开启兑换/购箱写入口，必须具备独立预售热钱包与域名白名单
     if (env.A9_PRESALE_OPEN === '1') {
       if (!String(env.A9_PRESALE_HOT_WALLET_ADDRESS || '').trim() && !missing.includes('A9_PRESALE_HOT_WALLET_ADDRESS')) {
         missing.push('A9_PRESALE_HOT_WALLET_ADDRESS');
       }
-      if (!String(env.A9_BOT_TOKEN || '').trim()) missing.push('A9_BOT_TOKEN');
+
       if (!String(env.A9_PUBLIC_ORIGIN || '').trim() && !String(env.A9_TON_PROOF_DOMAINS || '').trim()) {
         missing.push('A9_PUBLIC_ORIGIN|A9_TON_PROOF_DOMAINS');
       }
     }
-    // 若开启任一冲关卡资金通道，必须显式配置团队钱包、TonCenter 与 Bot Token（fail-closed）
+    // 若开启任一冲关卡资金通道，必须显式配置团队钱包与 TonCenter（fail-closed）
     const anyCardFundOpen = env.A9_CARD_MARKET_ENABLED === '1' || env.A9_CARD_FUSE_ENABLED === '1' || env.A9_CARD_OFFICIAL_CAP_ENABLED === '1' || env.A9_CARD_STAKE_ENABLED === '1';
     if (anyCardFundOpen) {
       if (!String(env.A9_TEAM_WALLET_ADDRESS || '').trim()) missing.push('A9_TEAM_WALLET_ADDRESS');
       if (!String(env.TONCENTER_API_BASE || '').trim()) missing.push('TONCENTER_API_BASE');
-      if (!String(env.A9_BOT_TOKEN || '').trim() && !missing.includes('A9_BOT_TOKEN')) missing.push('A9_BOT_TOKEN');
+
     }
     if (missing.length) {
       return { ok: false, missing, code: 'PRODUCTION_CONFIG_INCOMPLETE' };
@@ -523,8 +511,14 @@ export function checkEdgeRateLimit(method, pathname, clientIp, nowSec, env = {})
 export default {
   async fetch(request, env = {}, ctx = null) {
     const corsOrigin = resolveCorsOrigin(request, env);
+    const url = new URL(request.url);
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders('application/json; charset=utf-8', {}, corsOrigin) });
+    }
+    if (!['GET', 'HEAD'].includes(request.method) && url.pathname.startsWith('/api/') &&
+        !url.pathname.startsWith('/api/admin/') && url.pathname !== '/api/telegram/webhook' && !corsOrigin) {
+      return new Response(JSON.stringify({ ok: false, error: { code: 'ORIGIN_FORBIDDEN', message: 'request origin is not allowed' } }),
+        { status: 403, headers: corsHeaders(undefined, { 'cache-control': 'no-store' }, corsOrigin) });
     }
     const candCheck = validateDeployEnv(env);
     if (!candCheck.ok) {
@@ -540,7 +534,6 @@ export default {
         { status: 503, headers: corsHeaders('application/json; charset=utf-8', {}, corsOrigin) },
       );
     }
-    const url = new URL(request.url);
     const nowSecPre = Math.floor(Date.now() / 1000);
     const isOgImg = request.method === 'GET' && url.pathname.startsWith('/c/img/');
     const edgeCache = isOgImg && typeof caches !== 'undefined' && caches?.default ? caches.default : null;
@@ -882,6 +875,7 @@ export default {
       v17RewardEngine,
       userReader,
       identityStore,
+      walletSessions: hasD1 ? undefined : memWalletSessions,
       publicKeyResolver: tc ? (addr) => tc.fetchWalletPublicKey(addr) : null,
       walletStateResolver: tc ? (addr) => tc.fetchWalletAccountState(addr) : null,
       broadcaster,
@@ -920,11 +914,24 @@ export default {
     const jsonExtraHeaders = isPublicReadRoute
       ? { 'cache-control': 'public, max-age=5, s-maxage=5, stale-while-revalidate=15' }
       : { 'cache-control': 'no-store' };
-    return new Response(JSON.stringify(out.body), { status: out.status, headers: corsHeaders('application/json; charset=utf-8', jsonExtraHeaders, corsOrigin) });
+    const responseHeaders = new Headers(corsHeaders('application/json; charset=utf-8', jsonExtraHeaders, corsOrigin));
+    for (const cookie of out.cookies ?? []) responseHeaders.append('set-cookie', cookie);
+    return new Response(JSON.stringify(out.body), { status: out.status, headers: responseHeaders });
   },
 
   /** Cloudflare Cron 定时巡检：同步链上最新轮次写入 D1 缓存、自动结算预言池并幂等推送战队 TG 群战报。 */
   async scheduled(_controller, env = {}) {
+    if (env.DB) {
+      const now = Math.floor(Date.now() / 1000);
+      try {
+        await env.DB.batch([
+          env.DB.prepare('DELETE FROM auth_wallet_proof_payloads WHERE expires_at <= ?').bind(now),
+          env.DB.prepare('DELETE FROM auth_wallet_sessions WHERE expires_at <= ? OR revoked_at IS NOT NULL').bind(now),
+        ]);
+      } catch (error) {
+        console.error('[a9-worker] wallet session cleanup failed:', error.message);
+      }
+    }
     const candCheck = validateCandidateEnv(env);
     if (!candCheck.ok) {
       throw new Error(`Candidate scheduled job aborted: missing ${candCheck.missing.join(', ')}`);

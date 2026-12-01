@@ -13,7 +13,7 @@ import { SocialStore, TEAM_SWITCH_COOLDOWN_SEC } from '../src/social-store.mjs';
 import { PredictionEngine, VOUCHER_TTL_MS, MAX_PRED_REWARD_PER_USER_RAW, PRED_POOL_PER_BET_RAW } from '../src/growth-engine.mjs';
 import { D1SocialStore, D1PredictionEngine, D1PresaleStore } from '../src/d1-growth-store.mjs';
 import { MemoryPromoBudgetLedger, D1PromoBudgetLedger, PROMO_BUDGET_BUCKETS } from '../src/promo-budget.mjs';
-import { TEST_BOT_TOKEN, tgHeaders, createSqliteD1, MIGRATIONS, completePurchase, makeV4R2Wallet, signTonProof } from './helpers/test-env.mjs';
+import { TEST_BOT_TOKEN, createSqliteD1, MIGRATIONS, completePurchase, makeV4R2Wallet, proveWalletSession, TEST_APP_ORIGIN } from './helpers/test-env.mjs';
 
 let passed = 0;
 async function test(name, fn) {
@@ -56,7 +56,7 @@ async function buildStack(backend, { budgetOverrides = null, walletStateResolver
       hotWalletAddress: HOT, open: true, promoEngine, socialStore, identityStore, chestEngine, budgetLedger,
     });
     const router = createApiRouter({
-      env: { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_ADMIN_TOKEN: 'adm-act', A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1', A9_TON_PROOF_DOMAINS: 'a9.example', A9_NETWORK: 'testnet' },
+      env: { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_ADMIN_TOKEN: 'adm-act', A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_NETWORK: 'testnet' },
       stateStore, promoEngine, presaleEngine, socialStore, predictionEngine, chestEngine, budgetLedger, identityStore,
       walletStateResolver: stateResolver,
       telegramGroupVerifier,
@@ -82,7 +82,7 @@ async function buildStack(backend, { budgetOverrides = null, walletStateResolver
     db, hotWalletAddress: HOT, open: true, promoEngine, socialStore, identityStore, chestEngine, budgetLedger,
   });
   const router = createApiRouter({
-    env: { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_ADMIN_TOKEN: 'adm-act', A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1', A9_TON_PROOF_DOMAINS: 'a9.example', A9_NETWORK: 'testnet' },
+    env: { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_ADMIN_TOKEN: 'adm-act', A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_NETWORK: 'testnet' },
     stateStore, promoEngine, presaleEngine, socialStore, predictionEngine, chestEngine, budgetLedger, identityStore,
     walletStateResolver: stateResolver,
     telegramGroupVerifier,
@@ -141,8 +141,10 @@ for (const backend of ['memory', 'd1']) {
       telegramGroupVerifier: async () => ({ botInGroup: true, operatorIsAdmin: true, chatId: '-100777', groupHandle: '@squad777', tgMemberCount: 150 }),
     });
     const { router, identityStore, socialStore, presaleEngine, chestEngine } = stack;
-    const W_CAP = W('a1');
-    const W_MEM = W('a2');
+    const captain = await makeV4R2Wallet();
+    const member = await makeV4R2Wallet();
+    const W_CAP = captain.address;
+    const W_MEM = member.address;
     const W_WHALE = W('a3');
     const W_CAP2 = W('a4');
 
@@ -167,7 +169,7 @@ for (const backend of ['memory', 'd1']) {
     );
 
     // Unlock free Gold chest (>=30 GRAM volume gate) for both MEM and CAP: Bronze Starter (0 assists) -> Silver (2 assists) -> Gold (10 assists)
-    for (const [uid, wallet] of [['102', W_MEM], ['101', W_CAP]]) {
+    for (const [uid, wallet] of [[W_MEM, W_MEM], [W_CAP, W_CAP]]) {
       const st = await chestEngine.claimStarterBronzeChests({ userId: uid, walletAddress: wallet }, 2100);
       const bronze = st.chests.find((x) => x.tier === 'bronze');
       await chestEngine.openChest({ chestId: bronze.chestId, userId: uid, walletAddress: wallet, predictionEngine: stack.predictionEngine }, 2105);
@@ -182,13 +184,13 @@ for (const backend of ['memory', 'd1']) {
       }
     }
 
-    const capGold = (await chestEngine.listUserChests('101')).freeChests.find((x) => x.tier === 'gold');
-    const memGold = (await chestEngine.listUserChests('102')).freeChests.find((x) => x.tier === 'gold');
+    const capGold = (await chestEngine.listUserChests(W_CAP)).freeChests.find((x) => x.tier === 'gold');
+    const memGold = (await chestEngine.listUserChests(W_MEM)).freeChests.find((x) => x.tier === 'gold');
 
     // Captain tries to open Gold before WHALE has any post-join order -> MUST FAIL (pre-join 100 GRAM excluded!)
     const capFailPre = await router({
       method: 'POST', pathname: `/api/chests/${capGold.chestId}/open`,
-      headers: await tgHeaders(101, { nowSec: 2500 }), body: {}, nowSec: 2500,
+      headers: await proveWalletSession(router, captain, { nowSec: 2500 }), body: {}, nowSec: 2500,
     });
     assert.equal(capFailPre.status, 400);
     assert.equal(capFailPre.body.error.code, 'VOLUME_UNMET');
@@ -199,7 +201,7 @@ for (const backend of ['memory', 'd1']) {
     // Regular member MEM STILL cannot inherit WHALE's team volume -> MUST FAIL
     const memFail = await router({
       method: 'POST', pathname: `/api/chests/${memGold.chestId}/open`,
-      headers: await tgHeaders(102, { nowSec: 2700 }), body: {}, nowSec: 2700,
+      headers: await proveWalletSession(router, member, { nowSec: 2700 }), body: {}, nowSec: 2700,
     });
     assert.equal(memFail.status, 400);
     assert.equal(memFail.body.error.code, 'VOLUME_UNMET');
@@ -207,7 +209,7 @@ for (const backend of ['memory', 'd1']) {
     // Captain CAN open Gold (8,000 A9) now that WHALE's post-join order is >= 30 GRAM!
     const capOk = await router({
       method: 'POST', pathname: `/api/chests/${capGold.chestId}/open`,
-      headers: await tgHeaders(101, { nowSec: 2700 }), body: {}, nowSec: 2700,
+      headers: await proveWalletSession(router, captain, { nowSec: 2700 }), body: {}, nowSec: 2700,
     });
     assert.equal(capOk.status, 200);
     assert.equal(capOk.body.data.rewardA9Raw, String(8_000n * A9));
@@ -222,8 +224,10 @@ for (const backend of ['memory', 'd1']) {
     const { router, identityStore, socialStore, predictionEngine } = await buildStack(backend, {
       telegramGroupVerifier: async () => verifierResp,
     });
-    const W_CAP1 = W('e1');
-    const W_CAP2 = W('e2');
+    const captain1 = await makeV4R2Wallet();
+    const captain2 = await makeV4R2Wallet();
+    const W_CAP1 = captain1.address;
+    const W_CAP2 = captain2.address;
     const W_M1 = W('e3');
     const W_M2 = W('e4');
     const W_M3 = W('e5');
@@ -233,8 +237,8 @@ for (const backend of ['memory', 'd1']) {
     await identityStore.bindWallet('202', W_CAP2, 900);
 
     // 1) Only 1 member (captain) -> blocked by TEAM_MEMBERS_BELOW_MIN
-    await router({ method: 'POST', pathname: '/api/team/bind-tg', headers: await tgHeaders(201, { nowSec: 1000 }), body: { teamId: 'TM-C1', name: 'C1', tgGroupHandle: '@g888' }, nowSec: 1000 });
-    const v1 = await router({ method: 'POST', pathname: '/api/team/verify-tg', headers: await tgHeaders(201, { nowSec: 1005 }), body: { teamId: 'TM-C1' }, nowSec: 1005 });
+    await router({ method: 'POST', pathname: '/api/team/bind-tg', headers: await proveWalletSession(router, captain1, { nowSec: 1000 }), body: { teamId: 'TM-C1', name: 'C1', tgGroupHandle: '@g888' }, nowSec: 1000 });
+    const v1 = await router({ method: 'POST', pathname: '/api/team/verify-tg', headers: await proveWalletSession(router, captain1, { nowSec: 1005 }), body: { teamId: 'TM-C1' }, nowSec: 1005 });
     assert.equal(v1.status, 200);
     assert.equal(v1.body.data.captainBonus.granted, false);
     assert.equal(v1.body.data.captainBonus.reason, 'BELOW_MIN_TEAM_MEMBERS');
@@ -243,66 +247,66 @@ for (const backend of ['memory', 'd1']) {
     // 2) Add 2 members (total 3) -> granted 5,000 A9
     await socialStore.joinTeam({ teamId: 'TM-C1', walletAddress: W_M1 }, 1010);
     await socialStore.joinTeam({ teamId: 'TM-C1', walletAddress: W_M2 }, 1011);
-    const v2 = await router({ method: 'POST', pathname: '/api/team/verify-tg', headers: await tgHeaders(201, { nowSec: 1015 }), body: { teamId: 'TM-C1' }, nowSec: 1015 });
+    const v2 = await router({ method: 'POST', pathname: '/api/team/verify-tg', headers: await proveWalletSession(router, captain1, { nowSec: 1015 }), body: { teamId: 'TM-C1' }, nowSec: 1015 });
     assert.equal(v2.body.data.captainBonus.granted, true);
     assert.equal(v2.body.data.captainBonus.amountRaw, CAPTAIN_FOUNDING_BONUS_RAW.toString());
-    assert.equal((await predictionEngine.getUserSummary('201')).pendingActivationRaw, String(5_000n * A9));
+    assert.equal((await predictionEngine.getUserSummary(W_CAP1)).pendingActivationRaw, String(5_000n * A9));
 
     // 3) Bot kicked from TM-C1 -> TM-C1 becomes expired; CAP2 creates TM-C2 and binds the SAME tgChatId (-100888) -> blocked!
     verifierResp = { botInGroup: false, operatorIsAdmin: false, chatId: '-100888', groupHandle: '@g888', tgMemberCount: 80 };
-    await router({ method: 'POST', pathname: '/api/team/verify-tg', headers: await tgHeaders(201, { nowSec: 1020 }), body: { teamId: 'TM-C1' }, nowSec: 1020 });
+    await router({ method: 'POST', pathname: '/api/team/verify-tg', headers: await proveWalletSession(router, captain1, { nowSec: 1020 }), body: { teamId: 'TM-C1' }, nowSec: 1020 });
     verifierResp = { botInGroup: true, operatorIsAdmin: true, chatId: '-100888', groupHandle: '@g888', tgMemberCount: 80 };
-    await router({ method: 'POST', pathname: '/api/team/bind-tg', headers: await tgHeaders(202, { nowSec: 1025 }), body: { teamId: 'TM-C2', name: 'C2', tgGroupHandle: '@g888' }, nowSec: 1025 });
+    await router({ method: 'POST', pathname: '/api/team/bind-tg', headers: await proveWalletSession(router, captain2, { nowSec: 1025 }), body: { teamId: 'TM-C2', name: 'C2', tgGroupHandle: '@g888' }, nowSec: 1025 });
     await socialStore.joinTeam({ teamId: 'TM-C2', walletAddress: W_M3 }, 1026);
     await socialStore.joinTeam({ teamId: 'TM-C2', walletAddress: W_M4 }, 1027);
-    const vRebindGroup = await router({ method: 'POST', pathname: '/api/team/verify-tg', headers: await tgHeaders(202, { nowSec: 1030 }), body: { teamId: 'TM-C2' }, nowSec: 1030 });
+    const vRebindGroup = await router({ method: 'POST', pathname: '/api/team/verify-tg', headers: await proveWalletSession(router, captain2, { nowSec: 1030 }), body: { teamId: 'TM-C2' }, nowSec: 1030 });
     assert.equal(vRebindGroup.status, 200);
     assert.equal(vRebindGroup.body.data.captainBonus.granted, false);
-    assert.equal((await predictionEngine.getUserSummary('202')).pendingActivationRaw, '0');
+    assert.equal((await predictionEngine.getUserSummary(W_CAP2)).pendingActivationRaw, '0');
 
     // 4a) Same captain 201 trying to create a new team within 7-day cooldown must be blocked (cannot bypass joinTeam cooldown via bind-tg)
     verifierResp = { botInGroup: true, operatorIsAdmin: true, chatId: '-100999', groupHandle: '@g999', tgMemberCount: 90 };
     if (backend === 'd1') {
-      const rCooldown = await router({ method: 'POST', pathname: '/api/team/bind-tg', headers: await tgHeaders(201, { nowSec: 1035 }), body: { teamId: 'TM-C3', name: 'C3', tgGroupHandle: '@g999' }, nowSec: 1035 });
+      const rCooldown = await router({ method: 'POST', pathname: '/api/team/bind-tg', headers: await proveWalletSession(router, captain1, { nowSec: 1035 }), body: { teamId: 'TM-C3', name: 'C3', tgGroupHandle: '@g999' }, nowSec: 1035 });
       assert.equal(rCooldown.status, 400);
       assert.equal(rCooldown.body.error.code, 'TEAM_SWITCH_COOLDOWN');
     }
 
     // 4b) After 7-day cooldown, captain 201 creates TM-C3 with a BRAND NEW group (-100999) -> still blocked by captain_user_id/wallet dedup!
     const afterCooldownSec = 1000 + 7 * 86400 + 60;
-    const rBindC3 = await router({ method: 'POST', pathname: '/api/team/bind-tg', headers: await tgHeaders(201, { nowSec: afterCooldownSec }), body: { teamId: 'TM-C3', name: 'C3', tgGroupHandle: '@g999' }, nowSec: afterCooldownSec });
+    const rBindC3 = await router({ method: 'POST', pathname: '/api/team/bind-tg', headers: await proveWalletSession(router, captain1, { nowSec: afterCooldownSec }), body: { teamId: 'TM-C3', name: 'C3', tgGroupHandle: '@g999' }, nowSec: afterCooldownSec });
     assert.equal(rBindC3.status, 200);
     await socialStore.joinTeam({ teamId: 'TM-C3', walletAddress: W('e7') }, afterCooldownSec + 1);
     await socialStore.joinTeam({ teamId: 'TM-C3', walletAddress: W('e8') }, afterCooldownSec + 2);
-    const vSameCap = await router({ method: 'POST', pathname: '/api/team/verify-tg', headers: await tgHeaders(201, { nowSec: afterCooldownSec + 5 }), body: { teamId: 'TM-C3' }, nowSec: afterCooldownSec + 5 });
+    const vSameCap = await router({ method: 'POST', pathname: '/api/team/verify-tg', headers: await proveWalletSession(router, captain1, { nowSec: afterCooldownSec + 5 }), body: { teamId: 'TM-C3' }, nowSec: afterCooldownSec + 5 });
     assert.equal(vSameCap.status, 200);
     assert.equal(vSameCap.body.data.captainBonus.granted, false);
-    assert.equal((await predictionEngine.getUserSummary('201')).pendingActivationRaw, String(5_000n * A9));
+    assert.equal((await predictionEngine.getUserSummary(W_CAP1)).pendingActivationRaw, String(5_000n * A9));
   });
 
   await test(`[${backend}] M-3: active wallet gate on prediction bet, dynamic pool + 2,500 A9 per-user cap, and pending TTL anti-extension`, async () => {
-    const { router, round1, identityStore, predictionEngine, activeWallets } = await buildStack(backend);
+    const { router, round1, predictionEngine, activeWallets } = await buildStack(backend);
 
-    // 1) Unbound user -> 403 WALLET_NOT_VERIFIED
-    const rUnbound = await router({ method: 'POST', pathname: '/api/prediction/bet', headers: await tgHeaders(300, { nowSec: 1000 }), body: { roundId: 1, side: 'PASS' }, nowSec: 1000 });
-    assert.equal(rUnbound.status, 403);
-    assert.equal(rUnbound.body.error.code, 'WALLET_NOT_VERIFIED');
+    // 1) A request without a wallet session is rejected
+    const rUnbound = await router({ method: 'POST', pathname: '/api/prediction/bet', headers: { origin: TEST_APP_ORIGIN }, body: { roundId: 1, side: 'PASS' }, nowSec: 1000 });
+    assert.equal(rUnbound.status, 401);
+    assert.equal(rUnbound.body.error.code, 'AUTH_REQUIRED');
 
     // 2) Bound but uninitialized wallet -> 400 WALLET_NOT_ACTIVE
-    await identityStore.bindWallet('301', W('f1'), 900);
-    const rUninit = await router({ method: 'POST', pathname: '/api/prediction/bet', headers: await tgHeaders(301, { nowSec: 1000 }), body: { roundId: 1, side: 'PASS' }, nowSec: 1000 });
+    const winner = await makeV4R2Wallet();
+    const winnerHeaders = await proveWalletSession(router, winner);
+    const rUninit = await router({ method: 'POST', pathname: '/api/prediction/bet', headers: winnerHeaders, body: { roundId: 1, side: 'PASS' }, nowSec: 1000 });
     assert.equal(rUninit.status, 400);
     assert.equal(rUninit.body.error.code, 'WALLET_NOT_ACTIVE');
 
     // 3) 10 active wallets bet: 1 PASS winner, 9 BURN losers -> dynamic pool = 10 * 800 = 8,000 A9, capped at 2,500 A9 for the sole winner
-    activeWallets.add(W('f1'));
-    const rWin = await router({ method: 'POST', pathname: '/api/prediction/bet', headers: await tgHeaders(301, { nowSec: 1000 }), body: { roundId: 1, side: 'PASS' }, nowSec: 1000 });
+    activeWallets.add(winner.address);
+    const rWin = await router({ method: 'POST', pathname: '/api/prediction/bet', headers: winnerHeaders, body: { roundId: 1, side: 'PASS' }, nowSec: 1000 });
     assert.equal(rWin.status, 200);
     for (let i = 2; i <= 10; i += 1) {
-      const w = '0:' + (0x10 + i).toString(16).padStart(2, '0').repeat(32);
-      activeWallets.add(w);
-      await identityStore.bindWallet(String(300 + i), w, 900);
-      const rLose = await router({ method: 'POST', pathname: '/api/prediction/bet', headers: await tgHeaders(300 + i, { nowSec: 1000 + i }), body: { roundId: 1, side: 'BURN' }, nowSec: 1000 + i });
+      const w = await makeV4R2Wallet();
+      activeWallets.add(w.address);
+      const rLose = await router({ method: 'POST', pathname: '/api/prediction/bet', headers: await proveWalletSession(router, w, { nowSec: 1000 + i }), body: { roundId: 1, side: 'BURN' }, nowSec: 1000 + i });
       assert.equal(rLose.status, 200);
     }
     // Unfinalized on-chain round (status === 1) must be blocked before prediction settlement
@@ -335,7 +339,7 @@ for (const backend of ['memory', 'd1']) {
     assert.equal(settleRes.status, 200);
     assert.equal(PRED_POOL_PER_BET_RAW, 800n * A9);
     assert.equal(settleRes.body.data.distributedRaw, MAX_PRED_REWARD_PER_USER_RAW.toString());
-    assert.equal((await predictionEngine.getUserSummary('301')).pendingActivationRaw, String(2_500n * A9));
+    assert.equal((await predictionEngine.getUserSummary(winner.address)).pendingActivationRaw, String(2_500n * A9));
 
     // 4) TTL anti-extension: credit at t0 -> credit again at t0+24h keeps t0+48h; credit after t0+49h purges expired balance
     const t0 = 1_700_000_000_000;
@@ -365,26 +369,27 @@ for (const backend of ['memory', 'd1']) {
         warmup: String(100n * A9),
       },
     });
-    const { router, identityStore, chestEngine, predictionEngine, presaleEngine, promoEngine, activeWallets } = stack;
-    const W_U = W('71');
+    const { router, chestEngine, predictionEngine, presaleEngine, promoEngine, activeWallets } = stack;
+    const user = await makeV4R2Wallet();
+    const W_U = user.address;
     const W_REF = W('72');
     activeWallets.add(W_U);
-    await identityStore.bindWallet('501', W_U, 900);
+    const headers = await proveWalletSession(router, user);
 
     // 1) Starter Bronze (0-assist READY) open hits PROMO_BUDGET_EXHAUSTED (503) -> chest stays READY, pending stays 0
-    const st = await chestEngine.claimStarterBronzeChests({ userId: '501', walletAddress: W_U }, 1000);
+    const st = await chestEngine.claimStarterBronzeChests({ userId: W_U, walletAddress: W_U }, 1000);
     const b1 = st.chests[0];
     const openFail = await router({
       method: 'POST', pathname: `/api/chests/${b1.chestId}/open`,
-      headers: await tgHeaders(501, { nowSec: 1005 }), body: {}, nowSec: 1005,
+      headers, body: {}, nowSec: 1005,
     });
     assert.equal(openFail.status, 503);
     assert.equal(openFail.body.error.code, 'PROMO_BUDGET_EXHAUSTED');
     assert.equal((await chestEngine.getChest(b1.chestId)).status, 'READY');
-    assert.equal((await predictionEngine.getUserSummary('501')).pendingActivationRaw, '0');
+    assert.equal((await predictionEngine.getUserSummary(W_U)).pendingActivationRaw, '0');
 
     // 2) Prediction settle hits PROMO_BUDGET_EXHAUSTED (503) -> round stays unsettled, pending stays 0
-    await router({ method: 'POST', pathname: '/api/prediction/bet', headers: await tgHeaders(501, { nowSec: 1010 }), body: { roundId: 1, side: 'PASS' }, nowSec: 1010 });
+    await router({ method: 'POST', pathname: '/api/prediction/bet', headers, body: { roundId: 1, side: 'PASS' }, nowSec: 1010 });
     stack.round1.status = 2;
     stack.round1.qualifiedCandles = 10;
     const settleFail = await router({
@@ -396,7 +401,7 @@ for (const backend of ['memory', 'd1']) {
     assert.equal(settleFail.status, 503);
     assert.equal(settleFail.body.error.code, 'PROMO_BUDGET_EXHAUSTED');
     assert.equal((await predictionEngine.getRoundStats(1)).settled, false);
-    assert.equal((await predictionEngine.getUserSummary('501')).pendingActivationRaw, '0');
+    assert.equal((await predictionEngine.getUserSummary(W_U)).pendingActivationRaw, '0');
 
     // 3) Presale cash referral budget retired: createOrderIntent succeeds with 0 cash promo_balances credit
     const ordSilver = await presaleEngine.createOrderIntent(W_U, null, 1030, { skuId: 'chest_silver', referrerId: W_REF });
@@ -404,48 +409,29 @@ for (const backend of ['memory', 'd1']) {
     assert.equal((await promoEngine.getBalance(W_REF)).claimableRaw, '0');
   });
 
-  await test(`[${backend}] M-5: wallet unbind blocked with unclaimed balance; rebind promotion atomically merges old wallet balance into new wallet`, async () => {
-    const { router, promoEngine } = await buildStack(backend);
-    const wOld = await makeV4R2Wallet();
-    const wNew = await makeV4R2Wallet();
-    const proofCall = async (tgId, w, nowSec, purpose = 'bind') => {
-      const h = await tgHeaders(tgId, { nowSec });
-      const p = (await router({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: h, nowSec })).body.data.payload;
-      const proof = await signTonProof(w, { payload: p, timestamp: nowSec });
-      return router({
-        method: 'POST', pathname: '/api/auth/ton-proof/verify',
-        headers: h, body: { address: w.address, network: '-3', publicKey: w.pubHex, proof, purpose }, nowSec,
-      });
-    };
-
+  await test(`[${backend}] Wallet sessions keep historical balances separate and do not promote an old rebind`, async () => {
+    const { router, promoEngine, identityStore } = await buildStack(backend);
+    const oldWallet = await makeV4R2Wallet();
+    const newWallet = await makeV4R2Wallet();
     const t0 = 50_000;
-    assert.equal((await proofCall(601, wOld, t0)).body.data.status, 'BOUND');
-    await promoEngine.creditReward(wOld.address, 4_200n * A9, t0 + 1);
-    await promoEngine.creditReward(wNew.address, 800n * A9, t0 + 2);
+    await identityStore.bindVerifiedWallet('601', oldWallet.address, t0);
+    await identityStore.bindVerifiedWallet('601', newWallet.address, t0 + 1);
+    await promoEngine.creditReward(oldWallet.address, 4_200n * A9, t0 + 1);
+    await promoEngine.creditReward(newWallet.address, 800n * A9, t0 + 2);
+    const nowSec = t0 + REBIND_DELAY_SEC + 2;
+    const headers = await proveWalletSession(router, newWallet, { nowSec });
 
-    // 1) Unbind with unclaimed balance -> 409 PROMO_BALANCE_UNCLAIMED
-    const unbindBlocked = await proofCall(601, wOld, t0 + 10, 'unbind');
-    assert.equal(unbindBlocked.status, 409);
-    assert.equal(unbindBlocked.body.error.code, 'PROMO_BALANCE_UNCLAIMED');
-
-    // 2) Rebind while active pending claim exists -> 409 PENDING_CLAIM_ACTIVE
-    await promoEngine.createClaimIntent(wOld.address, t0 + 20);
-    const rebindBlocked = await proofCall(601, wNew, t0 + 25, 'bind');
-    assert.equal(rebindBlocked.status, 409);
-    assert.equal(rebindBlocked.body.error.code, 'PENDING_CLAIM_ACTIVE');
-
-    // 3) After pending claim expires (15m + 1s), rebind starts cleanly and after 24h delay merges 4,200 + 800 = 5,000 A9 into wNew
-    const tRebind = t0 + 20 + 960;
-    const rebindPending = await proofCall(601, wNew, tRebind, 'bind');
-    assert.equal(rebindPending.status, 200);
-    assert.equal(rebindPending.body.data.status, 'PENDING_REBIND');
-
-    const tPromoted = tRebind + REBIND_DELAY_SEC + 1;
-    const meRes = await router({ method: 'GET', pathname: '/api/me', headers: await tgHeaders(601, { nowSec: tPromoted }), nowSec: tPromoted });
-    assert.equal(meRes.status, 200);
-    assert.equal(meRes.body.data.wallet.address, wNew.address);
-    assert.equal((await promoEngine.getBalance(wOld.address)).claimableRaw, '0');
-    assert.equal((await promoEngine.getBalance(wNew.address)).claimableRaw, String(5_000n * A9));
+    const me = await router({ method: 'GET', pathname: '/api/me', headers, nowSec });
+    assert.equal(me.body.data.walletAddress, newWallet.address);
+    const oldBalance = await router({
+      method: 'GET', pathname: `/api/promo/balance/${encodeURIComponent(oldWallet.address)}`, headers, nowSec,
+    });
+    assert.equal(oldBalance.status, 403);
+    assert.equal((await promoEngine.getBalance(oldWallet.address)).claimableRaw, String(4_200n * A9));
+    assert.equal((await promoEngine.getBalance(newWallet.address)).claimableRaw, String(800n * A9));
+    const binding = await identityStore.getBinding('601', nowSec, { promotePending: false });
+    assert.equal(binding.walletAddress, oldWallet.address);
+    assert.equal(binding.pending.walletAddress, newWallet.address);
   });
 
   await test(`[${backend}] v17.1 merged direct payout: concurrent queueConfirmedPayouts idempotency & compensating presale_promo budget release`, async () => {

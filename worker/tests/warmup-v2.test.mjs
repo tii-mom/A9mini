@@ -15,8 +15,9 @@ import {
   MIGRATIONS,
   TEST_BOT_TOKEN,
   tgHeaders,
+  proveWalletSession,
+  TEST_APP_ORIGIN,
   makeV4R2Wallet,
-  signTonProof,
 } from './helpers/test-env.mjs';
 
 const ADMIN_TOKEN = 'test-warmup-admin-secret';
@@ -47,7 +48,7 @@ function makeStack(mode = 'memory', { currentRoundId = 0, rounds = [], activeWal
     A9_BOT_TOKEN: TEST_BOT_TOKEN,
     A9_TG_BOT_HANDLE: 'A9TestBot',
     A9_ADMIN_TOKEN: ADMIN_TOKEN,
-    A9_TON_PROOF_DOMAINS: 'a9.example',
+    A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN,
     A9_NETWORK: 'testnet',
     A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1',
     A9_BROADCAST_ENABLED: '1',
@@ -71,7 +72,7 @@ test('parseStartAppParam supports warmup, warmup_<roundId>, and warmup_<roundId>
 });
 
 for (const mode of ['memory', 'd1-fresh', 'd1-migrated']) {
-  test(`[${mode}] full warmup v2 flow: zero-friction reserve -> round chest -> viral invites -> wallet backfill -> open to pending vault -> admin summary`, async () => {
+  test(`[${mode}] full warmup flow: wallet reservation, active invites, chest, vault and admin summary`, async () => {
     const activeWallets = new Set();
     const wA = await makeV4R2Wallet();
     const wB = await makeV4R2Wallet();
@@ -83,7 +84,7 @@ for (const mode of ['memory', 'd1-fresh', 'd1-migrated']) {
     // wD stays uninitialized (inactive) to verify anti-sybil filter!
 
     // Current on-chain round is 2, so upcoming warmup target automatically resolves to round 3
-    const { router, socialStore, predictionEngine } = makeStack(mode, {
+    const { router, socialStore, predictionEngine, identityStore } = makeStack(mode, {
       currentRoundId: 2,
       rounds: [{ roundId: 2, round: { status: 2, stakeCount: 12 }, candles: [] }],
       activeWallets,
@@ -107,8 +108,11 @@ for (const mode of ['memory', 'd1-fresh', 'd1-migrated']) {
     assert.equal(pub0.body.data.stats.totalRegistered, 0);
     assert.equal(pub0.body.data.myReservation, null);
 
-    // 3. User A (TG 1001) reserves WITHOUT binding a wallet first!
-    const hA = await tgHeaders(1001, { nowSec: NOW });
+    // Telegram-only login cannot reserve. A wallet session needs no Telegram mapping.
+    const telegramOnly = { ...await tgHeaders(1001, { nowSec: NOW }), origin: TEST_APP_ORIGIN };
+    const denied = await router({ method: 'POST', pathname: '/api/warmup/register', headers: telegramOnly, nowSec: NOW });
+    assert.equal(denied.status, 401);
+    const hA = await proveWalletSession(router, wA, { nowSec: NOW });
     const regA = await router({
       method: 'POST',
       pathname: '/api/warmup/register',
@@ -124,37 +128,23 @@ for (const mode of ['memory', 'd1-fresh', 'd1-migrated']) {
     assert.equal(regA.body.data.warmupChest.baseA9Raw, '300000000000');
     assert.equal(regA.body.data.warmupChest.status, 'ACTIVE');
     assert.equal(regA.body.data.starterGranted, true);
-    assert.match(regA.body.data.inviteDeepLink, /startapp=warmup_3_1001$/);
+    const inviteURL = new URL(regA.body.data.inviteDeepLink);
+    assert.equal(inviteURL.origin, TEST_APP_ORIGIN);
+    const inviteCode = inviteURL.searchParams.get('ref');
+    assert.match(inviteCode, /^[A-Z0-9]{6}$/);
 
-    // 4. User B (TG 1002) joins via A's link without wallet first -> rawInvites=1, validInvites=0
-    const hB = await tgHeaders(1002, { nowSec: NOW + 1 });
+    // B joins with an active wallet and the short code.
+    const hB = await proveWalletSession(router, wB, { nowSec: NOW + 1 });
     const regB = await router({
       method: 'POST',
       pathname: '/api/warmup/register',
       headers: hB,
-      body: { referrerId: '1001', intentTier: '20000_plus' },
+      body: { referrerId: inviteCode, intentTier: '20000_plus' },
       nowSec: NOW + 1,
     });
     assert.equal(regB.status, 200);
     assert.equal(regB.body.data.warmupChest.source, 'WARMUP_ROUND');
-    let curA = await router({ method: 'GET', pathname: '/api/warmup/current', headers: hA, nowSec: NOW + 2 });
-    assert.equal(curA.body.data.myReservation.rawInvites, 1);
-    assert.equal(curA.body.data.myReservation.validInvites, 0);
-    assert.equal(curA.body.data.myWarmupChest.currentAssists, 0);
-
-    // 5. User B binds active TON wallet via ton_proof -> automatically backfills A's validInvites to 1!
-    const pB = await router({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: hB, nowSec: NOW + 3 });
-    const proofB = await signTonProof(wB, { payload: pB.body.data.payload, timestamp: NOW + 3 });
-    const verB = await router({
-      method: 'POST',
-      pathname: '/api/auth/ton-proof/verify',
-      headers: hB,
-      body: { address: wB.address, network: '-3', publicKey: wB.pubHex, proof: proofB },
-      nowSec: NOW + 3,
-    });
-    assert.equal(verB.status, 200);
-
-    curA = await router({ method: 'GET', pathname: '/api/warmup/current', headers: hA, nowSec: NOW + 4 });
+    let curA = await router({ method: 'GET', pathname: '/api/warmup/current', headers: hA, nowSec: NOW + 4 });
     assert.equal(curA.body.data.myReservation.validInvites, 1);
     assert.equal(curA.body.data.myWarmupChest.currentAssists, 1);
     assert.equal(curA.body.data.myWarmupChest.status, 'ACTIVE');
@@ -169,44 +159,26 @@ for (const mode of ['memory', 'd1-fresh', 'd1-migrated']) {
     assert.equal(earlyOpen.status, 400);
     assert.equal(earlyOpen.body.error.code, 'ASSISTS_UNMET');
 
-    // 6. User D (TG 1004) binds INACTIVE wallet & joins via A -> rawInvites=2, validInvites still 1
-    const hD = await tgHeaders(1004, { nowSec: NOW + 6 });
-    const pD = await router({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: hD, nowSec: NOW + 6 });
-    const proofD = await signTonProof(wD, { payload: pD.body.data.payload, timestamp: NOW + 6 });
-    await router({
-      method: 'POST',
-      pathname: '/api/auth/ton-proof/verify',
-      headers: hD,
-      body: { address: wD.address, network: '-3', publicKey: wD.pubHex, proof: proofD },
-      nowSec: NOW + 6,
-    });
+    // D can reserve with an undeployed wallet. The invite stays unqualified.
+    const hD = await proveWalletSession(router, wD, { nowSec: NOW + 6 });
     await router({
       method: 'POST',
       pathname: '/api/warmup/register',
       headers: hD,
-      body: { referrerId: '1001', intentTier: 'watching' },
+      body: { referrerId: inviteCode, intentTier: 'watching' },
       nowSec: NOW + 7,
     });
     curA = await router({ method: 'GET', pathname: '/api/warmup/current', headers: hA, nowSec: NOW + 8 });
     assert.equal(curA.body.data.myReservation.rawInvites, 2);
     assert.equal(curA.body.data.myReservation.validInvites, 1);
 
-    // 7. User C (TG 1003) binds ACTIVE wallet & joins via A -> validInvites=2, A's chest becomes READY (300 A9)
-    const hC = await tgHeaders(1003, { nowSec: NOW + 9 });
-    const pC = await router({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: hC, nowSec: NOW + 9 });
-    const proofC = await signTonProof(wC, { payload: pC.body.data.payload, timestamp: NOW + 9 });
-    await router({
-      method: 'POST',
-      pathname: '/api/auth/ton-proof/verify',
-      headers: hC,
-      body: { address: wC.address, network: '-3', publicKey: wC.pubHex, proof: proofC },
-      nowSec: NOW + 9,
-    });
+    // C is active and unlocks A's chest.
+    const hC = await proveWalletSession(router, wC, { nowSec: NOW + 9 });
     await router({
       method: 'POST',
       pathname: '/api/warmup/register',
       headers: hC,
-      body: { referrerId: '1001', intentTier: '1000' },
+      body: { referrerId: inviteCode, intentTier: '1000' },
       nowSec: NOW + 10,
     });
     curA = await router({ method: 'GET', pathname: '/api/warmup/current', headers: hA, nowSec: NOW + 11 });
@@ -224,7 +196,7 @@ for (const mode of ['memory', 'd1-fresh', 'd1-migrated']) {
     assert.equal(openA.body.data.destination, 'PENDING_VAULT');
     assert.equal(openA.body.data.rewardA9Raw, '300000000000');
 
-    const predA = await predictionEngine.getUserSummary('1001', 3);
+    const predA = await predictionEngine.getUserSummary(wA.address, 3);
     assert.equal(predA.pendingActivationRaw, '300000000000');
 
     // Double-open is blocked
@@ -252,24 +224,28 @@ for (const mode of ['memory', 'd1-fresh', 'd1-migrated']) {
     const s = summary.body.data;
     assert.equal(s.roundId, 3);
     assert.equal(s.totalActive, 4);
-    assert.equal(s.walletBoundCount, 3); // B, C, D
-    assert.equal(s.activeWalletCount, 2); // B, C
+    assert.equal(s.walletBoundCount, 4);
+    assert.equal(s.activeWalletCount, 3);
     assert.equal(s.intentBreakdown['1000'], 1);
     assert.equal(s.intentBreakdown['5000'], 1);
     assert.equal(s.intentBreakdown['20000_plus'], 1);
     assert.equal(s.intentBreakdown.watching, 1);
     assert.equal(s.estimatedIntentA9Min, 26000);
-    assert.equal(s.topInviters[0].tgUserId, '1001');
+    assert.equal(s.topInviters[0].tgUserId, wA.address);
     assert.equal(s.topInviters[0].validInvites, 2);
     assert.equal(s.topInviters[0].rawInvites, 3);
 
     // 10. Opening reminder broadcast sends once per reserved user and marks reminded_at
+    for (const [tgId, wallet] of [[1001,wA], [1002,wB], [1003,wC], [1004,wD]]) {
+      await identityStore.bindVerifiedWallet(tgId, wallet.address, NOW);
+    }
     const sentChats = [];
     const broadcaster = new TelegramBroadcaster({
       enabled: true,
       botToken: TEST_BOT_TOKEN,
       botHandle: 'A9TestBot',
       socialStore,
+      identityStore,
       dedupLog: mode === 'memory' ? new MemoryBroadcastLog() : new D1BroadcastLog({ db: createSqliteD1(FRESH_SCHEMA) }),
       delayMs: 0,
       fetchImpl: async (_url, init) => {
@@ -286,7 +262,7 @@ for (const mode of ['memory', 'd1-fresh', 'd1-migrated']) {
     assert.equal(rem2.reason, 'NO_PENDING_REMINDERS');
   });
 
-  test(`[${mode}] anti-sybil & edge cases: assistChest blocked on WARMUP_ROUND, 3..6 invite cap (900 A9), cancel rollback, wallet lock, PAUSED/CLOSED, open gate & 403 skip`, async () => {
+  test(`[${mode}] anti-sybil & edge cases: assistChest blocked on WARMUP_ROUND, 3..6 invite cap (900 A9), cancel rollback, wallet dedup, CLOSED, open gate & 403 skip`, async () => {
     const activeWallets = new Set();
     const wallets = [];
     for (let i = 0; i < 7; i += 1) {
@@ -295,31 +271,17 @@ for (const mode of ['memory', 'd1-fresh', 'd1-migrated']) {
       wallets.push(w);
     }
 
-    const { router, socialStore, env } = makeStack(mode, { currentRoundId: 2, activeWallets });
+    const { router, socialStore, env, identityStore } = makeStack(mode, { currentRoundId: 2, activeWallets });
 
-    const bindWallet = async (tgId, w, ts) => {
-      const h = await tgHeaders(tgId, { nowSec: ts });
-      const p = await router({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: h, nowSec: ts });
-      const proof = await signTonProof(w, { payload: p.body.data.payload, timestamp: ts });
-      const v = await router({
-        method: 'POST',
-        pathname: '/api/auth/ton-proof/verify',
-        headers: h,
-        body: { address: w.address, network: '-3', publicKey: w.pubHex, proof },
-        nowSec: ts,
-      });
-      assert.equal(v.status, 200);
-      return h;
-    };
+    const walletLogin = (wallet, nowSec) => proveWalletSession(router, wallet, { nowSec });
 
-    // Host A (2001) reserves round 3
-    const hA = await bindWallet(2001, wallets[0], NOW);
+    const hA = await walletLogin(wallets[0], NOW);
     const regA = await router({ method: 'POST', pathname: '/api/warmup/register', headers: hA, body: { roundId: 3 }, nowSec: NOW });
     assert.equal(regA.status, 200);
     const chestId = regA.body.data.warmupChest.chestId;
 
     // 1. assistChest must reject WARMUP_ROUND chests
-    const hHelper = await bindWallet(2002, wallets[1], NOW + 1);
+    const hHelper = await walletLogin(wallets[1], NOW + 1);
     const badAssist = await router({
       method: 'POST',
       pathname: `/api/chests/${chestId}/assist`,
@@ -333,13 +295,13 @@ for (const mode of ['memory', 'd1-fresh', 'd1-migrated']) {
     // 2. Invite 6 active-wallet friends -> reward scales 300 -> 500 -> 700 -> 900 -> 900 (cap)
     const friendHeaders = [hHelper];
     for (let i = 1; i <= 6; i += 1) {
-      const hF = i === 1 ? hHelper : await bindWallet(2001 + i, wallets[i], NOW + 2 + i);
+      const hF = i === 1 ? hHelper : await walletLogin(wallets[i], NOW + 2 + i);
       if (i > 1) friendHeaders.push(hF);
       const rF = await router({
         method: 'POST',
         pathname: '/api/warmup/register',
         headers: hF,
-        body: { roundId: 3, referrerId: '2001' },
+        body: { roundId: 3, referrerId: wallets[0].address },
         nowSec: NOW + 10 + i,
       });
       assert.equal(rF.status, 200);
@@ -358,51 +320,22 @@ for (const mode of ['memory', 'd1-fresh', 'd1-migrated']) {
     assert.equal(cancelF6.status, 200);
     let curA = await router({ method: 'GET', pathname: '/api/warmup/current', headers: hA, query: { roundId: '3' }, nowSec: NOW + 31 });
     assert.equal(curA.body.data.myReservation.validInvites, 5);
-    await router({ method: 'POST', pathname: '/api/warmup/register', headers: friendHeaders[5], body: { roundId: 3, referrerId: '2001' }, nowSec: NOW + 32 });
+    await router({ method: 'POST', pathname: '/api/warmup/register', headers: friendHeaders[5], body: { roundId: 3, referrerId: wallets[0].address }, nowSec: NOW + 32 });
     curA = await router({ method: 'GET', pathname: '/api/warmup/current', headers: hA, query: { roundId: '3' }, nowSec: NOW + 33 });
     assert.equal(curA.body.data.myReservation.validInvites, 6);
 
-    // 4. Dual-layer anti-sybil:
-    //    (a) While wallet[6] is still bound to TG 2007, another TG user (2099) cannot bind it (409 WALLET_ALREADY_BOUND)
-    //    (b) Even after TG 2007 cancels Round 3 AND unbinds wallet[6], TG 2099 binding wallet[6] is STILL blocked from Round 3 (400 WALLET_ALREADY_RESERVED), while Round 4 succeeds!
-    await router({ method: 'POST', pathname: '/api/warmup/cancel', headers: friendHeaders[5], body: { roundId: 3 }, nowSec: NOW + 34 });
-    const hSybil = await tgHeaders(2099, { nowSec: NOW + 35 });
-    const pSybil1 = await router({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: hSybil, nowSec: NOW + 35 });
-    const proofSybil1 = await signTonProof(wallets[6], { payload: pSybil1.body.data.payload, timestamp: NOW + 35 });
-    const dupBind = await router({
-      method: 'POST',
-      pathname: '/api/auth/ton-proof/verify',
-      headers: hSybil,
-      body: { address: wallets[6].address, network: '-3', publicKey: wallets[6].pubHex, proof: proofSybil1 },
-      nowSec: NOW + 35,
+    // A second container for the same wallet cannot add another invite in this round.
+    const hSecond = await walletLogin(wallets[6], NOW + 35);
+    const repeated = await router({
+      method: 'POST', pathname: '/api/warmup/register', headers: hSecond,
+      body: { roundId: 3, referrerId: wallets[0].address }, nowSec: NOW + 35,
     });
-    assert.equal(dupBind.status, 409);
-
-    // TG 2007 explicitly unbinds wallets[6], then TG 2099 binds wallets[6] cleanly
-    const pUnbind = await router({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: friendHeaders[5], nowSec: NOW + 35 });
-    const proofUnbind = await signTonProof(wallets[6], { payload: pUnbind.body.data.payload, timestamp: NOW + 35 });
-    const unbindRes = await router({
-      method: 'POST',
-      pathname: '/api/auth/ton-proof/verify',
-      headers: friendHeaders[5],
-      body: { address: wallets[6].address, network: '-3', publicKey: wallets[6].pubHex, proof: proofUnbind, purpose: 'unbind' },
-      nowSec: NOW + 35,
-    });
-    assert.equal(unbindRes.status, 200);
-    await bindWallet(2099, wallets[6], NOW + 35);
-
-    const sybilRes = await router({
-      method: 'POST',
-      pathname: '/api/warmup/register',
-      headers: hSybil,
-      body: { roundId: 3, referrerId: '2001' },
-      nowSec: NOW + 35,
-    });
-    assert.equal(sybilRes.status, 400);
-    assert.equal(sybilRes.body.error.code, 'WALLET_ALREADY_RESERVED');
+    assert.equal(repeated.status, 200);
+    curA = await router({ method: 'GET', pathname: '/api/warmup/current', headers: hA, nowSec: NOW + 35 });
+    assert.equal(curA.body.data.myReservation.validInvites, 6);
 
     // Cross-round reuse in round 4 succeeds
-    const r4Res = await router({ method: 'POST', pathname: '/api/warmup/register', headers: hSybil, body: { roundId: 4 }, nowSec: NOW + 36 });
+    const r4Res = await router({ method: 'POST', pathname: '/api/warmup/register', headers: hSecond, body: { roundId: 4 }, nowSec: NOW + 36 });
     assert.equal(r4Res.status, 200);
 
     // 5. A9_CHEST_OPEN_ENABLED !== '1' blocks WARMUP_ROUND open
@@ -420,17 +353,19 @@ for (const mode of ['memory', 'd1-fresh', 'd1-migrated']) {
       body: { roundId: 3, status: 'CLOSED' },
       nowSec: NOW + 38,
     });
-    const hLate = await tgHeaders(2100, { nowSec: NOW + 39 });
+    const hLate = await walletLogin(await makeV4R2Wallet(), NOW + 39);
     const lateRes = await router({ method: 'POST', pathname: '/api/warmup/register', headers: hLate, body: { roundId: 3 }, nowSec: NOW + 39 });
     assert.equal(lateRes.status, 400);
     assert.equal(lateRes.body.error.code, 'WARMUP_CLOSED');
 
-    // 7. Reminder permanent 403 error marks user skipped so next batch is not head-of-line blocked
+    // A permanent 403 for a previously linked Telegram chat does not block another recipient.
+    for (const [index, wallet] of wallets.entries()) await identityStore.bindVerifiedWallet(2001 + index, wallet.address, NOW);
     const broadcaster = new TelegramBroadcaster({
       enabled: true,
       botToken: TEST_BOT_TOKEN,
       botHandle: 'A9TestBot',
       socialStore,
+      identityStore,
       dedupLog: new MemoryBroadcastLog(),
       delayMs: 0,
       fetchImpl: async (_url, init) => {

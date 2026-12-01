@@ -1,3 +1,4 @@
+import { cookieValue, SESSION_COOKIE } from './wallet-sessions.mjs';
 // A9 — server-side identity: Telegram WebApp initData verification, TON Connect ton_proof
 // wallet-ownership verification, and the Telegram <-> wallet binding store.
 // Uses Web Crypto only, so the same code runs in Cloudflare Workers and Node >= 20.
@@ -452,7 +453,7 @@ export class MemoryIdentityStore {
   async getBinding(
     tg,
     nowSec = Math.floor(Date.now() / 1000),
-    { onWalletRebound = this.onWalletRebound, canPromoteRebind = this.canPromoteRebind } = {},
+    { onWalletRebound = this.onWalletRebound, canPromoteRebind = this.canPromoteRebind, promotePending = true } = {},
   ) {
     const id = String(tg);
     if (this._inflightRebinds.has(id)) {
@@ -462,7 +463,7 @@ export class MemoryIdentityStore {
 
     const b = this.bindings.get(id);
     if (!b) return null;
-    if (!b.pendingWalletKey || b.pendingEffectiveAt > nowSec) {
+    if (!promotePending || !b.pendingWalletKey || b.pendingEffectiveAt > nowSec) {
       return viewBinding(b);
     }
 
@@ -1004,7 +1005,7 @@ export class D1IdentityStore {
 
     const b = await this._row(id);
     if (!b) return null;
-    if (!b.pendingWalletKey || b.pendingEffectiveAt > nowSec) {
+    if (opts.promotePending === false || !b.pendingWalletKey || b.pendingEffectiveAt > nowSec) {
       return viewBinding(b);
     }
 
@@ -1130,41 +1131,18 @@ export function allowedProofDomains(env = {}) {
   }
 }
 
-/**
- * Per-request auth context. Lazily verifies initData once; helpers throw AuthError so the router
- * maps them to 401/403/503 without leaking account existence.
- */
-export function createRequestAuth({ env = {}, headers = {}, identityStore, nowSec }) {
-  let cached;
-  const botToken = env.A9_BOT_TOKEN || '';
+/** Resolve private API access from the API origin's wallet session cookie. */
+export function createRequestAuth({ env = {}, headers = {}, walletSessions, nowSec }) {
+  let session;
   return {
-    async telegram() {
-      if (cached === undefined) {
-        cached = null;
-        const initData = extractInitData(headers);
-        if (!initData) throw new AuthError('AUTH_REQUIRED', 'open inside Telegram to use this feature');
-        cached = await verifyTelegramInitData(initData, botToken, { nowSec });
-      }
-      if (!cached) throw new AuthError('AUTH_REQUIRED', 'open inside Telegram to use this feature');
-      return cached;
-    },
-    async optionalTelegram() {
-      if (!extractInitData(headers)) return null;
-      try {
-        return await this.telegram();
-      } catch {
-        return null;
-      }
-    },
-    /** Verified identity + server-bound wallet. If `claimedWallet` is given it must match the binding. */
     async wallet(claimedWallet = null) {
-      const id = await this.telegram();
-      const binding = identityStore ? await identityStore.getBinding(id.telegramUserId, nowSec) : null;
-      if (!binding) throw new AuthError('WALLET_NOT_VERIFIED', 'connect and verify your wallet first', 403);
-      if (claimedWallet && addressKey(claimedWallet) !== binding.walletKey) {
-        throw new AuthError('FORBIDDEN', 'this wallet is not bound to your account', 403);
+      session ??= walletSessions.get(cookieValue(headers, SESSION_COOKIE), expectedChainId(env), nowSec);
+      const wallet = await session;
+      if (!wallet) throw new AuthError('AUTH_REQUIRED', 'verify your wallet to continue');
+      if (claimedWallet && addressKey(claimedWallet) !== wallet.walletKey) {
+        throw new AuthError('FORBIDDEN', 'wallet does not match this session', 403);
       }
-      return { identity: id, binding, walletAddress: binding.walletAddress };
+      return wallet;
     },
   };
 }

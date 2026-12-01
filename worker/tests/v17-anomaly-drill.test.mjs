@@ -12,7 +12,7 @@ import { D1PromoStore } from '../src/d1-promo-store.mjs';
 import { D1PromoBudgetLedger } from '../src/promo-budget.mjs';
 import { D1IdentityStore } from '../src/auth.mjs';
 import { PromoPayoutRunner } from '../src/promo-runner.mjs';
-import { createSqliteD1, MIGRATIONS, TEST_BOT_TOKEN, tgHeaders } from './helpers/test-env.mjs';
+import { createSqliteD1, MIGRATIONS, TEST_BOT_TOKEN, TEST_APP_ORIGIN, makeV5R1Wallet, proveWalletSession } from './helpers/test-env.mjs';
 
 const HOT_PRESALE = '0:' + 'aa'.repeat(32);
 const HOT_PROMO = '0:' + 'bb'.repeat(32);
@@ -24,13 +24,14 @@ async function setupRouterWithHeartbeat(heartbeatRef) {
   const db = createSqliteD1(MIGRATIONS);
   const env = {
     A9_NETWORK: 'testnet',
+    A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN,
     A9_BOT_TOKEN: TEST_BOT_TOKEN,
     A9_PILOT_MODE: 'public', A9_PRESALE_OPEN: '1',
     A9_REQUIRE_RUNNER_HEARTBEAT: '1',
     A9_RUNNER_HEARTBEAT_MAX_STALE_SEC: '120',
   };
   const identityStore = new D1IdentityStore({ db });
-  await identityStore.bindVerifiedWallet('8801', USER_WALLET, NOW);
+  const wallet = await makeV5R1Wallet();
   const presaleEngine = new D1PresaleStore({ db, hotWalletAddress: HOT_PRESALE, open: true });
   const promoEngine = new D1PromoStore({ db, hotWalletAddress: HOT_PROMO });
   const budgetLedger = new D1PromoBudgetLedger({ db });
@@ -43,13 +44,13 @@ async function setupRouterWithHeartbeat(heartbeatRef) {
     identityStore,
     runnerHeartbeatReader: async () => heartbeatRef.current,
   });
-  return { db, router, presaleEngine, promoEngine, budgetLedger };
+  const headers = await proveWalletSession(router, wallet, { nowSec: NOW });
+  return { db, router, presaleEngine, promoEngine, budgetLedger, headers };
 }
 
 test('D-01 A9 低水位与 GRAM 低水位分别拒单（HOT_WALLET_LOW_INVENTORY），阈值恢复后放行', async () => {
   const hb = { current: [] };
-  const { router } = await setupRouterWithHeartbeat(hb);
-  const headers = await tgHeaders(8801, { nowSec: NOW });
+  const { router, headers } = await setupRouterWithHeartbeat(hb);
 
   // 1) A9 库存低水位：拒单
   hb.current = [{
@@ -152,11 +153,11 @@ test('D-02 确定性广播失败导致心跳降级（status=degraded）时禁止
       },
     }],
   };
-  const { router } = await setupRouterWithHeartbeat(hb);
+  const { router, headers } = await setupRouterWithHeartbeat(hb);
   const res = await router({
     method: 'POST',
     pathname: '/api/presale/intent',
-    headers: await tgHeaders(8801, { nowSec: NOW }),
+    headers,
     body: { skuId: 'chest_bronze' },
     nowSec: NOW + 5,
   });

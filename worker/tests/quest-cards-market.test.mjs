@@ -17,8 +17,8 @@ import { addressKey } from '../src/ton-address.mjs';
 import { PresaleHotWalletEngine } from '../src/presale-hotwallet.mjs';
 import { PromoHotWalletEngine } from '../src/promo-hotwallet.mjs';
 import { createApiRouter } from '../src/api.mjs';
-import { MemoryIdentityStore } from '../src/auth.mjs';
-import { tgHeaders, createSqliteD1, FRESH_SCHEMA, MIGRATIONS, TEST_BOT_TOKEN } from './helpers/test-env.mjs';
+import { D1IdentityStore } from '../src/auth.mjs';
+import { makeV5R1Wallet, proveWalletSession, TEST_APP_ORIGIN, createSqliteD1, FRESH_SCHEMA, MIGRATIONS, TEST_BOT_TOKEN } from './helpers/test-env.mjs';
 
 let passed = 0;
 async function test(name, fn) {
@@ -557,15 +557,16 @@ await test('TonCenterClient.verifyA9JettonTransfers: strict v3 dual-transfer mat
   assert.match(rpc.reason, /V3_UNAVAILABLE/);
 });
 
-await test('API Router integration: /api/config exposes questCards, /api/cards/* & /api/market/* work end-to-end with TG auth', async () => {
+await test('API Router integration: /api/config exposes questCards, /api/cards/* & /api/market/* work end-to-end with wallet sessions', async () => {
   const db = createSqliteD1(MIGRATIONS);
   const qce = new D1QuestCardEngine({ db, teamWalletAddress: DEFAULT_TEAM_WALLET });
-  const identityStore = new MemoryIdentityStore();
-  await identityStore.bindVerifiedWallet('7001', W_SELLER, 5000);
-  await identityStore.bindVerifiedWallet('7002', W_BUYER1, 5000);
+  const identityStore = new D1IdentityStore({ db });
+  const seller = await makeV5R1Wallet();
+  const buyer = await makeV5R1Wallet();
 
   const router = createApiRouter({
     env: {
+      A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN,
       A9_BOT_TOKEN: BOT_TOKEN,
       A9_PILOT_MODE: 'public',
       A9_CARD_MARKET_ENABLED: '1',
@@ -595,8 +596,8 @@ await test('API Router integration: /api/config exposes questCards, /api/cards/*
   );
   assert.doesNotMatch(JSON.stringify(cfg.body.data.questCards), /Cartridge/i);
 
-  const hdrSeller = await tgHeaders(7001, { nowSec: 5005 });
-  const hdrBuyer = await tgHeaders(7002, { nowSec: 5005 });
+  const hdrSeller = await proveWalletSession(router, seller, { nowSec: 5005 });
+  const hdrBuyer = await proveWalletSession(router, buyer, { nowSec: 5005 });
 
   const newbieRes = await router({ method: 'POST', pathname: '/api/cards/claim-newbie', headers: hdrSeller, body: {}, nowSec: 5005 });
   assert.equal(newbieRes.status, 200);
@@ -608,7 +609,7 @@ await test('API Router integration: /api/config exposes questCards, /api/cards/*
   assert.equal(mineRes.body.data.newbieClaimed, true);
 
   // Mint 1 tradable T2 for seller -> list -> buyer locks & confirms via API
-  const card = await qce.mintCard({ userId: '7001', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 5007);
+  const card = await qce.mintCard({ userId: seller.address, walletAddress: seller.address, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 5007);
   const listRes = await router({
     method: 'POST',
     pathname: '/api/market/listings',
@@ -663,7 +664,7 @@ await test('API Router integration: /api/config exposes questCards, /api/cards/*
   });
   assert.equal(confirmRes.status, 200);
   assert.equal(confirmRes.body.data.listing.status, 'FILLED');
-  assert.equal(confirmRes.body.data.card.ownerUserId, '7002');
+  assert.equal(confirmRes.body.data.card.ownerUserId, buyer.address);
 
   const sellerOrders = await router({ method: 'GET', pathname: '/api/market/orders/mine', headers: hdrSeller, query: {}, nowSec: 5016 });
   assert.equal(sellerOrders.status, 200);
@@ -774,27 +775,24 @@ await test('card_verified opt-in gate: unverified referee is marked card_verifie
 await test('Batch 1 Gate Matrix: closed switches block new fund writes with 0 DB mutations, enforce pilot allowlist, and preserve read + after-sales recovery', async () => {
   const db = createSqliteD1(MIGRATIONS);
   const qce = new D1QuestCardEngine({ db, teamWalletAddress: DEFAULT_TEAM_WALLET });
-  const identityStore = new MemoryIdentityStore();
-  await identityStore.bindVerifiedWallet('9101', W_SELLER, 15000);
-  await identityStore.bindVerifiedWallet('9102', W_BUYER1, 15000);
-  await identityStore.bindVerifiedWallet('9103', W_BUYER2, 15000);
-
-  const hdrSeller = await tgHeaders(9101, { nowSec: 15010 });
-  const hdrBuyer = await tgHeaders(9102, { nowSec: 15010 });
-  const hdrOutsider = await tgHeaders(9103, { nowSec: 15010 });
+  const identityStore = new D1IdentityStore({ db });
+  const seller = await makeV5R1Wallet();
+  const buyer = await makeV5R1Wallet();
+  const outsider = await makeV5R1Wallet();
 
   // Pre-mint cards while switches are closed
   const t1Cards = [];
   for (let i = 0; i < 11; i += 1) {
-    t1Cards.push(await qce.mintCard({ userId: '9101', walletAddress: W_SELLER, tier: 'T1', tradable: true, sourceKind: 'CHEST' }, 15001 + i));
+    t1Cards.push(await qce.mintCard({ userId: seller.address, walletAddress: seller.address, tier: 'T1', tradable: true, sourceKind: 'CHEST' }, 15001 + i));
   }
-  const t2Open = await qce.mintCard({ userId: '9101', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 15020);
-  const t2Locked = await qce.mintCard({ userId: '9101', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 15021);
-  const t2Stake = await qce.mintCard({ userId: '9101', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 15022);
+  const t2Open = await qce.mintCard({ userId: seller.address, walletAddress: seller.address, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 15020);
+  const t2Locked = await qce.mintCard({ userId: seller.address, walletAddress: seller.address, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 15021);
+  const t2Stake = await qce.mintCard({ userId: seller.address, walletAddress: seller.address, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 15022);
 
   // 1) All switches CLOSED (default "0")
   const closedRouter = createApiRouter({
     env: {
+      A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN,
       A9_BOT_TOKEN: BOT_TOKEN,
       A9_PILOT_MODE: 'public',
       A9_CARD_MARKET_ENABLED: '0',
@@ -806,6 +804,10 @@ await test('Batch 1 Gate Matrix: closed switches block new fund writes with 0 DB
     questCardEngine: qce,
     identityStore,
   });
+
+  const hdrSeller = await proveWalletSession(closedRouter, seller, { nowSec: 15025 });
+  const hdrBuyer = await proveWalletSession(closedRouter, buyer, { nowSec: 15025 });
+  const hdrOutsider = await proveWalletSession(closedRouter, outsider, { nowSec: 15025 });
 
   const cfgClosed = await closedRouter({ method: 'GET', pathname: '/api/config', nowSec: 15025 });
   assert.equal(cfgClosed.body.data.questCards.marketEnabled, false);
@@ -845,9 +847,10 @@ await test('Batch 1 Gate Matrix: closed switches block new fund writes with 0 DB
   // 2) Open with allowlist pilot -> outsider blocked, allowlisted users succeed
   const pilotRouter = createApiRouter({
     env: {
+      A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN,
       A9_BOT_TOKEN: BOT_TOKEN,
       A9_PILOT_MODE: 'allowlist',
-      A9_PILOT_ALLOWLIST_TG_IDS: '9101,9102',
+      A9_PILOT_ALLOWLIST_WALLETS: [seller.address, buyer.address].join(','),
       A9_CARD_MARKET_ENABLED: '1',
       A9_CARD_FUSE_ENABLED: '1',
       A9_CARD_OFFICIAL_CAP_ENABLED: '1',
@@ -920,7 +923,7 @@ await test('Batch 1 Gate Matrix: closed switches block new fund writes with 0 DB
   assert.equal(noTeamMem.teamWalletAddress, null);
   assert.equal(noTeamD1.teamWalletAddress, null);
   await assert.rejects(
-    () => noTeamD1.buyOfficialCapCard({ userId: '9101', walletAddress: W_SELLER, tier: 'T4', txHash: 'tx_nt', paidA9Raw: QUEST_CARD_TIERS.T4.officialCapPriceRaw }, 15040),
+    () => noTeamD1.buyOfficialCapCard({ userId: seller.address, walletAddress: seller.address, tier: 'T4', txHash: 'tx_nt', paidA9Raw: QUEST_CARD_TIERS.T4.officialCapPriceRaw }, 15040),
     { code: 'TEAM_WALLET_NOT_CONFIGURED', status: 503 },
   );
 });

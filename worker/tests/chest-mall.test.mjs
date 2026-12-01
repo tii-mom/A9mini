@@ -13,7 +13,7 @@ import { TelegramBroadcaster } from '../src/tg-broadcaster.mjs';
 import { TonCenterClient } from '../src/toncenter.mjs';
 import { createApiRouter } from '../src/api.mjs';
 import { MemoryIdentityStore } from '../src/auth.mjs';
-import { tgHeaders, createSqliteD1, MIGRATIONS, TEST_BOT_TOKEN } from './helpers/test-env.mjs';
+import { TEST_APP_ORIGIN, makeV5R1Wallet, proveWalletSession, createSqliteD1, MIGRATIONS, TEST_BOT_TOKEN } from './helpers/test-env.mjs';
 
 let passed = 0;
 async function test(name, fn) {
@@ -24,10 +24,14 @@ async function test(name, fn) {
 
 const BOT_TOKEN = TEST_BOT_TOKEN;
 const HOT_WALLET = '0:1111111111111111111111111111111111111111111111111111111111111111';
-const W_OWNER = '0:2222222222222222222222222222222222222222222222222222222222222222';
-const W_H1 = '0:3333333333333333333333333333333333333333333333333333333333333333';
-const W_H2 = '0:4444444444444444444444444444444444444444444444444444444444444444';
-const W_H3 = '0:5555555555555555555555555555555555555555555555555555555555555555';
+const walletOwner = await makeV5R1Wallet();
+const W_OWNER = walletOwner.address;
+const walletH1 = await makeV5R1Wallet();
+const W_H1 = walletH1.address;
+const walletH2 = await makeV5R1Wallet();
+const W_H2 = walletH2.address;
+const walletH3 = await makeV5R1Wallet();
+const W_H3 = walletH3.address;
 const W_H4 = '0:6666666666666666666666666666666666666666666666666666666666666666';
 
 const emptyStateStore = {
@@ -137,7 +141,7 @@ await test('Real TonCenterClient.fetchWalletAccountState format: active passes, 
   });
 
   const router = createApiRouter({
-    env: { A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1' },
+    env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1' },
     stateStore: emptyStateStore,
     predictionEngine: pred,
     chestEngine: chest,
@@ -149,7 +153,7 @@ await test('Real TonCenterClient.fetchWalletAccountState format: active passes, 
   const resActive = await router({
     method: 'POST',
     pathname: `/api/chests/${b1.chestId}/assist`,
-    headers: await tgHeaders(2001, { nowSec: 1010 }),
+    headers: await proveWalletSession(router, walletH1, { nowSec: 1010 }),
     body: {},
     nowSec: 1010,
   });
@@ -161,7 +165,7 @@ await test('Real TonCenterClient.fetchWalletAccountState format: active passes, 
   const resUninit = await router({
     method: 'POST',
     pathname: `/api/chests/${b1.chestId}/assist`,
-    headers: await tgHeaders(2002, { nowSec: 1011 }),
+    headers: await proveWalletSession(router, walletH2, { nowSec: 1011 }),
     body: {},
     nowSec: 1011,
   });
@@ -172,7 +176,7 @@ await test('Real TonCenterClient.fetchWalletAccountState format: active passes, 
   const resRpcFail = await router({
     method: 'POST',
     pathname: `/api/chests/${b1.chestId}/assist`,
-    headers: await tgHeaders(2003, { nowSec: 1012 }),
+    headers: await proveWalletSession(router, walletH3, { nowSec: 1012 }),
     body: {},
     nowSec: 1012,
   });
@@ -229,14 +233,14 @@ await test('Shop Boost Chest: transient creation failure is idempotently backfil
 
   // Because v17.1 order is bonusRolled, /api/chests/me must NOT spawn a duplicate legacy shopChest
   const router = createApiRouter({
-    env: { A9_BOT_TOKEN: BOT_TOKEN },
+    env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN },
     stateStore: emptyStateStore,
     promoEngine: promo,
     presaleEngine: presale,
     chestEngine: chest,
     identityStore,
   });
-  const meRes = await router({ method: 'GET', pathname: '/api/chests/me', headers: await tgHeaders(1001, { nowSec: 1025 }), nowSec: 1025 });
+  const meRes = await router({ method: 'GET', pathname: '/api/chests/me', headers: await proveWalletSession(router, walletOwner, { nowSec: 1025 }), nowSec: 1025 });
   assert.equal(meRes.status, 200);
   assert.equal(meRes.body.data.shopChests.length, 0);
 
@@ -268,10 +272,10 @@ await test('Direct paid invitee preserves historical voucher; Captain eligibilit
   await identityStore.bindVerifiedWallet('1001', W_OWNER, 1000);
   await identityStore.bindVerifiedWallet('2001', W_H1, 1000);
   // Real flow: invitee 2001 bound TG-only referral before connecting wallet
-  social.bindReferral('2001', '1001', 1005);
-  pred.creditPendingBonus('1001', 500_000_000_000n, 1005 * 1000);
+  social.bindReferral(W_H1, W_OWNER, 1005);
+  pred.creditPendingBonus(W_OWNER, 500_000_000_000n, 1005 * 1000);
 
-  const ord = await presale.createOrderIntent(W_H1, null, 1010, { skuId: 'chest_bronze', openMode: 'INSTANT', tgUserId: '2001', referrerId: '1001' });
+  const ord = await presale.createOrderIntent(W_H1, null, 1010, { skuId: 'chest_bronze', openMode: 'INSTANT', tgUserId: W_H1, referrerId: W_OWNER });
   await presale.ingestInbound({ txHash: 'tx_inv_099', finality: 'finalized', to: HOT_WALLET, from: W_H1, valueNano: ord.payTonNano, memo: ord.memo }, 1015);
   await presale.queueConfirmedPayouts(1020);
   await presale.processPayouts(1025, {
@@ -280,7 +284,7 @@ await test('Direct paid invitee preserves historical voucher; Captain eligibilit
   });
 
   const router = createApiRouter({
-    env: { A9_BOT_TOKEN: BOT_TOKEN },
+    env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN },
     stateStore: emptyStateStore,
     promoEngine: promo,
     presaleEngine: presale,
@@ -292,11 +296,11 @@ await test('Direct paid invitee preserves historical voucher; Captain eligibilit
     telegramGroupVerifier: async () => ({ botInGroup: true, operatorIsAdmin: true, chatId: '-100999', groupHandle: '@a9squad', tgMemberCount: 88 }),
   });
 
-  const hdrOwner = await tgHeaders(1001, { nowSec: 1030 });
+  const hdrOwner = await proveWalletSession(router, walletOwner, { nowSec: 1030 });
   const actRes = await router({ method: 'POST', pathname: '/api/prediction/activate', headers: hdrOwner, body: {}, nowSec: 1030 });
   assert.equal(actRes.status, 410);
   assert.equal(actRes.body.error.code, 'PROMO_A9_RETIRED');
-  assert.equal(pred.getUserSummary('1001').pendingActivationRaw, '500000000000');
+  assert.equal(pred.getUserSummary(W_OWNER).pendingActivationRaw, '500000000000');
   assert.equal(promo.getBalance(W_OWNER).claimableRaw, '0');
 
   // Captain verifies TG group with 88 members + >=3 bound squad members (M-2):
@@ -311,7 +315,7 @@ await test('Direct paid invitee preserves historical voucher; Captain eligibilit
   assert.equal(verBlocked.body.data.captainBonus.reason, 'CHEST_OPEN_DISABLED');
 
   // With A9_CHEST_OPEN_ENABLED='1', captain receives the 5,000 A9 founding bonus
-  const pilot = { A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'allowlist', A9_PILOT_ALLOWLIST_TG_IDS: '999', A9_CHEST_OPEN_ENABLED: '1' };
+  const pilot = { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'allowlist', A9_PILOT_ALLOWLIST_WALLETS: W_H4, A9_CHEST_OPEN_ENABLED: '1' };
   const routerBonusOpen = createApiRouter({
     env: pilot,
     stateStore: emptyStateStore,
@@ -324,10 +328,11 @@ await test('Direct paid invitee preserves historical voucher; Captain eligibilit
     walletStateResolver: async () => ({ state: 'active', codeBoc: 'te6c' }),
     telegramGroupVerifier: async () => ({ botInGroup: true, operatorIsAdmin: true, chatId: '-100999', groupHandle: '@a9squad', tgMemberCount: 88 }),
   });
-  const denied = await routerBonusOpen({ method: 'POST', pathname: '/api/team/verify-tg', headers: hdrOwner, body: { teamId: 'TM-88' }, nowSec: 1040 });
+  const hdrPilot = await proveWalletSession(routerBonusOpen, walletOwner, { nowSec: 1040 });
+  const denied = await routerBonusOpen({ method: 'POST', pathname: '/api/team/verify-tg', headers: hdrPilot, body: { teamId: 'TM-88' }, nowSec: 1040 });
   assert.equal(denied.body.data.captainBonus.reason, 'PILOT_ACCESS_DENIED');
-  pilot.A9_PILOT_ALLOWLIST_TG_IDS = '1001';
-  const verRes = await routerBonusOpen({ method: 'POST', pathname: '/api/team/verify-tg', headers: hdrOwner, body: { teamId: 'TM-88' }, nowSec: 1040 });
+  pilot.A9_PILOT_ALLOWLIST_WALLETS = W_OWNER;
+  const verRes = await routerBonusOpen({ method: 'POST', pathname: '/api/team/verify-tg', headers: hdrPilot, body: { teamId: 'TM-88' }, nowSec: 1040 });
   assert.equal(verRes.status, 200);
   assert.equal(verRes.body.data.tgMemberCount, 88);
   assert.equal(verRes.body.data.captainBonus.granted, true);
@@ -337,13 +342,13 @@ await test('Direct paid invitee preserves historical voucher; Captain eligibilit
   const starter = await chest.claimStarterBronzeChests({ userId: '1001', walletAddress: W_OWNER }, 1041);
   const b1 = starter.chests[0];
   assert.equal(b1.status, 'READY');
-  const pendingBeforeBlock = pred.getUserSummary('1001').pendingActivationRaw;
+  const pendingBeforeBlock = pred.getUserSummary(W_OWNER).pendingActivationRaw;
   const promoBeforeBlock = promo.getBalance(W_OWNER).claimableRaw;
   const blockedOpen = await router({ method: 'POST', pathname: `/api/chests/${b1.chestId}/open`, headers: hdrOwner, body: {}, nowSec: 1044 });
   assert.equal(blockedOpen.status, 403);
   assert.equal(blockedOpen.body.error.code, 'CHEST_OPEN_DISABLED');
   assert.equal((await chest.getChest(b1.chestId)).status, 'READY');
-  assert.equal(pred.getUserSummary('1001').pendingActivationRaw, pendingBeforeBlock);
+  assert.equal(pred.getUserSummary(W_OWNER).pendingActivationRaw, pendingBeforeBlock);
   assert.equal(promo.getBalance(W_OWNER).claimableRaw, promoBeforeBlock);
 
   // Chest deep-link parser & OG card route
@@ -557,7 +562,7 @@ await test('Chest OG PNG (16x9 & 9x16) and SVG render real chest progress withou
   await chest.assistChest({ chestId: b1.chestId, helperUserId: '7002', helperWalletAddress: W_H1, walletActive: true }, 5005);
 
   const router = createApiRouter({
-    env: { A9_BOT_TOKEN: BOT_TOKEN, A9_PUBLIC_ORIGIN: 'https://app.a9.test' },
+    env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN, A9_PUBLIC_ORIGIN: 'https://app.a9.test' },
     stateStore: emptyStateStore,
     chestEngine: chest,
   });
@@ -647,7 +652,7 @@ await test('Security & ledger audit fixes: openChest address normalization, GET 
   });
   assert.equal(ogRes.status, 200);
   assert.match(ogRes.rawBody, new RegExp(`https://api\\.a9\\.lat/c/img/chest/${c2.chestId}\\.png`));
-  assert.match(ogRes.rawBody, /https:\/\/t\.me\/A9_TonBot\?startapp=chest_/);
+  assert.match(ogRes.rawBody, /https:\/\/app\.a9\.lat\//);
 });
 
 await test('GET /api/chests/me chestHoldings merges OPENED free chests + deduplicated BOOST + INSTANT completed orders', async () => {
@@ -659,12 +664,12 @@ await test('GET /api/chests/me chestHoldings merges OPENED free chests + dedupli
   const presale = new PresaleHotWalletEngine({ hotWalletAddress: HOT_WALLET, open: true, promoEngine: promo, chestEngine: chest });
 
   // 1) Open FREE_TIER Starter Bronze (0-assist instant; Silver becomes ACTIVE and must NOT count)
-  const starter = await chest.claimStarterBronzeChests({ userId: '9101', walletAddress: W_OWNER }, 7001);
+  const starter = await chest.claimStarterBronzeChests({ userId: W_OWNER, walletAddress: W_OWNER }, 7001);
   const b1 = starter.chests[0];
-  await chest.openChest({ chestId: b1.chestId, userId: '9101', walletAddress: W_OWNER, predictionEngine: pred }, 7004);
+  await chest.openChest({ chestId: b1.chestId, userId: W_OWNER, walletAddress: W_OWNER, predictionEngine: pred }, 7004);
 
   // 2) COMPLETED BOOST Gold order (appears in both shopChests and presale orders -> must deduplicate by orderId)
-  const boostOrd = await presale.createOrderIntent(W_OWNER, null, 7010, { skuId: 'chest_gold', openMode: 'BOOST', tgUserId: '9101' });
+  const boostOrd = await presale.createOrderIntent(W_OWNER, null, 7010, { skuId: 'chest_gold', openMode: 'BOOST', tgUserId: W_OWNER });
   await presale.ingestInbound({ txHash: 'tx_hold_gold_in', finality: 'finalized', to: HOT_WALLET, from: W_OWNER, valueNano: boostOrd.payTonNano, memo: boostOrd.memo }, 7011);
   await presale.queueConfirmedPayouts(7012);
   await presale.processPayouts(7013, {
@@ -673,7 +678,7 @@ await test('GET /api/chests/me chestHoldings merges OPENED free chests + dedupli
   });
 
   // 3) COMPLETED INSTANT Silver order (only in presale orders, not in shopChests -> must be included)
-  const instOrd = await presale.createOrderIntent(W_OWNER, null, 7020, { skuId: 'chest_silver', openMode: 'INSTANT', tgUserId: '9101' });
+  const instOrd = await presale.createOrderIntent(W_OWNER, null, 7020, { skuId: 'chest_silver', openMode: 'INSTANT', tgUserId: W_OWNER });
   await presale.ingestInbound({ txHash: 'tx_hold_silver_in', finality: 'finalized', to: HOT_WALLET, from: W_OWNER, valueNano: instOrd.payTonNano, memo: instOrd.memo }, 7021);
   await presale.queueConfirmedPayouts(7022);
   await presale.processPayouts(7023, {
@@ -682,14 +687,14 @@ await test('GET /api/chests/me chestHoldings merges OPENED free chests + dedupli
   });
 
   const router = createApiRouter({
-    env: { A9_BOT_TOKEN: BOT_TOKEN },
+    env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN },
     stateStore: emptyStateStore,
     promoEngine: promo,
     presaleEngine: presale,
     chestEngine: chest,
     identityStore,
   });
-  const meRes = await router({ method: 'GET', pathname: '/api/chests/me', headers: await tgHeaders(9101, { nowSec: 7030 }), nowSec: 7030 });
+  const meRes = await router({ method: 'GET', pathname: '/api/chests/me', headers: await proveWalletSession(router, walletOwner, { nowSec: 7030 }), nowSec: 7030 });
   assert.equal(meRes.status, 200);
   assert.equal(meRes.body.data.shopChests.length, 0);
   assert.deepEqual(meRes.body.data.chestHoldings, {
@@ -709,22 +714,21 @@ await test('POST /api/chests/open-all: 403 gate when disabled, full/tier batch o
   const promo = new PromoHotWalletEngine({ hotWalletAddress: HOT_WALLET });
   const identityStore = new MemoryIdentityStore();
   await identityStore.bindVerifiedWallet('9501', W_OWNER, 8000);
-  await chest.createShopBoostChest({ userId: '9501', walletAddress: W_OWNER, skuId: 'chest_silver', orderId: 'ord_oa_1' }, 8001);
-  await chest.createShopBoostChest({ userId: '9501', walletAddress: W_OWNER, skuId: 'chest_diamond', orderId: 'ord_oa_2' }, 8002);
+  await chest.createShopBoostChest({ userId: W_OWNER, walletAddress: W_OWNER, skuId: 'chest_silver', orderId: 'ord_oa_1' }, 8001);
+  await chest.createShopBoostChest({ userId: W_OWNER, walletAddress: W_OWNER, skuId: 'chest_diamond', orderId: 'ord_oa_2' }, 8002);
 
-  const hdr = await tgHeaders(9501, { nowSec: 8005 });
   const routerDisabled = createApiRouter({
-    env: { A9_BOT_TOKEN: BOT_TOKEN },
+    env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN },
     stateStore: emptyStateStore,
     promoEngine: promo,
     chestEngine: chest,
     identityStore,
   });
-  const blocked = await routerDisabled({ method: 'POST', pathname: '/api/chests/open-all', headers: hdr, body: {}, nowSec: 8005 });
+  const blocked = await routerDisabled({ method: 'POST', pathname: '/api/chests/open-all', headers: { origin: TEST_APP_ORIGIN }, body: {}, nowSec: 8005 });
   assert.equal(blocked.status, 403);
   assert.equal(blocked.body.error.code, 'CHEST_OPEN_DISABLED');
 
-  const pilot = { A9_BOT_TOKEN: BOT_TOKEN, A9_CHEST_OPEN_ENABLED: '1', A9_PILOT_MODE: 'allowlist', A9_PILOT_ALLOWLIST_TG_IDS: '95010' };
+  const pilot = { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN, A9_CHEST_OPEN_ENABLED: '1', A9_PILOT_MODE: 'allowlist', A9_PILOT_ALLOWLIST_WALLETS: W_H4 };
   const routerEnabled = createApiRouter({
     env: pilot,
     stateStore: emptyStateStore,
@@ -732,11 +736,12 @@ await test('POST /api/chests/open-all: 403 gate when disabled, full/tier batch o
     chestEngine: chest,
     identityStore,
   });
+  const hdr = await proveWalletSession(routerEnabled, walletOwner, { nowSec: 8005 });
   for (const pathname of ['/api/chests/open-all', '/api/chests/ord_oa_1/open']) {
     const denied = await routerEnabled({ method: 'POST', pathname, headers: hdr, body: { userId: '95010' }, nowSec: 8005 });
     assert.equal(denied.body.error.code, 'PILOT_ACCESS_DENIED');
   }
-  pilot.A9_PILOT_ALLOWLIST_TG_IDS = '9501';
+  pilot.A9_PILOT_ALLOWLIST_WALLETS = W_OWNER;
   const silverRes = await routerEnabled({ method: 'POST', pathname: '/api/chests/open-all', headers: hdr, body: { tier: 'silver' }, nowSec: 8006 });
   assert.equal(silverRes.status, 200);
   assert.equal(silverRes.body.data.openedCount, 1);
@@ -772,7 +777,7 @@ await test('GET /api/chests/crit-feed (Memory + D1): returns only anonymized top
     await engine.openChest({ chestId: cHigh2.chestId, userId: '9603', walletAddress: W_H2, promoEngine: promo, randomFn: () => 0.995 }, 9030);
 
     const router = createApiRouter({
-      env: { A9_BOT_TOKEN: BOT_TOKEN },
+      env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN },
       stateStore: emptyStateStore,
       chestEngine: engine,
       promoEngine: promo,
@@ -840,8 +845,8 @@ await test('Paid referral 1=3 assists acceleration (Memory + D1) & self + direct
     await identityStore.bindVerifiedWallet('9801', W_OWNER, 9500);
     await identityStore.bindVerifiedWallet('9802', W_H1, 9500);
     await identityStore.bindVerifiedWallet('9803', W_H2, 9500);
-    await social.bindReferral('9802', '9801', 9501);
-    await social.bindReferral('9803', '9801', 9501);
+    await social.bindReferral(W_H1, W_OWNER, 9501);
+    await social.bindReferral(W_H2, W_OWNER, 9501);
 
     const dmSent = [];
     const broadcaster = new TelegramBroadcaster({
@@ -860,18 +865,18 @@ await test('Paid referral 1=3 assists acceleration (Memory + D1) & self + direct
       : new PresaleHotWalletEngine({ hotWalletAddress: HOT_WALLET, open: true, promoEngine: promo, socialStore: social, identityStore, chestEngine: chest, broadcaster });
 
     // Owner opens Starter Bronze (0-assist) -> Silver (2 assists) -> opens Silver -> Gold (10 assists, >= 30 GRAM self+invitees)
-    const st = await chest.claimStarterBronzeChests({ userId: '9801', walletAddress: W_OWNER }, 9502);
-    await chest.openChest({ chestId: st.chests[0].chestId, userId: '9801', walletAddress: W_OWNER, predictionEngine: pred }, 9503);
-    const silver = (await chest.listUserChests('9801')).freeChests.find((c) => c.tier === 'silver');
+    const st = await chest.claimStarterBronzeChests({ userId: W_OWNER, walletAddress: W_OWNER }, 9502);
+    await chest.openChest({ chestId: st.chests[0].chestId, userId: W_OWNER, walletAddress: W_OWNER, predictionEngine: pred }, 9503);
+    const silver = (await chest.listUserChests(W_OWNER)).freeChests.find((c) => c.tier === 'silver');
     await chest.assistChest({ chestId: silver.chestId, helperUserId: '9802', helperWalletAddress: W_H1, walletActive: true }, 9504);
     await chest.assistChest({ chestId: silver.chestId, helperUserId: '9803', helperWalletAddress: W_H2, walletActive: true }, 9505);
-    await chest.openChest({ chestId: silver.chestId, userId: '9801', walletAddress: W_OWNER, predictionEngine: pred }, 9506);
-    const goldBefore = (await chest.listUserChests('9801')).freeChests.find((c) => c.tier === 'gold');
+    await chest.openChest({ chestId: silver.chestId, userId: W_OWNER, walletAddress: W_OWNER, predictionEngine: pred }, 9506);
+    const goldBefore = (await chest.listUserChests(W_OWNER)).freeChests.find((c) => c.tier === 'gold');
     assert.equal(goldBefore.status, 'ACTIVE');
     assert.equal(goldBefore.currentAssists, 0);
 
     // Direct invitee 9802 completes 19.99 GRAM Platinum chest -> triggers +3 assists on owner's Gold chest & DM alert
-    const ord1 = await presale.createOrderIntent(W_H1, null, 9510, { skuId: 'chest_platinum', openMode: 'BOOST', tgUserId: '9802', referrerId: '9801' });
+    const ord1 = await presale.createOrderIntent(W_H1, null, 9510, { skuId: 'chest_platinum', openMode: 'BOOST', tgUserId: W_H1, referrerId: W_OWNER });
     await presale.ingestInbound({ txHash: `tx_acc1_${backend}`, finality: 'finalized', to: HOT_WALLET, from: W_H1, valueNano: ord1.payTonNano, memo: ord1.memo }, 9511);
     await presale.queueConfirmedPayouts(9512);
     await presale.processPayouts(9513, { a9Broadcaster: async () => ({ txHash: `out_acc1_${backend}` }), verifier: async () => ({ state: 'CONFIRMED', txHash: `out_acc1_${backend}` }) });
@@ -881,13 +886,13 @@ await test('Paid referral 1=3 assists acceleration (Memory + D1) & self + direct
     assert.ok(dmSent.some((m) => m.chat_id === '9801' && /付费好友加速提醒/.test(m.text)));
 
     // Idempotency: re-calling creditPaidReferralAssist with same orderId adds 0
-    const dupBoost = await chest.creditPaidReferralAssist({ referrerUserId: '9801', buyerUserId: '9802', orderId: ord1.orderId }, 9514);
+    const dupBoost = await chest.creditPaidReferralAssist({ ownerUserId: W_OWNER, helperUserId: W_H1, orderId: ord1.orderId }, 9514);
     assert.equal(dupBoost.credited, false);
     assert.equal((await chest.getChest(goldBefore.chestId)).currentAssists, 3);
 
     // Owner buys 10.98 GRAM (gold chest 9.99 + bronze 0.99); combined self (10.98) + direct invitee (19.99) = 30.97 >= 30 GRAM!
     for (const [idx, sku] of [['a', 'chest_gold'], ['b', 'chest_bronze']]) {
-      const o = await presale.createOrderIntent(W_OWNER, null, 9520 + (idx === 'b' ? 5 : 0), { skuId: sku, openMode: 'INSTANT', tgUserId: '9801' });
+      const o = await presale.createOrderIntent(W_OWNER, null, 9520 + (idx === 'b' ? 5 : 0), { skuId: sku, openMode: 'INSTANT', tgUserId: W_OWNER });
       await presale.ingestInbound({ txHash: `tx_self_${idx}_${backend}`, finality: 'finalized', to: HOT_WALLET, from: W_OWNER, valueNano: o.payTonNano, memo: o.memo }, 9521);
       await presale.queueConfirmedPayouts(9522);
       await presale.processPayouts(9523, { a9Broadcaster: async () => ({ txHash: `out_self_${idx}_${backend}` }), verifier: async () => ({ state: 'CONFIRMED', txHash: `out_self_${idx}_${backend}` }) });
@@ -901,7 +906,7 @@ await test('Paid referral 1=3 assists acceleration (Memory + D1) & self + direct
     assert.equal((await chest.getChest(goldBefore.chestId)).status, 'READY');
 
     const router = createApiRouter({
-      env: { A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1' },
+      env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1' },
       stateStore: emptyStateStore,
       promoEngine: promo,
       presaleEngine: presale,
@@ -913,7 +918,7 @@ await test('Paid referral 1=3 assists acceleration (Memory + D1) & self + direct
     const openGoldRes = await router({
       method: 'POST',
       pathname: `/api/chests/${goldBefore.chestId}/open`,
-      headers: await tgHeaders(9801, { nowSec: 9540 }),
+      headers: await proveWalletSession(router, walletOwner, { nowSec: 9540 }),
       body: {},
       nowSec: 9540,
     });
@@ -923,7 +928,8 @@ await test('Paid referral 1=3 assists acceleration (Memory + D1) & self + direct
 });
 
 await test('Captain founding bonus paid status (captainVaultPaid / foundingBonusPaid) exposed only to captain in Memory + D1', async () => {
-  const W_MEM_1 = '0:' + '71'.repeat(32);
+  const member1 = await makeV5R1Wallet();
+  const W_MEM_1 = member1.address;
   const W_MEM_2 = '0:' + '72'.repeat(32);
   for (const backend of ['memory', 'd1']) {
     const db = backend === 'd1' ? createSqliteD1(MIGRATIONS) : null;
@@ -944,7 +950,7 @@ await test('Captain founding bonus paid status (captainVaultPaid / foundingBonus
     await social.joinTeam({ teamId: 'TM-CAP-99', walletAddress: W_MEM_2, aliases: ['9903'] }, 9603);
 
     const router = createApiRouter({
-      env: { A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1' },
+      env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'public', A9_CHEST_OPEN_ENABLED: '1' },
       stateStore: emptyStateStore,
       socialStore: social,
       predictionEngine: pred,
@@ -960,8 +966,8 @@ await test('Captain founding bonus paid status (captainVaultPaid / foundingBonus
       }),
     });
 
-    const capHeaders = await tgHeaders(9901, { nowSec: 9605 });
-    const memHeaders = await tgHeaders(9902, { nowSec: 9605 });
+    const capHeaders = await proveWalletSession(router, walletOwner, { nowSec: 9605 });
+    const memHeaders = await proveWalletSession(router, member1, { nowSec: 9605 });
 
     // Before verify: captain sees bindStatus='verifying' and captainVaultPaid=false
     const beforeTeam = await router({ method: 'GET', pathname: `/api/team/${encodeURIComponent(W_OWNER)}`, headers: capHeaders, nowSec: 9605 });

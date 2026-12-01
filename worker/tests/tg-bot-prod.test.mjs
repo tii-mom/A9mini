@@ -14,6 +14,8 @@ import {
   FRESH_SCHEMA,
   createSqliteD1,
   tgHeaders,
+  makeV5R1Wallet,
+  signTonProof,
 } from './helpers/test-env.mjs';
 import { buildBotSetupPlan, executeBotSetup, maskSecret } from '../../ops/scripts/setup-tg-bot.mjs';
 
@@ -285,7 +287,7 @@ await test('Webhook commands (/start, /status, /help) reply even when A9_BROADCA
   }
 });
 
-await test('GET/POST /api/me/notifications enforces TG auth, validates boolean, and persists in Memory + D1 (0001..0013)', async () => {
+await test('GET/POST /api/me/notifications requires wallet proof and updates the verified Telegram recipient', async () => {
   for (const kind of ['memory', 'd1-migrations', 'd1-fresh']) {
     let socialStore;
     let db = null;
@@ -295,8 +297,13 @@ await test('GET/POST /api/me/notifications enforces TG auth, validates boolean, 
       db = createSqliteD1(kind === 'd1-migrations' ? MIGRATIONS : FRESH_SCHEMA);
       socialStore = new D1SocialStore({ db });
     }
+    const identityStore = db ? new D1IdentityStore({ db }) : new MemoryIdentityStore();
+    const wallet = await makeV5R1Wallet();
+    await identityStore.bindVerifiedWallet(55100, wallet.address, 1000);
+    const origin = 'https://app.a9.lat';
     const router = createApiRouter({
-      env: { A9_BOT_TOKEN: TEST_BOT_TOKEN },
+      env: { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: origin },
+      identityStore,
       stateStore: createRoundStateStore(null),
       socialStore,
     });
@@ -304,7 +311,19 @@ await test('GET/POST /api/me/notifications enforces TG auth, validates boolean, 
     const unauth = await router({ method: 'GET', pathname: '/api/me/notifications', headers: {} });
     assert.equal(unauth.status, 401, kind);
 
-    const headers = await tgHeaders(55100, { nowSec: 1000 });
+    const telegramOnly = await router({ method: 'GET', pathname: '/api/me/notifications', headers: await tgHeaders(55100, { nowSec: 1000 }), nowSec: 1000 });
+    assert.equal(telegramOnly.status, 401, kind);
+
+    const issue = await router({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: { origin }, nowSec: 1000 });
+    assert.equal(issue.status, 200, kind);
+    const proof = await signTonProof(wallet, { payload: issue.body.data.payload, domain: 'app.a9.lat', timestamp: 1000 });
+    const login = await router({
+      method: 'POST', pathname: '/api/auth/ton-proof/verify', nowSec: 1000,
+      headers: { origin, cookie: issue.cookies[0].split(';')[0] },
+      body: { address: wallet.address, network: '-3', publicKey: wallet.pubHex, proof },
+    });
+    assert.equal(login.status, 200, kind);
+    const headers = { origin, cookie: login.cookies[0].split(';')[0] };
     const g0 = await router({ method: 'GET', pathname: '/api/me/notifications', headers, nowSec: 1000 });
     assert.equal(g0.status, 200, kind);
     assert.equal(g0.body.data.settlementPush, true, kind);

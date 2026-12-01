@@ -996,7 +996,7 @@ export function renderOgLandingHtml({ type, id, title, description, imageUrl, tg
   <div style="text-align:center;padding:28px;background:#FFFFFF;border:2px solid #E4DDD0;border-bottom:6px solid #D8CEBC;border-radius:24px;max-width:520px;">
     <h2>${safeTitle}</h2>
     <p style="color:#675E58;">${safeDesc}</p>
-    <a href="${safeLink}" style="display:inline-block;margin-top:16px;padding:12px 24px;border-radius:14px;background:#E8453C;border-bottom:4px solid #B82D25;color:#fff;text-decoration:none;font-weight:700;">Open A9 Mini App on Telegram</a>
+    <a href="${safeLink}" style="display:inline-block;margin-top:16px;padding:12px 24px;border-radius:14px;background:#E8453C;border-bottom:4px solid #B82D25;color:#fff;text-decoration:none;font-weight:700;">Open A9 Web</a>
   </div>
 </body>
 </html>`;

@@ -913,7 +913,13 @@ BEGIN
     'qcpj_ref_' || NEW.order_id,
     'CHEST_REFERRAL',
     NEW.order_id,
-    TRIM(NEW.referrer_id),
+    COALESCE(
+      (SELECT wallet_key FROM wallet_bindings
+       WHERE tg_user_id = TRIM(NEW.referrer_id) AND pending_wallet_key IS NULL
+         AND length(wallet_key) = 66 AND wallet_key GLOB '0:*'
+         AND substr(wallet_key, 3) NOT GLOB '*[^0-9a-f]*'),
+      TRIM(NEW.referrer_id)
+    ),
     COALESCE(
       NEW.sku_id,
       CASE CAST(NEW.ton_nano AS TEXT)
@@ -969,3 +975,50 @@ CREATE TABLE IF NOT EXISTS v17_stake_referral_caps (
   updated_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (round_id, referrer_key)
 );
+
+-- Wallet proof challenges, API sessions and permanent referral codes.
+CREATE TABLE IF NOT EXISTS auth_wallet_proof_payloads (
+  payload TEXT PRIMARY KEY NOT NULL,
+  attempt_hash TEXT NOT NULL,
+  expected_domain TEXT NOT NULL,
+  network TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER,
+  created_at INTEGER NOT NULL,
+  session_hash TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_auth_wallet_payload_expiry ON auth_wallet_proof_payloads(expires_at);
+
+CREATE TABLE IF NOT EXISTS auth_wallet_sessions (
+  token_hash TEXT PRIMARY KEY NOT NULL,
+  wallet_address TEXT NOT NULL,
+  wallet_key TEXT NOT NULL,
+  network TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_auth_wallet_session_expiry ON auth_wallet_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS referral_short_codes (
+  code TEXT PRIMARY KEY NOT NULL CHECK(length(code) = 6),
+  wallet_key TEXT NOT NULL,
+  network TEXT NOT NULL,
+  wallet_address TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(network, wallet_key)
+);
+
+CREATE TABLE IF NOT EXISTS wallet_identity_migration_audit (
+  table_name TEXT NOT NULL,
+  row_key TEXT NOT NULL,
+  field_name TEXT NOT NULL,
+  legacy_user_id TEXT NOT NULL,
+  wallet_key TEXT,
+  status TEXT NOT NULL,
+  PRIMARY KEY (table_name, row_key, field_name)
+);
+
+INSERT OR IGNORE INTO quest_card_promo_quotas (channel, tier, cap_count, reserved_count, minted_count, updated_at)
+SELECT 'NEWBIE_FREE', 'T1', 300000, 0, COALESCE(SUM(card_count), 0), 0
+FROM quest_card_newbie_claims;

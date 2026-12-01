@@ -21,7 +21,7 @@
 //     (userFaultFeeNano); SYSTEM / UNKNOWN fault is always a full refund.
 // Storage is behind a small repository interface: MemoryPresaleRepo here, D1PresaleRepo in
 // d1-growth-store.mjs. Both are exercised by worker/tests.
-import { addressKey } from './ton-address.mjs';
+import { addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { parseDecimalUnits, MoneyError } from './money.mjs';
 import { randomHex } from './auth.mjs';
 import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU, rollPaidChestBonusRaw } from './chest-engine.mjs';
@@ -1099,16 +1099,17 @@ export class PresaleEngine {
         }
       }
       // 付费好友加速：直邀好友完成任意付费宝箱订单时，自动为邀请人当前免费宝箱 +3 点助力进度
-      let resolvedRefTgUid = null;
       if (order?.referrerId && addressKey(order.referrerId) !== order.walletKey) {
         try {
-          resolvedRefTgUid = /^\d{1,20}$/.test(String(order.referrerId).trim()) ? String(order.referrerId).trim() : null;
-          if (!resolvedRefTgUid && this.identityStore && typeof this.identityStore.getTelegramUserIdByWallet === 'function') {
-            resolvedRefTgUid = await this.identityStore.getTelegramUserIdByWallet(order.referrerId);
+          const referrer = String(order.referrerId).trim();
+          let ownerUserId = normalizeTonAddress(referrer);
+          if (!ownerUserId && /^\d{1,20}$/.test(referrer)) {
+            const legacy = await this.identityStore?.getBinding(referrer, nowSec, { promotePending: false });
+            if (!legacy?.pending) ownerUserId = normalizeTonAddress(legacy?.walletAddress) || referrer;
           }
-          if (resolvedRefTgUid && this.chestEngine && typeof this.chestEngine.creditPaidReferralAssist === 'function') {
+          if (ownerUserId && ownerUserId !== order.walletKey && this.chestEngine?.creditPaidReferralAssist) {
             const boostRes = await this.chestEngine.creditPaidReferralAssist(
-              { ownerUserId: resolvedRefTgUid, orderId: order.orderId, helperUserId: order.tgUserId || order.walletKey },
+              { ownerUserId, orderId: order.orderId, helperUserId: order.walletKey },
               nowSec,
             );
             if (boostRes?.credited && this.broadcaster && typeof this.broadcaster.notifyChestAssistProgress === 'function') {

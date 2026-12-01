@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 // Test helpers: a real-SQLite Cloudflare D1 adapter (node:sqlite) and Telegram auth headers.
 // Using real SQLite means UNIQUE constraints, conditional UPDATEs and batch rollback are
 // exercised exactly as D1 would run them, instead of a string-matching mock.
@@ -83,6 +84,7 @@ export const MIGRATIONS = [
   '../../migrations/0023_quest_card_chest_jobs.sql',
   '../../migrations/0024_quest_card_paid_intents.sql',
   '../../migrations/0025_promo_to_quest_cards_v2.sql',
+  '../../migrations/0026_wallet_sessions.sql',
 ];
 export const WAVE1A_MIGRATIONS = MIGRATIONS.slice(0, 15);
 export const PRE_0017_MIGRATIONS = MIGRATIONS.slice(0, 16);
@@ -169,6 +171,21 @@ export async function createMiniflareD1(sqlFiles = FRESH_SCHEMA) {
 }
 
 /** Authorization header carrying correctly signed initData for a Telegram user id. */
+export const TEST_APP_ORIGIN = 'https://app.a9.lat';
+
+export async function proveWalletSession(router, wallet, { nowSec = 1000, origin = TEST_APP_ORIGIN, network = '-3' } = {}) {
+  const issue = await router({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: { origin }, nowSec });
+  assert.equal(issue.status, 200, JSON.stringify(issue.body));
+  const proof = await signTonProof(wallet, { payload: issue.body.data.payload, domain: new URL(origin).host, timestamp: nowSec });
+  const login = await router({
+    method: 'POST', pathname: '/api/auth/ton-proof/verify', nowSec,
+    headers: { origin, cookie: issue.cookies[0].split(';')[0] },
+    body: { address: wallet.address, network, publicKey: wallet.pubHex, proof },
+  });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  return { origin, cookie: login.cookies[0].split(';')[0] };
+}
+
 export async function tgHeaders(userId, { botToken = TEST_BOT_TOKEN, authDate = null, nowSec = 1000, extra = {} } = {}) {
   const initData = await signTelegramInitData({
     auth_date: String(authDate ?? nowSec),

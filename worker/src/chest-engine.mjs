@@ -470,10 +470,19 @@ export class ChestEngine {
     if (!uid) throw new ChestError('BAD_REQUEST', 'userId required');
     const walletKey = walletAddress ? addressKey(walletAddress) : null;
 
+    let quotaAvailable = true;
+    if (this.questCardEngine) {
+      for (const reward of FREE_CHEST_CARD_REWARDS.bronze) {
+        const quota = await this.questCardEngine.getPromoQuota('FREE_CHEST', reward.tier);
+        if (!quota || quota.remaining < reward.count) quotaAvailable = false;
+      }
+    }
+
     const existing = [...this.chests.values()].filter((c) => c.ownerUserId === uid && c.source === 'FREE_TIER');
     if (existing.length > 0) {
       return { created: false, chests: existing.sort((a, b) => a.createdAt - b.createdAt).map(formatChestRecord) };
     }
+    if (!quotaAvailable) throw new ChestError('PROMO_CARD_QUOTA_EXHAUSTED', '新人宝箱发卡额度已用完', 503);
 
     const created = [];
     for (let i = 0; i < FREE_CHEST_CHAIN.length; i += 1) {

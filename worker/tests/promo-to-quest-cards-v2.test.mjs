@@ -45,7 +45,7 @@ const W_USER = '0:' + '44'.repeat(32);
 // =============================================================================
 test('① 0024→0025 sequential upgrade & 0001→latest fresh init: default quotas, fusable backfill, legacy paid_intent defaults, & fail-closed on missing quota table', async () => {
   // Path A: 0001..0024 -> seed legacy data -> apply 0025
-  const pre0025 = MIGRATIONS.slice(0, -1);
+  const pre0025 = MIGRATIONS.slice(0, 24);
   const dbUpgrade = createSqliteD1(pre0025);
   const nowSec = 1_780_000_000;
 
@@ -139,7 +139,7 @@ test('① 0024→0025 sequential upgrade & 0001→latest fresh init: default quo
 // ② 旧 11 合 1 合成付款单升级后按原配方核销
 // =============================================================================
 test('② Legacy 11-to-1 fusion paid intent created before 0025 fulfills with original 11-card recipe, amount_raw, recipient & memo after upgrade', async () => {
-  const db = createSqliteD1(MIGRATIONS.slice(0, -1)); // 0001..0024
+  const db = createSqliteD1(MIGRATIONS.slice(0, 24)); // 0001..0024
   const nowSec = 1_780_100_000;
   const userId = 'u_leg_fuse';
   const legacyMemo = 'fuse:T1:legacy_99999';
@@ -337,7 +337,7 @@ test('④ Chest referral persistent job: crash-retry idempotency, post-close bac
   const run1 = await qce.processPendingPromoJobs({ nowSec: nowSec + 10, identityStore: idStore, broadcaster });
   assert.equal(run1.completed, 0);
   // Job must remain PENDING & 0 cards minted after crash
-  assert.equal((await qce.listUserCards('8002', { status: 'OWNED', tier: 'T2' })).cards.length, 0);
+  assert.equal((await qce.listUserCards(W_REF, { status: 'OWNED', tier: 'T2' })).cards.length, 0);
 
   // 3) Retry via PresalePayoutRunner while presale.open === false -> completes cleanly, mints exactly 1x T2 tradable, debits quota once, sends TG notice
   db.batch = origBatch;
@@ -352,7 +352,7 @@ test('④ Chest referral persistent job: crash-retry idempotency, post-close bac
   // Idempotent second tick
   await runner.tick(nowSec + 25);
 
-  const refCards = await qce.listUserCards('8002', { status: 'OWNED', tier: 'T2' });
+  const refCards = await qce.listUserCards(W_REF, { status: 'OWNED', tier: 'T2' });
   assert.equal(refCards.cards.length, 1);
   assert.equal(refCards.cards[0].tradable, true);
   const qAfter = await db.prepare("SELECT reserved_count, minted_count FROM quest_card_promo_quotas WHERE channel = 'CHEST_REFERRAL' AND tier = 'T2'").first();
@@ -486,7 +486,7 @@ test('⑤ Admin alert sentinel: dedup, 30-min rate limit, recovery notice, send-
 // =============================================================================
 // ⑥ 验收阻塞项全覆盖回归测试（空库履约 / 存量迁移与历史查单 / 并发防超发 / 待绑定认领 / 告警限频）
 // =============================================================================
-test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy referral backfill + retired-wallet read, concurrent captain/stake caps, PENDING_BIND claim, & alert rate-limit', async () => {
+test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy referral backfill + retired-wallet read, concurrent captain/stake caps, wallet delivery, & alert rate-limit', async () => {
   const nowSec = 1_780_500_000;
 
   // --- Blocker 1: schema.sql fresh DB actually triggers & fulfills CHEST_REFERRAL job on COMPLETED ---
@@ -512,10 +512,10 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
   assert.equal(schemaJob?.status, 'PENDING', 'schema.sql DB must enqueue referral job via trigger');
   const schemaProc = await qceSchema.processPendingPromoJobs({ nowSec: nowSec + 3, identityStore: idSchema });
   assert.equal(schemaProc.completed, 1);
-  assert.equal((await qceSchema.listUserCards('9002', { status: 'OWNED', tier: 'T2' })).cards.length, 1);
+  assert.equal((await qceSchema.listUserCards(W_REF, { status: 'OWNED', tier: 'T2' })).cards.length, 1);
 
   // --- Blocker 2: 0024 COMPLETED order + PENDING presale_referral_credits backfilled on 0025 + read-only promo balance does not 503 ---
-  const dbLeg = createSqliteD1(MIGRATIONS.slice(0, -1));
+  const dbLeg = createSqliteD1(MIGRATIONS.slice(0, 24));
   await dbLeg.batch([
     dbLeg.prepare(
       `INSERT INTO presale_orders (order_id, wallet_address, wallet_key, ton_nano, a9_amount_raw, memo, status, expires_at, refund_ton_nano, sku_id, referrer_id, created_at, updated_at)
@@ -533,9 +533,11 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
   const legCredit = await dbLeg.prepare("SELECT status FROM presale_referral_credits WHERE order_id = 'ord_pre25_1'").first();
   assert.equal(legCredit?.status, 'MIGRATED_TO_QUEST_CARDS');
   const qceLeg = new D1QuestCardEngine({ db: dbLeg });
-  const legProc = await qceLeg.processPendingPromoJobs({ nowSec: nowSec + 5 });
+  const legIdentity = new D1IdentityStore({ db: dbLeg });
+  await legIdentity.bindVerifiedWallet('9102', W_REF, nowSec + 4);
+  const legProc = await qceLeg.processPendingPromoJobs({ nowSec: nowSec + 5, identityStore: legIdentity });
   assert.equal(legProc.completed, 1);
-  assert.equal((await qceLeg.listUserCards('9102', { status: 'OWNED', tier: 'T2' })).cards.length, 1);
+  assert.equal((await qceLeg.listUserCards(W_REF, { status: 'OWNED', tier: 'T2' })).cards.length, 1);
 
   // Without A9_PROMO_HOT_WALLET_ADDRESS, GET /api/promo/balance/:wallet must NOT return 503 PROMO_DISABLED
   const respNoPromoHot = await workerEntry.fetch(
@@ -595,11 +597,11 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
       questCardEngine: qceRace,
     }, nowSec),
   ]);
-  const totalT3 = (await qceRace.listUserCards('9202', { status: 'OWNED', tier: 'T3' })).cards.length;
+  const totalT3 = (await qceRace.listUserCards(W_REF, { status: 'OWNED', tier: 'T3' })).cards.length;
   assert.equal(totalT3, 3, 'concurrent stake referral must respect 3x T3 eq per-round cap (not 4)');
   assert.equal(stakeRes.reduce((s, r) => s + Number(r.t1Eq || 0), 0), 300);
 
-  // --- Blocker 4: Unresolvable TG identity -> PENDING_BIND (0 cards under wallet), then bind -> claimPendingWalletPromoJobs -> user vault ---
+  // --- Blocker 4: A wallet with no Telegram mapping receives both card rewards immediately ---
   const dbBind = createSqliteD1(MIGRATIONS);
   const qceBind = new D1QuestCardEngine({ db: dbBind });
   const idBind = new D1IdentityStore({ db: dbBind });
@@ -613,9 +615,8 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
     questCardEngine: qceBind,
     identityStore: idBind,
   }, nowSec);
-  assert.equal(adPending.status, 'PENDING_BIND');
-  assert.equal(adPending.needsIdentityBind, true);
-  assert.equal(adPending.mintedCards.length, 0);
+  assert.equal(adPending.status, 'CREDITED');
+  assert.equal(adPending.mintedCards.length, 1);
 
   const srPending = await v17Bind.settleStakeReferral({
     roundId: 30,
@@ -625,20 +626,13 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
     questCardEngine: qceBind,
     identityStore: idBind,
   }, nowSec);
-  assert.equal(srPending.status, 'PENDING_BIND');
-  assert.equal(srPending.needsIdentityBind, true);
-  assert.equal(srPending.mintedCards.length, 0);
+  assert.equal(srPending.status, 'CREDITED');
+  assert.equal(srPending.mintedCards.length, 1);
 
-  // Zero cards minted under raw wallet key!
-  const orphanCards = await dbBind.prepare('SELECT COUNT(*) AS c FROM quest_cards').first();
-  assert.equal(Number(orphanCards.c), 0);
-
-  // User binds wallet to TG 9301 -> claimPendingWalletPromoJobs mints all pending cards into TG vault & marks CREDITED
-  await idBind.bindVerifiedWallet('9301', W_UNBOUND, nowSec + 10);
-  const claimed = await qceBind.claimPendingWalletPromoJobs({ userId: '9301', walletAddress: W_UNBOUND, nowSec: nowSec + 11 });
-  assert.equal(claimed.claimed, 2);
-  const vaultCards = await qceBind.listUserCards('9301', { status: 'OWNED' });
-  assert.ok(vaultCards.cards.length >= 2, 'bound user vault must contain claimed airdrop & stake-referral cards');
+  const claimed = await qceBind.claimPendingWalletPromoJobs({ userId: W_UNBOUND, walletAddress: W_UNBOUND, nowSec: nowSec + 11 });
+  assert.equal(claimed.claimed, 0);
+  const vaultCards = await qceBind.listUserCards(W_UNBOUND, { status: 'OWNED' });
+  assert.equal(vaultCards.cards.length, 2);
   const adRowAfter = await dbBind.prepare('SELECT status FROM round_jackpot_draws WHERE round_id = 30').first();
   assert.equal(adRowAfter?.status, 'CREDITED');
   const srRowAfter = await dbBind.prepare('SELECT status FROM stake_referral_credits WHERE credit_id = ?').bind(srPending.creditId).first();
@@ -678,72 +672,54 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
   assert.equal(sent5.length, 1, 'second NEEDS_REVIEW item within 30 min must NOT bypass rate limit');
 });
 
-test('Pending stake referrals use one job per friend and share the direct issuance cap when claimed', async () => {
+test('Wallet stake referrals use one job per friend and share one round cap', async () => {
   const db = createSqliteD1(MIGRATIONS);
   const cards = new D1QuestCardEngine({ db });
-  const identity = new D1IdentityStore({ db });
   const rewards = new D1V17RewardEngine({ db });
-  const base = { roundId: 31, referrerWallet: W_REF, stakeRaw: String(200_000n * A9_RAW), questCardEngine: cards, identityStore: identity };
-  const referrals = await Promise.all([W_BUYER, W_USER].map((refereeWallet) =>
+  const base = { roundId: 31, referrerWallet: W_REF, stakeRaw: String(200_000n * A9_RAW), questCardEngine: cards };
+  const refs = [W_BUYER, W_USER, '0:' + '77'.repeat(32)];
+  const referrals = await Promise.all(refs.map((refereeWallet) =>
     rewards.settleStakeReferral({ ...base, refereeWallet }, 1000)));
-  assert.ok(referrals.every((referral) => referral.status === 'PENDING_BIND'));
+  assert.ok(referrals.every((referral) => referral.status === 'CREDITED'));
   const jobs = await cards.listPromoJobs({ channel: 'STAKE_REFERRAL' });
-  assert.equal(new Set(jobs.map((job) => job.jobId)).size, 2);
-  const pending = await rewards.getUserStakeReferrals(W_REF);
-  assert.equal(pending.items[0].rewardMode, 'QUEST_CARDS');
-  assert.deepEqual(pending.items[0].cards.map(({ tier, count }) => [tier, count]), [['T3', 2]]);
-
-  await identity.bindVerifiedWallet('9401', W_REF, 1001);
-  await Promise.all([
-    rewards.settleStakeReferral({ ...base, refereeWallet: '0:' + '77'.repeat(32) }, 1002),
-    cards.claimPendingWalletPromoJobs({ userId: '9401', walletAddress: W_REF, nowSec: 1002 }),
-  ]);
-  const claimAgain = await cards.claimPendingWalletPromoJobs({ userId: '9401', walletAddress: W_REF, nowSec: 1003 });
-  assert.equal(claimAgain.claimed, 0);
-  assert.equal((await cards.listUserCards('9401')).cards.length, 3);
+  assert.equal(new Set(jobs.map((job) => job.jobId)).size, 3);
+  assert.ok(jobs.every((job) => job.recipientUserId === W_REF && job.status === 'COMPLETED'));
+  assert.equal((await cards.claimPendingWalletPromoJobs({ userId: W_REF, walletAddress: W_REF, nowSec: 1003 })).claimed, 0);
+  assert.equal((await cards.listUserCards(W_REF)).cards.length, 3);
   const cap = await db.prepare('SELECT used_t1_eq FROM v17_stake_referral_caps WHERE round_id = 31').first();
   assert.equal(cap.used_t1_eq, 300);
-
-  const rebound = await rewards.settleStakeReferral({
-    ...base, referrerWallet: '0:' + '88'.repeat(32), refereeWallet: '0:' + '99'.repeat(32), recipientUserId: '9401',
-  }, 1004);
-  assert.equal(rebound.mintedCards.length, 0, 'same inviter retains the round cap after changing wallets');
   const history = await rewards.getUserStakeReferrals(W_REF);
   assert.equal(history.items.length, 3);
   assert.ok(history.items.every((item) => item.status === 'CREDITED' && item.rewardMode === 'QUEST_CARDS'));
   assert.equal(history.items.reduce((n, item) => n + item.cards.reduce((sum, card) => sum + card.count, 0), 0), 3);
 });
 
-test('Wallet binding consumes the original mall reservation and retries quota-exhausted airdrops', async () => {
+test('Wallet delivery consumes the original mall reservation and retries quota-exhausted airdrops', async () => {
   const db = createSqliteD1(MIGRATIONS);
-  const identity = new D1IdentityStore({ db });
   const cards = new D1QuestCardEngine({ db });
   const rewards = new D1V17RewardEngine({ db });
-  const mall = new D1PresaleStore({ db, hotWalletAddress: HOT, open: true, identityStore: identity, questCardEngine: cards });
+  const mall = new D1PresaleStore({ db, hotWalletAddress: HOT, open: true, questCardEngine: cards });
   await cards.setPromoQuotaCap({ channel: 'CHEST_REFERRAL', tier: 'T2', capCount: 1 }, 1000);
   const order = await mall.createOrderIntent(W_BUYER, null, 1000, {
-    skuId: 'chest_silver', tgUserId: '9402', referrerId: W_REF,
+    skuId: 'chest_silver', tgUserId: W_BUYER, referrerId: W_REF,
   });
   await db.prepare("UPDATE presale_orders SET status = 'COMPLETED' WHERE order_id = ?").bind(order.orderId).run();
-  await cards.processPendingPromoJobs({ nowSec: 1001, identityStore: identity });
-  assert.equal((await cards.getPromoJob('CHEST_REFERRAL', order.orderId)).errorDetail, 'UNRESOLVABLE_RECIPIENT');
-  const draw = await rewards.drawRoundAirdrop({
-    roundId: 32, participants: [W_REF], seedHash: 'seed-32', questCardEngine: cards, identityStore: identity,
-  }, 1001);
-  assert.equal(draw.status, 'PENDING_BIND');
-  await cards.setPromoQuotaCap({ channel: 'ROUND_AIRDROP', tier: 'T2', capCount: 0 }, 1001);
-  await identity.bindVerifiedWallet('9403', W_REF, 1002);
   const notices = [];
   const broadcaster = { notifyReferralCardReward: async (notice) => { notices.push(notice); } };
-  const claim = () => cards.claimPendingWalletPromoJobs({ userId: '9403', walletAddress: W_REF, broadcaster, nowSec: 1003 });
-  assert.equal((await claim()).claimed, 1);
+  assert.equal((await cards.processPendingPromoJobs({ nowSec: 1001, broadcaster })).completed, 1);
   assert.equal(notices.length, 1);
   assert.equal(notices[0].order.skuId, 'chest_silver');
   const quota = await cards.getPromoQuota('CHEST_REFERRAL', 'T2');
   assert.equal(quota.reservedCount, 0);
   assert.equal(quota.mintedCount, 1);
   assert.equal((await mall.getOrderReservation(order.orderId)).promoCardStatus, 'MINTED');
+  await cards.setPromoQuotaCap({ channel: 'ROUND_AIRDROP', tier: 'T2', capCount: 0 }, 1002);
+  await assert.rejects(rewards.drawRoundAirdrop({
+    roundId: 32, participants: [W_REF], seedHash: 'seed-32', questCardEngine: cards,
+  }, 1002), { code: 'PROMO_CARD_QUOTA_EXHAUSTED' });
   assert.equal((await cards.getPromoJob('ROUND_AIRDROP', 'airdrop:32')).status, 'EXHAUSTED');
+  const claim = () => cards.claimPendingWalletPromoJobs({ userId: W_REF, walletAddress: W_REF, nowSec: 1003 });
+  assert.equal((await claim()).claimed, 0);
   await cards.setPromoQuotaCap({ channel: 'ROUND_AIRDROP', tier: 'T2', capCount: 1 }, 1004);
   assert.equal((await claim()).claimed, 1);
   assert.equal((await claim()).claimed, 0);

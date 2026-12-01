@@ -548,8 +548,8 @@ export class TelegramBroadcaster {
     if (!this._canSend() || !chest?.chestId || !chest?.ownerUserId) {
       return { skipped: true, reason: 'DISABLED', sentCount: 0 };
     }
-    const ownerTgId = String(chest.ownerUserId).trim();
-    if (!/^\d{1,20}$/.test(ownerTgId)) return { skipped: true, reason: 'NO_TG_RECIPIENT', sentCount: 0 };
+    const ownerTgId = await this._recipientTelegramId(chest.ownerUserId);
+    if (!ownerTgId) return { skipped: true, reason: 'NO_TG_RECIPIENT', sentCount: 0 };
     const cur = Number(chest.currentAssists || 0);
     const req = Number(chest.requiredAssists || 0);
     const left = Math.max(0, req - cur);
@@ -600,11 +600,18 @@ export class TelegramBroadcaster {
     let retryAfterSec = null;
     for (let i = 0; i < pending.length; i += 1) {
       const rec = pending[i];
-      if (!rec?.tgUserId || !/^\d{1,20}$/.test(String(rec.tgUserId))) continue;
+      if (!rec?.tgUserId) continue;
+      const chatId = await this._recipientTelegramId(rec.tgUserId);
+      if (!chatId) {
+        if (typeof this.socialStore.markWarmupReminded === 'function') {
+          await this.socialStore.markWarmupReminded(rId, rec.tgUserId, nowSec);
+        }
+        continue;
+      }
       if (i > 0 && this.delayMs > 0) await sleep(this.delayMs);
       try {
         await this._sendTelegram({
-          chatId: String(rec.tgUserId),
+          chatId,
           text: [
             `你预约的第 #${rId} 轮已正式开启！`,
             `头矿 6H · 5% 轻止损窗口开放中（全员 1:1 平分奖池）· 目标底价 ${targetUsd}${poolPart}`,
@@ -902,11 +909,17 @@ export class TelegramBroadcaster {
     };
   }
 
+  async _recipientTelegramId(userId) {
+    const key = String(userId || '').trim();
+    if (/^\d{1,20}$/.test(key)) return key;
+    return await this.identityStore?.getTelegramUserIdByWallet?.(key) || null;
+  }
+
   /** ⑨ 购箱返佣冲关卡发放成功私聊通知（去重键 comm_card:<sourceRef>） */
   async notifyReferralCardReward({ order = null, recipientUserId, cards = [], sourceRef = '', nowSec = Math.floor(Date.now() / 1000) }) {
     if (!this._canSend()) return { skipped: true, reason: 'DISABLED', sentCount: 0 };
-    const uid = String(recipientUserId || '').trim();
-    if (!/^\d{1,20}$/.test(uid)) return { skipped: true, reason: 'NO_TG_RECIPIENT', sentCount: 0 };
+    const uid = await this._recipientTelegramId(recipientUserId);
+    if (!uid) return { skipped: true, reason: 'NO_TG_RECIPIENT', sentCount: 0 };
     const cardSummary = (Array.isArray(cards) ? cards : [])
       .map((c) => `${c.count}×${c.tier}${c.tradable ? '（可交易）' : '（绑定）'}`)
       .join(' + ');

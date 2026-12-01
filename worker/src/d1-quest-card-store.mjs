@@ -3,7 +3,7 @@
 // PK-enforced txHash replay prevention, voucher freeze on lock, payment-submitted protection,
 // persistent chest drop plans, stake intent TTL/cancel, and SQL-indexed market pagination.
 
-import { addressAliases, addressKey } from './ton-address.mjs';
+import { addressAliases, addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { D1V17RewardEngine } from './v17-rewards.mjs';
 import { randomHex } from './auth.mjs';
 import {
@@ -405,11 +405,29 @@ export class D1QuestCardEngine {
     if (!uid) throw new QuestCardError('BAD_REQUEST', 'userId required', 400);
     const wKey = walletAddress ? addressKey(walletAddress) : null;
 
+    const existingClaim = await this.db.prepare(
+      'SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ? OR wallet_key = ? LIMIT 1',
+    ).bind(uid, wKey).first();
+    if (existingClaim) {
+      const existing = await this.db.prepare(
+        "SELECT * FROM quest_cards WHERE owner_user_id = ? AND source_kind = 'NEWBIE_FREE' ORDER BY created_at ASC",
+      ).bind(uid).all();
+      const cards = (existing?.results || []).map(mapCardRow);
+      return { claimed: false, alreadyClaimed: true, count: cards.length, cards };
+    }
     const spec = QUEST_CARD_TIERS.T1;
     const stmts = [
       this.db
         .prepare('INSERT INTO quest_card_newbie_claims (user_id, wallet_key, card_count, claimed_at) VALUES (?, ?, ?, ?)')
         .bind(uid, wKey, NEWBIE_FREE_CARD_COUNT, nowSec),
+      this.db.prepare(
+        `UPDATE quest_card_promo_quotas SET minted_count = minted_count + ?, updated_at = ?
+         WHERE channel = 'NEWBIE_FREE' AND tier = 'T1' AND reserved_count + minted_count + ? <= cap_count`,
+      ).bind(NEWBIE_FREE_CARD_COUNT, nowSec, NEWBIE_FREE_CARD_COUNT),
+      this.db.prepare(
+        `INSERT INTO quest_card_events(event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+         VALUES (?, NULL, CASE WHEN changes() = 1 THEN 'PROMO_QUOTA_DEBIT' END, ?, ?, ?)`,
+      ).bind(`qce_${randomHex(6)}`, uid, JSON.stringify({ channel: 'NEWBIE_FREE', count: NEWBIE_FREE_CARD_COUNT }), nowSec),
     ];
     for (let i = 0; i < NEWBIE_FREE_CARD_COUNT; i += 1) {
       const cid = `qc_${randomHex(6)}`;
@@ -436,6 +454,7 @@ export class D1QuestCardEngine {
         const cards = (existing?.results || []).map(mapCardRow);
         return { claimed: false, alreadyClaimed: true, count: cards.length, cards };
       }
+      if (isNotNullAbortError(e)) throw new QuestCardError('PROMO_CARD_QUOTA_EXHAUSTED', '新人冲关卡渠道额度已用完', 503);
       throw e;
     }
 
@@ -1357,7 +1376,7 @@ export class D1QuestCardEngine {
           ? await this._chestReferralReservation(row.source_ref, specs)
           : {};
         const extraPostStatements = row.channel === 'ROUND_AIRDROP'
-          ? [this.db.prepare("UPDATE round_jackpot_draws SET status = 'CREDITED' WHERE round_id = ? AND status = 'PENDING_BIND'")
+          ? [this.db.prepare("UPDATE round_jackpot_draws SET status = 'CREDITED' WHERE round_id = ? AND status IN ('PENDING', 'PENDING_BIND')")
               .bind(Number(row.source_ref.slice('airdrop:'.length)))]
           : [];
         const out = await this.issuePromoCards({
@@ -1424,21 +1443,17 @@ export class D1QuestCardEngine {
         continue;
       }
       let uid = String(row.recipient_user_id || '').trim();
-      let walletAddress = null;
-      if (!/^\d{1,20}$/.test(uid)) {
-        if (identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
-          const resolved = await identityStore.getTelegramUserIdByWallet(uid).catch(() => null);
-          if (resolved) {
-            walletAddress = uid;
-            uid = String(resolved);
-          } else {
-            await markReview('UNRESOLVABLE_RECIPIENT');
-            continue;
-          }
-        } else {
-          await markReview('UNRESOLVABLE_RECIPIENT');
-          continue;
-        }
+      let walletAddress = normalizeTonAddress(uid);
+      if (walletAddress) {
+        uid = walletAddress;
+      } else if (/^\d{1,20}$/.test(uid) && identityStore?.getBinding) {
+        const binding = await identityStore.getBinding(uid, nowSec, { promotePending: false }).catch(() => null);
+        walletAddress = binding?.pending ? null : normalizeTonAddress(binding?.walletAddress);
+        if (walletAddress) uid = walletAddress;
+      }
+      if (!walletAddress) {
+        await markReview('UNRESOLVABLE_RECIPIENT');
+        continue;
       }
       const dupCard = await this.db
         .prepare('SELECT card_id FROM quest_cards WHERE source_kind = ? AND source_ref = ? LIMIT 1')

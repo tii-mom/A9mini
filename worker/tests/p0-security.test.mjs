@@ -14,7 +14,7 @@ import { PredictionEngine, ProgressionEngine, VOUCHER_TTL_MS } from '../src/grow
 import { TelegramBroadcaster, MemoryBroadcastLog, D1BroadcastLog, buildTeamDeepLink } from '../src/tg-broadcaster.mjs';
 import { parseDecimalUnits, formatUnits } from '../src/money.mjs';
 import { normalizeTonAddress, formatTonAddress, parseTonAddress } from '../src/ton-address.mjs';
-import { TEST_BOT_TOKEN, tgHeaders, createSqliteD1, FRESH_SCHEMA, MIGRATIONS, completePurchase, dumpDb, createMiniflareD1, makeV4R2Wallet, makeV5R1Wallet, signTonProof, PROOF_FIXTURES } from './helpers/test-env.mjs';
+import { TEST_BOT_TOKEN, tgHeaders, createSqliteD1, FRESH_SCHEMA, MIGRATIONS, completePurchase, dumpDb, createMiniflareD1, makeV4R2Wallet, makeV5R1Wallet, signTonProof, PROOF_FIXTURES, TEST_APP_ORIGIN, proveWalletSession } from './helpers/test-env.mjs';
 import { verifyTonProof, REBIND_DELAY_SEC, TON_PROOF_MAX_SKEW_SEC } from '../src/auth.mjs';
 import { inspectWalletStateInit, cellFromBits, serializeBoc, WALLET_TG_TRAMPOLINE_HASH } from '../src/ton-cell.mjs';
 import { TonCenterClient, encodeAddressSliceBoc, decodeAddressFromCellBoc } from '../src/toncenter.mjs';
@@ -34,7 +34,7 @@ const stateStore = {
   listRounds: () => [],
   getRound: () => null,
 };
-const ENV = { A9_PILOT_MODE: 'public', A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_TON_PROOF_DOMAINS: 'a9.example', A9_NETWORK: 'testnet', A9_ADMIN_TOKEN: 'adm-p0' };
+const ENV = { A9_PILOT_MODE: 'public', A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_NETWORK: 'testnet', A9_ADMIN_TOKEN: 'adm-p0' };
 
 function buildRouter(extra = {}) {
   const identityStore = extra.identityStore || new MemoryIdentityStore();
@@ -77,67 +77,49 @@ console.log('Running phase-1 P0 security tests...');
 // ---------------------------------------------------------------------------
 // Identity
 // ---------------------------------------------------------------------------
-await test('initData signed with a different bot token is rejected (forged Telegram identity)', async () => {
+await test('valid, invalid and expired Telegram credentials cannot establish an API session', async () => {
   const { route } = buildRouter();
-  const forged = await tgHeaders(777, { botToken: '999:ATTACKER', nowSec: 1000 });
-  const r = await route({ method: 'GET', pathname: '/api/me', headers: forged, nowSec: 1000 });
-  assert.equal(r.status, 401);
-  assert.equal(r.body.error.code, 'AUTH_INVALID');
-});
-
-await test('editing the user id inside correctly signed initData breaks the signature', async () => {
-  const { route } = buildRouter();
-  const h = await tgHeaders(1, { nowSec: 1000 });
-  const tampered = { authorization: h.authorization.replace(encodeURIComponent('"id":1,'), encodeURIComponent('"id":2,')) };
-  assert.notEqual(tampered.authorization, h.authorization);
-  const r = await route({ method: 'GET', pathname: '/api/me', headers: tampered, nowSec: 1000 });
-  assert.equal(r.status, 401);
-  const okr = await route({ method: 'GET', pathname: '/api/me', headers: h, nowSec: 1000 });
-  assert.equal(okr.status, 200);
-  assert.equal(okr.body.data.telegramUserId, '1');
-});
-
-await test('expired / future auth_date and missing initData are rejected; missing bot token fails closed', async () => {
-  const { route } = buildRouter();
-  const old = await tgHeaders(5, { authDate: 1000, nowSec: 1000 });
-  const r1 = await route({ method: 'GET', pathname: '/api/me', headers: old, nowSec: 1000 + 86400 + 1 });
-  assert.equal(r1.body.error.code, 'AUTH_EXPIRED');
-  const future = await tgHeaders(5, { authDate: 5000, nowSec: 1000 });
-  assert.equal((await route({ method: 'GET', pathname: '/api/me', headers: future, nowSec: 1000 })).status, 401);
-  assert.equal((await route({ method: 'GET', pathname: '/api/me', nowSec: 1000 })).body.error.code, 'AUTH_REQUIRED');
-  const noToken = createApiRouter({ env: {}, stateStore });
-  const r2 = await noToken({ method: 'GET', pathname: '/api/me', headers: await tgHeaders(5, { nowSec: 1000 }), nowSec: 1000 });
-  assert.equal(r2.status, 503);
-  // data-check-string must include every field but `hash` (incl. start_param), sorted by key.
+  const valid = await tgHeaders(1, { nowSec: 1000 });
+  const forged = await tgHeaders(1, { botToken: '999:WRONG', nowSec: 1000 });
+  const expired = await tgHeaders(1, { authDate: 1000 - 86401, nowSec: 1000 });
+  for (const headers of [valid, forged, expired]) {
+    const me = await route({ method: 'GET', pathname: '/api/me', headers, nowSec: 1000 });
+    assert.equal(me.status, 401);
+    assert.equal(me.body.error.code, 'AUTH_REQUIRED');
+  }
   const init = await signTelegramInitData({ auth_date: '1000', start_param: 'round_1', user: { id: 9 } }, TEST_BOT_TOKEN);
-  const v = await verifyTelegramInitData(init, TEST_BOT_TOKEN, { nowSec: 1000 });
-  assert.equal(v.startParam, 'round_1');
+  const decoded = await verifyTelegramInitData(init, TEST_BOT_TOKEN, { nowSec: 1000 });
+  assert.equal(decoded.startParam, 'round_1');
+  await assert.rejects(
+    verifyTelegramInitData(init.replace('round_1', 'round_2'), TEST_BOT_TOKEN, { nowSec: 1000 }),
+    { code: 'AUTH_INVALID' },
+  );
 });
 
 await test('client-supplied userId never selects the account (prediction bet / record / activation)', async () => {
-  const { route, predictionEngine, identityStore } = buildRouter();
-  await identityStore.bindWallet('4001', 'EQ_WALLET_4001', 900);
-  const h = await tgHeaders(4001, { nowSec: 1000 });
+  const { route, predictionEngine } = buildRouter();
+  const wallet = await makeV4R2Wallet();
+  const h = await proveWalletSession(route, wallet);
   const spoof = await route({ method: 'POST', pathname: '/api/prediction/bet', body: { roundId: 1, userId: '4002', side: 'PASS' }, headers: h, nowSec: 1000 });
   assert.equal(spoof.status, 403);
   const real = await route({ method: 'POST', pathname: '/api/prediction/bet', body: { roundId: 1, side: 'PASS' }, headers: h, nowSec: 1000 });
   assert.equal(real.status, 200);
-  assert.equal(real.body.data.userId, '4001');
+  assert.equal(real.body.data.userId, wallet.address);
   assert.equal(predictionEngine.getUserSummary('4002', 1).currentBet, null);
   const peek = await route({ method: 'GET', pathname: '/api/prediction/user/4002', headers: h, nowSec: 1000 });
   assert.equal(peek.status, 403);
-  const anonBet = await route({ method: 'POST', pathname: '/api/prediction/bet', body: { roundId: 1, userId: '4003', side: 'PASS' }, nowSec: 1000 });
+  const anonBet = await route({ method: 'POST', pathname: '/api/prediction/bet', body: { roundId: 1, userId: '4003', side: 'PASS' }, headers: { origin: TEST_APP_ORIGIN }, nowSec: 1000 });
   assert.equal(anonBet.status, 401);
 });
 
 await test('unverified wallet cannot read or act on private assets; public on-chain view hides private parts', async () => {
   const { route, promoEngine } = buildRouter();
   promoEngine.creditReward('EQ_VICTIM', 5_000_000_000_000n);
-  const h = await tgHeaders(5001, { nowSec: 1000 });
+  const h = { ...await tgHeaders(5001, { nowSec: 1000 }), origin: TEST_APP_ORIGIN };
   for (const path of ['/api/presale/orders/EQ_VICTIM', '/api/presale/quota/EQ_VICTIM', '/api/promo/balance/EQ_VICTIM']) {
     const r = await route({ method: 'GET', pathname: path, headers: h, nowSec: 1000 });
-    assert.equal(r.status, 403, path);
-    assert.equal(r.body.error.code, 'WALLET_NOT_VERIFIED');
+    assert.equal(r.status, 401, path);
+    assert.equal(r.body.error.code, 'AUTH_REQUIRED');
   }
   const anon = await route({ method: 'GET', pathname: '/api/promo/balance/EQ_VICTIM', nowSec: 1000 });
   assert.equal(anon.status, 401);
@@ -146,41 +128,42 @@ await test('unverified wallet cannot read or act on private assets; public on-ch
   assert.equal(pub.body.data.privateDataVisible, false);
   assert.equal(pub.body.data.promo, null);
   const intent = await route({ method: 'POST', pathname: '/api/promo/intent', body: { walletAddress: 'EQ_VICTIM' }, headers: h, nowSec: 1000 });
-  assert.equal(intent.status, 403);
+  assert.equal(intent.status, 401);
 });
 
 await test('user A cannot read, claim or order with user B\'s wallet (body / path wallet ignored)', async () => {
-  const { route, identityStore, promoEngine, presaleEngine } = buildRouter();
-  await identityStore.bindWallet('6001', 'EQ_WALLET_A', 900);
-  await identityStore.bindWallet('6002', 'EQ_WALLET_B', 900);
-  promoEngine.creditReward('EQ_WALLET_B', 7_000_000_000_000n);
-  const hA = await tgHeaders(6001, { nowSec: 1000 });
-  assert.equal((await route({ method: 'GET', pathname: '/api/promo/balance/EQ_WALLET_B', headers: hA, nowSec: 1000 })).status, 403);
-  assert.equal((await route({ method: 'GET', pathname: '/api/presale/orders/EQ_WALLET_B', headers: hA, nowSec: 1000 })).status, 403);
-  assert.equal((await route({ method: 'POST', pathname: '/api/presale/intent', body: { walletAddress: 'EQ_WALLET_B', skuId: 'chest_silver' }, headers: hA, nowSec: 1000 })).status, 403);
-  assert.equal((await route({ method: 'POST', pathname: '/api/promo/intent', body: { walletAddress: 'EQ_WALLET_B' }, headers: hA, nowSec: 1000 })).status, 403);
+  const { route, promoEngine, presaleEngine } = buildRouter();
+  const a = await makeV4R2Wallet();
+  const b = await makeV4R2Wallet();
+  promoEngine.creditReward(b.address, 7_000_000_000_000n);
+  const hA = await proveWalletSession(route, a);
+  assert.equal((await route({ method: 'GET', pathname: `/api/promo/balance/${encodeURIComponent(b.address)}`, headers: hA, nowSec: 1000 })).status, 403);
+  assert.equal((await route({ method: 'GET', pathname: `/api/presale/orders/${encodeURIComponent(b.address)}`, headers: hA, nowSec: 1000 })).status, 403);
+  assert.equal((await route({ method: 'POST', pathname: '/api/presale/intent', body: { walletAddress: b.address, skuId: 'chest_silver' }, headers: hA, nowSec: 1000 })).status, 403);
+  assert.equal((await route({ method: 'POST', pathname: '/api/promo/intent', body: { walletAddress: b.address }, headers: hA, nowSec: 1000 })).status, 403);
   // B's historical claim id is not visible to A, and POST /api/promo/intent is retired (410 PROMO_A9_RETIRED)
-  const hB = await tgHeaders(6002, { nowSec: 1000 });
+  const hB = await proveWalletSession(route, b);
   const retiredB = await route({ method: 'POST', pathname: '/api/promo/intent', body: {}, headers: hB, nowSec: 1000 });
   assert.equal(retiredB.status, 410);
   assert.equal(retiredB.body.error.code, 'PROMO_A9_RETIRED');
-  const legacyClaimB = promoEngine.createClaimIntent('EQ_WALLET_B', 950);
+  const legacyClaimB = promoEngine.createClaimIntent(b.address, 950);
   const peek = await route({ method: 'GET', pathname: `/api/promo/claim/${legacyClaimB.claimId}`, headers: hA, nowSec: 1000 });
   assert.equal(peek.status, 404);
   // A's own order goes to A's bound wallet even with no wallet in the body
   const own = await route({ method: 'POST', pathname: '/api/presale/intent', body: { skuId: 'chest_silver' }, headers: hA, nowSec: 1000 });
   assert.equal(own.status, 200);
-  assert.equal(own.body.data.walletAddress, 'EQ_WALLET_A');
-  assert.equal((await presaleEngine.listOrders('EQ_WALLET_B')).length, 0);
+  assert.equal(own.body.data.walletAddress, a.address);
+  assert.equal((await presaleEngine.listOrders(b.address)).length, 0);
 });
 
 await test('pilot gates new intents by signed identity while existing orders settle and refund', async () => {
-  const env = { ...ENV, A9_PILOT_MODE: 'allowlist', A9_PILOT_ALLOWLIST_TG_IDS: '6001, 6002' };
-  const { route, identityStore, presaleEngine, promoEngine } = buildRouter({ env });
-  const wallet = 'EQ_PILOT';
-  await identityStore.bindWallet('6001', wallet, 900);
+  const account = await makeV4R2Wallet();
+  const wallet = account.address;
+  const env = { ...ENV, A9_PILOT_MODE: 'allowlist', A9_PILOT_ALLOWLIST_WALLETS: wallet };
+  const { route, presaleEngine, promoEngine } = buildRouter({ env });
+
   promoEngine.creditReward(wallet, 7000000000000n);
-  const headers = await tgHeaders(6001, { nowSec: 1000 });
+  const headers = await proveWalletSession(route, account);
   const call = (pathname, body = {}) => route({ method: 'POST', pathname, headers, body, nowSec: 1000 });
   const buy = () => call('/api/presale/intent', { skuId: 'chest_silver', telegramUserId: '6002' });
   const paid = await buy();
@@ -189,9 +172,9 @@ await test('pilot gates new intents by signed identity while existing orders set
   assert.equal(late.status, 200);
   assert.equal((await call('/api/promo/intent')).status, 410);
   for (const [mode, ids] of [[undefined, '6001'], ['invalid', '6001'], ['allowlist', ''],
-    ['allowlist', '6001,broken'], ['allowlist', '6001,'], ['allowlist', '60010,6002']]) {
+    ['allowlist', `${wallet},broken`], ['allowlist', `${wallet},`], ['allowlist', '60010,6002']]) {
     env.A9_PILOT_MODE = mode;
-    env.A9_PILOT_ALLOWLIST_TG_IDS = ids;
+    env.A9_PILOT_ALLOWLIST_WALLETS = ids;
     assert.equal((await buy()).body.error.code, 'PILOT_ACCESS_DENIED');
     assert.equal((await call('/api/promo/intent', { telegramUserId: '6002' })).body.error.code, 'PROMO_A9_RETIRED');
   }
@@ -208,34 +191,35 @@ await test('pilot gates new intents by signed identity while existing orders set
     verifier: async () => ({ state: 'CONFIRMED' }) });
   assert.equal((await presaleEngine.getOrder(late.body.data.orderId)).status, PRESALE_STATUS.REFUNDED);
   env.A9_PILOT_MODE = 'public';
-  env.A9_PILOT_ALLOWLIST_TG_IDS = '';
+  env.A9_PILOT_ALLOWLIST_WALLETS = '';
   assert.equal((await buy()).status, 200);
 });
 
 await test('repeated referral submissions keep the first-touch referrer; self-referral ignored', async () => {
-  const { route, socialStore, identityStore } = buildRouter();
-  await identityStore.bindWallet('7001', 'EQ_WALLET_7001', 900);
-  await identityStore.bindWallet('7002', 'EQ_WALLET_7002', 900);
-  const h = await tgHeaders(7001, { nowSec: 1000 });
-  await route({ method: 'POST', pathname: '/api/prediction/bet', body: { roundId: 1, side: 'PASS', referrerId: '7100' }, headers: h, nowSec: 1000 });
-  await route({ method: 'POST', pathname: '/api/prediction/bet', body: { roundId: 2, side: 'PASS', referrerId: '7200' }, headers: h, nowSec: 1001 });
-  assert.equal(socialStore.getReferrer('7001'), '7100');
-  const h2 = await tgHeaders(7002, { nowSec: 1000 });
-  await route({ method: 'POST', pathname: '/api/prediction/bet', body: { roundId: 1, side: 'PASS', referrerId: '7002' }, headers: h2, nowSec: 1000 });
-  assert.equal(socialStore.getReferrer('7002'), null);
+  const { route, socialStore } = buildRouter();
+  const wallets = await Promise.all([makeV4R2Wallet(), makeV4R2Wallet(), makeV4R2Wallet()]);
+  const [guest, first, second] = await Promise.all(wallets.map((wallet) => proveWalletSession(route, wallet)));
+  const me = async (headers) => (await route({ method: 'GET', pathname: '/api/me', headers, nowSec: 1000 })).body.data;
+  const attribute = (headers, ref) => route({ method: 'POST', pathname: '/api/referral/attribution', headers, body: { ref }, nowSec: 1000 });
+  assert.equal((await attribute(second, (await me(second)).referralCode)).body.data.referrerId, null);
+  await attribute(guest, (await me(first)).referralCode);
+  await attribute(guest, (await me(second)).referralCode);
+  assert.equal(socialStore.getReferrer(wallets[0].address), wallets[1].address);
 });
 
 await test('non-captain cannot bind a team group; a typed @handle is reported as verifying, never bound', async () => {
-  const { route, identityStore } = buildRouter();
-  await identityStore.bindWallet('8001', 'EQ_CAPTAIN', 900);
-  await identityStore.bindWallet('8002', 'EQ_INTRUDER', 900);
-  const cap = await route({ method: 'POST', pathname: '/api/team/bind-tg', body: { teamId: 'T1', name: 'Alpha', tgGroupHandle: '@alpha' }, headers: await tgHeaders(8001, { nowSec: 1000 }), nowSec: 1000 });
+  const { route } = buildRouter();
+  const captain = await makeV4R2Wallet();
+  const intruder = await makeV4R2Wallet();
+  const captainHeaders = await proveWalletSession(route, captain);
+  const intruderHeaders = await proveWalletSession(route, intruder);
+  const cap = await route({ method: 'POST', pathname: '/api/team/bind-tg', body: { teamId: 'T1', name: 'Alpha', tgGroupHandle: '@alpha' }, headers: captainHeaders, nowSec: 1000 });
   assert.equal(cap.status, 200);
   assert.equal(cap.body.data.bindStatus, 'verifying');
-  assert.equal(cap.body.data.captainWallet, 'EQ_CAPTAIN');
-  const intr = await route({ method: 'POST', pathname: '/api/team/bind-tg', body: { teamId: 'T1', captainWallet: 'EQ_CAPTAIN', tgGroupHandle: '@evil' }, headers: await tgHeaders(8002, { nowSec: 1000 }), nowSec: 1000 });
+  assert.equal(cap.body.data.captainWallet, captain.address);
+  const intr = await route({ method: 'POST', pathname: '/api/team/bind-tg', body: { teamId: 'T1', captainWallet: captain.address, tgGroupHandle: '@evil' }, headers: intruderHeaders, nowSec: 1000 });
   assert.notEqual(intr.status, 200);
-  const intr2 = await route({ method: 'POST', pathname: '/api/team/bind-tg', body: { teamId: 'T1', tgGroupHandle: '@evil' }, headers: await tgHeaders(8002, { nowSec: 1000 }), nowSec: 1000 });
+  const intr2 = await route({ method: 'POST', pathname: '/api/team/bind-tg', body: { teamId: 'T1', tgGroupHandle: '@evil' }, headers: intruderHeaders, nowSec: 1000 });
   assert.notEqual(intr2.status, 200);
 });
 
@@ -337,117 +321,46 @@ await test('ton_proof W5 (v5r1): enforces wallet_id networkGlobalId (-239 vs -3)
   );
 });
 
-async function proofFlow(route, h, w, now, extra = {}) {
-  const payload = (await route({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: h, nowSec: now })).body.data.payload;
-  const proof = await signTonProof(w, { payload, timestamp: now, ...(extra.sign || {}) });
-  return route({ method: 'POST', pathname: '/api/auth/ton-proof/verify', body: { address: w.address, network: '-3', publicKey: w.pubHex, proof, purpose: extra.purpose }, headers: h, nowSec: now });
-}
-
-await test('ton_proof API: single-use payload, bound to the requesting Telegram user, wallet bound once; payload replay / foreign payload / wrong key / double-binding refused', async () => {
-  const walletA = await makeV4R2Wallet();
-  const walletB = await makeV4R2Wallet();
+await test('wallet proof is tied to the browser attempt and a new login revokes only that browser session', async () => {
   for (const backend of ['memory', 'd1-sqlite']) {
     const identityStore = backend === 'memory' ? new MemoryIdentityStore() : new D1IdentityStore({ db: createSqliteD1(FRESH_SCHEMA) });
     const { route } = buildRouter({ identityStore });
-    const now = 10_000;
-    const hA = await tgHeaders(9001, { nowSec: now });
-    const hB = await tgHeaders(9002, { nowSec: now });
-    const ok = await proofFlow(route, hA, walletA, now);
-    assert.equal(ok.status, 200, backend + JSON.stringify(ok.body));
-    assert.equal(ok.body.data.status, 'BOUND');
-    assert.equal((await route({ method: 'GET', pathname: '/api/me', headers: hA, nowSec: now })).body.data.wallet.address, walletA.address);
+    const first = await makeV4R2Wallet();
+    const second = await makeV4R2Wallet();
+    const nowSec = 10_000;
+    const origin = TEST_APP_ORIGIN;
+    const issue = (headers = { origin }) => route({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers, nowSec });
+    const verify = (headers, body) => route({ method: 'POST', pathname: '/api/auth/ton-proof/verify', headers, body, nowSec });
+    const a = await issue();
+    const b = await issue();
+    const attempt = (response) => response.cookies[0].split(';')[0];
+    const hA = { origin, cookie: attempt(a) };
+    const hB = { origin, cookie: attempt(b) };
+    const payload = a.body.data.payload;
+    const proof = await signTonProof(first, { payload, domain: 'app.a9.lat', timestamp: nowSec });
+    const input = { address: first.address, network: '-3', proof, publicKey: first.pubHex };
+    assert.equal((await verify(hB, input)).body.error.code, 'PROOF_INVALID');
+    const wrongKey = await signTonProof(first, { payload, domain: 'app.a9.lat', timestamp: nowSec, key: second.kp.privateKey });
+    assert.equal((await verify(hA, { ...input, proof: wrongKey })).body.error.code, 'PROOF_INVALID');
+    assert.equal((await verify(hA, { ...input, network: '-239' })).body.error.code, 'PROOF_WRONG_NETWORK');
+    const login = await verify(hA, input);
+    assert.equal(login.status, 200);
+    assert.equal((await verify(hA, input)).body.error.code, 'PROOF_INVALID');
 
-    // Replay of an already consumed payload
-    const p1 = (await route({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: hA, nowSec: now })).body.data.payload;
-    const proof1 = await signTonProof(walletA, { payload: p1, timestamp: now });
-    const body1 = { address: walletA.address, network: '-3', publicKey: walletA.pubHex, proof: proof1 };
-    assert.equal((await route({ method: 'POST', pathname: '/api/auth/ton-proof/verify', body: body1, headers: hA, nowSec: now })).status, 200);
-    assert.equal((await route({ method: 'POST', pathname: '/api/auth/ton-proof/verify', body: body1, headers: hA, nowSec: now })).body.error.code, 'PROOF_INVALID');
-
-    // Payload issued to A cannot be used by B
-    const p2 = (await route({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: hA, nowSec: now })).body.data.payload;
-    const foreign = await route({ method: 'POST', pathname: '/api/auth/ton-proof/verify', body: { address: walletB.address, network: '-3', proof: await signTonProof(walletB, { payload: p2, timestamp: now }) }, headers: hB, nowSec: now });
-    assert.equal(foreign.body.error.code, 'PROOF_INVALID');
-
-    // Claiming wallet B with wallet A's private key (B's StateInit carries B's key)
-    const wrongKey = await proofFlow(route, hB, walletB, now, { sign: { key: walletA.kp.privateKey } });
-    assert.equal(wrongKey.body.error.code, 'PROOF_INVALID');
-
-    // Wrong network: wallet reports mainnet while server runs testnet
-    const p3 = (await route({ method: 'POST', pathname: '/api/auth/ton-proof/payload', headers: hB, nowSec: now })).body.data.payload;
-    const net = await route({ method: 'POST', pathname: '/api/auth/ton-proof/verify', body: { address: walletB.address, network: '-239', proof: await signTonProof(walletB, { payload: p3, timestamp: now }) }, headers: hB, nowSec: now });
-    assert.equal(net.body.error.code, 'PROOF_WRONG_NETWORK');
-
-    // Wallet A already bound to 9001 -> 9002 cannot take it, even with a valid signature
-    assert.equal((await proofFlow(route, hB, walletA, now)).status, 409);
-    // The removed proof-less unbind route no longer exists
-    assert.equal((await route({ method: 'POST', pathname: '/api/auth/wallet/unbind', headers: hA, nowSec: now })).status, 404);
+    const sessionA = { origin, cookie: attempt(login) };
+    const sessionB = await proveWalletSession(route, first, { nowSec });
+    const rotate = await issue(sessionA);
+    const rotatedProof = await signTonProof(second, { payload: rotate.body.data.payload, domain: 'app.a9.lat', timestamp: nowSec });
+    const rotated = await verify({ origin, cookie: `${sessionA.cookie}; ${attempt(rotate)}` }, {
+      address: second.address, network: '-3', proof: rotatedProof,
+    });
+    assert.equal(rotated.status, 200);
+    const me = (headers) => route({ method: 'GET', pathname: '/api/me', headers, nowSec });
+    assert.equal((await me(sessionA)).status, 401);
+    assert.equal((await me(sessionB)).body.data.walletAddress, first.address);
+    assert.equal((await me({ origin, cookie: attempt(rotated) })).body.data.walletAddress, second.address);
+    assert.equal((await route({ method: 'POST', pathname: '/api/auth/wallet/unbind', headers: sessionB, nowSec })).status, 404);
   }
-});
-
-await test('wallet switch is delayed and cancellable by the current wallet; unbind needs the current wallet; disconnect is not unbind', async () => {
-  for (const backend of ['memory', 'd1-sqlite']) {
-    const walletA = await makeV4R2Wallet();
-    const walletB = await makeV4R2Wallet();
-    const identityStore = backend === 'memory' ? new MemoryIdentityStore() : new D1IdentityStore({ db: createSqliteD1(FRESH_SCHEMA) });
-    const { route } = buildRouter({ identityStore });
-    const t0 = 20_000;
-    const H = (t) => tgHeaders(9101, { nowSec: t });
-    const me = async (t) => (await route({ method: 'GET', pathname: '/api/me', headers: await H(t), nowSec: t })).body.data.wallet;
-    assert.equal((await proofFlow(route, await H(t0), walletA, t0)).body.data.status, 'BOUND');
-
-    // Switch request with B -> pending; A stays the active wallet
-    const sw = await proofFlow(route, await H(t0 + 10), walletB, t0 + 10);
-    assert.equal(sw.body.data.status, 'PENDING_REBIND');
-    assert.equal((await me(t0 + 20)).address, walletA.address);
-    assert.equal((await me(t0 + 20)).pendingSwitch.address, walletB.address);
-
-    // Unbind / cancel with a proof from B (not the current wallet) is refused
-    assert.equal((await proofFlow(route, await H(t0 + 30), walletB, t0 + 30, { purpose: 'unbind' })).status, 403);
-    // Current wallet A cancels the switch
-    assert.equal((await proofFlow(route, await H(t0 + 40), walletA, t0 + 40, { purpose: 'cancel_rebind' })).body.data.status, 'REBIND_CANCELLED');
-    assert.equal((await me(t0 + REBIND_DELAY_SEC + 100)).address, walletA.address);
-
-    // Recovery path (A lost): request again and wait the delay -> B becomes active
-    const t1 = t0 + 1000;
-    assert.equal((await proofFlow(route, await H(t1), walletB, t1)).body.data.status, 'PENDING_REBIND');
-    assert.equal((await me(t1 + REBIND_DELAY_SEC - 1)).address, walletA.address);
-    const after = await me(t1 + REBIND_DELAY_SEC);
-    assert.equal(after.address, walletB.address);
-    assert.equal(after.pendingSwitch, null);
-
-    // Unbind with the current wallet (B) works
-    const t2 = t1 + REBIND_DELAY_SEC + 10;
-    assert.equal((await proofFlow(route, await H(t2), walletB, t2, { purpose: 'unbind' })).body.data.status, 'UNBOUND');
-    assert.equal(await me(t2 + 1), null);
-  }
-});
-
-await test('initData replay: a replayed (stolen) initData is valid until expiry but cannot redirect funds or rebind instantly', async () => {
-  const victimWallet = await makeV4R2Wallet();
-  const attackerWallet = await makeV4R2Wallet();
-  const pred = new PredictionEngine({ defaultPoolA9Raw: '10000000000000' });
-  const presale = new PresaleHotWalletEngine({ hotWalletAddress: HOT, open: true });
-  const { route, promoEngine } = buildRouter({ predictionEngine: pred, presaleEngine: presale });
-  const t0 = 30_000;
-  const stolen = await tgHeaders(9201, { nowSec: t0 }); // captured once, replayed below
-  assert.equal((await proofFlow(route, stolen, victimWallet, t0)).body.data.status, 'BOUND');
-  // Attacker replays the same initData within 24h and proves THEIR wallet -> only a pending switch
-  assert.equal((await proofFlow(route, stolen, attackerWallet, t0 + 3600)).body.data.status, 'PENDING_REBIND');
-  // Replayed initData cannot activate a historical reward in either wallet.
-  await completePurchase(presale, victimWallet.address, '4.99', t0);
-  pred.placeBet({ roundId: 1, userId: '9201', side: 'PASS' }, t0);
-  await pred.settleRoundBets(1, true, 18, '10000000000000', t0 * 1000);
-  const act = await route({ method: 'POST', pathname: '/api/prediction/activate', body: { walletAddress: attackerWallet.address }, headers: stolen, nowSec: t0 + 3700 });
-  assert.equal(act.status, 403); // claimed wallet != bound wallet
-  const act2 = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: stolen, nowSec: t0 + 3700 });
-  assert.equal(act2.status, 410);
-  assert.equal(act2.body.error.code, 'PROMO_A9_RETIRED');
-  assert.equal(promoEngine.getBalance(victimWallet.address).claimableRaw, '0');
-  assert.equal(promoEngine.getBalance(attackerWallet.address).claimableRaw, '0');
-  // The replayed initData itself stops working after 24h
-  const late = await route({ method: 'GET', pathname: '/api/me', headers: stolen, nowSec: t0 + 24 * 3600 + 1 });
-  assert.equal(late.body.error.code, 'AUTH_EXPIRED');
 });
 
 // ---------------------------------------------------------------------------
@@ -1358,8 +1271,8 @@ await test('D6: PresaleEngine defaults to closed; cf-worker refuses orders unles
 
   const db = createSqliteD1(FRESH_SCHEMA);
   const idStore = new D1IdentityStore({ db });
-  await idStore.bindWallet('9901', 'EQ_TRY_BUY', 1000);
-  const envClosed = {
+  const buyer = await makeV4R2Wallet();
+  const envClosed = { ...ENV,
     A9_PILOT_MODE: 'public',
     DB: db,
     A9_BOT_TOKEN: TEST_BOT_TOKEN,
@@ -1370,7 +1283,7 @@ await test('D6: PresaleEngine defaults to closed; cf-worker refuses orders unles
   assert.equal(cfg2.data.presaleHotWallet.open, false);
 
   const nowSec = Math.floor(Date.now() / 1000);
-  const hdrs = await tgHeaders(9901, { nowSec });
+  const hdrs = await proveWalletSession(buildRouter({ env: envClosed, identityStore: idStore }).route, buyer, { nowSec });
   const orderTry = await cfWorker.fetch(
     new Request('https://a9.example/api/presale/intent', {
       method: 'POST',
@@ -1682,14 +1595,12 @@ await test('TonCenter strict schema validation: empty/malformed stack, missing/w
 // P0-H: 商会访问边界（匿名拒绝、跨用户拒绝、成员不泄 tgChatId、会长本人可见）
 // ---------------------------------------------------------------------------
 await test('P0-H: GET /api/team/:wallet blocks anonymous & cross-user; hides tgChatId from non-captain members', async () => {
-  const { route, identityStore } = buildRouter();
-  await identityStore.bindWallet('8101', 'EQ_CAP_H', 900);
-  await identityStore.bindWallet('8102', 'EQ_MEM_H', 900);
-  await identityStore.bindWallet('8103', 'EQ_OUTSIDER_H', 900);
+  const { route } = buildRouter();
+  const [captain, member, outsider] = await Promise.all([makeV4R2Wallet(), makeV4R2Wallet(), makeV4R2Wallet()]);
 
-  const hCap = await tgHeaders(8101, { nowSec: 1000 });
-  const hMem = await tgHeaders(8102, { nowSec: 1000 });
-  const hOut = await tgHeaders(8103, { nowSec: 1000 });
+  const hCap = await proveWalletSession(route, captain);
+  const hMem = await proveWalletSession(route, member);
+  const hOut = await proveWalletSession(route, outsider);
   const hUnbound = await tgHeaders(8104, { nowSec: 1000 });
 
   await route({
@@ -1709,21 +1620,21 @@ await test('P0-H: GET /api/team/:wallet blocks anonymous & cross-user; hides tgC
   assert.equal(joinRes.status, 200);
   assert.equal('tgChatId' in joinRes.body.data, false);
 
-  assert.equal((await route({ method: 'GET', pathname: '/api/team/EQ_CAP_H', nowSec: 1002 })).status, 401);
-  assert.equal((await route({ method: 'GET', pathname: '/api/team/EQ_CAP_H', headers: hUnbound, nowSec: 1002 })).status, 403);
-  assert.equal((await route({ method: 'GET', pathname: '/api/team/EQ_CAP_H', headers: hOut, nowSec: 1002 })).status, 403);
-  assert.equal((await route({ method: 'GET', pathname: '/api/team/EQ_CAP_H', headers: hMem, nowSec: 1002 })).status, 403);
+  assert.equal((await route({ method: 'GET', pathname: `/api/team/${encodeURIComponent(captain.address)}`, nowSec: 1002 })).status, 401);
+  assert.equal((await route({ method: 'GET', pathname: `/api/team/${encodeURIComponent(captain.address)}`, headers: hUnbound, nowSec: 1002 })).status, 401);
+  assert.equal((await route({ method: 'GET', pathname: `/api/team/${encodeURIComponent(captain.address)}`, headers: hOut, nowSec: 1002 })).status, 403);
+  assert.equal((await route({ method: 'GET', pathname: `/api/team/${encodeURIComponent(captain.address)}`, headers: hMem, nowSec: 1002 })).status, 403);
 
-  const memView = await route({ method: 'GET', pathname: '/api/team/EQ_MEM_H', headers: hMem, nowSec: 1002 });
+  const memView = await route({ method: 'GET', pathname: `/api/team/${encodeURIComponent(member.address)}`, headers: hMem, nowSec: 1002 });
   assert.equal(memView.status, 200);
   assert.equal(memView.body.data.teamId, 'G-PRIV');
   assert.equal(memView.body.data.role, 'member');
   assert.equal('tgChatId' in memView.body.data, false);
 
-  const memUserView = await route({ method: 'GET', pathname: '/api/user/EQ_MEM_H', headers: hMem, nowSec: 1002 });
+  const memUserView = await route({ method: 'GET', pathname: `/api/user/${encodeURIComponent(member.address)}`, headers: hMem, nowSec: 1002 });
   assert.equal('tgChatId' in memUserView.body.data.team, false);
 
-  const capView = await route({ method: 'GET', pathname: '/api/team/EQ_CAP_H', headers: hCap, nowSec: 1002 });
+  const capView = await route({ method: 'GET', pathname: `/api/team/${encodeURIComponent(captain.address)}`, headers: hCap, nowSec: 1002 });
   assert.equal(capView.status, 200);
   assert.equal(capView.body.data.role, 'captain');
   assert.equal(capView.body.data.tgChatId, '-100999888777');
@@ -1732,16 +1643,16 @@ await test('P0-H: GET /api/team/:wallet blocks anonymous & cross-user; hides tgC
 await test('a submitted checkout does not reactivate the retired A9 prediction reward', async () => {
   const pred = new PredictionEngine({ defaultPoolA9Raw: '10000000000000' });
   const presale = new PresaleHotWalletEngine({ hotWalletAddress: HOT, open: true });
-  const { route, identityStore } = buildRouter({ predictionEngine: pred, presaleEngine: presale });
-  await identityStore.bindWallet('9501', 'EQ_HALFWAY', 900);
-  pred.placeBet({ roundId: 1, userId: '9501', side: 'PASS' }, 1000);
+  const { route } = buildRouter({ predictionEngine: pred, presaleEngine: presale });
+  const wallet = await makeV4R2Wallet();
+  pred.placeBet({ roundId: 1, userId: wallet.address, side: 'PASS' }, 1000);
   await pred.settleRoundBets(1, true, 18, '10000000000000', 1_000_000);
-  const o = await presale.createOrderIntent('EQ_HALFWAY', '4.99', 1000);
+  const o = await presale.createOrderIntent(wallet.address, '4.99', 1000);
   await presale.ingestInbound(inbound(o), 1001);
   await presale.queueConfirmedPayouts(1002);
   await presale.processPayouts(1003, { a9Broadcaster: async () => ({ txHash: 'sent' }) });
   assert.equal((await presale.getOrder(o.orderId)).status, PRESALE_STATUS.PAYOUT_SENT);
-  const r = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: await tgHeaders(9501, { nowSec: 1100 }), nowSec: 1100 });
+  const r = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: await proveWalletSession(route, wallet, { nowSec: 1100 }), nowSec: 1100 });
   assert.equal(r.status, 410);
   assert.equal(r.body.error.code, 'PROMO_A9_RETIRED');
 });
@@ -1773,7 +1684,7 @@ await test('admin anomaly API requires the admin token and resolves with an audi
 await test('Phase 3: Handbook Stamp progression loop (new user, consecutive check-ins, UTC boundary, idempotency, cross-user auth & strict asset isolation)', async () => {
   const runSuite = async (label, makeEngines) => {
     const { predictionEngine, progressionEngine, presaleEngine } = await makeEngines();
-    const { route, identityStore } = buildRouter({ predictionEngine, progressionEngine, presaleEngine });
+    const { route } = buildRouter({ predictionEngine, progressionEngine, presaleEngine });
 
     // Day 1: 2026-11-20 23:59:50 UTC
     const day1Sec = Math.floor(Date.UTC(2026, 10, 20, 23, 59, 50) / 1000);
@@ -1784,8 +1695,9 @@ await test('Phase 3: Handbook Stamp progression loop (new user, consecutive chec
     // Day 5 (missed Day 4!): 2026-11-24 08:00:00 UTC
     const day5Sec = Math.floor(Date.UTC(2026, 10, 24, 8, 0, 0) / 1000);
 
-    const hAlice1 = await tgHeaders(3301, { nowSec: day1Sec });
-    const hBob1 = await tgHeaders(3302, { nowSec: day1Sec });
+    const [alice, bob] = await Promise.all([makeV4R2Wallet(), makeV4R2Wallet()]);
+    const hAlice1 = await proveWalletSession(route, alice, { nowSec: day1Sec });
+    const hBob1 = await proveWalletSession(route, bob, { nowSec: day1Sec });
 
     // 1. 新用户初始状态
     const initRes = await route({ method: 'GET', pathname: '/api/progression/me', headers: hAlice1, nowSec: day1Sec });
@@ -1798,9 +1710,9 @@ await test('Phase 3: Handbook Stamp progression loop (new user, consecutive chec
     assert.equal(initRes.body.data.convertibleToA9, false);
 
     // 2. 越权防护：Bob 不能读取 Alice 的进度，也不能通过 body.userId 冒充 Alice 盖章
-    const bobPeek = await route({ method: 'GET', pathname: '/api/progression/user/3301', headers: hBob1, nowSec: day1Sec });
+    const bobPeek = await route({ method: 'GET', pathname: `/api/progression/user/${encodeURIComponent(alice.address)}`, headers: hBob1, nowSec: day1Sec });
     assert.equal(bobPeek.status, 403);
-    const bobSpoof = await route({ method: 'POST', pathname: '/api/progression/claim', headers: hBob1, body: { userId: '3301', taskKey: 'daily_checkin' }, nowSec: day1Sec });
+    const bobSpoof = await route({ method: 'POST', pathname: '/api/progression/claim', headers: hBob1, body: { userId: alice.address, taskKey: 'daily_checkin' }, nowSec: day1Sec });
     assert.equal(bobSpoof.status, 403);
 
     // 3. 未参与 0 GRAM 竞猜前，不可盖 daily_prediction 章，也不可领 ach_first_stamp
@@ -1825,7 +1737,6 @@ await test('Phase 3: Handbook Stamp progression loop (new user, consecutive chec
     assert.equal(c1Dup.body.error.code, 'ALREADY_CLAIMED');
 
     // 5. 参与 0 GRAM 12H 达标竞猜后，可盖 daily_prediction (+50 EXP)，再盖 daily_observe (+30 EXP) & daily_share (+40 EXP)，集齐 4 章后领取 daily_full_bonus (+80 EXP)
-    await identityStore.bindWallet('3301', 'EQ_ALICE_NO_CAP', day1Sec);
     const betRes = await route({ method: 'POST', pathname: '/api/prediction/bet', headers: hAlice1, body: { roundId: 1, side: 'PASS', guessSlots: 10 }, nowSec: day1Sec });
     assert.equal(betRes.status, 200);
 
@@ -1850,7 +1761,7 @@ await test('Phase 3: Handbook Stamp progression loop (new user, consecutive chec
     assert.equal((await route({ method: 'POST', pathname: '/api/progression/claim', headers: hAlice1, body: { taskKey: 'ach_first_stamp' }, nowSec: day1Sec })).body.error.code, 'ALREADY_CLAIMED');
 
     // 7. 跨 UTC 午夜边界（Day 2）+ 连续第 3 天（Day 3）解锁 ach_streak_3 (+120 EXP)
-    const hAlice2 = await tgHeaders(3301, { nowSec: day2Sec });
+    const hAlice2 = await proveWalletSession(route, alice, { nowSec: day2Sec });
     const d2View = await route({ method: 'GET', pathname: '/api/progression/me', headers: hAlice2, nowSec: day2Sec });
     assert.equal(d2View.body.data.dailyDoneCount, 0); // 新的一天日常印章重置
     assert.equal(d2View.body.data.checkinStreak, 1);  // 昨日已签，连签保持 1
@@ -1859,7 +1770,7 @@ await test('Phase 3: Handbook Stamp progression loop (new user, consecutive chec
     const c2 = await route({ method: 'POST', pathname: '/api/progression/claim', headers: hAlice2, body: { taskKey: 'daily_checkin' }, nowSec: day2Sec });
     assert.equal(c2.body.data.progression.checkinStreak, 2);
 
-    const hAlice3 = await tgHeaders(3301, { nowSec: day3Sec });
+    const hAlice3 = await proveWalletSession(route, alice, { nowSec: day3Sec });
     const c3 = await route({ method: 'POST', pathname: '/api/progression/claim', headers: hAlice3, body: { taskKey: 'daily_checkin' }, nowSec: day3Sec });
     assert.equal(c3.body.data.progression.checkinStreak, 3);
     assert.ok(c3.body.data.progression.unlockableAchievements.includes('ach_streak_3'));
@@ -1869,7 +1780,7 @@ await test('Phase 3: Handbook Stamp progression loop (new user, consecutive chec
     assert.equal(achStreak.body.data.expAwarded, 120);
 
     // 8. 断签测试（跳过 Day 4，在 Day 5 打卡时连签重置为 1）
-    const hAlice5 = await tgHeaders(3301, { nowSec: day5Sec });
+    const hAlice5 = await proveWalletSession(route, alice, { nowSec: day5Sec });
     const d5Before = await route({ method: 'GET', pathname: '/api/progression/me', headers: hAlice5, nowSec: day5Sec });
     assert.equal(d5Before.body.data.checkinStreak, 0);
     const c5 = await route({ method: 'POST', pathname: '/api/progression/claim', headers: hAlice5, body: { taskKey: 'daily_checkin' }, nowSec: day5Sec });
@@ -1917,10 +1828,9 @@ await test('Step 0 & Knife 2: Item shop/inventory fully removed (404), pure 1 GR
     const { route } = buildRouter({ predictionEngine, presaleEngine, promoEngine, socialStore, identityStore });
 
     const nowSec = 1_760_000_000;
-    await identityStore.bindWallet('4401', 'EQ_ROOKIE_K2', nowSec);
-    await identityStore.bindWallet('4402', 'EQ_WINNER_K2', nowSec);
-    const hRookie = await tgHeaders(4401, { nowSec });
-    const hWinner = await tgHeaders(4402, { nowSec });
+    const [rookie, winner] = await Promise.all([makeV4R2Wallet(), makeV4R2Wallet()]);
+    const hRookie = await proveWalletSession(route, rookie, { nowSec });
+    const hWinner = await proveWalletSession(route, winner, { nowSec });
 
     // 1. 确认所有商品道具与装扮匣接口均已彻底移除（404），/api/config 无 stickerPacks / cosmeticCatalog
     const cfg = await route({ method: 'GET', pathname: '/api/config', nowSec });
@@ -1981,13 +1891,13 @@ await test('Step 0 & Knife 2: Item shop/inventory fully removed (404), pure 1 GR
     const ord = (await route({ method: 'POST', pathname: '/api/presale/intent', headers: hRookie, body: { skuId: 'chest_silver' }, nowSec: nowSec + 140 })).body.data;
     assert.equal(ord.a9AmountRaw, '8000000000000');
     assert.equal(ord.skuId, 'chest_silver');
-    await presaleEngine.ingestInbound({ txHash: 'tx-k2-5g', finality: 'finalized', to: HOT, from: 'EQ_ROOKIE_K2', valueNano: ord.payTonNano, memo: ord.memo }, nowSec + 145);
+    await presaleEngine.ingestInbound({ txHash: 'tx-k2-5g', finality: 'finalized', to: HOT, from: rookie.address, valueNano: ord.payTonNano, memo: ord.memo }, nowSec + 145);
     await presaleEngine.queueConfirmedPayouts(nowSec + 146);
     await presaleEngine.processPayouts(nowSec + 147, { a9Broadcaster: async () => ({ txHash: 'out-k2-5g' }), verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }) });
     const actOk = await route({ method: 'POST', pathname: '/api/prediction/activate', headers: hRookie, body: {}, nowSec: nowSec + 150 });
     assert.equal(actOk.status, 410);
     assert.equal(actOk.body.error.code, 'PROMO_A9_RETIRED');
-    assert.equal((await promoEngine.getBalance('EQ_ROOKIE_K2')).claimableRaw, '0');
+    assert.equal((await promoEngine.getBalance(rookie.address)).claimableRaw, '0');
   };
 
   await runSuite('memory', async () => ({
@@ -2051,13 +1961,14 @@ await test('Phase 5: Guild TG group real permission verification (captain, bot-i
 
     const { route } = buildRouter({ socialStore, identityStore, telegramGroupVerifier });
     const nowSec = 1_760_100_000;
-    await identityStore.bindWallet('5501', 'EQ_CAP_P5', nowSec);
-    await identityStore.bindWallet('5502', 'EQ_MEM_P5', nowSec);
-    await identityStore.bindWallet('5503', 'EQ_CAP2_P5', nowSec);
+    const [captain, member, captain2] = await Promise.all([makeV4R2Wallet(), makeV4R2Wallet(), makeV4R2Wallet()]);
+    await identityStore.bindWallet('5501', captain.address, nowSec);
+    await identityStore.bindWallet('5502', member.address, nowSec);
+    await identityStore.bindWallet('5503', captain2.address, nowSec);
 
-    const hCap = await tgHeaders(5501, { nowSec });
-    const hMem = await tgHeaders(5502, { nowSec });
-    const hCap2 = await tgHeaders(5503, { nowSec });
+    const hCap = await proveWalletSession(route, captain, { nowSec });
+    const hMem = await proveWalletSession(route, member, { nowSec });
+    const hCap2 = await proveWalletSession(route, captain2, { nowSec });
 
     // 2. startapp 邀请归因：跨钱包别名自邀拦截、首次有效归因锁定、互邀环路拦截
     // 5501 尝试用自己的 TG ID 或自己已绑定的钱包 EQ_CAP_P5 自邀 -> bound 为 null, referrerId 为 null
@@ -2065,19 +1976,19 @@ await test('Phase 5: Guild TG group real permission verification (captain, bot-i
     assert.equal(selfTry1.body.data.bound, null, label);
     assert.equal(selfTry1.body.data.referrerId, null);
 
-    const selfTry2 = await route({ method: 'POST', pathname: '/api/referral/attribution', headers: hCap, body: { startapp: 'invite_EQ_CAP_P5' }, nowSec });
+    const selfTry2 = await route({ method: 'POST', pathname: '/api/referral/attribution', headers: hCap, body: { referrerId: captain.address }, nowSec });
     assert.equal(selfTry2.body.data.bound, null);
     assert.equal(selfTry2.body.data.referrerId, null);
 
     // 5502 首次通过 startapp: 'invite_G-P5_5501' 归因到 5501 -> 成功并同步绑定到 5502 及其钱包别名
     const attrOk = await route({ method: 'POST', pathname: '/api/referral/attribution', headers: hMem, body: { startapp: 'invite_G-P5_5501' }, nowSec });
     assert.equal(attrOk.status, 200);
-    assert.equal(attrOk.body.data.referrerId, '5501');
+    assert.equal(attrOk.body.data.referrerId, captain.address);
     assert.equal(attrOk.body.data.parsed.teamId, 'G-P5');
 
     // 5502 再次点击 5503 的邀请链接 -> 保持首次归因 5501 不变
     const attrSecond = await route({ method: 'POST', pathname: '/api/referral/attribution', headers: hMem, body: { startapp: 'invite_5503' }, nowSec });
-    assert.equal(attrSecond.body.data.referrerId, '5501');
+    assert.equal(attrSecond.body.data.referrerId, captain.address);
 
     // 5501 尝试反向归因给 5502 -> 防环路拦截，bound 为 null, referrerId 保持 null
     const mutualTry = await route({ method: 'POST', pathname: '/api/referral/attribution', headers: hCap, body: { startapp: 'invite_5502' }, nowSec });
@@ -2138,7 +2049,7 @@ await test('Phase 5: Guild TG group real permission verification (captain, bot-i
     mockTgState.botInGroup = false;
     const lostPermRes = await route({ method: 'POST', pathname: '/api/team/verify-tg', headers: hCap, body: { teamId: 'G-P5' }, nowSec: nowSec + 60 });
     assert.equal(lostPermRes.status, 400);
-    const teamAfterLost = await route({ method: 'GET', pathname: '/api/team/EQ_CAP_P5', headers: hCap, nowSec: nowSec + 61 });
+    const teamAfterLost = await route({ method: 'GET', pathname: `/api/team/${encodeURIComponent(captain.address)}`, headers: hCap, nowSec: nowSec + 61 });
     assert.equal(teamAfterLost.body.data.bindStatus, 'expired');
   };
 

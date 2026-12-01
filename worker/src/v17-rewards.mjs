@@ -209,11 +209,7 @@ export class V17RewardEngine {
       const usedCap = Number(this.stakeReferralCapUsed.get(capKey) || 0);
       const remainingCap = Math.max(0, STAKE_REFERRAL_MAX_T1_EQ_PER_ROUND - usedCap);
       const calc = computeStakeReferralCards(stakeBig.toString(), { remainingCapT1Eq: remainingCap });
-      let uid = recipientUserId ? String(recipientUserId).trim() : null;
-      if (!uid && identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
-        uid = await identityStore.getTelegramUserIdByWallet(pair.referrerWallet).catch(() => null);
-      }
-      if (!uid) uid = refKey;
+      const uid = normalizeTonAddress(pair.referrerWallet) || refKey;
       if (calc.truncated) {
         this.auditLogs.push({
           type: 'STAKE_REFERRAL_CAP_TRUNCATED',
@@ -386,11 +382,7 @@ export class V17RewardEngine {
         : await pickDeterministicAirdropWinner(rId, participants, seedHash);
       const jackpot = Boolean(isJackpot || String(airdropTier || '').toLowerCase() === 'jackpot');
       const cards = jackpot ? ROUND_AIRDROP_CARD_REWARDS.jackpot : ROUND_AIRDROP_CARD_REWARDS.normal;
-      let uid = recipientUserId ? String(recipientUserId).trim() : null;
-      if (!uid && identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
-        uid = await identityStore.getTelegramUserIdByWallet(picked.winnerWallet).catch(() => null);
-      }
-      if (!uid) uid = addressKey(picked.winnerWallet);
+      const uid = normalizeTonAddress(picked.winnerWallet) || addressKey(picked.winnerWallet);
       const issued = await questCardEngine.issuePromoCards(
         {
           channel: 'ROUND_AIRDROP',
@@ -653,7 +645,7 @@ export class D1V17RewardEngine {
       }
       const effectiveStake = pendingBind ? existing.referee_reward_raw : (stakeRaw ?? refereeStakeRaw ?? refereeRewardRaw);
       const stakeBig = parsePositiveBigInt(effectiveStake, 'stakeRaw');
-      let uid = recipientUserId ? String(recipientUserId).trim() : null;
+      let uid = normalizeTonAddress(pair.referrerWallet) || (recipientUserId ? String(recipientUserId).trim() : null);
       if (!uid && identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
         uid = await identityStore.getTelegramUserIdByWallet(pair.referrerWallet).catch(() => null);
       }
@@ -701,7 +693,7 @@ export class D1V17RewardEngine {
         };
       }
 
-      const capKey = `tg:${uid}`;
+      const capKey = normalizeTonAddress(uid) ? `wallet:${uid}` : `tg:${uid}`;
       for (let attempt = 0; attempt < 8; attempt += 1) {
         const curRow = await this.db
           .prepare('SELECT * FROM stake_referral_credits WHERE credit_id = ? LIMIT 1')
@@ -1052,19 +1044,25 @@ export class D1V17RewardEngine {
       throw new V17RewardError('BAD_ROUND_ID', 'roundId must be a positive integer');
     }
     if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
-      const existing = await this.db
-        .prepare('SELECT * FROM round_jackpot_draws WHERE round_id = ? LIMIT 1')
-        .bind(rId)
-        .first();
-      if (existing && String(existing.status) === 'CREDITED') {
+      const readDraw = () => this.db.prepare('SELECT * FROM round_jackpot_draws WHERE round_id = ? LIMIT 1')
+        .bind(rId).first();
+      let existing = await readDraw();
+      if (!existing) {
+        const picked = await pickDeterministicAirdropWinner(rId, participants, seedHash);
+        await this.db.prepare(
+          `INSERT OR IGNORE INTO round_jackpot_draws
+             (round_id, seed_hash, winner_wallet, prize_raw, status, created_at)
+           VALUES (?, ?, ?, '0', 'PENDING', ?)`,
+        ).bind(rId, String(seedHash).trim(), picked.winnerWallet, Number(nowSec)).run();
+        existing = await readDraw();
+      }
+      if (existing.status === 'CREDITED') {
         return { ...formatDrawRow(existing, { maskWinner: false }), duplicate: true, budgetExhausted: false, rewardMode: 'QUEST_CARDS' };
       }
-      const picked = existing
-        ? { winnerWallet: String(existing.winner_wallet) }
-        : await pickDeterministicAirdropWinner(rId, participants, seedHash);
+      const picked = { winnerWallet: String(existing.winner_wallet) };
       const jackpot = Boolean(isJackpot || String(airdropTier || '').toLowerCase() === 'jackpot');
       const cards = jackpot ? ROUND_AIRDROP_CARD_REWARDS.jackpot : ROUND_AIRDROP_CARD_REWARDS.normal;
-      let uid = recipientUserId ? String(recipientUserId).trim() : null;
+      let uid = normalizeTonAddress(picked.winnerWallet) || (recipientUserId ? String(recipientUserId).trim() : null);
       if (!uid && identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
         uid = await identityStore.getTelegramUserIdByWallet(picked.winnerWallet).catch(() => null);
       }
@@ -1077,7 +1075,7 @@ export class D1V17RewardEngine {
                VALUES (?, ?, ?, '0', 'PENDING_BIND', ?)
                ON CONFLICT(round_id) DO UPDATE SET status = 'PENDING_BIND' WHERE round_jackpot_draws.status != 'CREDITED'`,
             )
-            .bind(rId, String(seedHash).trim(), picked.winnerWallet, Number(nowSec)),
+            .bind(rId, existing.seed_hash, picked.winnerWallet, Number(nowSec)),
           this.db
             .prepare(
               `INSERT INTO quest_card_promo_jobs
@@ -1091,7 +1089,7 @@ export class D1V17RewardEngine {
         ]);
         return {
           roundId: rId,
-          seedHash: String(seedHash).trim(),
+          seedHash: existing.seed_hash,
           winnerWallet: picked.winnerWallet,
           prizeRaw: '0',
           status: 'PENDING_BIND',
@@ -1119,14 +1117,14 @@ export class D1V17RewardEngine {
                  VALUES (?, ?, ?, '0', 'CREDITED', ?)
                  ON CONFLICT(round_id) DO UPDATE SET status = 'CREDITED'`,
               )
-              .bind(rId, String(seedHash).trim(), picked.winnerWallet, Number(nowSec)),
+              .bind(rId, existing.seed_hash, picked.winnerWallet, Number(nowSec)),
           ],
         },
         nowSec,
       );
       return {
         roundId: rId,
-        seedHash: String(seedHash).trim(),
+        seedHash: existing.seed_hash,
         winnerWallet: picked.winnerWallet,
         prizeRaw: '0',
         status: 'CREDITED',

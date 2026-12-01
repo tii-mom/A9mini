@@ -12,7 +12,7 @@ import { V17RewardEngine, D1V17RewardEngine } from '../src/v17-rewards.mjs';
 import { SocialStore } from '../src/social-store.mjs';
 import { D1SocialStore } from '../src/d1-growth-store.mjs';
 import { MemoryIdentityStore, D1IdentityStore } from '../src/auth.mjs';
-import { createSqliteD1, MIGRATIONS, TEST_BOT_TOKEN, tgHeaders } from './helpers/test-env.mjs';
+import { createSqliteD1, MIGRATIONS, TEST_BOT_TOKEN, TEST_APP_ORIGIN, makeV5R1Wallet, proveWalletSession } from './helpers/test-env.mjs';
 
 const ADMIN_TOKEN = 'test-admin-secret-v17';
 const HOT_WALLET = '0:' + 'aa'.repeat(32);
@@ -31,7 +31,7 @@ function makeStateStore() {
 }
 
 function buildBackend(kind) {
-  const env = { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_ADMIN_TOKEN: ADMIN_TOKEN, A9_NETWORK: 'testnet' };
+  const env = { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_ADMIN_TOKEN: ADMIN_TOKEN, A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN };
   if (kind === 'd1') {
     const db = createSqliteD1(MIGRATIONS);
     const budgetLedger = new D1PromoBudgetLedger({ db });
@@ -69,18 +69,17 @@ function buildBackend(kind) {
 
 for (const kind of ['memory', 'd1']) {
   test(`[${kind}] 8% stake referral settle: idempotency, self-referral guard, auth isolation, and masking`, async () => {
-    const { router, promoEngine, budgetLedger, identityStore } = buildBackend(kind);
+    const { router, promoEngine, budgetLedger } = buildBackend(kind);
     const nowSec = 2000;
 
-    // Bind TG user 1001 -> WALLET_REFERRER, user 1002 -> WALLET_OTHER
-    await identityStore.bindVerifiedWallet('1001', WALLET_REFERRER, nowSec);
-    await identityStore.bindVerifiedWallet('1002', WALLET_OTHER, nowSec);
+    const referrer = await makeV5R1Wallet();
+    const other = await makeV5R1Wallet();
 
     // 1) Admin auth required
     const unauthAdmin = await router({
       method: 'POST',
       pathname: '/api/admin/v17/stake-referral/settle',
-      body: { roundId: 2, referrerWallet: WALLET_REFERRER, refereeWallet: WALLET_REFEREE_A, refereeRewardRaw: '100000000000000' },
+      body: { roundId: 2, referrerWallet: referrer.address, refereeWallet: WALLET_REFEREE_A, refereeRewardRaw: '100000000000000' },
       nowSec,
     });
     assert.equal(unauthAdmin.status, 401);
@@ -90,7 +89,7 @@ for (const kind of ['memory', 'd1']) {
       method: 'POST',
       pathname: '/api/admin/v17/stake-referral/settle',
       headers: { 'x-a9-admin-token': ADMIN_TOKEN },
-      body: { roundId: 2, referrerWallet: WALLET_REFERRER, refereeWallet: WALLET_REFERRER, refereeRewardRaw: '100000000000000' },
+      body: { roundId: 2, referrerWallet: referrer.address, refereeWallet: referrer.address, refereeRewardRaw: '100000000000000' },
       nowSec,
     });
     assert.equal(selfRes.status, 400);
@@ -101,7 +100,7 @@ for (const kind of ['memory', 'd1']) {
       method: 'POST',
       pathname: '/api/admin/v17/stake-referral/settle',
       headers: { 'x-a9-admin-token': ADMIN_TOKEN },
-      body: { roundId: 2, referrerWallet: WALLET_REFERRER, refereeWallet: WALLET_REFEREE_A, refereeRewardRaw: '100000000000000' },
+      body: { roundId: 2, referrerWallet: referrer.address, refereeWallet: WALLET_REFEREE_A, refereeRewardRaw: '100000000000000' },
       nowSec,
     });
     assert.equal(first.status, 200);
@@ -114,13 +113,13 @@ for (const kind of ['memory', 'd1']) {
       method: 'POST',
       pathname: '/api/admin/v17/stake-referral/settle',
       headers: { 'x-a9-admin-token': ADMIN_TOKEN },
-      body: { roundId: 2, referrerWallet: WALLET_REFERRER, refereeWallet: WALLET_REFEREE_A, refereeRewardRaw: '100000000000000' },
+      body: { roundId: 2, referrerWallet: referrer.address, refereeWallet: WALLET_REFEREE_A, refereeRewardRaw: '100000000000000' },
       nowSec: nowSec + 5,
     });
     assert.equal(dup.status, 200);
     assert.equal(dup.body.data.duplicate, true);
 
-    const bal = await promoEngine.getBalance(WALLET_REFERRER);
+    const bal = await promoEngine.getBalance(referrer.address);
     assert.equal(bal.claimableRaw, '8000000000000');
     const bucket = await budgetLedger.getBucket('stake_referral');
     assert.equal(bucket.spentRaw, '8000000000000');
@@ -130,7 +129,7 @@ for (const kind of ['memory', 'd1']) {
     assert.equal(anonMe.status, 401);
 
     // 6) Referrer queries own credits (refereeWallet masked); other user sees 0 items
-    const h1 = await tgHeaders(1001, { nowSec });
+    const h1 = await proveWalletSession(router, referrer, { nowSec });
     const me1 = await router({ method: 'GET', pathname: '/api/v17/stake-referral/me', headers: h1, nowSec });
     assert.equal(me1.status, 200);
     assert.equal(me1.body.data.bound, true);
@@ -140,7 +139,7 @@ for (const kind of ['memory', 'd1']) {
     assert.ok(me1.body.data.items[0].refereeWallet.includes('...'));
     assert.notEqual(me1.body.data.items[0].refereeWallet, WALLET_REFEREE_A);
 
-    const h2 = await tgHeaders(1002, { nowSec });
+    const h2 = await proveWalletSession(router, other, { nowSec });
     const me2 = await router({ method: 'GET', pathname: '/api/v17/stake-referral/me', headers: h2, nowSec });
     assert.equal(me2.status, 200);
     assert.equal(me2.body.data.count, 0);
@@ -296,7 +295,7 @@ for (const kind of ['memory', 'd1']) {
   test(`[${kind}] warmup intentTier accepts '100' A9 tier and accounts it in admin summary`, async () => {
     const { router, socialStore } = buildBackend(kind);
     const nowSec = 5000;
-    const h = await tgHeaders(2001, { nowSec });
+    const h = await proveWalletSession(router, await makeV5R1Wallet(), { nowSec });
 
     const reg = await router({
       method: 'POST',

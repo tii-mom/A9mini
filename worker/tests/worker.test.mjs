@@ -9,9 +9,12 @@ import { PredictionEngine } from '../src/growth-engine.mjs';
 import { D1PresaleStore, D1SocialStore } from '../src/d1-growth-store.mjs';
 import { SocialStore } from '../src/social-store.mjs';
 import { TonCenterClient } from '../src/toncenter.mjs';
+import { WalletSessions } from '../src/wallet-sessions.mjs';
 import { createApiRouter } from '../src/api.mjs';
 import { MemoryIdentityStore } from '../src/auth.mjs';
-import { TEST_BOT_TOKEN, tgHeaders, createSqliteD1, FRESH_SCHEMA, MIGRATIONS, dumpDb, completePurchase } from './helpers/test-env.mjs';
+import { TEST_BOT_TOKEN, TEST_APP_ORIGIN, makeV5R1Wallet, proveWalletSession, createSqliteD1, FRESH_SCHEMA, MIGRATIONS, dumpDb, completePurchase } from './helpers/test-env.mjs';
+
+const walletEnv = { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN };
 
 let passed = 0;
 async function test(name, fn) {
@@ -80,7 +83,8 @@ await test('promo hot-wallet full flow: 0.06 TON fee -> finalized verify -> TEP-
 
 await test('API router serves /api/health, /api/config, /api/rounds/:id, and authenticated /api/promo/intent', async () => {
   const HOT = 'EQ_PROMO_HOT_WALLET_DEMO';
-  const USER = 'EQ_USER_BOB_DEMO';
+  const wallet = await makeV5R1Wallet();
+  const USER = wallet.address;
   const promoEngine = new PromoHotWalletEngine({ hotWalletAddress: HOT });
   promoEngine.creditReward(USER, '12000000000000');
 
@@ -92,7 +96,7 @@ await test('API router serves /api/health, /api/config, /api/rounds/:id, and aut
   };
   const identityStore = new MemoryIdentityStore();
   await identityStore.bindWallet('501', USER, 1000);
-  const route = createApiRouter({ env: { A9_PILOT_MODE: 'public', A9_NETWORK: 'testnet', A9_PROMO_HOT_WALLET_ADDRESS: HOT, A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore, promoEngine, identityStore });
+  const route = createApiRouter({ env: { ...walletEnv, A9_PILOT_MODE: 'public', A9_NETWORK: 'testnet', A9_PROMO_HOT_WALLET_ADDRESS: HOT, A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore, promoEngine, identityStore });
 
   const h = await route({ method: 'GET', pathname: '/api/health' });
   assert.equal(h.status, 200);
@@ -106,11 +110,11 @@ await test('API router serves /api/health, /api/config, /api/rounds/:id, and aut
   const r1 = await route({ method: 'GET', pathname: '/api/rounds/1', nowSec: 2000 });
   assert.equal(r1.body.data.state, 'STAKING_OPEN');
 
-  // Without verified Telegram identity the private promo intent is refused (was: open to anyone).
-  const anon = await route({ method: 'POST', pathname: '/api/promo/intent', body: { walletAddress: USER }, nowSec: 2000 });
+  // Without a verified wallet session the private promo intent is refused (was: open to anyone).
+  const anon = await route({ method: 'POST', pathname: '/api/promo/intent', body: { walletAddress: USER }, headers: { origin: TEST_APP_ORIGIN }, nowSec: 2000 });
   assert.equal(anon.status, 401);
 
-  const intent = await route({ method: 'POST', pathname: '/api/promo/intent', body: {}, headers: await tgHeaders(501, { nowSec: 2000 }), nowSec: 2000 });
+  const intent = await route({ method: 'POST', pathname: '/api/promo/intent', body: {}, headers: await proveWalletSession(route, wallet, { nowSec: 2000 }), nowSec: 2000 });
   assert.equal(intent.status, 410);
   assert.equal(intent.body.error.code, 'PROMO_A9_RETIRED');
 });
@@ -501,7 +505,8 @@ await test('retired prediction activation keeps the pending voucher and promo le
   const { PredictionEngine } = await import('../src/growth-engine.mjs');
   const { PresaleHotWalletEngine } = await import('../src/presale-hotwallet.mjs');
   const HOT = 'EQ_HOT_ACT';
-  const WALLET = 'EQ_USER_ACT';
+  const wallet = await makeV5R1Wallet();
+  const WALLET = wallet.address;
   const pred = new PredictionEngine({ defaultPoolA9Raw: '10000000000000' });
   const promo = new PromoHotWalletEngine({ hotWalletAddress: HOT });
   const presale = new PresaleHotWalletEngine({ hotWalletAddress: HOT, rateA9PerTon: 2000n, minOrderTon: 5n, open: true });
@@ -514,16 +519,16 @@ await test('retired prediction activation keeps the pending voucher and promo le
   const identityStore = new MemoryIdentityStore();
   await identityStore.bindWallet('3001', WALLET, 1000);
   const route = createApiRouter({
-    env: { A9_PILOT_MODE: 'public', A9_BOT_TOKEN: TEST_BOT_TOKEN },
+    env: { ...walletEnv, A9_PILOT_MODE: 'public', A9_BOT_TOKEN: TEST_BOT_TOKEN },
     stateStore, promoEngine: promo, presaleEngine: presale, predictionEngine: pred, identityStore,
     userReader: async () => ({ ticketsAvailable: true, tickets: [{ roundId: 1, amountRaw: '100000000000' }] }),
   });
 
-  pred.placeBet({ roundId: 1, userId: '3001', side: 'PASS' }, 1000);
+  pred.placeBet({ roundId: 1, userId: WALLET, side: 'PASS' }, 1000);
   await pred.settleRoundBets(1, true, 18, '10000000000000', 1_000_000);
 
-  const headers = await tgHeaders(3001, { nowSec: 1100 });
-  const pending = pred.getUserSummary('3001', 1).pendingActivationRaw;
+  const headers = await proveWalletSession(route, wallet, { nowSec: 1100 });
+  const pending = pred.getUserSummary(WALLET, 1).pendingActivationRaw;
   assert.equal(pending, '800000000000');
   const beforePurchase = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers, nowSec: 1100 });
   assert.equal(beforePurchase.status, 410);
@@ -538,7 +543,7 @@ await test('retired prediction activation keeps the pending voucher and promo le
   assert.equal(read.body.data.privateDataVisible, true);
   assert.equal(read.body.data.tickets.length, 1);
   assert.equal(promo.getBalance(WALLET).claimableRaw, '0');
-  assert.equal(pred.getUserSummary('3001', 1).pendingActivationRaw, pending);
+  assert.equal(pred.getUserSummary(WALLET, 1).pendingActivationRaw, pending);
 });
 
 await test('PredictionEngine applies up to 2.0x invite+exact boost and returns streak, winRate, pendingExpiresAt, winningSide', async () => {
@@ -550,21 +555,23 @@ await test('PredictionEngine applies up to 2.0x invite+exact boost and returns s
     listRounds: () => [],
     getRound: () => null,
   };
-  const route = createApiRouter({ env: { A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore, predictionEngine: pred });
+  const owner = await makeV5R1Wallet();
+  const otherWallet = await makeV5R1Wallet();
+  const route = createApiRouter({ env: { ...walletEnv, A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore, predictionEngine: pred });
 
   // 1001: PASS + exact slot 10 (+0.5x) + 6 invited friends (capped at 5 => +0.5x) => 2.0x (weight 20)
-  pred.placeBet({ roundId: 1, userId: '1001', side: 'PASS', guessSlots: 10 }, 100);
+  pred.placeBet({ roundId: 1, userId: owner.address, side: 'PASS', guessSlots: 10 }, 100);
   for (let i = 1; i <= 6; i += 1) {
-    pred.placeBet({ roundId: 1, userId: `110${i}`, side: 'BURN', referrerId: '1001' }, 100 + i);
+    pred.placeBet({ roundId: 1, userId: `110${i}`, side: 'BURN', referrerId: owner.address }, 100 + i);
   }
   // 1002: PASS without exact guess or invites => 1.0x (weight 10)
-  pred.placeBet({ roundId: 1, userId: '1002', side: 'PASS', guessSlots: 8 }, 120);
+  pred.placeBet({ roundId: 1, userId: otherWallet.address, side: 'PASS', guessSlots: 8 }, 120);
 
   const settleMs = 1_700_000_000_000;
   await pred.settleRoundBets(1, true, 10, '30000000000000', settleMs);
 
   // M-3: 8 bets => 6,400 A9 pool; weight 20/30 = 4,266.66 A9 capped at per-user max 2,500 A9
-  const proSummary = await route({ method: 'GET', pathname: '/api/prediction/user/1001', query: { roundId: '1' }, headers: await tgHeaders(1001, { nowSec: 1000 }), nowSec: 1000 });
+  const proSummary = await route({ method: 'GET', pathname: `/api/prediction/user/${encodeURIComponent(owner.address)}`, query: { roundId: '1' }, headers: await proveWalletSession(route, owner), nowSec: 1000 });
   assert.equal(proSummary.status, 200);
   assert.equal(proSummary.body.data.pendingActivationRaw, '2500000000000');
   assert.equal(proSummary.body.data.streak, 1);
@@ -573,7 +580,7 @@ await test('PredictionEngine applies up to 2.0x invite+exact boost and returns s
   assert.equal(proSummary.body.data.pendingExpiresAt, settleMs + 2 * 86400 * 1000);
 
   // Another signed-in user cannot read 1001's private record.
-  const other = await route({ method: 'GET', pathname: '/api/prediction/user/1001', query: { roundId: '1' }, headers: await tgHeaders(1002, { nowSec: 1000 }), nowSec: 1000 });
+  const other = await route({ method: 'GET', pathname: `/api/prediction/user/${encodeURIComponent(owner.address)}`, query: { roundId: '1' }, headers: await proveWalletSession(route, otherWallet), nowSec: 1000 });
   assert.equal(other.status, 403);
 
   const roundRes = await route({ method: 'GET', pathname: '/api/prediction/round/1' });
@@ -793,8 +800,9 @@ await test('D1 full-stack persistence loop (real SQLite): bindReferral -> placeB
   const { D1IdentityStore } = await import('../src/auth.mjs');
   const db = createSqliteD1(FRESH_SCHEMA);
   const HOT = 'EQ_D1_HOT_FULL';
-  const REF = 'EQ_D1_REF';
-  const USER_W = 'EQ_D1_BUYER';
+  const buyer = await makeV5R1Wallet();
+  const REF = '0:' + '8'.repeat(64);
+  const USER_W = buyer.address;
 
   const promo = new D1PromoStore({ db, hotWalletAddress: HOT });
   const social = new D1SocialStore({ db });
@@ -810,16 +818,16 @@ await test('D1 full-stack persistence loop (real SQLite): bindReferral -> placeB
     getRound: () => null,
   };
   const route = createApiRouter({
-    env: { A9_PILOT_MODE: 'public', A9_ADMIN_TOKEN: 'd1-adm', A9_BOT_TOKEN: TEST_BOT_TOKEN },
+    env: { ...walletEnv, A9_PILOT_MODE: 'public', A9_ADMIN_TOKEN: 'd1-adm', A9_BOT_TOKEN: TEST_BOT_TOKEN },
     stateStore, promoEngine: promo, presaleEngine: presale, socialStore: social, predictionEngine: pred, identityStore,
   });
-  const H = (t) => tgHeaders(2001, { nowSec: t });
+  const headers = await proveWalletSession(route, buyer);
 
   // 1) Place bet with referrerId (binds first-touch referral for the VERIFIED Telegram user)
-  const betRes = await route({ method: 'POST', pathname: '/api/prediction/bet', body: { roundId: 1, side: 'PASS', guessSlots: 10, referrerId: REF }, headers: await H(1000), nowSec: 1000 });
+  const betRes = await route({ method: 'POST', pathname: '/api/prediction/bet', body: { roundId: 1, side: 'PASS', guessSlots: 10, referrerId: REF }, headers, nowSec: 1000 });
   assert.equal(betRes.status, 200);
-  assert.equal(betRes.body.data.userId, '2001');
-  assert.equal(await social.getReferrer('2001'), REF);
+  assert.equal(betRes.body.data.userId, USER_W);
+  assert.equal(await social.getReferrer(USER_W), REF);
 
   // 2) Settle via admin endpoint
   const settleRes = await route({ method: 'POST', pathname: '/api/admin/prediction/settle', headers: { 'x-a9-admin-token': 'd1-adm' }, body: { roundId: 1, passed: true, actualQualified: 10 }, nowSec: 2000 });
@@ -827,12 +835,12 @@ await test('D1 full-stack persistence loop (real SQLite): bindReferral -> placeB
   assert.equal(settleRes.body.data.winnersCount, 1);
 
   // 3) The old activation endpoint is retired.
-  const blocked = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: await H(2010), nowSec: 2010 });
+  const blocked = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers, nowSec: 2010 });
   assert.equal(blocked.status, 410);
   assert.equal(blocked.body.error.code, 'PROMO_A9_RETIRED');
 
   // 4) Exchange order via API (wallet from binding) -> paid -> confirmed -> M-4 6% of 8,000 A9 (480 A9) to REF exactly once
-  const ordRes = await route({ method: 'POST', pathname: '/api/presale/intent', body: { skuId: 'chest_silver', referrerId: REF }, headers: await H(2020), nowSec: 2020 });
+  const ordRes = await route({ method: 'POST', pathname: '/api/presale/intent', body: { skuId: 'chest_silver', referrerId: REF }, headers, nowSec: 2020 });
   assert.equal(ordRes.status, 200);
   const ord = ordRes.body.data;
   await presale.ingestInbound({ txHash: 'tx-in-d1', finality: 'finalized', to: HOT, from: USER_W, valueNano: ord.payTonNano, memo: ord.memo }, 2025);
@@ -844,7 +852,7 @@ await test('D1 full-stack persistence loop (real SQLite): bindReferral -> placeB
   assert.equal((await promo.getBalance(REF)).claimableRaw, '0');
 
   // 5) A completed order still cannot activate old A9.
-  const actRes = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers: await H(2040), nowSec: 2040 });
+  const actRes = await route({ method: 'POST', pathname: '/api/prediction/activate', body: {}, headers, nowSec: 2040 });
   assert.equal(actRes.status, 410);
   assert.equal(actRes.body.error.code, 'PROMO_A9_RETIRED');
   assert.equal((await promo.getBalance(USER_W)).claimableRaw, '0');
@@ -1112,10 +1120,9 @@ await test('W1-1: POST /api/prediction/bet enforces on-chain round status and st
     listRounds: () => (round ? [{ roundId: currentRoundId, round, candles: [] }] : []),
     getRound: (id) => (round && Number(id) === currentRoundId ? { roundId: currentRoundId, round, candles: [] } : null),
   });
-  const idsW1 = new MemoryIdentityStore();
-  await idsW1.bindWallet('9101', 'EQ_W1_BETTER', 1000);
-  const mkRouter = (ss) => createApiRouter({ env: { A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore: ss, predictionEngine: pred, identityStore: idsW1 });
-  const h = await tgHeaders(9101, { nowSec: 1500 });
+  const sessions = new WalletSessions();
+  const mkRouter = (ss) => createApiRouter({ env: { ...walletEnv, A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore: ss, predictionEngine: pred, walletSessions: sessions });
+  const h = await proveWalletSession(mkRouter(makeStateStore()), await makeV5R1Wallet(), { nowSec: 1500 });
 
   // 1) Chain state unavailable -> 503
   const rUnavail = await mkRouter(makeStateStore({ dataAvailable: false, currentRoundId: null }))({
@@ -1797,7 +1804,7 @@ await test('W2-6: /api/user/:wallet scans historical tickets beyond 6 rounds, /a
   // 1) /api/user/:wallet at currentRoundId=8 scans rounds 1..8 by default AND supports explicit ?fromRound=1&toRound=2
   const seenRanges = [];
   const router = createApiRouter({
-    env: {
+    env: { ...walletEnv,
       A9_BOT_TOKEN: TEST_BOT_TOKEN,
       A9_PILOT_MODE: 'public', A9_PRESALE_OPEN: '1',
       A9_REQUIRE_RUNNER_HEARTBEAT: '1',
@@ -1850,7 +1857,7 @@ await test('W2-6: /api/user/:wallet scans historical tickets beyond 6 rounds, /a
   assert.deepEqual(seenRanges[1].roundIds, [1, 2]);
 
   // 2) Stale/missing heartbeat blocks POST /api/presale/intent with 503 PAYOUT_RUNNER_OFFLINE
-  const headers = await tgHeaders('10001', { authDate: nowSec });
+  const headers = await proveWalletSession(router, await makeV5R1Wallet(), { nowSec });
   const blocked = await router({
     method: 'POST',
     pathname: '/api/presale/intent',
@@ -2276,6 +2283,7 @@ await test('W2-8: Security audit regressions (queryId rotation, cursor freeze, v
   idsHb.bindVerifiedWallet('20002', BUYER, nowHb);
   const routerHb = createApiRouter({
     env: {
+      A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN,
       A9_NETWORK: 'mainnet',
       A9_BOT_TOKEN: TEST_BOT_TOKEN,
       A9_PILOT_MODE: 'public', A9_PRESALE_OPEN: '1',
@@ -2287,7 +2295,7 @@ await test('W2-8: Security audit regressions (queryId rotation, cursor freeze, v
     identityStore: idsHb,
     runnerHeartbeatReader: async () => (await dbHb.prepare('SELECT runner_id, role, network, last_seen_at, meta_json FROM runner_heartbeats').all()).results || [],
   });
-  const hdrsHb = await tgHeaders('20002', { authDate: nowHb });
+  const hdrsHb = await proveWalletSession(routerHb, await makeV5R1Wallet({ network: '-239' }), { nowSec: nowHb, network: '-239' });
   // Insert 3 invalid heartbeats: degraded, dry-run, wrong-network
   await dbHb.prepare('INSERT INTO runner_heartbeats (runner_id, role, network, last_seen_at, meta_json) VALUES (?, ?, ?, ?, ?)')
     .bind('bad_deg', 'payout_daemon', 'mainnet', nowHb - 5, JSON.stringify({ status: 'degraded', executeLive: true })).run();
@@ -2447,7 +2455,7 @@ await test('W2-9: Final audit fixes (v3 cold/asc cursor advancement without dead
   await promoAscRunner.tick(1795432700);
   assert.equal((await promoAsc.getScanCursor(PROMO))?.lt, '1005', 'promo-runner must advance cursor on gapless v3 asc batch');
 
-  // 3) P1-5: mainnet + v16 + A9_PRESALE_OPEN=1 MUST hit production validation and enforce A9_BOT_TOKEN
+  // 3) P1-5: production presale validation accepts configured deployments without a Bot Token
   const prodV16Check = validateDeployEnv({
     DB: dbCold,
     A9_NETWORK: 'mainnet',
@@ -2463,9 +2471,7 @@ await test('W2-9: Final audit fixes (v3 cold/asc cursor advancement without dead
     A9_ALLOWED_ORIGINS: 'https://app.a9.lat',
     // A9_BOT_TOKEN intentionally omitted
   });
-  assert.equal(prodV16Check.ok, false);
-  assert.equal(prodV16Check.code, 'PRODUCTION_CONFIG_INCOMPLETE');
-  assert.ok(prodV16Check.missing.includes('A9_BOT_TOKEN'), 'mainnet v16 with presale open must require A9_BOT_TOKEN');
+  assert.equal(prodV16Check.ok, true);
 
   // 4) P2-2: corrupt runner_heartbeats.meta_json parses as { status: 'invalid' } (fail-closed in cf-worker /api/health & gate)
   const dbCorrupt = createSqliteD1(MIGRATIONS);
@@ -2703,7 +2709,8 @@ await test('Batch B: claim preview, payout-daemon budget/rebind, Masterchain & p
   const { D1PromoBudgetLedger } = await import('../src/promo-budget.mjs');
   const { D1PresaleStore } = await import('../src/d1-growth-store.mjs');
 
-  const W1 = '0:' + 'a1'.repeat(32);
+  const wallet = await makeV5R1Wallet();
+  const W1 = wallet.address;
   const W2 = '0:' + 'b2'.repeat(32);
   const HOT = '0:' + 'c3'.repeat(32);
   const PROMO = '0:' + 'd4'.repeat(32);
@@ -2783,10 +2790,12 @@ await test('Batch B: claim preview, payout-daemon budget/rebind, Masterchain & p
   const db = createSqliteD1(MIGRATIONS);
   const promo = new D1PromoStore({ db, hotWalletAddress: PROMO });
   await promo.creditReward(W1, '100000000000', 'test', 1000);
-  const idStore = new MemoryIdentityStore();
+  const idStore = new MemoryIdentityStore({
+    canPromoteRebind: async ({ fromWalletAddress, nowSec }) => !(await promo.hasPendingClaim(fromWalletAddress, nowSec)),
+  });
   await idStore.bindVerifiedWallet('7001', W1, 1000);
   const router = createApiRouter({
-    env: { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_NETWORK: 'testnet', A9_PILOT_MODE: 'public', A9_ADMIN_TOKEN: 'adm_secret_1' },
+    env: { ...walletEnv, A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_NETWORK: 'testnet', A9_PILOT_MODE: 'public', A9_ADMIN_TOKEN: 'adm_secret_1' },
     stateStore: {
       getTiming: () => ({ observationSeconds: 86400 }),
       getProtocolState: () => ({ dataAvailable: true, currentRoundId: 1, successCount: 1, poolRemainingRaw: '100000000000000', poolExhaustedAt: 0 }),
@@ -2829,7 +2838,7 @@ await test('Batch B: claim preview, payout-daemon budget/rebind, Masterchain & p
 
   // POST /api/promo/intent is retired (410 PROMO_A9_RETIRED)
   await idStore.bindVerifiedWallet('7001', W2, 1005, { rebindDelaySec: 86400 });
-  const tgHdr = await tgHeaders('7001', { authDate: 1010 });
+  const tgHdr = await proveWalletSession(router, wallet, { nowSec: 1010 });
   const blockedPromo = await router({ method: 'POST', pathname: '/api/promo/intent', headers: tgHdr, body: {}, nowSec: 1010 });
   assert.equal(blockedPromo.status, 410);
   assert.equal(blockedPromo.body.error.code, 'PROMO_A9_RETIRED');
@@ -3031,7 +3040,8 @@ await test('W2-11: daemon probes only presale inventory and insufficient stock b
   const PROMO_HOT = '0:' + 'a1'.repeat(32);
   const PRESALE_HOT = '0:' + 'b2'.repeat(32);
   const MASTER = '0:' + 'c3'.repeat(32);
-  const USER = '0:' + 'd4'.repeat(32);
+  const account = await makeV5R1Wallet();
+  const USER = account.address;
 
   const presaleA9Raw = '10000000000000'; // 10,000 A9 (enough for Bronze max 2,500 A9, NOT enough for Legendary max 1,833,334 A9)
   const presaleGramNano = '5000000000'; // 5 GRAM
@@ -3099,7 +3109,7 @@ await test('W2-11: daemon probes only presale inventory and insufficient stock b
   await ids.bindVerifiedWallet('30001', USER, 1000);
   const router = createApiRouter({
     env: {
-      A9_NETWORK: 'testnet',
+      ...walletEnv,
       A9_BOT_TOKEN: TEST_BOT_TOKEN,
       A9_PILOT_MODE: 'public', A9_PRESALE_OPEN: '1',
       A9_REQUIRE_RUNNER_HEARTBEAT: '1',
@@ -3110,7 +3120,7 @@ await test('W2-11: daemon probes only presale inventory and insufficient stock b
     identityStore: ids,
     runnerHeartbeatReader: async () => (await db.prepare('SELECT runner_id, role, network, last_seen_at, meta_json FROM runner_heartbeats').all()).results || [],
   });
-  const hdrs = await tgHeaders('30001', { authDate: 1015 });
+  const hdrs = await proveWalletSession(router, account, { nowSec: 1015 });
 
   // Retired POST /api/promo/intent returns 410 PROMO_A9_RETIRED
   await promoStore.creditReward(USER, '300000000000', 1012);
@@ -3128,7 +3138,7 @@ await test('W2-11: daemon probes only presale inventory and insufficient stock b
 
   await ids.bindVerifiedWallet('30002', '0:' + '99'.repeat(32), 1000);
   const anotherOwner = await router({
-    method: 'GET', pathname: historicalPath, headers: await tgHeaders('30002', { authDate: 1015 }), nowSec: 1015,
+    method: 'GET', pathname: historicalPath, headers: await proveWalletSession(router, await makeV5R1Wallet(), { nowSec: 1015 }), nowSec: 1015,
   });
   assert.equal(anotherOwner.status, 404);
 

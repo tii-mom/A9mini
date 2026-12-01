@@ -29,7 +29,7 @@ import { PresaleEngine, PresaleError, PRESALE_STATUS, REFERRAL_BPS, RESERVING_ST
 import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU } from './chest-engine.mjs';
 import { PREDICTION_CARD_REWARDS } from './quest-card-engine.mjs';
 import { D1PromoBudgetLedger } from './promo-budget.mjs';
-import { addressKey, addressAliases } from './ton-address.mjs';
+import { addressKey, addressAliases, normalizeTonAddress } from './ton-address.mjs';
 import { randomHex } from './auth.mjs';
 
 // ---------------------------------------------------------------------------
@@ -76,6 +76,28 @@ export class D1SocialStore {
     const subj = String(subjectKey || '').trim();
     const ref = String(referrerId || '').trim();
     if (!subj || !ref) return null;
+
+    const canonicalSubject = normalizeTonAddress(subj);
+    const canonicalReferrer = normalizeTonAddress(ref);
+    if (canonicalSubject && canonicalReferrer) {
+      const subjectAliases = [...new Set([canonicalSubject, ...addressAliases(canonicalSubject)])];
+      const marks = subjectAliases.map(() => '?').join(', ');
+      const existing = await this.getReferrer(canonicalSubject);
+      if (existing) return { subjectKey: canonicalSubject, referrerId: existing };
+      const result = await this.db.prepare(
+        `WITH RECURSIVE ancestors(id) AS (
+           VALUES (?) UNION
+           SELECT r.referrer_id FROM referrals r JOIN ancestors a ON r.subject_key = a.id
+         )
+         INSERT OR IGNORE INTO referrals(subject_key, referrer_id, bound_at)
+         SELECT ?, ?, ?
+         WHERE NOT EXISTS (SELECT 1 FROM ancestors WHERE id IN (${marks}))
+           AND NOT EXISTS (SELECT 1 FROM referrals WHERE subject_key IN (${marks}))`,
+      ).bind(canonicalReferrer, canonicalSubject, canonicalReferrer, nowSec, ...subjectAliases, ...subjectAliases).run();
+      const current = await this.getReferrer(canonicalSubject);
+      if (!current) return null;
+      return { subjectKey: canonicalSubject, referrerId: current, ...(Number(result?.meta?.changes) ? { boundAt: nowSec } : {}) };
+    }
 
     const allSubjects = [subj, ...aliases.map((a) => String(a || '').trim()).filter(Boolean)];
     const refKey = addressKey(ref);
