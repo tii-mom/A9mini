@@ -1,6 +1,6 @@
 # A9 Worker、冲关卡与宝箱商城出账
 
-Cloudflare Worker / D1 提供 v17 轮次读取、`ton_proof` 钱包会话、宝箱商城、冲关卡、集市及推广发卡接口；Telegram 提供可选入口与通知。API 使用 `{ ok, data, ts }` 或 `{ ok: false, error }` 信封。小程序统一通过 `a9-mini-app/js/data.js` 读取。
+Cloudflare Worker / D1 提供 v17.3 轮次读取、`ton_proof` 钱包会话、宝箱商城、冲关卡、集市及推广发卡接口；Telegram 提供可选入口与通知。API 入口经过模块化拆分为 `src/routes/admin-routes.mjs`、`src/routes/chest-presale-routes.mjs`、`src/routes/social-prediction-routes.mjs`、`src/routes/quest-cards-routes.mjs` 以及 `src/d1-presale-repo.mjs`，统一使用 `{ ok, data, ts }` 或 `{ ok: false, error }` 信封。小程序统一通过 `a9-mini-app/js/data.js` 读取。
 
 本页描述仓库实现。生产环境启用、远程 D1 迁移、密钥注入及真实签名仍按分波次授权执行。
 
@@ -51,10 +51,11 @@ Cloudflare Worker / D1 提供 v17 轮次读取、`ton_proof` 钱包会话、宝�
 
 新人免费 20 张 T1 可以合出最多 2 张绑定 T2。输入卡必须同档且同为可交易或同为绑定。绑定合出的 T2 无法出售、无法继续合成，锁仓需自备 `1,000 A9`，占单轮 3 个总槽之一。单轮 1 张免费白卡的限制只统计 `NEWBIE_FREE` 来源。市场常规手续费为成交金额的 `4%`，符合条件的折扣券可将其降至 `2%`。
 
-## D1 迁移与私人告警
+## D1 迁移、分布式租约与私人告警
 
-- 已有库先核对迁移记录并按顺序补齐。[0025](migrations/0025_promo_to_quest_cards_v2.sql) 增加发卡额度与任务、通关返佣上限、告警状态及合成配方快照字段，并回填切换前已完成订单的待发返佣。[0026](migrations/0026_wallet_sessions.sql) 增加钱包证明挑战、钱包会话、6 位邀请码与旧身份映射审计；待换绑、未绑定及冲突记录需人工核查。已记账或状态不明的旧返佣保留历史记录供核查。
-- 空库按仓库的 `migrations/0001…0027` 清单顺序初始化。本地测试也可用 `schema.sql` 建空库并校验表和触发器一致。远端是否已应用以该环境迁移记录为依据；远程迁移须先备份、演练恢复并获得授权。
+- 已有库先核对迁移记录并按顺序补齐。[0025](migrations/0025_promo_to_quest_cards_v2.sql) 增加发卡额度与任务、通关返佣上限、告警状态及合成配方快照字段，并回填切换前已完成订单的待发返佣；[0026](migrations/0026_wallet_sessions.sql) 增加钱包证明挑战、钱包会话、6 位邀请码与旧身份映射审计（待换绑、未绑定及冲突记录需人工核查，已记账或状态不明的旧返佣保留历史记录供核查）；[0027](migrations/0027_admin_audit_logs.sql) 增加管理审计留痕；[0028](migrations/0028_payout_and_chest_job_leases.sql) 增加出账与发卡任务分布式租约、Webhook 幂等去重与写入幂等键；[0029](migrations/0029_query_indexes_and_cleanup.sql) 增加热查询组合索引并清理冗余单列索引。
+- 空库按仓库的 `migrations/0001…0029` 清单顺序初始化。本地测试通过 `schema.sql` 建空库校验表、索引和触发器一致，也可运行 `node ops/scripts/d1-backup-drill.mjs` 执行备份恢复与一致性演练。远端是否已应用以该环境迁移记录为依据；远程迁移须先备份、演练恢复并获得授权。
+- 运维与弹性机制：`src/payout-daemon.mjs` 对已完成 A9 出账通过 `LEFT JOIN hot_wallet_payout_debits` 增量补漏并带分布式租约；`src/d1-http-client.mjs` 为每次请求设独立超时预算并仅对可重试瞬断做有限退避；`src/toncenter.mjs` 跨调用共享基于 `apiBase` 的节流窗口；市场列表与用户订单支持基于复合游标 (`nextCursor`) 与边界限制的稳定分页。
 - 钱包灰度写操作使用 `A9_PILOT_MODE=allowlist` 和 `A9_PILOT_ALLOWLIST_WALLETS`，地址以逗号分隔。解析规则：按逗号切分、去首尾空白、忽略空项（支持尾随逗号），friendly / raw / testOnly 等同一地址的写法会归一到 `wc:hex64` 后比较。空名单合法但拒绝全部受保护写操作；出现无法解析的非空条目时，运行期对全部写操作失败关闭，部署时 `validateDeployEnv()` 直接返回 `PILOT_ALLOWLIST_INVALID` 并给出条目序号（不回显地址）。生产默认空名单，旧 Telegram ID 名单已退役、不再参与任何放行判断。
 - 迁移 [0027](migrations/0027_admin_audit_logs.sql) 建立 `admin_audit_logs`：记录管理端写操作与鉴权失败（`action/path/method/actor_hint/client_ip/status_code/detail_json/created_at`）。`detail_json` 只按允许字段清单组装，token、Cookie、Authorization、钱包证明与原始请求体一律不落库；审计写入失败不会把已成功的业务动作变成失败响应（接口返回 `audit: AUDIT_TABLE_MISSING` 供运维发现）。
 - 会话接口：`POST /api/auth/logout` 只吊销当前会话；`POST /api/auth/logout-all` 吊销该钱包在当前网络下的全部有效会话（重复调用返回 `alreadyLoggedOut: true`）；`POST /api/admin/sessions/revoke` 使用 `A9_ADMIN_TOKEN` 吊销指定钱包，需 `walletAddress`，可选 `network` 且必须与本部署一致。`GET /api/auth/session` 永远 200，仅回答 `{ authenticated }`，供双端首屏判断登录态而不用 401 试错。
@@ -67,9 +68,8 @@ Cloudflare Worker / D1 提供 v17 轮次读取、`ton_proof` 钱包会话、宝�
 在仓库根目录执行。
 
 ```bash
-node --test worker/tests/*.test.mjs
-bun test worker/tests/
-node --test worker/tests/promo-to-quest-cards-v2.test.mjs
+node --test --test-concurrency=1 worker/tests/*.test.mjs
+node --check worker/src/server.mjs && node ops/scripts/d1-backup-drill.mjs
 (cd worker && node src/server.mjs)
 ```
 
