@@ -218,6 +218,7 @@ export async function handleSocialPredictionRoutes(ctx) {
   if (method === 'POST' && pathname === '/api/team/verify-tg') {
     if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
     const { identity, binding, walletAddress } = await walletAccount(body?.captainWallet || null);
+    if (!pilotAllows(env, identity.accountId)) return pilotDenied();
     const verifier = telegramGroupVerifier || createTelegramBotGroupVerifier(env.A9_BOT_TOKEN);
     const team = await socialStore.verifyTeamGroupBinding(
       {

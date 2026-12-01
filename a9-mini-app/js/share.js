@@ -47,7 +47,8 @@ export function webShareOrigin() {
 export function getBotHandle() {
   const fromServer = store.state.round?.protocolConfig?.botHandle || store.state.round?.protocolConfig?.tgBotHandle;
   const fromGlobal = typeof window !== 'undefined' ? (window.__A9_CONFIG__?.botHandle || window.__A9_CONFIG__?.tgBotHandle) : '';
-  const cleaned = String(fromServer || fromGlobal || '').trim().replace(/^@+/, '');
+  const raw = String(fromServer || fromGlobal || '').trim().replace(/^@+/, '');
+  const cleaned = /^[A-Za-z0-9_]{3,64}$/.test(raw) ? raw : '';
   if (isTestnetEnv()) {
     if (!cleaned || cleaned.toLowerCase() === 'a9_tonbot') return '';
     return cleaned;

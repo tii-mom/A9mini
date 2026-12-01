@@ -41,7 +41,9 @@ test('第 5 阶段（Phase 3）UI 安全、对比度、历史同步、单槽锁�
     };
   }
 
-  const { escapeCssAttr, openModal, closeModal } = await import('./components.js');
+  const { escapeCssAttr, escapeHtml, openModal, closeModal } = await import('./components.js');
+  const { getBotHandle } = await import('./share.js');
+  const { store } = await import('./store.js');
   // 1) CSS 属性选择器转义工具与多页面接入校验
   assert.equal(typeof escapeCssAttr, 'function');
   const raw = 'a"] [x="1';
@@ -72,6 +74,36 @@ test('第 5 阶段（Phase 3）UI 安全、对比度、历史同步、单槽锁�
   assert.ok(qcuSrc.includes("pendingTxManager.isLocked('market')"));
   assert.ok(qcuSrc.includes("pendingTxManager.isLocked('official_cap')"));
   assert.ok(qcuSrc.includes("pendingTxManager.isLocked('fusion')"));
+  // P1-4: buyListing 必须在调 lockQuestCardListing 前验单槽锁，且旧单核验仅按 refId 清锁
+  const buyStart = qcuSrc.indexOf('const buyListing = async');
+  const buyFnSlice = qcuSrc.slice(buyStart, qcuSrc.indexOf('export function evaluateFusionFeeBalance'));
+  assert.ok(buyStart > 0);
+  assert.ok(buyFnSlice.indexOf("pendingTxManager.isLocked('market')") > 0);
+  assert.ok(buyFnSlice.indexOf("pendingTxManager.isLocked('market')") < buyFnSlice.indexOf('lockQuestCardListing('));
+  assert.ok(qcuSrc.includes('clearPendingTxIfRef(lid)'));
+  assert.ok(qcuSrc.includes('clearPendingTxIfRef(intentId)'));
+
+  // P2-1: share.getBotHandle 正则严格校验与 quest/team-view.js botHandle HTML 转义
+  const teamViewSrc = readFileSync(join(JS_DIR, 'quest/team-view.js'), 'utf8');
+  assert.ok(teamViewSrc.includes('const safeBotHandle = escapeHtml(botHandle)'));
+  assert.ok(teamViewSrc.includes('将 @${safeBotHandle}'));
+  assert.ok(teamViewSrc.includes('复制 @${safeBotHandle}'));
+  const prevProto = store.state.round?.protocolConfig;
+  const prevWinCfg = globalThis.window.__A9_CONFIG__;
+  try {
+    store.state.round = store.state.round || {};
+    store.state.round.protocolConfig = { ...(prevProto || {}), network: 'mainnet' };
+    globalThis.window.__A9_CONFIG__ = { botHandle: '<img src=x onerror=alert(1)>' };
+    assert.equal(getBotHandle(), 'A9_TonBot');
+    store.state.round.protocolConfig = { ...(prevProto || {}), network: 'testnet' };
+    assert.equal(getBotHandle(), '');
+    globalThis.window.__A9_CONFIG__ = { botHandle: '@A9_TestnetBot' };
+    assert.equal(getBotHandle(), 'A9_TestnetBot');
+    assert.equal(escapeHtml('<script>'), '&lt;script&gt;');
+  } finally {
+    if (store.state.round) store.state.round.protocolConfig = prevProto;
+    globalThis.window.__A9_CONFIG__ = prevWinCfg;
+  }
 
   const appSrc = readFileSync(join(JS_DIR, 'app.js'), 'utf8');
   assert.ok(appSrc.includes("'a9:location-synced'"));

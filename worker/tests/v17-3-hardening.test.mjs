@@ -7,14 +7,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createApiRouter } from '../src/api.mjs';
+import cfWorker from '../src/cf-worker.mjs';
 import { AuditLog } from '../src/audit-log.mjs';
 import { D1IdentityStore } from '../src/auth.mjs';
 import { ChestEngine } from '../src/chest-engine.mjs';
 import { D1ChestEngine } from '../src/d1-chest-store.mjs';
 import { createD1HttpClient, createSqliteFileD1 } from '../src/d1-http-client.mjs';
-import { D1PredictionEngine, D1PresaleRepo } from '../src/d1-growth-store.mjs';
+import { D1PredictionEngine, D1PresaleRepo, D1PresaleStore } from '../src/d1-growth-store.mjs';
 import { D1QuestCardEngine } from '../src/d1-quest-card-store.mjs';
 import { PresaleEngine, retryPaidChestCardJobs } from '../src/presale-hotwallet.mjs';
+import { PresalePayoutRunner } from '../src/presale-runner.mjs';
 import { QuestCardEngine, buildChestDropPlanSlots } from '../src/quest-card-engine.mjs';
 import { TonCenterClient } from '../src/toncenter.mjs';
 import { allowedBrowserOrigin } from '../src/wallet-sessions.mjs';
@@ -606,7 +608,7 @@ test('阶段 2（Phase 2）回归：0029 索引、SQLite RETURNING、D1 HTTP 重
 test('阶段 4（Phase 4）运维脚本：d1-backup-drill 迁移一致性演练与 external-uptime-check 探活校验', async () => {
   const drill = runBackupDrill();
   assert.equal(drill.ok, true);
-  assert.equal(drill.latestMigration, '0029_query_indexes_and_cleanup.sql');
+  assert.equal(drill.latestMigration, '0030_market_orders_created_at_indexes.sql');
   assert.deepEqual(drill.integrity, ['ok']);
   assert.ok(drill.objectsCount >= 139);
 
@@ -633,4 +635,166 @@ test('阶段 4（Phase 4）运维脚本：d1-backup-drill 迁移一致性演练�
     }),
     /503/,
   );
+});
+
+test('P1-1：续租失租立即中止后续出账广播，且 completeA9 / markPayoutNeedsReview 乐观锁冲突不撕裂订单与返佣表', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  const repo = new D1PresaleRepo({ db });
+  const hot = (await makeV4R2Wallet()).address;
+  const buyer = (await makeV4R2Wallet()).address;
+  const ref = (await makeV4R2Wallet()).address;
+
+  await db.batch([
+    db.prepare(`INSERT INTO presale_orders(order_id, wallet_address, wallet_key, referrer_id, ton_nano, a9_amount_raw, memo, status, inbound_tx_hash, sku_id, created_at, updated_at)
+                VALUES('ord_c1', ?, ?, ?, '990000000', '100', 'buy:c1', 'PAYOUT_PENDING', 'in_c1', 'chest_bronze', 100, 100)`).bind(buyer, buyer, ref),
+    db.prepare(`INSERT INTO presale_payouts(payout_id, order_id, inbound_tx_hash, kind, recipient, amount, query_id, status, attempts, ambiguous, created_at, updated_at)
+                VALUES('a9:ord_c1', 'ord_c1', 'in_c1', 'A9', ?, '100', '701', 'SENT', 1, 0, 100, 100)`).bind(buyer),
+    db.prepare(`INSERT INTO presale_orders(order_id, wallet_address, wallet_key, ton_nano, a9_amount_raw, memo, status, inbound_tx_hash, sku_id, created_at, updated_at)
+                VALUES('ord_c2', ?, ?, '990000000', '100', 'buy:c2', 'PAYOUT_PENDING', 'in_c2', 'chest_bronze', 101, 101)`).bind(buyer, buyer),
+    db.prepare(`INSERT INTO presale_payouts(payout_id, order_id, inbound_tx_hash, kind, recipient, amount, query_id, status, attempts, ambiguous, created_at, updated_at)
+                VALUES('a9:ord_c2', 'ord_c2', 'in_c2', 'A9', ?, '100', '702', 'PENDING', 0, 0, 101, 101)`).bind(buyer),
+  ]);
+
+  // 1) completeA9 与 markPayoutNeedsReview 乐观锁失配时，presale_orders 必须保持原状，且不入队返佣/发卡任务
+  const okComplete = await repo.completeA9(
+    'a9:ord_c1',
+    'ord_c1',
+    'tx_stale_1',
+    { orderId: 'ord_c1', referrer: ref, amountRaw: '10', status: 'PENDING', createdAt: 200, updatedAt: 200 },
+    200,
+    { expectAttempts: 99, expectQueryId: '701' },
+  );
+  assert.equal(okComplete, false);
+  const okReview = await repo.markPayoutNeedsReview('a9:ord_c1', 'A9', 'ord_c1', 'in_c1', 'stale', 200, { expectAttempts: 99, expectQueryId: '701' });
+  assert.equal(okReview, false);
+  assert.equal((await db.prepare("SELECT status FROM presale_orders WHERE order_id = 'ord_c1'").first()).status, 'PAYOUT_PENDING');
+  assert.equal(await db.prepare("SELECT order_id FROM presale_referral_credits WHERE order_id = 'ord_c1'").first(), null);
+  assert.equal(await db.prepare("SELECT order_id FROM quest_card_chest_jobs WHERE order_id = 'ord_c1'").first(), null);
+
+  // 2) renewRunnerLease 返回 false（已被接管失租）时立即置 skipped=true 并中止后续广播
+  let renewCalls = 0;
+  let broadcastCalls = 0;
+  const origRenew = repo.renewRunnerLease.bind(repo);
+  repo.renewRunnerLease = async (...args) => {
+    renewCalls += 1;
+    if (renewCalls >= 2) return false;
+    return origRenew(...args);
+  };
+  const engine = new PresaleEngine({ repo, hotWalletAddress: hot, requireRunnerLease: true });
+  const res = await engine.processPayouts(300, {
+    a9Broadcaster: async () => {
+      broadcastCalls += 1;
+      return { txHash: 'tx_should_not_run' };
+    },
+    verifier: async () => ({ state: 'PENDING' }),
+  });
+  assert.equal(res.skipped, true);
+  assert.equal(broadcastCalls, 0);
+});
+
+test('P1-3：免费箱 OPENING 在 60 秒活跃期内拒并发，超过 60 秒支持超时接管并完成发卡', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  const wallet = (await makeV4R2Wallet()).address;
+  const qce = new D1QuestCardEngine({ db });
+  const chests = new D1ChestEngine({ db, questCardEngine: qce });
+  const starter = await chests.claimStarterBronzeChests({ userId: wallet, walletAddress: wallet }, 1000);
+  const chestId = starter.chests[0].chestId;
+
+  // 模拟在 2000s 陷入孤儿 OPENING 状态
+  await db.prepare("UPDATE user_chests SET status = 'OPENING', updated_at = 2000 WHERE chest_id = ?").bind(chestId).run();
+
+  await assert.rejects(
+    () => chests.openChest({ chestId, userId: wallet, walletAddress: wallet, questCardEngine: qce }, 2030),
+    (e) => e?.code === 'CONCURRENT_OPEN',
+  );
+
+  const recovered = await chests.openChest({ chestId, userId: wallet, walletAddress: wallet, questCardEngine: qce }, 2061);
+  assert.equal(recovered.chest.status, 'OPENED');
+  assert.equal(recovered.issuedCards.length, 2);
+});
+
+test('P2-3/P2-4/P2-5：D1 HTTP 写 SQL 禁重放、Cron 清理 0028 幂等与去重表、0030 索引、Runner 仅消费 1 次返佣并传完整订单', async () => {
+  // 1) P2-3: 写 SQL 遇到 HTTP 502 不得重放，只读 SELECT 允许重试
+  let writeAttempts = 0;
+  const writeClient = createD1HttpClient({
+    accountId: 'acc',
+    databaseId: 'db',
+    apiToken: 'tok',
+    fetchImpl: async () => {
+      writeAttempts += 1;
+      return { ok: false, status: 502, async json() { return null; } };
+    },
+  });
+  await assert.rejects(() => writeClient.prepare('INSERT INTO t VALUES (1)').run(), /D1 HTTP 502/);
+  assert.equal(writeAttempts, 1);
+
+  let readAttempts = 0;
+  const readClient = createD1HttpClient({
+    accountId: 'acc',
+    databaseId: 'db',
+    apiToken: 'tok',
+    fetchImpl: async () => {
+      readAttempts += 1;
+      if (readAttempts === 1) return { ok: false, status: 502, async json() { return null; } };
+      return { ok: true, status: 200, async json() { return { success: true, result: [{ success: true, results: [{ ok: 1 }], meta: { changes: 0 } }] }; } };
+    },
+  });
+  assert.deepEqual(await readClient.prepare('SELECT 1 AS ok').first(), { ok: 1 });
+  assert.equal(readAttempts, 2);
+
+  // 2) P2-4: cfWorker.scheduled 清理过期 api_idempotency_keys 与超期 telegram_webhook_updates，保留新鲜行；校验 0030 索引
+  const db = createSqliteD1(MIGRATIONS);
+  const nowSec = Math.floor(Date.now() / 1000);
+  await db.batch([
+    db.prepare('INSERT INTO api_idempotency_keys(scope, user_id, idempotency_key, request_hash, status_code, response_json, created_at, expires_at) VALUES(?,?,?,?,?,?,?,?)')
+      .bind('s1', 'u1', 'old_k', 'h1', 200, '{}', 100, 100),
+    db.prepare('INSERT INTO api_idempotency_keys(scope, user_id, idempotency_key, request_hash, status_code, response_json, created_at, expires_at) VALUES(?,?,?,?,?,?,?,?)')
+      .bind('s1', 'u1', 'fresh_k', 'h2', 200, '{}', nowSec, nowSec + 3600),
+    db.prepare('INSERT INTO telegram_webhook_updates(update_id, received_at) VALUES(?, ?)').bind(101, 100),
+    db.prepare('INSERT INTO telegram_webhook_updates(update_id, received_at) VALUES(?, ?)').bind(102, nowSec),
+  ]);
+  await cfWorker.scheduled({}, { DB: db, A9_NETWORK: 'testnet' });
+  assert.equal(await db.prepare("SELECT idempotency_key FROM api_idempotency_keys WHERE idempotency_key = 'old_k'").first(), null);
+  assert.ok(await db.prepare("SELECT idempotency_key FROM api_idempotency_keys WHERE idempotency_key = 'fresh_k'").first());
+  assert.equal(await db.prepare('SELECT update_id FROM telegram_webhook_updates WHERE update_id = 101').first(), null);
+  assert.ok(await db.prepare('SELECT update_id FROM telegram_webhook_updates WHERE update_id = 102').first());
+  assert.ok(await db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_quest_card_listings_seller_created'").first());
+  assert.ok(await db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_quest_card_listings_buyer_created'").first());
+
+  // 3) P2-5: D1 模式下 PresalePayoutRunner.tick() 仅通过 processReferralCredits 消费 1 次，且传入完整 orderLookup
+  const hot = (await makeV4R2Wallet()).address;
+  const buyer = (await makeV4R2Wallet()).address;
+  const ref = (await makeV4R2Wallet()).address;
+  const qce = new D1QuestCardEngine({ db });
+  const notices = [];
+  const presale = new D1PresaleStore({
+    db,
+    hotWalletAddress: hot,
+    open: true,
+    questCardEngine: qce,
+    broadcaster: {
+      async notifyReferralCardReward(evt) {
+        notices.push(evt);
+      },
+    },
+  });
+  await db.prepare(
+    `INSERT INTO presale_orders(order_id, wallet_address, wallet_key, referrer_id, ton_nano, a9_amount_raw, memo, status, inbound_tx_hash, sku_id, created_at, updated_at)
+     VALUES('ord_ref_single', ?, ?, ?, '990000000', '1500000000000', 'buy:rs', 'PAYOUT_PENDING', 'in_rs', 'chest_bronze', ?, ?)`,
+  ).bind(buyer, buyer, ref, nowSec - 10, nowSec - 10).run();
+  await db.prepare(
+    `UPDATE presale_orders SET status = 'COMPLETED', updated_at = ? WHERE order_id = 'ord_ref_single'`,
+  ).bind(nowSec).run();
+
+  const runner = new PresalePayoutRunner({
+    engine: presale,
+    tonCenter: { fetchInboundTransfersSince: async () => ({ txs: [], nextCursor: null, complete: true }) },
+    a9Broadcaster: async () => ({ txHash: 'unused' }),
+    execute: true,
+    logger: { log() {}, error() {} },
+  });
+  const tickRes = await runner.tick(nowSec + 1);
+  assert.equal(tickRes.credited, 1);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].order.walletAddress, buyer);
 });

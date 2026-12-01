@@ -1247,6 +1247,8 @@ export class PresaleEngine {
    * verifier(payout) -> { state: 'CONFIRMED'|'PENDING'|'NOT_FOUND'|'FAILED', txHash? }
    */
   async processPayouts(nowSec = Math.floor(Date.now() / 1000), { a9Broadcaster = null, refundBroadcaster = null, verifier = null, logger = null, leaseOwnerId = null, leaseTtlSec = 120 } = {}) {
+    const tickStartMs = Date.now();
+    const liveNowSec = () => nowSec + Math.floor(Math.max(0, Date.now() - tickStartMs) / 1000);
     const s = { broadcast: 0, confirmed: 0, retry: 0, review: 0, waiting: 0, skipped: false, errors: [] };
     const leaseKey = `presale_payout:${addressKey(this.hotWalletAddress)}`;
     const leaseOwner = String(leaseOwnerId || this.instanceId || '').trim();
@@ -1272,10 +1274,22 @@ export class PresaleEngine {
       for (const p of await this.repo.listOpenPayouts()) {
         try {
           if (typeof this.repo.renewRunnerLease === 'function') {
-            await this.repo.renewRunnerLease(leaseKey, leaseOwner, leaseTtlSec, nowSec).catch(() => {});
+            let renewed = false;
+            try {
+              renewed = Boolean(await this.repo.renewRunnerLease(leaseKey, leaseOwner, leaseTtlSec, liveNowSec()));
+            } catch (leaseErr) {
+              s.errors.push({ code: 'LEASE_RENEW_FAILED', message: leaseErr?.message || String(leaseErr) });
+              s.skipped = true;
+              break;
+            }
+            if (!renewed) {
+              s.skipped = true;
+              break;
+            }
           }
+          const curSec = liveNowSec();
           const lockOpts = () => ({ expectAttempts: Number(p.attempts || 0), expectQueryId: p.queryId });
-          const age = nowSec - Number(p.updatedAt || 0);
+          const age = curSec - Number(p.updatedAt || 0);
           if (p.status === PAYOUT_STATUS.RETRY && !p.ambiguous && age < payoutRetryDelaySec(p.attempts)) {
             s.waiting += 1;
             continue;
@@ -1287,13 +1301,13 @@ export class PresaleEngine {
           }
           if ((p.status === PAYOUT_STATUS.BROADCASTING && age >= STALE_BROADCAST_SEC) || (p.status === PAYOUT_STATUS.RETRY && p.ambiguous)) {
             if (typeof verifier !== 'function') {
-              await this._needsReview(p, 'uncertain broadcast and no chain verifier configured', nowSec);
+              await this._needsReview(p, 'uncertain broadcast and no chain verifier configured', curSec);
               s.review += 1;
               continue;
             }
             const v = await verifier(p);
             if (v?.state === 'CONFIRMED') {
-              await this._markConfirmed(p, v.txHash || p.txHash, nowSec, logger);
+              await this._markConfirmed(p, v.txHash || p.txHash, curSec, logger);
               s.confirmed += 1;
               continue;
             }
@@ -1302,11 +1316,11 @@ export class PresaleEngine {
               // 绝不把无 hash 记录误标成 SENT（超期后转 NEEDS_REVIEW 人工核对）。
               const resolvedHash = v?.state === 'PENDING' ? (v.txHash || p.txHash || null) : null;
               if (resolvedHash) {
-                const sentOk = await this.repo.markPayoutSent(p.payoutId, p.kind, p.orderId, p.inboundTxHash, resolvedHash, nowSec, lockOpts());
+                const sentOk = await this.repo.markPayoutSent(p.payoutId, p.kind, p.orderId, p.inboundTxHash, resolvedHash, curSec, lockOpts());
                 if (!sentOk) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突`, 409);
                 s.waiting += 1;
               } else if (age > UNCONFIRMED_REVIEW_SEC) {
-                await this._needsReview(p, 'uncertain broadcast requires reconciliation; absence from index is not proof of non-delivery', nowSec);
+                await this._needsReview(p, 'uncertain broadcast requires reconciliation; absence from index is not proof of non-delivery', curSec);
                 s.review += 1;
               } else {
                 s.waiting += 1;
@@ -1315,11 +1329,11 @@ export class PresaleEngine {
             }
             // Only an explicit terminal failure permits an automatic retry.
             // NOT_FOUND (even after a full scan) cannot rule out indexer lag.
-            const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: false, lastError: p.lastError || null }, nowSec, lockOpts());
+            const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: false, lastError: p.lastError || null }, curSec, lockOpts());
             if (!retryOk) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突`, 409);
             p.status = PAYOUT_STATUS.RETRY;
             p.ambiguous = false;
-            p.updatedAt = nowSec;
+            p.updatedAt = curSec;
           }
           if (p.status === PAYOUT_STATUS.BROADCASTING) {
             s.waiting += 1; // another worker is mid-broadcast
@@ -1334,7 +1348,7 @@ export class PresaleEngine {
               continue;
             }
             if (Number(p.attempts || 0) >= MAX_PAYOUT_ATTEMPTS) {
-              await this._needsReview(p, 'max payout attempts reached', nowSec);
+              await this._needsReview(p, 'max payout attempts reached', curSec);
               s.review += 1;
               continue;
             }
@@ -1344,7 +1358,7 @@ export class PresaleEngine {
             const claimPatch = {
               status: PAYOUT_STATUS.BROADCASTING,
               attempts: nextAttempt,
-              updatedAt: nowSec,
+              updatedAt: curSec,
               ...(nextAttempt > 1 ? { queryId: nextQueryId, txHash: null } : {}),
             };
             const claimed = await this.repo.claimPayout(p.payoutId, [p.status], claimPatch, {
@@ -1355,7 +1369,7 @@ export class PresaleEngine {
             if (!claimed) continue;
             p.attempts = nextAttempt;
             p.status = PAYOUT_STATUS.BROADCASTING;
-            p.updatedAt = nowSec;
+            p.updatedAt = curSec;
             if (nextAttempt > 1) {
               p.queryId = nextQueryId;
               p.txHash = null;
@@ -1364,11 +1378,12 @@ export class PresaleEngine {
             try {
               const sent = await broadcaster(this.buildInstruction(p));
               if (!sent?.txHash) throw Object.assign(new Error('broadcaster returned no txHash'), { notSent: false });
-              const sentOk = await this.repo.markPayoutSent(p.payoutId, p.kind, p.orderId, p.inboundTxHash, sent.txHash, nowSec, lockOpts());
+              const txSec = liveNowSec();
+              const sentOk = await this.repo.markPayoutSent(p.payoutId, p.kind, p.orderId, p.inboundTxHash, sent.txHash, txSec, lockOpts());
               if (!sentOk) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突`, 409);
               p.status = PAYOUT_STATUS.SENT;
               p.txHash = sent.txHash;
-              p.updatedAt = nowSec;
+              p.updatedAt = txSec;
               justBroadcast = true;
               s.broadcast += 1;
             } catch (e) {
@@ -1376,7 +1391,8 @@ export class PresaleEngine {
               const msg = String(e?.message || e).slice(0, 300);
               const deterministic = e?.deterministic === true
                 || /insufficient hot wallet|insufficient.*inventory|insufficient.*balance|insufficient.*gas|not deployed yet|wallet address mismatch|ops_confirm|missing positive|missing a9_|exceeds single-cell|enoent/i.test(msg);
-              const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: e?.notSent !== true && !deterministic, lastError: msg }, nowSec, lockOpts());
+              const failSec = liveNowSec();
+              const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: e?.notSent !== true && !deterministic, lastError: msg }, failSec, lockOpts());
               if (!retryOk) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突`, 409);
               s.retry += 1;
               if (deterministic) {
@@ -1389,7 +1405,7 @@ export class PresaleEngine {
             if (justBroadcast && typeof verifier === 'function') {
               const v = await verifier(p);
               if (v?.state === 'CONFIRMED') {
-                await this._markConfirmed(p, v.txHash || p.txHash, nowSec, logger);
+                await this._markConfirmed(p, v.txHash || p.txHash, liveNowSec(), logger);
                 s.confirmed += 1;
               } else {
                 s.waiting += 1;
@@ -1406,14 +1422,14 @@ export class PresaleEngine {
             }
             const v = await verifier(p);
             if (v?.state === 'CONFIRMED') {
-              await this._markConfirmed(p, v.txHash || p.txHash, nowSec, logger);
+              await this._markConfirmed(p, v.txHash || p.txHash, liveNowSec(), logger);
               s.confirmed += 1;
             } else if (v?.state === 'FAILED') {
-              const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: false, lastError: 'on-chain transfer failed' }, nowSec, lockOpts());
+              const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: false, lastError: 'on-chain transfer failed' }, liveNowSec(), lockOpts());
               if (!retryOk) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突`, 409);
               s.retry += 1;
-            } else if (nowSec - Number(p.updatedAt || 0) > UNCONFIRMED_REVIEW_SEC) {
-              await this._needsReview(p, 'sent but unconfirmed for too long', nowSec);
+            } else if (curSec - Number(p.updatedAt || 0) > UNCONFIRMED_REVIEW_SEC) {
+              await this._needsReview(p, 'sent but unconfirmed for too long', liveNowSec());
               s.review += 1;
             } else {
               s.waiting += 1;

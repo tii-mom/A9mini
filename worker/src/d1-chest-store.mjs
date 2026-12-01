@@ -29,6 +29,7 @@ import {
 } from './quest-card-engine.mjs';
 
 const changes = (r) => Number(r?.meta?.changes ?? r?.changes ?? 0);
+const CHEST_OPENING_LEASE_TTL_SEC = 60;
 
 function rowToChest(r) {
   if (!r) return null;
@@ -496,7 +497,8 @@ export class D1ChestEngine {
       if (chest.ownerUserId !== uid) throw new ChestError('FORBIDDEN', '只能开启自己的宝箱');
       if (chest.status === 'LOCKED') throw new ChestError('CHEST_LOCKED', '请先开启上一个宝箱后再激活当前宝箱');
       if (chest.status === 'OPENED') throw new ChestError('ALREADY_OPENED', '该宝箱已开启');
-      if (chest.status === 'OPENING') throw new ChestError('CONCURRENT_OPEN', '宝箱正在开启处理中，请勿重复提交');
+      const openingFresh = chest.status === 'OPENING' && (nowSec - Number(chest.updatedAt || 0)) < CHEST_OPENING_LEASE_TTL_SEC;
+      if (openingFresh) throw new ChestError('CONCURRENT_OPEN', '宝箱正在开启处理中，请勿重复提交');
       if (chest.source === 'WARMUP_ROUND' || chest.source === 'FREE_TIER') {
         let channel = 'FREE_CHEST';
         let cardSpecs = [];
@@ -522,10 +524,11 @@ export class D1ChestEngine {
           cardSpecs = FREE_CHEST_CARD_REWARDS[chest.tier] || [];
           nextSpec = nextFreeChestSpec(chest.tier, chest.slotIndex);
         }
-        // 原子抢占 OPENING 状态，防止异步发卡尚未落库期间被并发请求双开
+        // 原子抢占 OPENING 状态（允许接管已超过 60s 的孤儿 OPENING 记录，依托 issuePromoCards 幂等键防重发）
+        const staleBefore = nowSec - CHEST_OPENING_LEASE_TTL_SEC;
         const claimRes = await this.db
-          .prepare("UPDATE user_chests SET status = 'OPENING', updated_at = ? WHERE chest_id = ? AND owner_user_id = ? AND status IN ('ACTIVE', 'READY')")
-          .bind(nowSec, cId, uid)
+          .prepare("UPDATE user_chests SET status = 'OPENING', updated_at = ? WHERE chest_id = ? AND owner_user_id = ? AND (status IN ('ACTIVE', 'READY') OR (status = 'OPENING' AND updated_at <= ?))")
+          .bind(nowSec, cId, uid, staleBefore)
           .run();
         if (changes(claimRes) !== 1) {
           const latest = await this.getChest(cId);
@@ -586,9 +589,12 @@ export class D1ChestEngine {
             budgetCapped: false,
           };
         } catch (err) {
+          const rollbackStatus = chest.status === 'OPENING'
+            ? (chest.currentAssists >= chest.requiredAssists ? 'READY' : 'ACTIVE')
+            : chest.status;
           await this.db
             .prepare("UPDATE user_chests SET status = ?, updated_at = ? WHERE chest_id = ? AND status = 'OPENING'")
-            .bind(chest.status, nowSec, cId)
+            .bind(rollbackStatus, nowSec, cId)
             .run()
             .catch(() => {});
           throw err;

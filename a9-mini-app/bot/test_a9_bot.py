@@ -67,24 +67,52 @@ class TestA9BotRoundStates(unittest.TestCase):
                 self.assertEqual(summary["state"], self.mod.STATE_LABELS["UNOPENED"])
                 self.assertIn("蓄水筹备中", start_text)
                 self.assertIn("固定 A9 直发买家钱包，保底冲关卡与额外掉卡直入金库", start_text)
+                self.assertIn("3×T2 创世冲关卡", start_text)
+                self.assertNotIn("5,000 A9 创世金库", start_text)
+                self.assertNotIn("8% 返佣", start_text)
+                self.assertNotIn("6% 返佣", start_text)
                 self.assertNotIn("纯区间随机开箱", start_text)
 
     def test_log_token_redaction_and_noisy_logger_levels(self):
         import io
         import logging
 
-        stream = io.StringIO()
-        handler = logging.StreamHandler(stream)
-        handler.addFilter(self.mod.TokenRedactFilter())
-        test_logger = logging.getLogger("a9_bot_redact_probe")
-        test_logger.handlers = [handler]
-        test_logger.setLevel(logging.INFO)
-        test_logger.propagate = False
         secret = "123456:ABC-SecretToken_99xyz"
-        test_logger.info("HTTP Request: POST https://api.telegram.org/bot%s/getMe", secret)
-        output = stream.getvalue()
-        self.assertIn("bot<REDACTED>", output)
-        self.assertNotIn(secret, output)
+
+        # 1) TokenRedactFormatter 统一脱敏消息正文与异常堆栈且保留 % 原样
+        fmt_stream = io.StringIO()
+        fmt_handler = logging.StreamHandler(fmt_stream)
+        fmt_handler.setFormatter(self.mod.TokenRedactFormatter("[a9-bot] %(levelname)s %(message)s"))
+        fmt_logger = logging.getLogger("a9_bot_formatter_probe")
+        fmt_logger.handlers = [fmt_handler]
+        fmt_logger.setLevel(logging.INFO)
+        fmt_logger.propagate = False
+        try:
+            raise RuntimeError(f"POST https://api.telegram.org/bot{secret}/getUpdates failed")
+        except RuntimeError:
+            fmt_logger.exception("polling failed at %s%% on bot%s", 100, secret)
+        fmt_out = fmt_stream.getvalue()
+        self.assertIn("polling failed at 100% on bot<REDACTED>", fmt_out)
+        self.assertNotIn("100%%", fmt_out)
+        self.assertIn("bot<REDACTED>", fmt_out)
+        self.assertNotIn(secret, fmt_out)
+
+        # 2) TokenRedactFilter 兼容外部挂载且不损坏 % 也不泄漏 exc_info
+        flt_stream = io.StringIO()
+        flt_handler = logging.StreamHandler(flt_stream)
+        flt_handler.addFilter(self.mod.TokenRedactFilter())
+        flt_logger = logging.getLogger("a9_bot_redact_probe")
+        flt_logger.handlers = [flt_handler]
+        flt_logger.setLevel(logging.INFO)
+        flt_logger.propagate = False
+        try:
+            raise RuntimeError(f"https://api.telegram.org/bot{secret}/sendMessage")
+        except RuntimeError:
+            flt_logger.exception("HTTP Request %s%%: POST https://api.telegram.org/bot%s/getMe", 50, secret)
+        flt_out = flt_stream.getvalue()
+        self.assertIn("HTTP Request 50%: POST https://api.telegram.org/bot<REDACTED>/getMe", flt_out)
+        self.assertNotIn("50%%", flt_out)
+        self.assertNotIn(secret, flt_out)
         for noisy in ("httpx", "httpcore", "urllib3", "telegram"):
             self.assertEqual(logging.getLogger(noisy).level, logging.WARNING)
 

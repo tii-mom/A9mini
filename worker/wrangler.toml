@@ -84,7 +84,7 @@ A9_PRESALE_HOT_WALLET_ADDRESS = "UQA0lNLvLrVVnmpwj6gkxOmKQX-TzGS5QrJZOYjOi4DWrCH
 A9_TEAM_WALLET_ADDRESS = "UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf"
 
 # ---------------------------------------------------------------------------
-# v17 隔离候选测试网环境（现役生产与默认环境均已统一为 v17.0 涨价解锁）
+# v17 隔离候选测试网环境（现役生产与默认环境均已统一为 v17.3 涨价解锁）
 # ---------------------------------------------------------------------------
 [env.candidate]
 # 沿用线上候选 Worker 名，保留既有 4 个 Secret 与 @A9_TestnetBot Webhook。

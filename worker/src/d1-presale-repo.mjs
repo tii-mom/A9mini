@@ -644,18 +644,27 @@ export class D1PresaleRepo {
     return changes(res) === 1;
   }
 
-  _payoutOptimisticGuard({ expectAttempts = null, expectQueryId = null } = {}) {
+  _payoutOptimisticGuard({ expectAttempts = null, expectQueryId = null } = {}, alias = '') {
+    const prefix = alias ? `${alias}.` : '';
     const clauses = [];
     const vals = [];
     if (expectAttempts !== null && expectAttempts !== undefined) {
-      clauses.push(' AND attempts = ?');
+      clauses.push(` AND ${prefix}attempts = ?`);
       vals.push(Number(expectAttempts));
     }
     if (expectQueryId !== null && expectQueryId !== undefined && expectQueryId !== '') {
-      clauses.push(' AND query_id = ?');
+      clauses.push(` AND ${prefix}query_id = ?`);
       vals.push(String(expectQueryId));
     }
     return { sql: clauses.join(''), vals };
+  }
+
+  _payoutLinkedOrderGuard(payoutId, targetStatus, nowSec, opts = {}) {
+    const pGuard = this._payoutOptimisticGuard(opts, 'p');
+    return {
+      sql: ` AND EXISTS (SELECT 1 FROM presale_payouts p WHERE p.payout_id = ? AND p.status = ? AND p.updated_at = ?${pGuard.sql})`,
+      vals: [payoutId, targetStatus, nowSec, ...pGuard.vals],
+    };
   }
 
   async acquireRunnerLease(leaseKey, ownerId, ttlSec = 120, nowSec = Math.floor(Date.now() / 1000)) {
@@ -697,6 +706,7 @@ export class D1PresaleRepo {
 
   async markPayoutSent(payoutId, kind, orderId, inboundTxHash, txHash, nowSec, opts = {}) {
     const guard = this._payoutOptimisticGuard(opts);
+    const linked = this._payoutLinkedOrderGuard(payoutId, 'SENT', nowSec, opts);
     const stmts = [
       this.db
         .prepare(`UPDATE presale_payouts SET status = 'SENT', tx_hash = COALESCE(?, tx_hash), ambiguous = 0, last_error = NULL, updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')${guard.sql}`)
@@ -706,14 +716,14 @@ export class D1PresaleRepo {
       if (kind === 'A9') {
         stmts.push(
           this.db
-            .prepare("UPDATE presale_orders SET status = 'PAYOUT_SENT', payout_tx_hash = COALESCE(?, payout_tx_hash), last_error = NULL, updated_at = ? WHERE order_id = ? AND status IN ('PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT')")
-            .bind(txHash || null, nowSec, orderId),
+            .prepare(`UPDATE presale_orders SET status = 'PAYOUT_SENT', payout_tx_hash = COALESCE(?, payout_tx_hash), last_error = NULL, updated_at = ? WHERE order_id = ? AND status IN ('PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT')${linked.sql}`)
+            .bind(txHash || null, nowSec, orderId, ...linked.vals),
         );
       } else if (inboundTxHash) {
         stmts.push(
           this.db
-            .prepare("UPDATE presale_orders SET status = 'REFUND_SENT', payout_tx_hash = COALESCE(?, payout_tx_hash), last_error = NULL, updated_at = ? WHERE order_id = ? AND inbound_tx_hash = ? AND status IN ('REFUND_PENDING', 'REFUND_SENT')")
-            .bind(txHash || null, nowSec, orderId, inboundTxHash),
+            .prepare(`UPDATE presale_orders SET status = 'REFUND_SENT', payout_tx_hash = COALESCE(?, payout_tx_hash), last_error = NULL, updated_at = ? WHERE order_id = ? AND inbound_tx_hash = ? AND status IN ('REFUND_PENDING', 'REFUND_SENT')${linked.sql}`)
+            .bind(txHash || null, nowSec, orderId, inboundTxHash, ...linked.vals),
         );
       }
     }
@@ -723,6 +733,7 @@ export class D1PresaleRepo {
 
   async markPayoutRetry(payoutId, kind, orderId, inboundTxHash, { ambiguous = false, lastError = null } = {}, nowSec, opts = {}) {
     const guard = this._payoutOptimisticGuard(opts);
+    const linked = this._payoutLinkedOrderGuard(payoutId, 'RETRY', nowSec, opts);
     const stmts = [
       this.db
         .prepare(`UPDATE presale_payouts SET status = 'RETRY', ambiguous = ?, last_error = ?, updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')${guard.sql}`)
@@ -732,14 +743,14 @@ export class D1PresaleRepo {
       if (kind === 'A9') {
         stmts.push(
           this.db
-            .prepare("UPDATE presale_orders SET status = 'PAYOUT_RETRY', last_error = ?, updated_at = ? WHERE order_id = ? AND status IN ('PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT')")
-            .bind(lastError, nowSec, orderId),
+            .prepare(`UPDATE presale_orders SET status = 'PAYOUT_RETRY', last_error = ?, updated_at = ? WHERE order_id = ? AND status IN ('PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT')${linked.sql}`)
+            .bind(lastError, nowSec, orderId, ...linked.vals),
         );
       } else if (inboundTxHash) {
         stmts.push(
           this.db
-            .prepare("UPDATE presale_orders SET status = 'REFUND_PENDING', last_error = ?, updated_at = ? WHERE order_id = ? AND inbound_tx_hash = ? AND status IN ('REFUND_PENDING', 'REFUND_SENT')")
-            .bind(lastError, nowSec, orderId, inboundTxHash),
+            .prepare(`UPDATE presale_orders SET status = 'REFUND_PENDING', last_error = ?, updated_at = ? WHERE order_id = ? AND inbound_tx_hash = ? AND status IN ('REFUND_PENDING', 'REFUND_SENT')${linked.sql}`)
+            .bind(lastError, nowSec, orderId, inboundTxHash, ...linked.vals),
         );
       }
     }
@@ -749,6 +760,7 @@ export class D1PresaleRepo {
 
   async markPayoutNeedsReview(payoutId, kind, orderId, inboundTxHash, reason, nowSec, opts = {}) {
     const guard = this._payoutOptimisticGuard(opts);
+    const linked = this._payoutLinkedOrderGuard(payoutId, 'NEEDS_REVIEW', nowSec, opts);
     const stmts = [
       this.db
         .prepare(`UPDATE presale_payouts SET status = 'NEEDS_REVIEW', last_error = ?, updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')${guard.sql}`)
@@ -758,14 +770,14 @@ export class D1PresaleRepo {
       if (kind === 'A9') {
         stmts.push(
           this.db
-            .prepare("UPDATE presale_orders SET status = 'NEEDS_REVIEW', last_error = ?, updated_at = ? WHERE order_id = ? AND status IN ('PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT')")
-            .bind(reason, nowSec, orderId),
+            .prepare(`UPDATE presale_orders SET status = 'NEEDS_REVIEW', last_error = ?, updated_at = ? WHERE order_id = ? AND status IN ('PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT')${linked.sql}`)
+            .bind(reason, nowSec, orderId, ...linked.vals),
         );
       } else if (inboundTxHash) {
         stmts.push(
           this.db
-            .prepare("UPDATE presale_orders SET status = 'NEEDS_REVIEW', last_error = ?, updated_at = ? WHERE order_id = ? AND inbound_tx_hash = ? AND status IN ('REFUND_PENDING', 'REFUND_SENT')")
-            .bind(reason, nowSec, orderId, inboundTxHash),
+            .prepare(`UPDATE presale_orders SET status = 'NEEDS_REVIEW', last_error = ?, updated_at = ? WHERE order_id = ? AND inbound_tx_hash = ? AND status IN ('REFUND_PENDING', 'REFUND_SENT')${linked.sql}`)
+            .bind(reason, nowSec, orderId, inboundTxHash, ...linked.vals),
         );
       }
     }
@@ -775,13 +787,14 @@ export class D1PresaleRepo {
 
   async completeA9(payoutId, orderId, txHash, credit, nowSec, opts = {}) {
     const guard = this._payoutOptimisticGuard(opts);
+    const linked = this._payoutLinkedOrderGuard(payoutId, 'CONFIRMED', nowSec, opts);
     const stmts = [
       this.db
         .prepare(`UPDATE presale_payouts SET status = 'CONFIRMED', tx_hash = COALESCE(?, tx_hash), updated_at = ? WHERE payout_id = ? AND kind = 'A9' AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')${guard.sql}`)
         .bind(txHash || null, nowSec, payoutId, ...guard.vals),
       this.db
-        .prepare("UPDATE presale_orders SET status = 'COMPLETED', payout_tx_hash = COALESCE(?, payout_tx_hash), updated_at = ? WHERE order_id = ? AND status IN ('PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT')")
-        .bind(txHash || null, nowSec, orderId),
+        .prepare(`UPDATE presale_orders SET status = 'COMPLETED', payout_tx_hash = COALESCE(?, payout_tx_hash), updated_at = ? WHERE order_id = ? AND status IN ('PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT')${linked.sql}`)
+        .bind(txHash || null, nowSec, orderId, ...linked.vals),
     ];
     if (credit) {
       stmts.push(
@@ -805,6 +818,7 @@ export class D1PresaleRepo {
    */
   async completeRefund(payoutId, orderId, inboundTxHash, txHash, nowSec, opts = {}) {
     const guard = this._payoutOptimisticGuard(opts);
+    const linked = this._payoutLinkedOrderGuard(payoutId, 'CONFIRMED', nowSec, opts);
     const stmts = [
       this.db
         .prepare(`UPDATE presale_payouts SET status = 'CONFIRMED', tx_hash = COALESCE(?, tx_hash), updated_at = ? WHERE payout_id = ? AND kind = 'REFUND' AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')${guard.sql}`)
@@ -813,8 +827,8 @@ export class D1PresaleRepo {
     if (orderId && inboundTxHash) {
       stmts.push(
         this.db
-          .prepare("UPDATE presale_orders SET status = 'REFUNDED', payout_tx_hash = COALESCE(?, payout_tx_hash), updated_at = ? WHERE order_id = ? AND inbound_tx_hash = ? AND status IN ('REFUND_PENDING', 'REFUND_SENT')")
-          .bind(txHash || null, nowSec, orderId, inboundTxHash),
+          .prepare(`UPDATE presale_orders SET status = 'REFUNDED', payout_tx_hash = COALESCE(?, payout_tx_hash), updated_at = ? WHERE order_id = ? AND inbound_tx_hash = ? AND status IN ('REFUND_PENDING', 'REFUND_SENT')${linked.sql}`)
+          .bind(txHash || null, nowSec, orderId, inboundTxHash, ...linked.vals),
       );
     }
     const out = await this.db.batch(stmts);

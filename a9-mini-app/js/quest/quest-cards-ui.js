@@ -1457,6 +1457,13 @@ export function mountQuestCardMarketPanel(container, {
     `;
   };
 
+  const clearPendingTxIfRef = (expectedRefId) => {
+    const active = pendingTxManager.getActive();
+    if (active && String(active.refId || '') === String(expectedRefId || '')) {
+      pendingTxManager.clear();
+    }
+  };
+
   /** 仅查询并核验已有原单，绝不重新唤起钱包签名 */
   const reverifyExistingOrder = async (order) => {
     if (!order || busyId) return;
@@ -1476,7 +1483,7 @@ export function mountQuestCardMarketPanel(container, {
       );
       pendingRecoveryOrder = null;
       lastVerifyError = null;
-      pendingTxManager.clear();
+      clearPendingTxIfRef(lid);
       A9Haptic.success();
       showToast(L('原单已确认到账，冲关卡已过户', 'Order verified; Quest Card transferred'));
       await load();
@@ -1831,6 +1838,10 @@ export function mountQuestCardMarketPanel(container, {
 
   const buyListing = async (listing) => {
     if (!listing || busyId) return;
+    if (!config.isDemo && pendingTxManager.isLocked('market')) {
+      showToast(L('当前已有链上交易确认中，请勿重复签名', 'Another on-chain transaction is confirming; do not sign again'), 'amber');
+      return;
+    }
     const lid = listing.listingId;
     const expectedAskRaw = String(listing.askA9Raw || '');
     const reuseLock = Boolean(lockedOrderForDetail && lockedOrderForDetail.listingId === lid && lockedOrderForDetail.res);
@@ -1884,10 +1895,6 @@ export function mountQuestCardMarketPanel(container, {
         const lockedSplit = splitQuestCardA9(serverAskRaw || listing.askA9Raw, actualFeeBps);
         if (!seller?.to || !seller?.a9AmountRaw || !fee?.to || !fee?.a9AmountRaw || !plan?.memo) {
           throw new Error(L('锁单回包缺少双消息支付方案，请重新锁单', 'Lock response is missing the dual-transfer plan'));
-        }
-        if (pendingTxManager.isLocked('market')) {
-          showToast(L('当前已有链上交易确认中，请勿重复签名', 'Another on-chain transaction is confirming; do not sign again'), 'amber');
-          return;
         }
         const portfolio = await fetchUserPortfolio(walletAddress(), { fresh: true });
         const userJettonWallet = portfolio?.jettonWallet;
@@ -2451,7 +2458,7 @@ export function mountQuestCardFusionPanel(container, {
         paint();
         try {
           const res = await confirmCardPaymentIntent(intentId, store.state.user.address || null);
-          pendingTxManager.clear();
+          clearPendingTxIfRef(intentId);
           A9Haptic.success();
           showToast(L('原单已核验完成，成品已发至金库', 'Order verified; card delivered to Vault'));
           await load();

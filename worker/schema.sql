@@ -1090,6 +1090,12 @@ CREATE INDEX IF NOT EXISTS idx_quest_card_listings_seller_updated
 CREATE INDEX IF NOT EXISTS idx_quest_card_listings_buyer_updated
   ON quest_card_listings(buyer_user_id, updated_at DESC, listing_id DESC);
 
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_seller_created
+  ON quest_card_listings(seller_user_id, created_at DESC, listing_id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_buyer_created
+  ON quest_card_listings(buyer_user_id, created_at DESC, listing_id DESC);
+
 CREATE INDEX IF NOT EXISTS idx_auth_wallet_sessions_wallet_net_active
   ON auth_wallet_sessions(wallet_key, network, revoked_at, expires_at);
 

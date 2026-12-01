@@ -330,7 +330,8 @@ await test('Direct paid invitee preserves historical voucher; Captain eligibilit
   });
   const hdrPilot = await proveWalletSession(routerBonusOpen, walletOwner, { nowSec: 1040 });
   const denied = await routerBonusOpen({ method: 'POST', pathname: '/api/team/verify-tg', headers: hdrPilot, body: { teamId: 'TM-88' }, nowSec: 1040 });
-  assert.equal(denied.body.data.captainBonus.reason, 'PILOT_ACCESS_DENIED');
+  assert.equal(denied.status, 403);
+  assert.equal(denied.body.error.code, 'PILOT_ACCESS_DENIED');
   pilot.A9_PILOT_ALLOWLIST_WALLETS = W_OWNER;
   const verRes = await routerBonusOpen({ method: 'POST', pathname: '/api/team/verify-tg', headers: hdrPilot, body: { teamId: 'TM-88' }, nowSec: 1040 });
   assert.equal(verRes.status, 200);

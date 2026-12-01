@@ -977,13 +977,20 @@ export default {
   async scheduled(_controller, env = {}) {
     if (env.DB) {
       const now = Math.floor(Date.now() / 1000);
-      try {
-        await env.DB.batch([
-          env.DB.prepare('DELETE FROM auth_wallet_proof_payloads WHERE expires_at <= ?').bind(now),
-          env.DB.prepare('DELETE FROM auth_wallet_sessions WHERE expires_at <= ? OR revoked_at IS NOT NULL').bind(now),
-        ]);
-      } catch (error) {
-        console.error('[a9-worker] wallet session cleanup failed:', error.message);
+      for (const [sql, cutoff] of [
+        ['DELETE FROM auth_wallet_proof_payloads WHERE expires_at <= ?', now],
+        ['DELETE FROM auth_wallet_sessions WHERE expires_at <= ? OR revoked_at IS NOT NULL', now],
+        ['DELETE FROM auth_ton_proof_payloads WHERE expires_at < ?', now - 86400],
+        ['DELETE FROM api_idempotency_keys WHERE expires_at < ?', now - 86400],
+        ['DELETE FROM telegram_webhook_updates WHERE received_at < ?', now - 7 * 86400],
+      ]) {
+        try {
+          await env.DB.prepare(sql).bind(cutoff).run();
+        } catch (cleanupErr) {
+          if (!/no such table/i.test(String(cleanupErr?.message || cleanupErr))) {
+            console.error('[a9-worker] scheduled cleanup failed:', cleanupErr?.message || cleanupErr);
+          }
+        }
       }
     }
     const candCheck = validateCandidateEnv(env);
@@ -1143,17 +1150,6 @@ export default {
         }
       } catch (reclaimErr) {
         console.error('[a9mini-v15-worker] expired voucher reclaim error:', reclaimErr?.message || reclaimErr);
-      }
-      // 定期清理过期超过 24 小时的 ton_proof 挑战记录，防止 D1 存储被恶意刷爆
-      if (hasD1) {
-        try {
-          await env.DB
-            .prepare('DELETE FROM auth_ton_proof_payloads WHERE expires_at < ?')
-            .bind(nowSec - 86400)
-            .run();
-        } catch (cleanupErr) {
-          console.error('[a9mini-v15-worker] auth payload cleanup error:', cleanupErr?.message || cleanupErr);
-        }
       }
     }
   },

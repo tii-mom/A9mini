@@ -5,6 +5,34 @@
 
 import { DatabaseSync } from 'node:sqlite';
 
+function stripLeadingSqlComments(sql) {
+  let s = String(sql || '');
+  while (true) {
+    s = s.trimStart();
+    if (s.startsWith('--')) {
+      const nl = s.indexOf('\n');
+      s = nl >= 0 ? s.slice(nl + 1) : '';
+      continue;
+    }
+    if (s.startsWith('/*')) {
+      const end = s.indexOf('*/');
+      s = end >= 0 ? s.slice(end + 2) : '';
+      continue;
+    }
+    break;
+  }
+  return s;
+}
+
+export function isReadOnlySql(sql) {
+  const cleaned = stripLeadingSqlComments(sql);
+  if (!cleaned) return false;
+  if (!/^(?:SELECT|PRAGMA|EXPLAIN)\b/i.test(cleaned)) return false;
+  if (/;\s*\S/.test(cleaned)) return false;
+  if (/\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|ATTACH|DETACH|VACUUM|REINDEX)\b/i.test(cleaned)) return false;
+  return true;
+}
+
 /**
  * Create a Cloudflare D1-compatible client backed by Cloudflare's D1 HTTP REST API.
  * Credentials are strictly injected via environment variables (never stored in repo).
@@ -27,10 +55,11 @@ export function createD1HttpClient({
     : fetchImpl;
 
   async function execStatements(items) {
+    const canRetry = Array.isArray(items) && items.length > 0 && items.every((x) => isReadOnlySql(x?.sql));
     const payload = items.length === 1
       ? { sql: items[0].sql, params: items[0].params }
       : { batch: items.map((x) => ({ sql: x.sql, params: x.params })) };
-    const retries = Math.max(0, Math.min(5, Math.floor(Number(maxRetries) || 0)));
+    const retries = canRetry ? Math.max(0, Math.min(5, Math.floor(Number(maxRetries) || 0))) : 0;
 
     for (let attempt = 0; attempt <= retries; attempt += 1) {
       const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
@@ -48,16 +77,16 @@ export function createD1HttpClient({
           ...(signal ? { signal } : {}),
         });
       } catch (e) {
-        // 超时或中止错误表明远端可能已提交事务，严禁静默重放，必须交给调用方查状态恢复
+        // 写请求以及任何超时或中止错误均表明远端可能已提交事务，严禁静默重放，必须交给调用方查状态恢复
         const isTimeout = e?.name === 'TimeoutError' || e?.name === 'AbortError' || /timeout|aborted/i.test(String(e?.message || ''));
-        if (!isTimeout && attempt < retries) {
+        if (canRetry && !isTimeout && attempt < retries) {
           await new Promise((r) => setTimeout(r, 200 * (2 ** attempt)));
           continue;
         }
         throw e;
       }
 
-      if ((res.status === 429 || res.status >= 500) && attempt < retries) {
+      if (canRetry && (res.status === 429 || res.status >= 500) && attempt < retries) {
         try { res.body?.cancel?.(); } catch {}
         await new Promise((r) => setTimeout(r, 200 * (2 ** attempt)));
         continue;

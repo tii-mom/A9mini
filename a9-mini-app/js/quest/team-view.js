@@ -136,6 +136,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
 
   const openBindTgSheet = () => {
     const botHandle = getBotHandle();
+    const safeBotHandle = escapeHtml(botHandle);
     const botConfigured = isBotHandleConfigured();
     const addGroupUrl = buildBotAddGroupUrl();
     openQuestSheet(
@@ -144,13 +145,13 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
         <div class="q-notice ${botConfigured ? 'blue' : 'amber'}" style="margin-bottom:10px;">
           ${qIcon('shield', 16)}
           <span>${botConfigured
-            ? L(`将 @${botHandle} 设为群管理员，再提交群名并发起核验。`, `Add @${botHandle} as a group admin, then submit the handle and verify.`)
+            ? L(`将 @${safeBotHandle} 设为群管理员，再提交群名并发起核验。`, `Add @${safeBotHandle} as a group admin, then submit the handle and verify.`)
             : L('当前环境未配置 Bot，暂无法核验。', 'Group verification requires a configured Bot.')}</span>
         </div>
         ${botConfigured ? `
           <div class="q-sec-t" style="margin:0 0 6px;">${L('第 1 步 · 拉 Bot 进群并设为管理员', 'Step 1 · Add Bot as Group Admin')}</div>
           <div class="q-btn-row" style="margin-bottom:12px;">
-            <button class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-tg-copy-bot" type="button">${L(`复制 @${botHandle}`, `Copy @${botHandle}`)}</button>
+            <button class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-tg-copy-bot" type="button">${L(`复制 @${safeBotHandle}`, `Copy @${safeBotHandle}`)}</button>
             <button class="q-btn q-btn-blue q-btn-sm q-grow" id="q-tg-add-bot" type="button">${L('一键拉 Bot 进群', 'Add Bot to Group')}</button>
           </div>
         ` : ''}
