@@ -1,106 +1,105 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html data-entry="official" lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#F4F5F8" />
-  <meta name="description" content="A9 — 基于 TON 的 v17.0 涨价解锁协议（Price-Unlock）。100 A9 起锁仓 24H（头矿 6H 仅 5% 止损）→ 12H 冲价 ≥ 8/12 达标平分 700,000,000 A9，通关 20% 秒提 + 14 天逐秒解锁（支持 3 折急提），未通关永不爆仓。" />
-  <link rel="icon" type="image/png" sizes="16x16" href="./assets/brand/favicon-16.png" />
+  <meta name="description" content="A9 — 基于 TON 的全球首个涨价解锁（Price-Unlock）协议，头矿 6H 5% 止损，12H 冲价 ≥ 8/12 平分奖池，20% 秒提 + 14 天逐秒解锁（支持 3 折急提）。" />
+  <meta property="og:title" content="A9" />
+  <meta property="og:description" content="基于 TON 的涨价解锁协议，头矿 6H 5% 止损、永不爆仓，12H 冲价 ≥ 8/12 平分奖池，14 天逐秒解锁支持 3 折急提。" />
+  <link rel="preconnect" href="https://api.a9.lat" crossorigin />
+  <link rel="dns-prefetch" href="https://api.a9.lat" />
+  <meta property="og:image" content="https://app.a9.lat/assets/token/a9-token-2048.png" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:site" content="@A9_Ton" />
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/brand/favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="./assets/brand/favicon-16.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/brand/apple-touch-icon.png" />
-  <link rel="canonical" href="https://a9.lat/" />
-  <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://a9.lat/" />
-  <meta property="og:title" content="A9 · 涨价解锁协议（Price-Unlock）" />
-  <meta property="og:description" content="基于 TON 的 v17.0 涨价解锁协议。24H 锁仓（头矿 6H 仅 5% 止损）→ 12H 冲价 ≥ 8/12 平分 700,000,000 A9 奖池，永不爆仓自动退本。" />
-  <meta property="og:image" content="https://a9.lat/assets/token/a9-token-2048.png" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="A9 · 涨价解锁协议（Price-Unlock）" />
-  <meta name="twitter:description" content="基于 TON 的 v17.0 涨价解锁协议。24H 锁仓（头矿 6H 仅 5% 止损）→ 12H 冲价 ≥ 8/12 平分 700,000,000 A9 奖池，永不爆仓自动退本。" />
-  <meta name="twitter:image" content="https://a9.lat/assets/token/a9-token-2048.png" />
-  <script src="./js/boot-preferences.js"></script>
-  <title>A9 · 冲关</title>
   <link rel="manifest" href="./manifest.webmanifest" />
-  <link rel="stylesheet" href="./css/tokens.css?v=17.4-app" />
-  <link rel="stylesheet" href="./css/app.css?v=17.4-app" />
+  <link rel="canonical" href="https://a9.lat/" />
+  <title>A9</title>
+  <script src="./app/js/theme-init.js"></script>
+  <!-- 首屏关键 ES 模块并行预加载（拍平模块瀑布流） -->
+  <link rel="modulepreload" href="./app/js/app.js" />
+  <link rel="modulepreload" href="./app/js/config.js" />
+  <link rel="modulepreload" href="./app/js/store.js" />
+  <link rel="modulepreload" href="./app/js/router.js" />
+  <link rel="modulepreload" href="./app/js/tma.js" />
+  <link rel="modulepreload" href="./app/js/data.js" />
+  <link rel="modulepreload" href="./app/js/quest/stage-view.js" />
+  <!-- 双端统一设计变量 + 底层弹窗兼容样式 + Quest 视图层样式 -->
+  <link rel="stylesheet" href="./app/css/tokens.css?v=17.1-rc3" />
+  <link rel="stylesheet" href="./app/css/components.css?v=17.1-rc3" />
+  <link rel="stylesheet" href="./app/css/quest.css?v=17.1-rc3" />
 </head>
-<body>
-  <a class="skip-link" href="#a9-view">跳至正文 / Skip to content</a>
-
-  <header class="a9-topbar">
-    <div class="a9-topbar-inner">
-      <a class="a9-brand" href="#/quest" aria-label="A9">
-        <img src="./assets/brand/apple-touch-icon.png" alt="" width="32" height="32" />
-        <span class="a9-brand-copy">
-          <strong>A9</strong>
-          <small class="mono">TON · v17.0</small>
-        </span>
-      </a>
-
-      <div class="a9-top-actions">
-        <button type="button" class="a9-btn a9-btn-ghost mono" id="a9-lang-btn" aria-label="Switch language">EN</button>
-        <button type="button" class="a9-btn a9-btn-ghost" id="a9-theme-btn" aria-label="Toggle theme">
-          <span id="a9-theme-label">暗夜</span>
-        </button>
-        <button type="button" class="a9-btn a9-btn-primary" id="a9-wallet-btn" data-action="connect-wallet" aria-live="polite">连接钱包</button>
-      </div>
+<body class="quest-shell-active">
+  <section id="in-app-browser-guide" class="in-app-browser-guide" role="dialog" aria-modal="true" aria-labelledby="in-app-browser-title" hidden>
+    <div class="q-card">
+      <h1 id="in-app-browser-title">请在默认浏览器打开 A9</h1>
+      <p>点击右上角的菜单，选择「在默认浏览器打开」，然后连接钱包。</p>
+      <p lang="en">Tap the menu in the top-right corner, choose “Open in default browser,” then connect your wallet.</p>
     </div>
-  </header>
+  </section>
+  <div id="tma-shell" class="tma-shell">
+    <div class="liquid-ambient" aria-hidden="true"></div>
 
-  <div class="a9-shell">
-    <aside class="a9-sidebar" aria-label="Sections">
-      <nav class="a9-sidenav">
-        <a href="#/quest" data-nav="quest" data-i18n="navQuest">冲关</a>
-        <a href="#/vault" data-nav="vault" data-i18n="navVault">金库</a>
-        <a href="#/market" data-nav="market" data-i18n="navMarket">市场</a>
-        <a href="#/squad" data-nav="squad" data-i18n="navSquad">战队</a>
-      </nav>
-      <div class="a9-sidebar-links">
-        <a href="#/help" data-nav="help" data-i18n="navHelp">规则与帮助</a>
-        <a href="./redpaper/" data-i18n="openRedpaper" data-ref-keep>红皮书</a>
-        <a href="https://t.me/A9_TonBot" target="_blank" rel="noopener" data-i18n="openTelegram" data-ref-telegram>在 Telegram 打开</a>
+    <header id="app-header" class="app-header" data-static-shell="1">
+      <div class="header-left">
+        <a class="quest-brand" href="#/profile"><img class="quest-brand-mark" src="./assets/brand/apple-touch-icon.png" width="34" height="34" alt="" /><span class="quest-brand-copy"><b>A9</b><small>轮次待同步</small></span></a>
       </div>
-    </aside>
-
-    <main id="a9-view" class="a9-main" tabindex="-1"></main>
+      <div class="header-right">
+        <button class="wallet-pill disconnected" id="btn-wallet-pill" type="button" disabled>
+          <span>连接钱包</span>
+        </button>
+        <button class="icon-btn" id="btn-header-more" type="button" aria-label="设置" disabled>···</button>
+      </div>
+    </header>
+    <div id="ticker-bar" class="ticker-bar hidden"></div>
+    <section class="realm-banner" id="realm-banner" hidden></section>
+    <main id="app-main" class="app-main" role="main">
+      <div class="q-view nt-static-first-paint">
+        <section class="q-hero nt-boot-skeleton" aria-busy="true" aria-label="Loading current stage">
+          <div class="q-hero-top">
+            <span class="q-cart-tag">STAGE --</span>
+            <span class="q-phase-pill">同步中…</span>
+          </div>
+          <div class="q-hero-label">正在同步最新轮次状态…</div>
+          <div class="q-hero-count q-num">加载中…</div>
+          <div class="q-hero-sub">24H 锁仓 A9 → 12H 冲价 ≥ 8/12 段 → 达标分奖，未达标自动止损退本。</div>
+        </section>
+        <section class="q-card">
+          <div class="q-card-h">
+            <h3>快捷入口</h3>
+            <a class="q-chip" href="#/rules" style="text-decoration:none;">先看规则</a>
+          </div>
+          <div class="q-grid2">
+            <a class="q-stat" href="#/rewards" style="text-decoration:none;">
+              <small>金库</small>
+              <b>逐秒解锁</b>
+              <span>查看票据与领取</span>
+            </a>
+            <a class="q-stat" href="#/market" style="text-decoration:none;">
+              <small>宝箱商城</small>
+              <b>6 档直发</b>
+              <span>固定 A9 + 赠卡</span>
+            </a>
+          </div>
+        </section>
+      </div>
+    </main>
+    <nav id="app-tabbar" class="app-tabbar" aria-label="主导航" data-static-shell="1">
+      <a class="tab-item active" data-tab-key="round" href="#/round" aria-current="page" aria-label="冲关"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">冲关</span></a>
+      <a class="tab-item" data-tab-key="rewards" href="#/rewards" aria-label="金库"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">金库</span></a>
+      <a class="tab-item" data-tab-key="market" href="#/market" aria-label="市场"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">市场</span></a>
+      <a class="tab-item" data-tab-key="team" href="#/team" aria-label="战队"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">战队</span></a>
+    </nav>
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+    <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true"></div>
+    <div id="sim-drawer" class="sim-drawer hidden"></div>
   </div>
 
-  <nav class="a9-bottomnav" aria-label="Sections">
-    <a href="#/quest" data-nav="quest">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></svg>
-      <span data-i18n="navQuest">冲关</span>
-    </a>
-    <a href="#/vault" data-nav="vault">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3.5"/><circle cx="12" cy="12" r="3.4"/></svg>
-      <span data-i18n="navVault">金库</span>
-    </a>
-    <a href="#/market" data-nav="market">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 9.5L5.2 4.5h13.6l1.7 5"/><path d="M5 11.5V20h14v-8.5"/><path d="M9.5 20v-5h5v5"/></svg>
-      <span data-i18n="navMarket">市场</span>
-    </a>
-    <a href="#/squad" data-nav="squad">
-      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.3"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17.2" cy="9" r="2.6"/></svg>
-      <span data-i18n="navSquad">战队</span>
-    </a>
-  </nav>
-
-  <footer class="a9-footer">
-    <div class="a9-footer-inner">
-      <p class="mono">A9 Protocol v17.0 · TON · 10,000,000,000 A9</p>
-      <nav aria-label="Documents">
-        <a href="./redpaper/" data-i18n="openRedpaper" data-ref-keep>红皮书</a>
-        <a href="./rules/">规则</a>
-        <a href="https://app.a9.lat/terms.html" target="_blank" rel="noopener">条款</a>
-        <a href="https://app.a9.lat/privacy.html" target="_blank" rel="noopener">隐私</a>
-        <a href="./a9.json" target="_blank" rel="noopener">a9.json</a>
-      </nav>
-    </div>
-  </footer>
-
-  <div id="a9-modal" class="a9-modal-host" hidden></div>
-  <div id="a9-toast" class="a9-toast-host" role="status" aria-live="polite" hidden></div>
-
   <script src="./js/runtime-config.js"></script>
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" async src="./app/js/web-entry.js"></script>
+  <script type="module" src="./app/js/app.js"></script>
 </body>
 </html>

@@ -127,7 +127,7 @@ document.querySelector('#paper-input-reset')?.addEventListener('click', () => {
 });
 updateScenarios();
 
-const miniAppHref = referralUrl('https://app.a9.lat/');
+const miniAppHref = referralUrl('/');
 document.querySelectorAll('[data-miniapp-cta]').forEach((el) => {
   el.setAttribute('href', miniAppHref);
   el.setAttribute('target', '_blank');

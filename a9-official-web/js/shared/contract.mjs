@@ -1,6 +1,6 @@
 // AUTO-GENERATED — do not edit by hand.
 // Source: a9-mini-app/js/data.js (single source of truth for ENDPOINTS / PROTOCOL_SPECS)
-// Source sha256: 9fb9121bb8fa1f984661cbd11b5c8017c9caabbec5ca23a93d7c9f2704df980c
+// Source sha256: 232a924cd969f0eec53be0ef24a15926ea901f6fa20ff2ec97c7b20a5a50cc7a
 // Regenerate: node scripts/sync-shared.mjs
 
 export const PROTOCOL_SPECS = Object.freeze({
@@ -88,6 +88,7 @@ export const ENDPOINTS = Object.freeze({
   tonProofVerify: '/api/auth/ton-proof/verify',
   authSession: '/api/auth/session',
   logout: '/api/auth/logout',
+  logoutAll: '/api/auth/logout-all',
   cardsClaimNewbie: '/api/cards/claim-newbie',
   cardsMine: '/api/cards/mine',
   cardsFuse: '/api/cards/fuse',

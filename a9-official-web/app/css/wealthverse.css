@@ -1,0 +1,1688 @@
+/* ==========================================================================
+   A9 · 纯任天堂广场与闯关专项布局
+   - 广场随阶段变化焦点卡 / 任天堂 12H 印章簿 / 奖金金库与回本推演器
+   - 彻底移除旧版圆形星轨罗盘样式
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   一、广场首屏：随轮次阶段变化的任天堂主卡 (.city-hub-stage)
+   -------------------------------------------------------------------------- */
+.wv-hero.game-city {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.diorama-stage {
+  position: relative;
+  border-radius: 22px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  box-shadow: var(--interactive-shadow);
+  padding: 14px 15px 13px;
+  overflow: hidden;
+}
+
+.diorama-stage::before { display: none; }
+
+.diorama-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.city-hub-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: background 0.35s ease, border-color 0.3s ease;
+}
+
+/* 高频主卡状态指示：纯平底面 + 顶部 4px 任天堂语义色条（零渐变零发光） */
+.city-hub-stage {
+  background: var(--card-bg);
+  border-top: 3px solid var(--nt-red);
+}
+.city-hub-stage[data-mood="warmup"],
+.city-hub-stage[data-mood="participation"],
+.city-hub-stage[data-mood="matchpoint"] {
+  border-top-color: var(--nt-gold);
+}
+.city-hub-stage[data-mood="pass"] {
+  border-top-color: var(--nt-green);
+}
+.city-hub-stage[data-mood="burn"] {
+  border-top-color: var(--nt-rose);
+}
+
+.city-hub-stage > *:not(.diorama-svg) {
+  position: relative;
+  z-index: 2;
+}
+
+.city-hub-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.city-round-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.city-cd-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--paper-tray);
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.diorama-kicker {
+  display: block;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.10em;
+  color: var(--ink-muted);
+}
+
+/* 中央唯一焦点数字区 */
+.city-focus-block {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 2px 0;
+}
+
+.city-focus-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.city-focus-val {
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: clamp(28px, 8vw, 34px);
+  font-weight: 900;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+  color: var(--ink);
+}
+
+.focus-accent-green { color: var(--nt-green); }
+.focus-accent-gold  { color: var(--nt-gold-ink); }
+.focus-accent-rose  { color: var(--nt-rose); }
+.focus-slash { color: var(--ink-muted); margin: 0 3px; font-weight: 700; }
+.focus-denom { color: var(--ink-soft); font-size: 0.72em; }
+.focus-unit {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink-soft);
+  margin-left: 2px;
+}
+
+.city-focus-sub {
+  margin: 5px 0 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  line-height: 1.4;
+}
+
+.city-hub-emblem {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  flex-shrink: 0;
+  filter: var(--paper-cut-shadow);
+}
+
+/* 24 格实体进度轨 + 第 16 格金色达标旗帜 */
+.city-slot-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 12px 10px;
+  border-radius: 14px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--surface-shadow);
+  transition: transform 0.12s var(--ease-spring), border-color 0.2s ease;
+}
+
+.city-slot-strip.is-matchpoint {
+  border-color: var(--gold-border);
+  box-shadow: 0 0 0 2px var(--nt-gold-soft), var(--surface-shadow);
+}
+
+.city-slot-strip:active {
+  transform: translateY(1.5px);
+}
+
+.city-slot-dots {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 3px;
+  align-items: center;
+}
+
+.slot-dot {
+  position: relative;
+  display: block;
+  height: 12px;
+  border-radius: 4px;
+  background: var(--paper-tray-deep);
+  transition: transform 0.16s var(--ease-spring);
+}
+
+.slot-dot.pass {
+  background: var(--nt-green);
+  box-shadow: 0 1.5px 0 var(--nt-green-edge);
+}
+.slot-dot.miss {
+  background: var(--nt-rose);
+  box-shadow: 0 1.5px 0 var(--nt-rose-edge);
+}
+.slot-dot.active {
+  background: var(--nt-blue);
+  box-shadow: 0 0 0 2px var(--nt-blue-soft), 0 1.5px 0 var(--nt-blue-edge);
+  transform: scaleY(1.16);
+}
+.slot-dot.pending,
+.slot-dot.unknown {
+  background: var(--paper-tray);
+  border: 1px dashed rgba(147, 137, 129, 0.45);
+}
+
+/* 第 16 格立体金色达标旗帜 */
+.slot-dot.threshold::before {
+  content: '16';
+  position: absolute;
+  top: -15px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 4px;
+  height: 13px;
+  line-height: 13px;
+  border-radius: 4px 4px 4px 1px;
+  background: var(--nt-gold);
+  color: #FFFFFF;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 900;
+  font-style: normal;
+  box-shadow: 0 1.5px 0 var(--nt-gold-edge);
+  z-index: 3;
+}
+
+.slot-dot.threshold::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  bottom: -3px;
+  right: -2px;
+  width: 2px;
+  border-radius: 99px;
+  background: var(--nt-gold);
+  opacity: 0.92;
+}
+
+.city-price-inline {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.city-price-inline b {
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.city-price-inline .sparkline-svg {
+  width: 58px;
+  height: 20px;
+}
+
+/* 参与/预热阶段双价格凹槽 */
+.city-price-strip {
+  display: grid;
+  grid-template-columns: 0.9fr 1.25fr;
+  gap: 8px;
+}
+
+.city-price-cell {
+  padding: 9px 11px;
+  border-radius: 13px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.city-price-cell strong {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.city-price-cell.live {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.city-price-live-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.city-price-cell .sparkline-svg {
+  width: 60px;
+  height: 22px;
+}
+
+/* 任天堂正红实体主行动按钮 */
+.game-play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 47px;
+  padding: 10px 16px;
+  border-radius: 15px;
+  background: var(--nt-red);
+  color: #FFFFFF;
+  font-size: 14.5px;
+  font-weight: 900;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.34),
+    0 4px 0 var(--nt-red-edge),
+    0 8px 16px rgba(230, 0, 18, 0.22);
+  transition: transform 0.11s var(--ease-spring), box-shadow 0.11s ease;
+}
+
+.game-play:active {
+  transform: translateY(3px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 1px 0 var(--nt-red-edge);
+}
+
+/* 奖池与规则底部摘要行（增强核心奖池可读对比度） */
+.city-pool-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--card-border);
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--ink-soft);
+}
+
+/* L1 四宫格任天堂矢量服务入口 */
+.game-gates {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.game-gates a {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 9px 4px 9px;
+  border-radius: 16px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  color: var(--ink);
+  box-shadow: var(--card-shadow-sm);
+  transition: transform 0.13s var(--ease-spring), box-shadow 0.13s ease;
+}
+
+.game-gates a:active {
+  transform: translateY(2px);
+  box-shadow: 0 0.5px 0 var(--card-thickness);
+}
+
+.game-gates .nt-gate-icon-wrap {
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--paper-tray);
+  border: 1.5px solid var(--card-border);
+  margin-bottom: 3px;
+}
+.game-gates a:nth-child(1) .nt-gate-icon-wrap { background: var(--nt-red-soft); border-color: rgba(230, 0, 18, 0.20); }
+.game-gates a:nth-child(2) .nt-gate-icon-wrap { background: var(--nt-gold-soft); border-color: rgba(240, 174, 20, 0.28); }
+.game-gates a:nth-child(3) .nt-gate-icon-wrap { background: var(--nt-blue-soft); border-color: rgba(37, 116, 232, 0.22); }
+.game-gates a:nth-child(4) .nt-gate-icon-wrap { background: var(--nt-green-soft); border-color: rgba(18, 168, 93, 0.22); }
+
+.game-gates span {
+  font-size: 11.5px;
+  font-weight: 800;
+  text-align: center;
+  line-height: 1.2;
+}
+
+.game-gates small {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  text-align: center;
+  line-height: 1.15;
+}
+
+/* 第二浏览层：24H 预言速览卡与双格生态卡 */
+.city-pred-card {
+  padding: 12px 14px;
+}
+
+.city-pred-title {
+  font-size: 13.5px;
+  font-weight: 900;
+  color: var(--ink);
+}
+
+.city-pred-go {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--nt-blue);
+  white-space: nowrap;
+}
+
+.city-pred-desc {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  line-height: 1.45;
+}
+
+.city-pred-bar-wrap { margin-top: 8px; }
+
+.city-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.city-meta-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 11px 12px;
+  border-radius: 16px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow-sm);
+  transition: transform 0.12s var(--ease-spring), box-shadow 0.12s ease;
+}
+
+.city-meta-tile:active {
+  transform: translateY(2px);
+  box-shadow: 0 0.5px 0 var(--card-thickness);
+}
+
+.city-meta-tile small {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.city-meta-tile strong {
+  font-family: var(--font-mono);
+  font-size: 15.5px;
+  font-weight: 900;
+  color: var(--ink);
+}
+
+.city-meta-tile span {
+  margin-top: 2px;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--nt-blue);
+}
+
+/* --------------------------------------------------------------------------
+   四、奖励宝库：三阶解锁卡 & 概念水晶预览 (.wv-steps / .crystal-preview)
+   -------------------------------------------------------------------------- */
+.wv-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.wv-steps article {
+  padding: 10px 6px;
+  border-radius: 14px;
+  border: 1px solid var(--card-border);
+  background: var(--paper-tray);
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+.wv-steps article.current {
+  border: 2px solid var(--nt-gold-edge);
+  background: var(--nt-gold-soft);
+  color: var(--ink);
+}
+
+.wv-steps small {
+  display: block;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.wv-steps strong {
+  display: block;
+  margin: 3px 0 2px;
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 900;
+  color: var(--ink);
+}
+
+.wv-steps article.current strong { color: var(--nt-gold-ink); }
+
+.wv-steps p {
+  margin: 3px 0 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.crystal-preview {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.crystal-preview figure {
+  margin: 0;
+  padding: 10px 4px;
+  border-radius: 14px;
+  background: var(--paper-tray);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.crystal-preview img {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+  filter: var(--paper-cut-shadow);
+}
+
+.crystal-preview figcaption {
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink-soft);
+}
+
+.wv-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.wv-links a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  padding: 8px 10px;
+  border-radius: 13px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 800;
+  box-shadow: var(--card-shadow-sm);
+}
+
+/* --------------------------------------------------------------------------
+   五、任天堂 24H 印章簿 (.wv-tower / .stamp-logbook / .star-reading)
+   -------------------------------------------------------------------------- */
+.wv-tower {
+  position: relative;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 20px;
+  padding: 15px 15px;
+  box-shadow: var(--surface-shadow);
+}
+
+.wv-tower > small, .stamp-logbook header small {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+}
+
+.wv-tower > h2 {
+  margin: 2px 0 8px;
+  font-size: 18px;
+  font-weight: 900;
+  color: var(--ink);
+}
+
+.wv-tower > p {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--ink-soft);
+  line-height: 1.5;
+}
+
+/* 静态 24 格（liveRound 使用） */
+.wv-windows:not(.stamp-board) {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  margin: 10px 0;
+}
+
+.wv-windows:not(.stamp-board) span {
+  aspect-ratio: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-radius: 10px;
+  background: var(--paper-tray);
+  color: var(--ink-muted);
+  border: 1px dashed rgba(147, 137, 129, 0.4);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.wv-windows:not(.stamp-board) span i { font-style: normal; font-size: 11px; line-height: 1; }
+.wv-windows:not(.stamp-board) span b { font-family: var(--font-mono); font-size: 10px; line-height: 1; }
+
+.wv-windows:not(.stamp-board) span[data-state="pass"] {
+  background: var(--nt-green-soft);
+  border: 1.5px solid rgba(45, 160, 105, 0.30);
+  color: var(--nt-green);
+}
+.wv-windows:not(.stamp-board) span[data-state="miss"] {
+  background: var(--nt-rose-soft);
+  border: 1.5px solid rgba(217, 72, 96, 0.28);
+  color: var(--nt-rose);
+}
+.wv-windows:not(.stamp-board) span[data-state="active"] {
+  border-radius: 12px;
+  background: var(--nt-blue);
+  border: 1.5px solid #FFFFFF;
+  color: #FFFFFF;
+}
+
+/* 交互式 4×6 任天堂大号集章速选板 (#/observation/records) */
+.stamp-board {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 7px;
+  margin: 10px 0 8px;
+}
+
+.stamp-pad {
+  position: relative;
+  aspect-ratio: 1;
+  padding: 0;
+  border-radius: 10px;
+  border: 1.5px solid transparent;
+  background: var(--paper-tray);
+  color: var(--ink-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  cursor: pointer;
+  transition: transform 0.12s var(--ease-spring);
+}
+
+
+.stamp-pad:active { transform: scale(0.93); }
+.stamp-pad em { font-style: normal; font-size: 11px; font-weight: 900; line-height: 1; }
+.stamp-pad span { font-family: var(--font-mono); font-size: 10px; font-weight: 800; line-height: 1; }
+
+.stamp-pad[data-state="pass"] {
+  background: var(--nt-green-soft);
+  color: var(--nt-green);
+  border-color: rgba(45, 160, 105, 0.30);
+  box-shadow: inset 0 0 0 2px rgba(45, 160, 105, 0.14), 0 2px 0 rgba(45, 160, 105, 0.22);
+}
+
+.stamp-pad[data-state="miss"] {
+  background: var(--nt-rose-soft);
+  color: var(--nt-rose);
+  border-color: rgba(217, 72, 96, 0.28);
+  box-shadow: inset 0 0 0 2px rgba(217, 72, 96, 0.12), 0 2px 0 rgba(217, 72, 96, 0.18);
+}
+
+.stamp-pad[data-state="active"] {
+  border-radius: 13px;
+  background: var(--nt-blue);
+  color: #FFFFFF;
+  border-color: #FFFFFF;
+  box-shadow: 0 3px 0 var(--nt-blue-edge);
+}
+
+.stamp-pad[data-state="pending"],
+.stamp-pad[data-state="unknown"] {
+  border: 1px dashed rgba(147, 137, 129, 0.45);
+}
+
+.stamp-pad[aria-pressed="true"] {
+  outline: 2.5px solid var(--nt-blue);
+  outline-offset: 2px;
+  transform: translateY(-2px);
+  z-index: 2;
+}
+
+.star-key {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.star-key i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.key-pass { background: var(--nt-green); }
+.key-miss { background: var(--nt-rose); }
+.key-active { background: var(--nt-blue); border-radius: 2px; }
+.key-pending { background: var(--card-thickness); }
+
+/* 固定高度单段判定明细卡（切格零跳动） */
+.star-reading {
+  min-height: 174px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 20px;
+  padding: 14px 15px;
+  box-shadow: var(--surface-shadow);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.star-reading header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.star-reading header img {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.star-reading header div {
+  flex: 1;
+  min-width: 0;
+}
+
+.star-reading header small {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--ink-muted);
+}
+
+.star-reading header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 900;
+  color: var(--ink);
+}
+
+.star-reading dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.star-reading dl div {
+  padding: 8px 6px;
+  border-radius: 12px;
+  background: var(--paper-tray);
+  text-align: center;
+}
+
+.star-reading dt {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.star-reading dd {
+  margin: 3px 0 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.stamp-explain {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--card-border);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+/* --------------------------------------------------------------------------
+   六、荣誉排行 Top 3 成员立牌领奖台 (.wv-podium)
+   -------------------------------------------------------------------------- */
+.wv-podium {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: 8px;
+  padding: 12px 10px 0;
+  border-radius: 20px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  box-shadow: var(--surface-shadow);
+  overflow: hidden;
+}
+
+.wv-podium > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 10px 4px 11px;
+  border-radius: 15px 15px 0 0;
+  background: var(--paper-tray);
+}
+
+.wv-podium .rank-1 {
+  background: var(--nt-gold-soft);
+  padding-top: 14px;
+  padding-bottom: 16px;
+  border: 1px solid var(--gold-border);
+  border-bottom: 0;
+}
+
+.wv-podium img {
+  width: 60px;
+  height: 60px;
+  object-fit: contain;
+  filter: var(--paper-cut-shadow);
+}
+
+.wv-podium .rank-1 img {
+  width: 72px;
+  height: 72px;
+}
+
+.wv-podium b {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.wv-podium small {
+  margin-top: 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --------------------------------------------------------------------------
+   七、阶段三：广场每日集章卡 (.handbook-stamp-card)
+   -------------------------------------------------------------------------- */
+.handbook-stamp-card {
+  position: relative;
+}
+
+.handbook-stamp-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.handbook-stamp-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 4px;
+  border-radius: 13px;
+  border: 1.5px dashed var(--card-border-strong, var(--card-border));
+  background: var(--paper-tray);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: center;
+  transition: transform 0.14s var(--ease-spring), border-color 0.14s ease, background 0.14s ease;
+}
+
+.handbook-stamp-cell:active {
+  transform: translateY(1.5px);
+}
+
+.handbook-stamp-cell.stamped {
+  border-style: solid;
+  border-color: var(--emerald-border, rgba(45, 160, 105, 0.36));
+  background: var(--nt-green-soft, rgba(45, 160, 105, 0.09));
+}
+
+.handbook-seal {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1.5px dashed var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 900;
+  color: var(--ink-soft);
+  background: var(--card-bg);
+}
+
+.handbook-stamp-cell.stamped .handbook-seal {
+  border: 2px solid var(--nt-green, #2DA069);
+  background: var(--nt-green, #2DA069);
+  color: #FFFFFF;
+  transform: none;
+  box-shadow: 0 2px 0 rgba(25, 110, 70, 0.28);
+}
+
+.handbook-task-name {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.handbook-task-meta {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  line-height: 1.15;
+}
+
+.handbook-stamp-cell.stamped .handbook-task-meta {
+  color: var(--nt-green, #2DA069);
+}
+
+.handbook-ach-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--card-border);
+}
+
+.handbook-ach-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px dashed var(--card-border);
+  background: var(--paper-tray);
+  color: var(--ink-muted);
+}
+
+.handbook-ach-pill.owned {
+  border-style: solid;
+  border-color: var(--nt-gold-edge, rgba(217, 138, 28, 0.45));
+  background: var(--nt-gold-soft, rgba(243, 184, 44, 0.16));
+  color: var(--nt-gold-ink, #8C5700);
+}
+
+/* --------------------------------------------------------------------------
+   八、第一刀：待提现金库条、头矿 6H 护盾条、老赢家锁仓护盾、红警模式与集章折叠降权
+   -------------------------------------------------------------------------- */
+.vault-unlock-banner {
+  border: 2px solid var(--nt-gold-edge, #D98A1C);
+  background: var(--card-bg);
+  box-shadow: 0 3.5px 0 rgba(184, 115, 16, 0.24), var(--surface-shadow);
+}
+
+.vault-two-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.vault-step {
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.vault-step.done {
+  background: var(--nt-green-soft, rgba(45, 160, 105, 0.14));
+  color: var(--nt-green, #2DA069);
+  border: 1px solid rgba(45, 160, 105, 0.35);
+}
+
+.vault-step.next {
+  background: var(--nt-gold-soft, rgba(243, 184, 44, 0.22));
+  color: var(--nt-gold-ink, #8C5700);
+  border: 1px solid var(--nt-gold-edge, rgba(217, 138, 28, 0.45));
+}
+
+.vault-step-line {
+  flex: 1;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--nt-green);
+}
+
+.early-bird-banner {
+  padding: 11px 13px;
+  border-radius: 16px;
+  border: 1.5px solid var(--nt-gold-edge, rgba(217, 138, 28, 0.55));
+  background: var(--nt-gold-soft);
+  box-shadow: var(--card-shadow-sm);
+}
+
+.early-bird-cd {
+  font-size: 14px;
+  font-weight: 900;
+  color: var(--nt-red-ink, var(--nt-red));
+  white-space: nowrap;
+}
+
+.veteran-shield-card {
+  border: 1.5px solid var(--card-border-strong, var(--card-border));
+}
+
+.veteran-shield-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.shield-col {
+  padding: 10px 9px;
+  border-radius: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.shield-col.pass {
+  background: var(--nt-green-soft, rgba(45, 160, 105, 0.10));
+  border: 1.5px solid rgba(45, 160, 105, 0.30);
+}
+
+.shield-col.burn {
+  background: var(--nt-rose-soft, rgba(217, 72, 96, 0.10));
+  border: 1.5px solid rgba(217, 72, 96, 0.30);
+}
+
+.shield-col small {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--ink-soft);
+}
+
+.shield-col strong {
+  font-size: 15px;
+  font-weight: 900;
+  word-break: break-all;
+}
+
+.shield-col span {
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.alert-red-mode {
+  border: 2px solid var(--nt-rose, #D94860) !important;
+  box-shadow: 0 0 0 3px rgba(217, 72, 96, 0.14), var(--surface-shadow) !important;
+}
+
+.pred-versus-bar {
+  height: 9px;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--card-border);
+}
+
+.handbook-collapse {
+  border-radius: 18px;
+  border: 1px solid var(--card-border);
+  background: var(--card-bg);
+  padding: 11px 14px;
+}
+
+.handbook-collapse-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.handbook-collapse-summary::-webkit-details-marker {
+  display: none;
+}
+
+.handbook-collapse-body {
+  margin-top: 10px;
+}
+
+.handbook-collapse-body .handbook-stamp-card {
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  background: transparent;
+}
+
+/* --------------------------------------------------------------------------
+   十一、深度精修：暗夜模式矢量图标高对比托盘 & 首屏 3D 徽章容器
+   -------------------------------------------------------------------------- */
+[data-theme="dark"] .game-gates a:nth-child(1) .nt-gate-icon-wrap { background: rgba(240, 34, 50, 0.24); border-color: rgba(240, 34, 50, 0.42); }
+[data-theme="dark"] .game-gates a:nth-child(2) .nt-gate-icon-wrap { background: rgba(245, 190, 58, 0.22); border-color: rgba(245, 190, 58, 0.40); }
+[data-theme="dark"] .game-gates a:nth-child(3) .nt-gate-icon-wrap { background: rgba(88, 164, 245, 0.22); border-color: rgba(88, 164, 245, 0.40); }
+[data-theme="dark"] .game-gates a:nth-child(4) .nt-gate-icon-wrap { background: rgba(34, 199, 118, 0.22); border-color: rgba(34, 199, 118, 0.40); }
+
+[data-theme="dark"] .nt-gate-svg {
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.35));
+}
+
+.city-hub-emblem {
+  width: 62px;
+  height: 62px;
+  padding: 5px;
+  border-radius: 16px;
+  background: var(--card-bg);
+  border: 1.5px solid var(--card-border);
+  box-shadow: 0 3px 0 var(--card-thickness);
+  object-fit: contain;
+  flex-shrink: 0;
+  filter: none;
+}
+
+.handbook-seal {
+  border-radius: 9px;
+}
+
+.handbook-stamp-cell {
+  border-style: solid;
+  border-width: 1.5px;
+}
+
+/* 极窄屏 320px–374px 排版加固 */
+@media (max-width: 374px) {
+  .city-hub-top {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  .city-round-pill,
+  .city-cd-badge,
+  .plaza-trust-capsule {
+    font-size: 10px;
+    padding: 3px 6px;
+  }
+  .game-gates {
+    gap: 6px;
+  }
+  .game-gates small {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   十二、精选 4 项改造组件样式（防 Rug 信任徽章 / 通关血条 / 统一金库 / 回本推演器）
+   -------------------------------------------------------------------------- */
+.plaza-trust-badge {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 12px;
+  border: 1.5px solid rgba(18, 168, 93, 0.30);
+  background: var(--nt-green-soft);
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.12s var(--ease-spring), border-color 0.15s ease;
+}
+
+.plaza-trust-badge:active {
+  transform: translateY(1.5px);
+}
+
+.plaza-trust-text {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plaza-trust-cta {
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--nt-green);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.plaza-pool-hero {
+  padding: 2px 2px 0;
+}
+
+.plaza-hp-card {
+  padding: 11px 12px;
+  border-radius: 15px;
+  background: var(--paper-tray);
+  border: 1px solid var(--card-border);
+}
+
+.plaza-hp-card.is-matchpoint {
+  border-color: var(--gold-border);
+}
+
+.plaza-hp-card.tone-burn {
+  border-color: rgba(217, 72, 96, 0.35);
+}
+
+.plaza-hp-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  overflow: hidden;
+}
+
+.plaza-hp-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--nt-green);
+  transition: width 0.3s ease;
+}
+
+.plaza-hp-fill.is-burn {
+  background: var(--nt-rose);
+}
+
+/* P0-3：我的页面统一金库 / 领奖中心 */
+.unified-vault-card {
+  border-top: 1.5px solid var(--card-border);
+}
+
+.unified-vault-total {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--paper-tray);
+  border: 1px solid var(--card-border);
+  margin-bottom: 10px;
+}
+
+.unified-vault-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.unified-vault-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 13px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  color: var(--ink);
+  text-decoration: none;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.12s var(--ease-spring), border-color 0.15s ease;
+}
+
+.unified-vault-row:active {
+  transform: translateY(1.5px);
+}
+
+.unified-vault-btn {
+  font-family: inherit;
+}
+
+.unified-vault-val {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+  text-align: right;
+}
+
+.unified-vault-val b {
+  font-size: 12.5px;
+  font-weight: 900;
+}
+
+.unified-vault-val span {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--nt-blue);
+}
+
+/* P1-4：质押确认页收益与回本推演器 */
+.payback-calc-card {
+  border: 1.5px solid var(--card-border);
+}
+
+.payback-weight-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.payback-w-btn {
+  padding: 7px 6px;
+  border-radius: 11px;
+  border: 1.5px solid var(--card-border);
+  background: var(--paper-tray);
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.payback-w-btn.active {
+  border-color: var(--nt-red);
+  background: var(--nt-red-soft);
+  color: var(--nt-red-ink, var(--nt-red));
+}
+
+.payback-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.payback-kpi-box {
+  padding: 9px 10px;
+  border-radius: 13px;
+  background: var(--paper-tray);
+  border: 1px solid var(--card-border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.payback-kpi-box small {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.payback-kpi-box strong {
+  font-size: 15px;
+  font-weight: 900;
+  word-break: break-all;
+}
+
+.payback-curve-box {
+  padding: 10px 11px;
+  border-radius: 13px;
+  background: var(--paper-tray);
+  border: 1px solid var(--card-border);
+}
+
+.payback-curve-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.payback-curve-row {
+  display: grid;
+  grid-template-columns: 68px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.payback-curve-lbl {
+  font-weight: 800;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.payback-curve-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  overflow: hidden;
+}
+
+.payback-curve-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--nt-green);
+}
+
+.payback-curve-val {
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+/* 第二轮精修：首屏单行提示条 / 顶部紧凑验真胶囊 / 24H 折叠点阵 / 对称 PASS-BURN 推演 / 弹窗滚动 */
+.plaza-compact-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  max-height: 44px;
+  padding: 5px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--card-border);
+  border-left: 3px solid var(--nt-gold);
+  background: var(--paper-tray);
+  color: var(--ink);
+  text-decoration: none;
+  box-shadow: none;
+}
+
+.plaza-mini-strip {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 2px;
+  margin-bottom: 6px;
+  cursor: pointer;
+}
+
+.plaza-mini-cell {
+  position: relative;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+}
+
+.plaza-mini-cell.pass { background: var(--nt-green); border-color: var(--nt-green); }
+.plaza-mini-cell.miss { background: var(--nt-rose); border-color: var(--nt-rose); }
+.plaza-mini-cell.active { background: var(--nt-blue); border-color: var(--nt-blue); }
+.plaza-mini-cell.threshold::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  right: -1.5px;
+  width: 2px;
+  background: var(--nt-red);
+  border-radius: 99px;
+  z-index: 2;
+}
+
+.plaza-pred-followup {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--card-border);
+}
+
+.plaza-compact-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.plaza-compact-text {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plaza-compact-right {
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--nt-red-ink, var(--nt-red));
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.plaza-trust-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(18, 168, 93, 0.34);
+  background: var(--nt-green-soft);
+  color: var(--nt-green);
+  font-size: 10.5px;
+  font-weight: 900;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.plaza-trust-capsule:active {
+  transform: translateY(1px);
+}
+
+.plaza-slots-drawer {
+  margin-top: 7px;
+  border-top: 1px dashed var(--card-border);
+  padding-top: 6px;
+}
+
+.plaza-slots-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.plaza-slots-summary::-webkit-details-marker {
+  display: none;
+}
+
+.plaza-slots-drawer[open] .city-slot-strip {
+  margin-top: 8px;
+}
+
+.trust-modal-scroll {
+  max-height: 72dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 2px;
+}
+
+.payback-outcome-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.payback-outcome-box {
+  padding: 9px 10px;
+  border-radius: 13px;
+  border: 1.5px solid var(--card-border);
+  background: var(--paper-tray);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.payback-outcome-box.is-pass {
+  background: var(--nt-green-soft);
+  border-color: rgba(18, 168, 93, 0.32);
+}
+
+.payback-outcome-box.is-burn {
+  background: var(--nt-rose-soft);
+  border-color: rgba(217, 72, 96, 0.32);
+}
+
+.payback-outcome-main {
+  font-size: 15px;
+  font-weight: 900;
+  line-height: 1.2;
+  word-break: break-all;
+}
+
+.payback-details {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--card-border);
+}
+
+.payback-details summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.payback-details summary::-webkit-details-marker {
+  display: none;
+}
+
+@media (max-width: 400px) {
+  .city-slot-dots {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    row-gap: 6px;
+  }
+  .payback-outcome-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 5f 跨路由隔离：仅限定在历史 .wv-legacy-* 容器下生效，绝不污染现役广场与宝箱商城 */
+.wv-legacy-plaza .plaza-overview h2 {
+  margin: 0;
+  font-size: clamp(1.25rem, 5.5vw, 1.6rem);
+  line-height: 1.2;
+}
+.wv-legacy-plaza .plaza-overview .plaza-mini-strip {
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 3px;
+  cursor: default;
+}
+.wv-legacy-plaza .plaza-overview .plaza-mini-cell {
+  height: 24px;
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  font-weight: 800;
+  color: var(--ink);
+  background: var(--paper-tray);
+}
+.wv-legacy-plaza .plaza-overview .plaza-mini-cell.pass { border-bottom: 4px solid var(--nt-green); }
+.wv-legacy-plaza .plaza-overview .plaza-mini-cell.miss { border-bottom: 4px solid var(--err-red, var(--nt-rose)); }
+.wv-legacy-plaza .plaza-overview .plaza-mini-cell.active { border: 2px dashed var(--nt-blue); }
+.wv-legacy-plaza .plaza-gates a { color: var(--ink); text-decoration: none; }
+.wv-legacy-plaza .plaza-gates small { color: var(--text-secondary); }
+.wv-legacy-guild .guild-board > .row-between,
+.wv-legacy-guild .guild-board .row-start,
+#a9-radar-card > .card-header { flex-wrap: wrap; }

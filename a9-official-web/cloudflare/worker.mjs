@@ -8,7 +8,7 @@
 const productionHosts = new Set(['a9.lat', 'www.a9.lat']);
 const pages = new Set([
   '/', '/index.html', '/a9.json', '/robots.txt', '/manifest.webmanifest',
-  '/tonconnect-manifest.json', '/redpaper', '/greenpaper', '/rules',
+  '/tonconnect-manifest.json', '/redpaper', '/greenpaper', '/rules', '/terms.html', '/privacy.html',
 ]);
 
 /** 与 assets/tonconnect-wallets-v2.json 中的 bridge.url 主机保持一致。 */
@@ -32,7 +32,7 @@ const documentPolicy = [
   "default-src 'self'",
   "base-uri 'self'",
   "script-src 'self'",
-  "style-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: https:",
   "font-src 'self' data:",
   `connect-src ${connectSrc}`,
@@ -62,7 +62,7 @@ export default {
     const readOnly = request.method === 'GET' || request.method === 'HEAD';
     const normalized = pathname.replace(/\/$/, '') || '/';
     const page = pages.has(normalized);
-    const asset = /^\/(assets|css|js)\//.test(pathname);
+    const asset = /^\/(assets|css|js)\//.test(pathname) || /^\/app\/(js|css)\//.test(pathname);
 
     if (readOnly && (page || asset)) {
       const response = await env.ASSETS.fetch(request);
