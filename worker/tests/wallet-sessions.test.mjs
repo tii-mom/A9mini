@@ -45,9 +45,15 @@ test('two browsers prove the same undeployed wallet and share the same assets an
 
   const wrongNetwork = await request('POST', verify, { ...left, body: { ...left.body, network: '-239' } });
   assert.equal(wrongNetwork.body.error.code, 'PROOF_WRONG_NETWORK');
-  const [a, duplicate] = await Promise.all([request('POST', verify, left), request('POST', verify, left)]);
-  assert.equal(a.status, 200, JSON.stringify(a.body));
-  assert.equal(duplicate.status, 400);
+  // 同一 challenge 并发核验：只允许一个成功，另一个必须以 4xx 拒绝。
+  // 谁先落库取决于调度顺序，因此这里只断言「恰好一个成功」，不绑定哪一个是赢家。
+  const [proofA, proofB] = await Promise.all([request('POST', verify, left), request('POST', verify, left)]);
+  const winners = [proofA, proofB].filter((r) => r.status === 200);
+  const losers = [proofA, proofB].filter((r) => r.status !== 200);
+  assert.equal(winners.length, 1, JSON.stringify([proofA.body, proofB.body]));
+  assert.equal(losers.length, 1);
+  assert.ok(losers[0].status >= 400 && losers[0].status < 500);
+  const a = winners[0];
   const b = await request('POST', verify, right);
   assert.equal(b.status, 200);
   assert.match(a.cookies[0], /Secure; HttpOnly; SameSite=Lax; Path=\//);
@@ -129,6 +135,7 @@ test('D1 migration matches fresh schema and keeps pending rebind rows for review
   await upgraded.prepare("INSERT INTO user_progression(user_id,updated_at) VALUES('123',1),('456',1),('789',1)").run();
   const { readFileSync } = await import('node:fs');
   upgraded.exec(readFileSync(new URL('../migrations/0026_wallet_sessions.sql', import.meta.url),'utf8'));
+  upgraded.exec(readFileSync(new URL('../migrations/0027_admin_audit_logs.sql', import.meta.url),'utf8'));
   const schemaQuery = "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name";
   const entries = (await fresh.prepare(schemaQuery).all()).results;
   assert.deepEqual((await upgraded.prepare(schemaQuery).all()).results, entries);

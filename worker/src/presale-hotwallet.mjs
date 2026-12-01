@@ -82,7 +82,7 @@ export const REFUND_GAS_FEE_NANO = 30_000_000n;     // 0.03 GRAM user-paid on-ch
 export const USER_FAULT_FEE_NANO = 50_000_000n;     // 0.05 GRAM optional higher user-fault fee
 export const REFERRAL_BPS = 6n;                      // 6% referral reward (percent, recalibrated in v16.1)
 export const ORDER_TTL_SEC = 30 * 60;               // unpaid order holds its reservation for 30 min
-export const MAX_UNPAID_ORDERS_PER_WALLET = 4;
+export const MAX_UNPAID_ORDERS_PER_WALLET = 3;
 export const MAX_PAYOUT_ATTEMPTS = 5;
 export const PAYOUT_RETRY_BASE_SEC = 30;
 export const STALE_BROADCAST_SEC = 240;
@@ -98,8 +98,9 @@ export class PresaleError extends Error {
 
 async function idempotentOrderId(walletKey, key) {
   if (key === null || key === undefined) return null;
-  if (!/^[A-Za-z0-9_-]{8,128}$/.test(key)) {
-    throw new PresaleError('BAD_IDEMPOTENCY_KEY', 'idempotency key must contain 8 to 128 letters, digits, hyphens or underscores');
+  // 统一契约：长度 8–128，字符集 [A-Za-z0-9._:-]（前后端共用前端 js/data.js 的校验）。
+  if (!/^[A-Za-z0-9._:-]{8,128}$/.test(String(key))) {
+    throw new PresaleError('BAD_IDEMPOTENCY_KEY', 'idempotency key must be 8 to 128 characters from [A-Za-z0-9._:-]');
   }
   const bytes = new TextEncoder().encode(`a9-presale-v1\n${walletKey}\n${key}`);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
@@ -1248,6 +1249,7 @@ export class PresaleEngine {
           await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: false, lastError: p.lastError || null }, nowSec);
           p.status = PAYOUT_STATUS.RETRY;
           p.ambiguous = false;
+          p.updatedAt = nowSec;
         }
         if (p.status === PAYOUT_STATUS.BROADCASTING) {
           s.waiting += 1; // another worker is mid-broadcast
@@ -1275,9 +1277,11 @@ export class PresaleEngine {
             updatedAt: nowSec,
             ...(nextAttempt > 1 ? { queryId: nextQueryId, txHash: null } : {}),
           };
-          const claimed = await this.repo.claimPayout(p.payoutId, [PAYOUT_STATUS.PENDING, PAYOUT_STATUS.RETRY], claimPatch);
+          const claimed = await this.repo.claimPayout(p.payoutId, [PAYOUT_STATUS.PENDING, PAYOUT_STATUS.RETRY], claimPatch, { expectUpdatedAt: p.updatedAt });
           if (!claimed) continue;
           p.attempts = nextAttempt;
+          p.status = PAYOUT_STATUS.BROADCASTING;
+          p.updatedAt = nowSec;
           if (nextAttempt > 1) {
             p.queryId = nextQueryId;
             p.txHash = null;
@@ -1813,9 +1817,10 @@ export class MemoryPresaleRepo {
 
   async getPayout(id) { return clone(this.payouts.get(id)); }
 
-  async claimPayout(id, fromStatuses, patch) {
+  async claimPayout(id, fromStatuses, patch, { expectUpdatedAt = null } = {}) {
     const p = this.payouts.get(id);
     if (!p || !fromStatuses.includes(p.status)) return false;
+    if (expectUpdatedAt !== null && expectUpdatedAt !== undefined && Number(p.updatedAt) !== Number(expectUpdatedAt)) return false;
     Object.assign(p, patch);
     return true;
   }

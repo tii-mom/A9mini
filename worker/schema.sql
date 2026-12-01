@@ -1022,3 +1022,19 @@ CREATE TABLE IF NOT EXISTS wallet_identity_migration_audit (
 INSERT OR IGNORE INTO quest_card_promo_quotas (channel, tier, cap_count, reserved_count, minted_count, updated_at)
 SELECT 'NEWBIE_FREE', 'T1', 300000, 0, COALESCE(SUM(card_count), 0), 0
 FROM quest_card_newbie_claims;
+
+-- Admin write-operation audit trail (migration 0027).
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  action TEXT NOT NULL,
+  path TEXT NOT NULL,
+  method TEXT NOT NULL,
+  actor_hint TEXT,
+  client_ip TEXT,
+  status_code INTEGER NOT NULL,
+  detail_json TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created_at ON admin_audit_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_action ON admin_audit_logs(action, created_at DESC);

@@ -42,16 +42,18 @@ import {
 import { PredictionConfigError, validateAdminPredictionPoolOverride } from './prediction-config.mjs';
 import { TelegramBroadcaster } from './tg-broadcaster.mjs';
 import { addressKey, normalizeTonAddress } from './ton-address.mjs';
+import { pilotDecision } from './pilot-allowlist.mjs';
+import { AuditLog, clientIpFromHeaders } from './audit-log.mjs';
 
 function ok(data, status = 200) {
   return { status, body: { ok: true, data, ts: Date.now() } };
 }
 
 function pilotAllows(env, walletKey) {
-  if (env.A9_PILOT_MODE === 'public') return true;
-  if (env.A9_PILOT_MODE !== 'allowlist') return false;
-  const wallets = String(env.A9_PILOT_ALLOWLIST_WALLETS || '').split(',').map((value) => normalizeTonAddress(value.trim()));
-  return wallets.every(Boolean) && wallets.includes(walletKey);
+  // 统一白名单解析：容忍空白/尾随逗号，地址别名归一，非法条目整体 fail-closed。
+  // 具体规则见 worker/src/pilot-allowlist.mjs（与部署校验共用同一实现）。
+  const { allowed } = pilotDecision(env, walletKey);
+  return allowed;
 }
 
 function ogWebEntry(type, id, ref) {
@@ -314,6 +316,7 @@ export function createApiRouter({
   userReader = null,
   identityStore = new MemoryIdentityStore(),
   walletSessions = new WalletSessions(identityStore.db),
+  auditLog = new AuditLog({ db: identityStore?.db || null }),
   publicKeyResolver = null,
   walletStateResolver = null,
   telegramGroupVerifier = null,
@@ -451,6 +454,17 @@ export function createApiRouter({
       if (method === 'GET' && pathname === '/api/me') {
         const wallet = await auth.wallet();
         return ok({ ...wallet, referralCode: await walletSessions.referralCode(wallet, wallet.network, nowSec) });
+      }
+
+      if (method === 'GET' && pathname === '/api/auth/session') {
+        // 轻量会话探针：永远 200，只回答「当前 Cookie 是否还是一个有效会话」。
+        // 双端首屏用它避免用 401 判断登录态（浏览器会把它记成控制台错误）。
+        const probeToken = cookieValue(headers, SESSION_COOKIE);
+        const probeNetwork = expectedChainId(env);
+        const probe = probeToken && probeNetwork ? await walletSessions.get(probeToken, probeNetwork, nowSec) : null;
+        return ok(probe
+          ? { authenticated: true, walletKey: probe.walletKey, walletAddress: probe.walletAddress, network: probeNetwork }
+          : { authenticated: false });
       }
 
       if (method === 'GET' && pathname === '/api/me/notifications') {
@@ -727,8 +741,28 @@ export function createApiRouter({
         const network = expectedChainId(env);
         const oldSession = cookieValue(headers, SESSION_COOKIE);
         if (pathname === '/api/auth/logout') {
+          const session = oldSession && network ? await walletSessions.get(oldSession, network, nowSec) : null;
           await walletSessions.revoke(oldSession, nowSec);
+          await auditLog.record({
+            action: 'auth.logout', path: pathname, method, statusCode: 200,
+            actorHint: session?.walletKey || null, clientIp: clientIpFromHeaders(headers), createdAt: nowSec,
+            detail: { walletKey: session?.walletKey || null, network, sessionScope: 'current' },
+          });
           return { ...ok({ revoked: true }), cookies: [authCookie(SESSION_COOKIE, '', 0), authCookie(ATTEMPT_COOKIE, '', 0), authCookie(REFERRAL_COOKIE, '', 0)] };
+        }
+        if (pathname === '/api/auth/logout-all') {
+          const cleared = [authCookie(SESSION_COOKIE, '', 0), authCookie(ATTEMPT_COOKIE, '', 0), authCookie(REFERRAL_COOKIE, '', 0)];
+          if (!network) return err('AUTH_NETWORK_NOT_CONFIGURED', 'wallet proof network is not configured', 503);
+          const session = oldSession ? await walletSessions.get(oldSession, network, nowSec) : null;
+          // 重复退出必须是可理解的成功态，而不是 401：客户端清理逻辑不该因此报错。
+          if (!session) return { ...ok({ revoked: 0, alreadyLoggedOut: true }), cookies: cleared };
+          const revoked = await walletSessions.revokeAll(session.walletKey, network, nowSec);
+          const audit = await auditLog.record({
+            action: 'auth.logout_all', path: pathname, method, statusCode: 200,
+            actorHint: addressKey(session.walletKey), clientIp: clientIpFromHeaders(headers), createdAt: nowSec,
+            detail: { walletKey: session.walletKey, network, revokedCount: revoked, sessionScope: 'all' },
+          });
+          return { ...ok({ revoked, alreadyLoggedOut: false, audit: audit.ok ? 'recorded' : audit.code }), cookies: cleared };
         }
         if (!network) return err('AUTH_NETWORK_NOT_CONFIGURED', 'wallet proof network is not configured', 503);
         if (!allowedProofDomains(env).includes(domain)) return err('ORIGIN_FORBIDDEN', 'wallet proof domain is not allowed', 403);
@@ -1591,6 +1625,42 @@ export function createApiRouter({
         return ok(await v17RewardEngine.listAirdropDraws({ roundId, limit, budgetLedger }));
       }
 
+      if (method === 'POST' && pathname === '/api/admin/sessions/revoke') {
+        // 管理端吊销某钱包的全部会话。沿用既有 admin token 鉴权；普通用户会话无法调用。
+        const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
+        const providedToken = extractAdminToken(headers);
+        const adminClientIp = clientIpFromHeaders(headers);
+        const auditAdmin = (statusCode, detail) => auditLog.record({
+          action: 'admin.sessions.revoke', path: pathname, method, statusCode,
+          actorHint: 'admin', clientIp: adminClientIp, createdAt: nowSec, detail,
+        });
+        if (!timingSafeEqualStr(providedToken, expectedToken)) {
+          await auditAdmin(401, { code: 'UNAUTHORIZED', reason: 'admin token rejected' });
+          return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
+        }
+        const targetWallet = normalizeTonAddress(body?.walletAddress || body?.walletKey || null);
+        if (!targetWallet) {
+          await auditAdmin(400, { code: 'BAD_WALLET', reason: 'wallet address required' });
+          return err('BAD_REQUEST', 'a valid TON walletAddress is required', 400);
+        }
+        const adminNetwork = expectedChainId(env);
+        if (!adminNetwork) {
+          await auditAdmin(503, { code: 'AUTH_NETWORK_NOT_CONFIGURED' });
+          return err('AUTH_NETWORK_NOT_CONFIGURED', 'wallet proof network is not configured', 503);
+        }
+        if (body?.network) {
+          const requested = String(body.network).trim().toLowerCase();
+          const requestedChain = expectedChainId({ A9_NETWORK: requested }) || (/^-\d+$/.test(requested) ? requested : null);
+          if (requestedChain !== adminNetwork) {
+            await auditAdmin(409, { code: 'NETWORK_MISMATCH', network: requested });
+            return err('NETWORK_MISMATCH', 'requested network does not match this deployment', 409);
+          }
+        }
+        const revoked = await walletSessions.revokeAll(targetWallet, adminNetwork, nowSec);
+        const audit = await auditAdmin(200, { walletKey: targetWallet, network: adminNetwork, revokedCount: revoked, target: 'wallet' });
+        return ok({ walletKey: targetWallet, network: adminNetwork, revoked, audit: audit.ok ? 'recorded' : audit.code });
+      }
+
       if (method === 'POST' && pathname === '/api/admin/v17/stake-referral/settle') {
         const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
         const providedToken = extractAdminToken(headers);
@@ -2265,7 +2335,12 @@ export function createApiRouter({
       if (e instanceof PresaleError && ['HOT_WALLET_LOW_INVENTORY', 'PROMO_WALLET_LOW_INVENTORY', 'INVENTORY_SNAPSHOT_UNAVAILABLE', 'INVENTORY_SNAPSHOT_STALE', 'INVENTORY_SNAPSHOT_MISMATCH', 'MIGRATION_0017_REQUIRED', 'MIGRATION_0018_REQUIRED'].includes(e.code)) {
         return err(e.code, e.message, 503);
       }
-      if (e instanceof PresaleError && ['IDEMPOTENCY_CONFLICT', 'PENDING_ORDER_LIMIT'].includes(e.code)) return err(e.code, e.message, 409);
+      // 幂等键冲突 -> 409（同一意图换了业务参数）；新单超出未支付上限 -> 429（可重试，读原订单）。
+      // 两个错误码保持不变，避免旧客户端映射失效。
+      if (e instanceof PresaleError && e.code === 'IDEMPOTENCY_CONFLICT') return err(e.code, e.message, 409);
+      if (e instanceof PresaleError && e.code === 'PENDING_ORDER_LIMIT') {
+        return err(e.code, 'too many unpaid orders for this wallet; finish or wait for expiry', 429);
+      }
       if (e instanceof PromoError || e instanceof PresaleError || e instanceof GrowthError || e instanceof V17RewardError) {
         return err(e.code, e.message, 400);
       }

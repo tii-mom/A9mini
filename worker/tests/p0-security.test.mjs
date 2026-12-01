@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { createApiRouter } from '../src/api.mjs';
 import { MemoryIdentityStore, D1IdentityStore, signTelegramInitData, verifyTelegramInitData } from '../src/auth.mjs';
-import { PresaleHotWalletEngine, PRESALE_STATUS, STALE_BROADCAST_SEC } from '../src/presale-hotwallet.mjs';
+import { PresaleHotWalletEngine, PRESALE_STATUS, STALE_BROADCAST_SEC, MAX_UNPAID_ORDERS_PER_WALLET } from '../src/presale-hotwallet.mjs';
 import { D1PresaleStore, D1SocialStore, D1PredictionEngine, D1ProgressionEngine } from '../src/d1-growth-store.mjs';
 import { PresalePayoutRunner } from '../src/presale-runner.mjs';
 import { PromoHotWalletEngine } from '../src/promo-hotwallet.mjs';
@@ -172,7 +172,7 @@ await test('pilot gates new intents by signed identity while existing orders set
   assert.equal(late.status, 200);
   assert.equal((await call('/api/promo/intent')).status, 410);
   for (const [mode, ids] of [[undefined, '6001'], ['invalid', '6001'], ['allowlist', ''],
-    ['allowlist', `${wallet},broken`], ['allowlist', `${wallet},`], ['allowlist', '60010,6002']]) {
+    ['allowlist', `${wallet},broken`], ['allowlist', '60010,6002']]) {
     env.A9_PILOT_MODE = mode;
     env.A9_PILOT_ALLOWLIST_WALLETS = ids;
     assert.equal((await buy()).body.error.code, 'PILOT_ACCESS_DENIED');
@@ -409,13 +409,14 @@ for (const [name, make] of BACKENDS) {
     const others = await Promise.allSettled(Array.from({ length: 7 }, (_, i) => e.createOrderIntent(wallet, null, 1000, {
       skuId: 'chest_bronze', idempotencyKey: `different-order-${i}`,
     })));
-    assert.equal(others.filter((item) => item.status === 'fulfilled').length, 3);
+    // 每个钱包最多 MAX_UNPAID_ORDERS_PER_WALLET 张有效未支付订单；同键重放不占额度。
+    assert.equal(others.filter((item) => item.status === 'fulfilled').length, MAX_UNPAID_ORDERS_PER_WALLET - 1);
     assert.ok(others.filter((item) => item.status === 'rejected').every((item) => item.reason.code === 'PENDING_ORDER_LIMIT'));
-    assert.equal((await e.listOrders(wallet)).length, 4);
+    assert.equal((await e.listOrders(wallet)).length, MAX_UNPAID_ORDERS_PER_WALLET);
     const replay = await e.createOrderIntent(wallet, null, 1001, options);
     assert.equal(replay.orderId, same[0].orderId);
     await e.createOrderIntent(wallet, null, 2801, { skuId: 'chest_bronze' });
-    assert.equal((await e.listOrders(wallet)).length, 5);
+    assert.equal((await e.listOrders(wallet)).length, MAX_UNPAID_ORDERS_PER_WALLET + 1);
   });
 
   await test(`[${name}] strict 6-tier SKU boundaries: non-SKU amounts rejected with UNKNOWN_SKU; valid SKU amounts stored exactly`, async () => {
@@ -542,9 +543,10 @@ for (const [name, make] of BACKENDS) {
   });
 
   await test(`[${name}] concurrent orders cannot oversell wallet quota or pool cap`, async () => {
-    const e = await make({ defaultQuotaTon: 80n });
-    const results = await Promise.allSettled(Array.from({ length: 6 }, () => e.createOrderIntent('EQ_RUSH', '19.99', 1000)));
-    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 4);
+    // 配额 12 GRAM、单箱 4.99 GRAM -> 只能放行 2 单（未支付上限 3 不是此处的约束）
+    const e = await make({ defaultQuotaTon: 12n });
+    const results = await Promise.allSettled(Array.from({ length: 6 }, () => e.createOrderIntent('EQ_RUSH', '4.99', 1000)));
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 2);
     assert.ok(results.filter((r) => r.status === 'rejected').every((r) => r.reason.code === 'OVER_QUOTA'));
 
     const pool = await make({ totalCapA9Raw: 3n * 17_500n * 1_000_000_000n });
