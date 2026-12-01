@@ -78,7 +78,7 @@ async function assertMarketNav(page, zh) {
   assert.deepEqual(top.map((x) => x.text), zh ? ['宝箱', '交易', '合成'] : ['Chests', 'Trade', 'Fusion']);
   assert.deepEqual(top.map((x) => x.aria), zh ? ['宝箱', '交易', '合成'] : ['Chests', 'Trade', 'Fusion']);
   assert.equal(top[0].selected, 'true');
-  assert.match(await page.locator('#q-mall-head-card h2').innerText(), zh ? /宝箱商城/ : /Chest Mall/);
+  assert.match(await page.locator('#q-mall-head-card h2').innerText(), zh ? /^宝箱$/ : /^Chests$/);
 }
 
 async function assertTradeNav(page, zh) {
@@ -182,7 +182,7 @@ test('r2 浏览器 · 英文市场两层导航文字与读屏名称同步', asyn
   assert.deepEqual(errors, []);
 });
 
-test('Web entry leaves Telegram unloaded, expands desktop with a sidebar, and guides WeChat visitors', async (t) => {
+test('Web entry leaves Telegram unloaded, uses desktop left sidebar navigation, and guides WeChat visitors', async (t) => {
   const { browser, ctx, page } = await openApp('zh-CN');
   t.after(async () => { await ctx.close(); await browser.close(); });
   const telegramRequests = [];
@@ -195,9 +195,32 @@ test('Web entry leaves Telegram unloaded, expands desktop with a sidebar, and gu
   assert.equal((await shell.boundingBox()).width, 390);
   await page.setViewportSize({ width: 1200, height: 850 });
   const desktop = await shell.boundingBox();
-  assert.equal(desktop.width, 1152);
-  assert.equal(desktop.x, 24);
-  assert.equal((await page.locator('#app-tabbar').boundingBox()).width, 220);
+  assert.equal(desktop.width, 1200);
+  assert.equal(desktop.x, 0);
+  const nav = page.locator('#web-nav-column > #app-tabbar');
+  await nav.waitFor();
+  const sidebarBox = await page.locator('#web-nav-column').boundingBox();
+  const navBox = await nav.boundingBox();
+  const mainBox = await page.locator('#app-main').boundingBox();
+  assert.ok(Math.abs(sidebarBox.width - 208) <= 2, `expected 208px sidebar, got ${sidebarBox.width}`);
+  assert.ok(navBox.x + navBox.width < mainBox.x, 'sidebar sits to the left of main content');
+  assert.ok(mainBox.width >= 900 && mainBox.width <= 1125, `unexpected desktop main width ${mainBox.width}`);
+  const navRows = await nav.locator('.tab-item').evaluateAll(links => links.map(link => Math.round(link.getBoundingClientRect().top)));
+  for (let i = 1; i < navRows.length; i += 1) {
+    assert.ok(navRows[i] > navRows[i - 1], 'sidebar tabs stack vertically');
+  }
+
+  await page.locator('[data-tab-key="market"]').focus();
+  await page.evaluate(async () => (await import('/js/store.js')).store.update(s => { s.user.a9Available += 1; }));
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.tabKey), 'market');
+  await page.goto(ORIGIN + '/#/rules');
+  await nav.waitFor();
+  assert.equal(await nav.getAttribute('aria-hidden'), null);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#app-tabbar.hidden').waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#web-nav-column > #app-tabbar').count(), 0);
+  await page.goto(ORIGIN + '/#/round');
+  assert.ok((await page.locator('#app-tabbar').boundingBox()).y >= 714);
   assert.equal(await page.locator('link[rel="manifest"]').getAttribute('href'), './manifest.webmanifest');
   assert.equal(telegramRequests.length, 0);
 

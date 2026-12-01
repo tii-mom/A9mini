@@ -1,544 +1,105 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html data-entry="official" lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#F4F5F8" />
-  <meta name="description" content="A9 — 基于 TON 的 v17.0 涨价解锁协议（Price-Unlock）。100 A9 起锁仓 24H（头矿 6H 仅 5% 止损）→ 12H 冲价 ≥ 8/12 达标平分 700,000,000 A9，通关 20% 秒提 + 14 天逐秒解锁（支持 3 折急提），未通关永不爆仓。" />
-  <link rel="icon" type="image/png" sizes="16x16" href="./assets/brand/favicon-16.png" />
+  <meta name="description" content="A9 — 基于 TON 的全球首个涨价解锁（Price-Unlock）协议，头矿 6H 5% 止损，12H 冲价 ≥ 8/12 平分奖池，20% 秒提 + 14 天逐秒解锁（支持 3 折急提）。" />
+  <meta property="og:title" content="A9" />
+  <meta property="og:description" content="基于 TON 的涨价解锁协议，头矿 6H 5% 止损、永不爆仓，12H 冲价 ≥ 8/12 平分奖池，14 天逐秒解锁支持 3 折急提。" />
+  <link rel="preconnect" href="https://api.a9.lat" crossorigin />
+  <link rel="dns-prefetch" href="https://api.a9.lat" />
+  <meta property="og:image" content="https://app.a9.lat/assets/token/a9-token-2048.png" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:site" content="@A9_Ton" />
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/brand/favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="./assets/brand/favicon-16.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/brand/apple-touch-icon.png" />
-  <link rel="canonical" href="https://a9.lat/" />
-  <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://a9.lat/" />
-  <meta property="og:title" content="A9 · 涨价解锁协议（Price-Unlock）" />
-  <meta property="og:description" content="基于 TON 的 v17.0 涨价解锁协议。24H 锁仓（头矿 6H 仅 5% 止损）→ 12H 冲价 ≥ 8/12 平分 700,000,000 A9 奖池，永不爆仓自动退本。" />
-  <meta property="og:image" content="https://a9.lat/assets/token/a9-token-2048.png" />
-  <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="A9 · 涨价解锁协议（Price-Unlock）" />
-  <meta name="twitter:description" content="基于 TON 的 v17.0 涨价解锁协议。24H 锁仓（头矿 6H 仅 5% 止损）→ 12H 冲价 ≥ 8/12 平分 700,000,000 A9 奖池，永不爆仓自动退本。" />
-  <meta name="twitter:image" content="https://a9.lat/assets/token/a9-token-2048.png" />
-  <script src="./js/boot-preferences.js"></script>
-  <title>A9 · 涨价解锁协议（Price-Unlock）</title>
   <link rel="manifest" href="./manifest.webmanifest" />
-  <link rel="stylesheet" href="./css/tokens.css?v=17.3-redesign" />
-  <link rel="stylesheet" href="./css/official.css?v=17.3-redesign" />
+  <link rel="canonical" href="https://a9.lat/" />
+  <title>A9</title>
+  <script src="./app/js/theme-init.js"></script>
+  <!-- 首屏关键 ES 模块并行预加载（拍平模块瀑布流） -->
+  <link rel="modulepreload" href="./app/js/app.js" />
+  <link rel="modulepreload" href="./app/js/config.js" />
+  <link rel="modulepreload" href="./app/js/store.js" />
+  <link rel="modulepreload" href="./app/js/router.js" />
+  <link rel="modulepreload" href="./app/js/tma.js" />
+  <link rel="modulepreload" href="./app/js/data.js" />
+  <link rel="modulepreload" href="./app/js/quest/stage-view.js" />
+  <!-- 双端统一设计变量 + 底层弹窗兼容样式 + Quest 视图层样式 -->
+  <link rel="stylesheet" href="./app/css/tokens.css?v=17.1-rc3" />
+  <link rel="stylesheet" href="./app/css/components.css?v=17.1-rc3" />
+  <link rel="stylesheet" href="./app/css/quest.css?v=17.1-rc3" />
 </head>
-<body>
-  <a class="skip-link" href="#top">跳至正文 / Skip to content</a>
-
-  <header class="site-header" id="site-header">
-    <div class="wrap header-inner">
-      <a class="brand" href="#top" aria-label="A9 Home">
-        <img src="./assets/brand/apple-touch-icon.png" alt="A9" width="34" height="34" class="brand-logo" />
-        <span class="brand-copy">
-          <strong class="brand-name">A9</strong>
-          <small class="brand-tag mono">TON · v17.0</small>
-        </span>
-      </a>
-
-      <nav class="desktop-nav" id="desktop-nav" aria-label="Primary Navigation">
-        <a href="#observatory" class="is-active" data-section="observatory" data-i18n="navObservatory">冲价沙盘</a>
-        <a href="#unlock" data-section="unlock" data-i18n="navUnlock">收益试算</a>
-        <a href="#allocation" data-section="allocation" data-i18n="navAllocation">代币经济</a>
-        <a href="#ecosystem" data-section="ecosystem" data-i18n="navEcosystem">小程序</a>
-        <a href="./redpaper/" data-i18n="openRedpaper">红皮书</a>
-      </nav>
-
-      <div class="header-actions">
-        <button type="button" class="pill-btn" id="theme-toggle" aria-label="Toggle Theme">
-          <span class="theme-icon" id="theme-icon" aria-hidden="true"><svg class="icon-moon" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 11.8A6.8 6.8 0 0 1 8.2 3.5a6.8 6.8 0 1 0 8.3 8.3z" /></svg><svg class="icon-sun" viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="3.5" /><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M15.3 4.7L14 6M6 14l-1.3 1.3" /></svg></span>
-          <span class="pill-label" id="theme-label">暗夜</span>
-        </button>
-        <button type="button" class="pill-btn mono" id="lang-toggle" aria-label="Switch Language">EN</button>
-        <a class="cta-btn cta-red header-cta" href="https://app.a9.lat/" data-miniapp-cta="1" data-i18n="openMiniApp">立即进入 A9</a>
-        <button type="button" class="mobile-menu-btn" id="mobile-menu-btn" aria-label="Menu" aria-expanded="false" aria-controls="mobile-drawer">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-            <path d="M4 7h16M4 12h16M4 17h16" />
-          </svg>
-        </button>
-      </div>
+<body class="quest-shell-active">
+  <section id="in-app-browser-guide" class="in-app-browser-guide" role="dialog" aria-modal="true" aria-labelledby="in-app-browser-title" hidden>
+    <div class="q-card">
+      <h1 id="in-app-browser-title">请在默认浏览器打开 A9</h1>
+      <p>点击右上角的菜单，选择「在默认浏览器打开」，然后连接钱包。</p>
+      <p lang="en">Tap the menu in the top-right corner, choose “Open in default browser,” then connect your wallet.</p>
     </div>
+  </section>
+  <div id="tma-shell" class="tma-shell">
+    <div class="liquid-ambient" aria-hidden="true"></div>
 
-    <div class="mobile-drawer" id="mobile-drawer" hidden>
-      <nav class="mobile-nav" aria-label="Mobile Navigation">
-        <a href="#observatory" data-i18n="navObservatory">冲价沙盘</a>
-        <a href="#unlock" data-i18n="navUnlock">收益试算</a>
-        <a href="#allocation" data-i18n="navAllocation">代币经济</a>
-        <a href="#ecosystem" data-i18n="navEcosystem">小程序</a>
-        <a href="./redpaper/" data-i18n="openRedpaper">红皮书</a>
-      </nav>
-      <a class="cta-btn cta-red full-width" href="https://app.a9.lat/" data-miniapp-cta="1" data-i18n="openMiniApp">立即进入 A9</a>
-    </div>
-  </header>
-
-  <main id="top">
-    <!-- ZONE 1: HERO (Streamlined 3-Layer Red Card + Live Telemetry Card) -->
-    <section class="hero-section">
-      <div class="wrap">
-        <div class="hero-grid">
-        <div class="hero-cartridge">
-          <div class="hero-status">
-            <span class="live-dot" aria-hidden="true"></span>
-            <span class="mono" data-i18n="heroEyebrow">TON · v17.0 涨价解锁协议</span>
-          </div>
-
-          <h1 class="hero-title" data-i18n="heroTitle">涨价解锁 · 永不爆仓</h1>
-
-          <div class="hero-flow-strip mono" aria-label="Core 3-step cycle">
-            <span class="flow-pill" data-i18n="heroFlowStep1">24H 锁仓</span>
-            <span class="flow-arrow" aria-hidden="true">→</span>
-            <span class="flow-pill" data-i18n="heroFlowStep2">12H 冲价 ≥ 8/12</span>
-            <span class="flow-arrow" aria-hidden="true">→</span>
-            <span class="flow-pill is-accent" data-i18n="heroFlowStep3">达标分奖 / 未过退本</span>
-          </div>
-
-          <div class="hero-risk-strip" id="hero-risk" role="note">
-            <span data-i18n="riskPill">未通关时，头矿 6H 亏 5%，普通亏 10%。提前解押扣 15%。</span>
-          </div>
-
-          <div class="hero-cta-row">
-            <a class="cta-btn cta-white cta-lg" href="https://app.a9.lat/" aria-describedby="hero-risk" data-miniapp-cta="1" data-i18n="ctaPrimary">启动 Web 版</a>
-            <a class="cta-btn cta-glass cta-lg" href="#sandbox" data-i18n="ctaSecondary">试玩 12H 沙盘</a>
-          </div>
-
-          <div class="hero-trust-links">
-            <a href="./redpaper/" data-i18n="openRedpaper">A9 红皮书</a>
-            <a href="./redpaper/#principal-risk" data-i18n="paperRisk">止损与销毁规则</a>
-            <a href="./redpaper/#verification" data-i18n="paperVerification">链上验真清单</a>
-            <a href="#wallet-guide" data-i18n="walletGuideTitle">1 分钟钱包入门指南</a>
-          </div>
-        </div>
-
-        <aside class="toy-card hero-focal-card" aria-label="Sample Round Telemetry">
-          <div class="focal-head">
-            <span class="q-chip chip-red mono" data-i18n="focalDemo">第 03 轮 · 12H 示例</span>
-            <span class="q-chip mono" id="focal-corridor">1.50× CORRIDOR</span>
-          </div>
-
-          <div class="focal-center">
-            <div>
-              <div class="focal-price-label" data-i18n="lockedTargetLabel">已锁定目标价</div>
-              <div class="focal-price-val mono" id="focal-target">$0.0318</div>
-              <div class="focal-progress-row">
-                <span class="mono text-green" id="focal-progress-text">7 / 8</span>
-                <div class="focal-bar" aria-hidden="true">
-                  <svg class="focal-bar-svg" viewBox="0 0 100 10" preserveAspectRatio="none">
-                    <rect id="focal-progress-bar" x="0" y="0" width="87.5" height="10" rx="5" />
-                  </svg>
-                </div>
-              </div>
-            </div>
-            <div class="focal-pocket">
-              <img src="./assets/official-art/clock-tower.svg" alt="" width="144" height="158" class="focal-art" />
-            </div>
-          </div>
-
-          <div class="focal-metrics">
-            <div class="recess-slot">
-              <span data-i18n="latestTwapLabel">最新 1H 均价</span>
-              <strong class="mono" id="focal-twap">$0.0334</strong>
-            </div>
-            <div class="recess-slot">
-              <span data-i18n="roundPoolLabel">本轮基础池</span>
-              <strong class="mono" id="focal-pool">700,000,000 A9</strong>
-            </div>
-            <div class="recess-slot">
-              <span data-i18n="roundRuleLabel">轮次规则</span>
-              <strong class="mono text-gold" data-i18n="floorBadge">奖池分完为止</strong>
-            </div>
-          </div>
-        </aside>
-        </div>
+    <header id="app-header" class="app-header" data-static-shell="1">
+      <div class="header-left">
+        <a class="quest-brand" href="#/profile"><img class="quest-brand-mark" src="./assets/brand/apple-touch-icon.png" width="34" height="34" alt="" /><span class="quest-brand-copy"><b>A9</b><small>轮次待同步</small></span></a>
       </div>
-    </section>
-
-    <!-- ZONE 2: 7B PRICE-UNLOCK VAULT CARTRIDGE + LCD BURN INDEX -->
-    <section class="impact-section">
-      <div class="wrap impact-grid">
-        <div class="pool-cartridge">
-          <div class="pool-top">
-            <span class="cart-tag mono" data-i18n="poolTag">PRICE-UNLOCK VAULT</span>
-            <span class="cart-tag mono">70% SUPPLY</span>
-          </div>
-          <div class="pool-body">
-            <div>
-              <div class="pool-giant-num mono" id="pool-giant-num" data-count-suffix=" A9">7,000,000,000 A9</div>
-              <h2 class="pool-headline" data-i18n="poolHeadline">70% 涨价解锁奖池</h2>
-              <p class="pool-sub" data-i18n="poolSub">每轮基础 700,000,000 A9，超额滚存，未通关烧半留半。</p>
-            </div>
-            <img src="./assets/official-art/reward-vault.svg" alt="" width="160" height="142" class="pool-vault-art" loading="lazy" />
-          </div>
-          <div class="pool-facts mono">
-            <span data-i18n="poolPill1">10,000,000,000 A9 固定总供应</span>
-            <span data-i18n="poolPill2">全员 1:1 · 单轮封顶 5× 本金</span>
-            <span data-i18n="poolPill3">12% 团队同步涨价解锁 · 18% 生态池</span>
-          </div>
-        </div>
-
-        <aside class="lcd-panel burn-lcd" aria-label="On-Chain Burn Index">
-          <div class="lcd-head">
-            <span class="lcd-tag mono" data-i18n="burnTag">ON-CHAIN BURN LCD</span>
-            <span class="lcd-status-pill mono" id="burn-status-pill">
-              <i class="lcd-dot" aria-hidden="true"></i>
-              <span data-i18n="burnStatusPending">主网待同步</span>
-            </span>
-          </div>
-          <h3 class="lcd-title" data-i18n="burnTitle">协议累计确认销毁</h3>
-          <div class="lcd-value mono is-pending" id="burn-counter" data-count-suffix=" A9" data-i18n="burnEmptyVal">等待主网首轮结算</div>
-          <div class="lcd-row">
-            <span data-i18n="burnRemainLabel">剩余总供应</span>
-            <strong class="mono is-pending" id="remain-counter" data-count-suffix=" A9" data-i18n="burnRemainPending">待同步</strong>
-          </div>
-          <div class="lcd-bottom-row">
-            <a class="lcd-verify-link mono" href="./redpaper/#verification" data-i18n="burnVerifyLink">查看链上验真清单 →</a>
-          </div>
-        </aside>
+      <div class="header-right">
+        <button class="wallet-pill disconnected" id="btn-wallet-pill" type="button" disabled>
+          <span>连接钱包</span>
+        </button>
+        <button class="icon-btn" id="btn-header-more" type="button" aria-label="设置" disabled>···</button>
       </div>
-    </section>
-
-    <!-- ZONE 3: 36H MECHANISM & 12H PUSH SANDBOX (6x2 STAGE FLAG BOARD) -->
-    <section class="section" id="observatory">
-      <div class="wrap">
-        <div class="sec-head">
-          <div>
-            <h2 class="sec-title" data-i18n="obsTitle">36H 机制与 12H 冲价沙盘</h2>
-            <p class="sec-desc" data-i18n="obsDesc">目标价为参考价的 1.30×–2.00×，12 个小时中至少 8 个达标即通关。</p>
+    </header>
+    <div id="ticker-bar" class="ticker-bar hidden"></div>
+    <section class="realm-banner" id="realm-banner" hidden></section>
+    <main id="app-main" class="app-main" role="main">
+      <div class="q-view nt-static-first-paint">
+        <section class="q-hero nt-boot-skeleton" aria-busy="true" aria-label="Loading current stage">
+          <div class="q-hero-top">
+            <span class="q-cart-tag">STAGE --</span>
+            <span class="q-phase-pill">同步中…</span>
           </div>
-          <span class="q-chip chip-gold mono" data-i18n="floorBadge">奖池分完为止</span>
-        </div>
-
-        <div class="toy-card timeline-card" aria-label="36H Proportional Cycle">
-          <div class="timeline-head">
-            <strong data-i18n="timelineHeading">单轮 36H 比例时间轴</strong>
-            <span class="mono timeline-ratio">6H + 18H + 12H = 36H</span>
+          <div class="q-hero-label">正在同步最新轮次状态…</div>
+          <div class="q-hero-count q-num">加载中…</div>
+          <div class="q-hero-sub">24H 锁仓 A9 → 12H 冲价 ≥ 8/12 段 → 达标分奖，未达标自动止损退本。</div>
+        </section>
+        <section class="q-card">
+          <div class="q-card-h">
+            <h3>快捷入口</h3>
+            <a class="q-chip" href="#/rules" style="text-decoration:none;">先看规则</a>
           </div>
-          <div class="timeline-track">
-            <div class="tl-seg tl-early">
-              <strong class="mono">0–6H</strong>
-              <span data-i18n="tlEarly">头矿 6H · 5% 止损</span>
-            </div>
-            <div class="tl-seg tl-late">
-              <strong class="mono">6–24H</strong>
-              <span data-i18n="tlLate">普通 18H · 10% 止损</span>
-            </div>
-            <div class="tl-seg tl-push">
-              <strong class="mono">24–36H</strong>
-              <span data-i18n="tlPush">12H 冲价 · ≥ 8/12 通关</span>
-            </div>
-          </div>
-          <p class="timeline-note" data-i18n="tlNote">锁仓期可解押，封盘后禁进禁出。</p>
-        </div>
-
-        <div class="toy-card observatory-card">
-          <div class="round-tabs" id="round-tabs" role="group" aria-label="Sample Rounds"></div>
-
-          <div class="obs-detail-split">
-            <div class="obs-metrics-box">
-              <div class="obs-round-head">
-                <strong class="mono" id="obs-round-title">第 03 轮（1.50×）</strong>
-                <span class="status-badge live" id="obs-round-status">12H 冲价中</span>
-              </div>
-              <dl class="obs-kpi-grid">
-                <div class="obs-kpi">
-                  <dt data-i18n="lockedTargetLabel">目标价</dt>
-                  <dd class="mono" id="obs-target">$0.0318</dd>
-                </div>
-                <div class="obs-kpi">
-                  <dt data-i18n="latestTwapLabel">最新 1H 均价</dt>
-                  <dd class="mono" id="obs-twap">$0.0334</dd>
-                </div>
-                <div class="obs-kpi">
-                  <dt data-i18n="qualifiedLabel">达标时段（门槛 8/12）</dt>
-                  <dd class="mono" id="obs-qualified">7 / 12</dd>
-                </div>
-                <div class="obs-kpi">
-                  <dt data-i18n="roundPoolLabel">本轮基础池</dt>
-                  <dd class="mono" id="obs-pool">700,000,000 A9</dd>
-                </div>
-              </dl>
-              <div class="twap-chart-box">
-                <div class="twap-chart-head">
-                  <span data-i18n="chartTitle">12H 小时均价 vs 目标价</span>
-                  <span class="mono twap-target-legend" id="chart-target-tag">目标线 $0.0318</span>
-                </div>
-                <div id="obs-twap-chart" class="twap-chart-wrap" aria-label="12H TWAP Chart"></div>
-              </div>
-              <button type="button" class="cta-btn cta-ghost cta-sm full-width" id="obs-open-modal" data-i18n="viewFullLog">查看 12H 完整明细</button>
-            </div>
-
-            <div class="obs-stamps-box">
-              <div class="stamps-head">
-                <h3 data-i18n="stampTitle">12H 关卡旗盘</h3>
-                <div class="stamps-legend">
-                  <span><i class="lg-dot hit"></i><em data-i18n="stampLegendHit">达标</em></span>
-                  <span><i class="lg-dot miss"></i><em data-i18n="stampLegendMiss">未达标</em></span>
-                  <span><i class="lg-dot pending"></i><em data-i18n="stampLegendPending">待确认</em></span>
-                </div>
-              </div>
-              <div class="flag-board" id="stamp-grid"></div>
-              <div class="stamp-inspector mono" id="stamp-inspector" aria-live="polite" aria-atomic="true" data-i18n="stampHint">点旗格或柱条，查看均价与偏离度。</div>
-              <p class="obs-continues-note" data-i18n="ledgerContinues">第 04 轮起沿用同一 [1.30×, 2.00×] 走廊与 700,000,000 A9 基础池 + 滚存机制，直至 7,000,000,000 A9 奖池分完。</p>
-            </div>
-          </div>
-        </div>
-
-        <section class="toy-card sandbox-card" id="sandbox" aria-labelledby="sandbox-title">
-          <div class="sandbox-head">
-            <h3 id="sandbox-title" data-i18n="sandboxTitle">12H 互动试玩（点按体验 8/12 分界）</h3>
-            <div class="sandbox-presets">
-              <button class="cta-btn cta-ghost cta-sm" type="button" data-sandbox-preset="8" data-i18n="sandboxPassPreset">8/12 通关</button>
-              <button class="cta-btn cta-ghost cta-sm" type="button" data-sandbox-preset="7" data-i18n="sandboxFailPreset">7/12 止损</button>
-              <button class="cta-btn cta-ghost cta-sm" type="button" id="sandbox-reset" data-i18n="sandboxReset">重置</button>
-            </div>
-          </div>
-          <div class="flag-board" id="sandbox-stamps" role="group" aria-labelledby="sandbox-title"></div>
-          <div class="sandbox-result" id="sandbox-result" role="status" data-outcome="pass">
-            <strong class="mono" id="sandbox-count">8 / 12</strong>
-            <span id="sandbox-verdict" data-i18n="sandboxPass">通关 PASS · 100% 退本 + 瓜分奖池</span>
+          <div class="q-grid2">
+            <a class="q-stat" href="#/rewards" style="text-decoration:none;">
+              <small>金库</small>
+              <b>逐秒解锁</b>
+              <span>查看票据与领取</span>
+            </a>
+            <a class="q-stat" href="#/market" style="text-decoration:none;">
+              <small>宝箱商城</small>
+              <b>6 档直发</b>
+              <span>固定 A9 + 赠卡</span>
+            </a>
           </div>
         </section>
       </div>
-    </section>
-
-    <!-- ZONE 4: 14D UNLOCK, INSTANT CASHOUT & GAS CALCULATOR -->
-    <section class="section" id="unlock">
-      <div class="wrap">
-        <div class="sec-head">
-          <div>
-            <h2 class="sec-title" data-i18n="unlockTitle">14 天逐秒解锁、3 折急提与 Gas 试算</h2>
-            <p class="sec-desc" data-i18n="unlockDesc">奖金 20% 秒提，80% 逐秒解锁。未解锁部分可 3 折急提。</p>
-          </div>
-        </div>
-
-        <div class="unlock-layout">
-          <div class="unlock-visual-col">
-            <article class="toy-card curve-card">
-              <div class="curve-head">
-                <h3 data-i18n="curveCardTitle">14 天解锁曲线与急提对比</h3>
-                <span class="q-chip chip-blue mono" id="curve-active-pill">Day 0 · 20%</span>
-              </div>
-
-              <div id="unlock-curve-wrap" class="unlock-curve-wrap" aria-label="14D Unlock Curve Chart"></div>
-
-              <div class="curve-legend">
-                <span><i class="lg-dot hit"></i><em data-i18n="curveLegendVested">已解锁可领</em></span>
-                <span><i class="lg-dot eco"></i><em data-i18n="curveLegendPending">14 天待解锁</em></span>
-                <span><i class="lg-dot pool"></i><em data-i18n="curveLegendBurn">急提销毁 70%</em></span>
-              </div>
-
-              <div class="tier-mini-grid">
-                <div class="recess-slot">
-                  <span data-i18n="tier1Title">第 0 天 · 秒提</span>
-                  <strong class="mono text-red" data-i18n="tier1Rate">20%</strong>
-                </div>
-                <div class="recess-slot">
-                  <span data-i18n="tier2Title">第 1–14 天 · 逐秒解锁</span>
-                  <strong class="mono text-blue" data-i18n="tier2Rate">+5.71%/天</strong>
-                </div>
-                <div class="recess-slot">
-                  <span data-i18n="tier3Title">随时 · 3 折急提</span>
-                  <strong class="mono text-gold" data-i18n="tier3Rate">30% / 70% 烧</strong>
-                </div>
-              </div>
-            </article>
-
-          </div>
-
-          <div class="toy-card sim-card" id="simulator">
-            <h3 class="sim-title" data-i18n="simTitle">实时试算器</h3>
-
-            <div class="sim-field">
-              <div class="sim-field-head">
-                <label for="sim-stake" data-i18n="simStakeLabel">锁仓本金（100 – 10,000,000,000 A9）</label>
-                <div class="sim-presets" role="group" aria-label="Principal Presets">
-                  <button type="button" class="sim-preset-btn mono" data-stake-preset="100" aria-pressed="false">100</button>
-                  <button type="button" class="sim-preset-btn mono" data-stake-preset="1000" aria-pressed="false">1,000</button>
-                  <button type="button" class="sim-preset-btn mono is-active" data-stake-preset="10000" aria-pressed="true">10,000</button>
-                  <button type="button" class="sim-preset-btn mono" data-stake-preset="50000" aria-pressed="false">50,000</button>
-                </div>
-              </div>
-              <input id="sim-stake" type="number" inputmode="numeric" min="100" max="10000000000" step="1" value="10000" class="sim-input mono" aria-describedby="sim-stake-error" />
-              <div class="sim-error-row" id="sim-stake-error" hidden role="alert">
-                <span data-i18n="simStakeError">请输入 100 至 10,000,000,000 的整数本金</span>
-                <button type="button" class="sim-error-reset mono" id="sim-stake-reset" data-i18n="simStakeReset">恢复 10,000 A9</button>
-              </div>
-            </div>
-
-            <div class="sim-field">
-              <span class="sim-label" data-i18n="simWindowLabel">退本档位（未通关 / 提前解押）</span>
-              <div class="seg-group" id="sim-weight-group" role="group" aria-label="Refund Tier">
-                <button type="button" class="seg-btn is-active mono" data-weight="0.95" aria-pressed="true" data-i18n="simSegEarly">头矿 6H · -5%</button>
-                <button type="button" class="seg-btn mono" data-weight="0.90" aria-pressed="false" data-i18n="simSegLate">6H–24H · -10%</button>
-                <button type="button" class="seg-btn mono" data-weight="0.85" aria-pressed="false" data-i18n="simSegExit">提前解押 · -15%</button>
-              </div>
-            </div>
-
-            <div class="sim-field">
-              <div class="sim-field-head">
-                <label for="sim-assumed-reward" data-i18n="simAssumedLabel">假设本轮奖金（封顶 5×）</label>
-                <div class="sim-presets" role="group" aria-label="Reward Multiplier Presets">
-                  <button type="button" class="sim-preset-btn mono" data-reward-mult="1" aria-pressed="false">1×</button>
-                  <button type="button" class="sim-preset-btn mono is-active" data-reward-mult="3" aria-pressed="true">3×</button>
-                  <button type="button" class="sim-preset-btn mono" data-reward-mult="5" aria-pressed="false">5×</button>
-                </div>
-              </div>
-              <div class="sim-input-wrap">
-                <input id="sim-assumed-reward" type="number" min="0" step="1000" value="30000" class="sim-input mono" />
-                <span class="sim-cap-badge mono" id="sim-cap-badge" hidden data-i18n="simCapBadge">已触发 5× 封顶</span>
-              </div>
-            </div>
-
-            <div class="sim-field">
-              <span class="sim-label" id="sim-tier-label" data-i18n="simWinTierLabel">通关解锁节点 / 急提选择</span>
-              <div class="tier-radio-grid" id="sim-tier-group" role="radiogroup" aria-labelledby="sim-tier-label">
-                <button type="button" class="tier-radio-btn is-active mono" role="radio" aria-checked="true" data-tier="0" data-i18n="simWinTier1">第 0 天 · 20%</button>
-                <button type="button" class="tier-radio-btn mono" role="radio" aria-checked="false" tabindex="-1" data-tier="cashout" data-i18n="simWinTier2">第 0 天 · 急提 44%</button>
-                <button type="button" class="tier-radio-btn mono" role="radio" aria-checked="false" tabindex="-1" data-tier="7" data-i18n="simWinTier2b">第 7 天 · 60%</button>
-                <button type="button" class="tier-radio-btn mono" role="radio" aria-checked="false" tabindex="-1" data-tier="10" data-i18n="simWinTier2c">第 10 天 · 77.14%</button>
-                <button type="button" class="tier-radio-btn mono" role="radio" aria-checked="false" tabindex="-1" data-tier="14" data-i18n="simWinTier3">第 14 天 · 100%</button>
-              </div>
-            </div>
-
-            <div class="lcd-panel sim-lcd" id="sim-lcd" aria-live="polite">
-              <dl class="sim-results">
-                <div class="is-highlight">
-                  <dt data-i18n="simPassOut">通关实拿（含本金）</dt>
-                  <dd class="mono lcd-green" id="sim-out-pass">16,000 A9</dd>
-                </div>
-                <div>
-                  <dt data-i18n="simLockedOut">待解锁 / 急提销毁</dt>
-                  <dd class="mono lcd-gold" id="sim-out-locked">24,000 A9（14 天待解锁）</dd>
-                </div>
-                <div>
-                  <dt data-i18n="simFailOut">止损 / 解押退本</dt>
-                  <dd class="mono" id="sim-out-fail">9,500 A9 (-500)</dd>
-                </div>
-                <div>
-                  <dt data-i18n="simCapOut">5× 奖金封顶</dt>
-                  <dd class="mono" id="sim-out-cap">50,000 A9</dd>
-                </div>
-              </dl>
-            </div>
-            <p class="sim-gas-hint" data-i18n="simGasHint">以上均按 A9 数量计，链上网络费另计（余量原路退回）。</p>
-          </div>
-        </div>
-
-        <div class="toy-card gas-card">
-          <h3 class="gas-title" data-i18n="gasTitle">链上网络费（GRAM）</h3>
-          <ul class="gas-grid" id="gas-grid"></ul>
-        </div>
-      </div>
-    </section>
-
-    <!-- ZONE 5: TOKENOMICS, 3 OUTCOMES & 4 STAGES -->
-    <section class="section" id="allocation">
-      <div class="wrap">
-        <div class="sec-head">
-          <div>
-            <h2 class="sec-title" data-i18n="allocTitle">代币经济、三结局与四阶段</h2>
-            <p class="sec-desc" data-i18n="allocDesc">标准 TEP-74 一次铸完，永久弃权，合约不可升级。</p>
-          </div>
-        </div>
-
-        <div class="toy-card alloc-card">
-          <div class="ribbon-head" data-i18n="ribbonHead">10,000,000,000 A9 固定分配结构</div>
-          <div class="supply-bar" aria-hidden="true">
-            <span class="sb-pool">70%</span>
-            <span class="sb-team">12%</span>
-            <span class="sb-eco">18%</span>
-          </div>
-          <div class="supply-legend">
-            <span><i class="lg-dot pool"></i><em data-i18n="ribbonPool">70% 闯关奖励池（7,000,000,000 A9）</em></span>
-            <span><i class="lg-dot team"></i><em data-i18n="ribbonTeam">12% 团队同步涨价解锁（1,200,000,000 A9）</em></span>
-            <span><i class="lg-dot eco"></i><em data-i18n="ribbonOther">18% 生态与返佣预留（1,800,000,000 A9）</em></span>
-          </div>
-        </div>
-
-        <div class="outcomes-grid">
-          <article class="toy-card outcome-card tone-green">
-            <span class="q-chip chip-green" data-i18n="outcomeWinChip">100% 退本 · 封顶 5×</span>
-            <h3 data-i18n="outcomeWinTitle">通关 PASS（≥ 8/12）</h3>
-            <p data-i18n="outcomeWinDesc">全员 1:1 公平平分，20% 秒提 + 14 天逐秒解锁（支持 3 折急提），超额 100% 滚存下轮。</p>
-          </article>
-          <article class="toy-card outcome-card tone-red">
-            <span class="q-chip chip-red" data-i18n="outcomeBurnChip">永不爆仓 · 退 95% / 90%</span>
-            <h3 data-i18n="outcomeBurnTitle">未达标 · 自动止损（&lt; 8/12）</h3>
-            <p data-i18n="outcomeBurnDesc">头矿 6H 退 95%（烧 5%）、普通退 90%（烧 10%）；当轮奖池与团队结转各 50% 销毁、50% 滚存。</p>
-          </article>
-          <article class="toy-card outcome-card tone-blue">
-            <span class="q-chip chip-blue" data-i18n="outcomeAbortChip">解押退 85% / 中止退 100%</span>
-            <h3 data-i18n="outcomeAbortTitle">提前解押 / 异常中止</h3>
-            <p data-i18n="outcomeAbortDesc">24H 锁仓期提前解押退 85%（烧 15%）；7 天超时无许可 AbortRound 100% 无损退本，奖池 100% 滚存。</p>
-          </article>
-        </div>
-
-      </div>
-    </section>
-
-    <!-- ZONE 5B: MINI APP 4-TAB ECOSYSTEM -->
-    <section class="section" id="ecosystem">
-      <div class="wrap">
-        <div class="sec-head">
-          <div>
-            <h2 class="sec-title" data-i18n="ecoTitle">小程序 4-Tab 一览</h2>
-          </div>
-          <a class="cta-btn cta-red cta-sm" href="https://app.a9.lat/" data-miniapp-cta="1" data-i18n="ecoCta">启动 Web 版</a>
-        </div>
-
-        <div class="eco-grid" id="eco-grid"></div>
-        <section class="toy-card" id="wallet-guide" aria-labelledby="wallet-guide-title">
-          <h3 id="wallet-guide-title" data-i18n="walletGuideTitle">1 分钟钱包入门指南</h3>
-          <ol>
-            <li><span data-i18n="walletGuideCreate">安装支持 TON 链的钱包，可选 OKX Web3 钱包、Bitget Wallet 或 TokenPocket。</span><strong data-i18n="walletGuideSeed">手抄助记词并离线保存；官方永远不会索要助记词。</strong></li>
-            <li><span data-i18n="walletGuideFund">从主流交易所购买 GRAM，并经 TON 网络提币至个人钱包。</span><strong data-i18n="walletGuideAmount">建议至少 1.5 GRAM，覆盖 0.99 GRAM 体验箱和链上 Gas；合约余量自动退回。</strong></li>
-            <li><span data-i18n="walletGuideOpen">微信内点击右上角「···」，选择在默认浏览器打开 app.a9.lat。</span><strong data-i18n="walletGuideConnect">连接钱包并免费签名即可开始。</strong></li>
-          </ol>
-        </section>
-      </div>
-    </section>
-  </main>
-
-  <footer class="site-footer">
-    <div class="wrap footer-main">
-      <div class="footer-brand">
-        <a class="brand" href="#top">
-          <img src="./assets/brand/apple-touch-icon.png" alt="" width="28" height="28" class="brand-logo" />
-          <strong class="brand-name">A9</strong>
-        </a>
-        <p data-i18n="footerSummary">TON 链上首个涨价解锁（Price-Unlock）协议。</p>
-        <div class="footer-meta mono" data-i18n="footerMeta">A9 Protocol v17.0 · TON · 10,000,000,000 Fixed Supply</div>
-      </div>
-
-      <nav class="footer-nav" aria-label="Footer Links">
-        <a href="#observatory" data-i18n="navObservatory">冲价沙盘</a>
-        <a href="#unlock" data-i18n="navUnlock">收益试算</a>
-        <a href="#allocation" data-i18n="navAllocation">代币经济</a>
-        <a href="#ecosystem" data-i18n="navEcosystem">小程序</a>
-        <a href="./redpaper/" data-i18n="openRedpaper">红皮书</a>
-        <a href="./redpaper/#principal-risk" data-i18n="paperRisk">止损规则</a>
-        <a href="./redpaper/#verification" data-i18n="paperVerification">链上验真</a>
-        <a href="./a9.json" target="_blank" rel="noopener">a9.json</a>
-      </nav>
-    </div>
-
-    <div class="wrap footer-bottom">
-      <span class="mono">© 2026 A9 Protocol</span>
-      <button type="button" class="pill-btn" id="back-to-top" data-i18n="backToTop">回到顶部 ↑</button>
-    </div>
-  </footer>
-
-  <div class="modal-backdrop" id="round-modal" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
-    <div class="modal-sheet toy-card">
-      <div class="modal-head">
-        <h3 id="modal-title" class="mono">第 03 轮 · 12H 冲价明细</h3>
-        <button type="button" class="pill-btn" id="modal-close" data-i18n="modalClose">关闭</button>
-      </div>
-      <div class="modal-body" id="modal-body" tabindex="0"></div>
-    </div>
+    </main>
+    <nav id="app-tabbar" class="app-tabbar" aria-label="主导航" data-static-shell="1">
+      <a class="tab-item active" data-tab-key="round" href="#/round" aria-current="page" aria-label="冲关"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">冲关</span></a>
+      <a class="tab-item" data-tab-key="rewards" href="#/rewards" aria-label="金库"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">金库</span></a>
+      <a class="tab-item" data-tab-key="market" href="#/market" aria-label="市场"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">市场</span></a>
+      <a class="tab-item" data-tab-key="team" href="#/team" aria-label="战队"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">战队</span></a>
+    </nav>
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+    <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true"></div>
+    <div id="sim-drawer" class="sim-drawer hidden"></div>
   </div>
 
-  <script type="module" src="./js/legacy-links.js"></script>
-  <script type="module" src="./js/app.js"></script>
+  <script src="./js/runtime-config.js"></script>
+  <script type="module" async src="./app/js/web-entry.js"></script>
+  <script type="module" src="./app/js/app.js"></script>
 </body>
 </html>

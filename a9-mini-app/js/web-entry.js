@@ -1,6 +1,7 @@
 import { isTelegramEnvironment } from './tma.js';
 import { store } from './store.js';
 import { L } from './i18n.js';
+import { icon } from './icons.js';
 
 document.documentElement.dataset.surface = isTelegramEnvironment() ? 'telegram' : 'browser';
 if (window.__A9_CONFIG__?.fixture === true) {
@@ -9,18 +10,49 @@ if (window.__A9_CONFIG__?.fixture === true) {
   notice.textContent = '本地测试数据 / Local fixtures';
   document.body.prepend(notice);
 }
+let documentLinks = null;
 if (document.documentElement.dataset.entry === 'official') {
-  const links = document.createElement('nav');
-  links.className = 'web-document-links';
+  documentLinks = document.createElement('nav');
+  documentLinks.className = 'web-document-links';
+  let linksSignature = '';
   const paintLinks = () => {
     const ref = new URLSearchParams(window.location.search).get('ref') || '';
     const query = /^[A-Za-z0-9]{6}$/.test(ref) ? `?ref=${ref.toUpperCase()}` : '';
-    links.setAttribute('aria-label', L('规则与帮助', 'Rules and help'));
-    links.innerHTML = `<a href="#/rules">${L('规则与帮助', 'Rules and help')}</a><a href="/redpaper/${query}">${L('了解 A9', 'About A9')}</a>`;
+    const signature = `${L('规则与帮助', 'Rules and help')}|${query}`;
+    if (signature === linksSignature) return;
+    linksSignature = signature;
+    documentLinks.setAttribute('aria-label', L('规则与帮助', 'Rules and help'));
+    documentLinks.innerHTML = `<a class="web-redpaper-link" href="/redpaper/${query}">${icon('book', 18)}<span>${L('红皮书', 'Redpaper')}</span></a><a class="web-rules-link" href="#/rules">${icon('info', 16)}<span>${L('规则与帮助', 'Rules and help')}</span></a>`;
   };
   paintLinks();
   store.subscribe(paintLinks);
-  document.getElementById('app-main')?.before(links);
+  document.getElementById('app-main')?.after(documentLinks);
+}
+
+if (document.documentElement.dataset.surface === 'browser') {
+  const tabbar = document.getElementById('app-tabbar');
+  const main = document.getElementById('app-main');
+  if (tabbar && main) {
+    // Keep one navigation node and its history/active state at both breakpoints.
+    const mobileAnchor = document.createComment('mobile navigation');
+    tabbar.before(mobileAnchor);
+    const navColumn = document.createElement('aside');
+    navColumn.className = 'web-nav-column';
+    navColumn.id = 'web-nav-column';
+    main.before(navColumn);
+    const desktop = window.matchMedia('(min-width: 960px)');
+    const placeNavigation = () => {
+      if (desktop.matches) {
+        navColumn.append(tabbar);
+        if (documentLinks) navColumn.append(documentLinks);
+      } else {
+        mobileAnchor.after(tabbar);
+        if (documentLinks) main.after(documentLinks);
+      }
+    };
+    placeNavigation();
+    desktop.addEventListener('change', placeNavigation);
+  }
 }
 
 const userAgent = navigator.userAgent || '';

@@ -1,4 +1,6 @@
 /cloudflare/
 /.assetsignore
 /.wrangler/
+/scripts/
+/README.md
 assets/paper-craft

@@ -845,7 +845,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
 
     root.innerHTML = `
       <div class="q-view" id="quest-vault-view">
-        <section class="q-hero q-hero--blue">
+        <section class="q-hero q-hero--blue q-vault-overview">
           <span class="q-corner-badge">${qIcon('vault', 21)}</span>
           <div class="q-hero-top">
             <span class="q-cart-tag">${L('个人金库', 'VAULT')}</span>
@@ -1042,7 +1042,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
 
         <section class="q-card" id="q-vault-quest-cards-card"></section>
 
-        <section class="q-card" id="q-promo-vault-card">
+        <details class="q-card q-legacy-details" id="q-promo-vault-card" ${(root.querySelector('#q-promo-vault-card')?.open ?? Boolean(initialClaimId)) ? 'open' : ''}>
+          <summary>${L('推广奖励与历史账目', 'Referral rewards and historical records')}</summary>
           <div class="q-card-h">
             <h3>${qIcon('gift', 18)} ${L('推广奖励（冲关卡直入金库）', 'Promo Rewards (Quest Cards to Vault)')}</h3>
             <span class="q-chip q-chip-green q-num">${L('已升级冲关卡', 'Upgraded')}</span>
@@ -1080,7 +1081,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                     : L('推广热钱包已下线。若旧单需要核查，请保留交易记录并联系客服。', 'The promo hot wallet has been retired. Keep the transaction record and contact support for any order that needs review.')))}</p>
             </details>
           ` : ''}
-        </section>
+        </details>
 
         <section class="q-card" id="q-instant-curve-card" data-curve-ticket="${escapeHtml(curveTicket?.ticketAddress || '')}" data-curve-round="${escapeHtml(String(curveTicket?.roundId ?? ''))}" data-curve-expanded="${showCurveBody ? '1' : '0'}">
           <div class="q-card-h">

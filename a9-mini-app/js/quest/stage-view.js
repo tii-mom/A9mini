@@ -496,6 +496,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         </div>
       ` : '';
       const summaryRows = `
+        <div class="q-kv q-bill-principal"><span>${L('本次锁仓', 'Lock amount')}</span><b class="q-num">${escapeHtml(formatRoundA9(calc.addition.principalRaw))}</b></div>
         <div class="q-kv"><span>${L('预计每 1 A9 可分', 'Est. reward per 1 A9')}</span><b class="q-num">${escapeHtml(formatEstimatedA9(rewardPerA9))}</b></div>
         <div class="q-kv"><span>${L('提前解押', 'Early exit')}</span><b>${L('封盘前可退 85%', '85% back before close')}</b></div>
         <div class="q-kv"><span>${L('网络 Gas', 'Network gas')}</span><b class="q-num">${PROTOCOL_SPECS.stakeGasGram.toFixed(2)} GRAM</b></div>
@@ -547,7 +548,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           <button type="button" data-card-preset="all" disabled>${L('全部可用', 'All available')}</button>
         </div>`}
 
-        <div class="q-amt-box">
+        <div class="q-amt-box${calculator ? '' : ' q-amt-summary'}">
+          ${calculator ? '' : `<label for="q-stake-input">${L('本次锁仓 · 由所选冲关卡决定', 'Lock amount · Set by selected cards')}</label>`}
           <input id="q-stake-input" ${calculator ? '' : 'readonly'} placeholder="${L('请选择冲关卡', 'Select cards')}" inputmode="decimal" autocomplete="off" value="${!calculator ? '' : escapeHtml(readAmount(defaultVal) === null ? String(defaultVal) : formatAmount(readAmount(defaultVal)))}" aria-label="${L('锁仓数量 A9', 'Lock amount A9')}" />
           <span>A9</span>
         </div>
@@ -572,6 +574,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
 
         </div>
         <div id="q-stake-pane-2" class="q-stake-pane" ${activeStep === 2 ? '' : 'hidden'}>
+        <p class="q-bill-cards" id="q-stake-bill-cards"></p>
         <div id="q-stake-breakdown">${initBill.breakdownHtml}</div>
 
         <div class="q-ocs">
@@ -602,12 +605,13 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         </div>
       `,
       {
+        wide: true,
         badgeHtml: `<span class="q-chip ${activeFirst6h ? 'q-chip-red' : ''}" id="q-stake-phase-badge">${activeFirst6h ? L('头矿 5% 止损', 'First 6H · 5%') : L('普通 10% 止损', 'Standard · 10%')}</span>`,
         footHtml: `
           <div class="q-stake-foot-row">
             <button class="q-btn q-btn-ghost q-grow" id="q-stake-back" type="button" ${activeStep === 2 ? '' : 'hidden'}>${L('上一步 · 改选卡', 'Back · Edit cards')}</button>
             <button class="q-btn q-btn-ghost q-grow" id="q-stake-next" type="button" ${activeStep === 1 ? '' : 'hidden'}>${L('下一步 · 核对账单', 'Next · Review bill')}</button>
-            <button class="q-btn q-btn-red q-grow" id="q-stake-submit" type="button" ${!canFunds || activeStep !== 2 ? 'disabled' : ''} ${activeStep === 2 ? '' : 'hidden'}>${qIcon('lock', 18)} ${canFunds ? L('确认锁仓', 'Confirm Lock') : L('当前只读 · 暂未开放锁仓', 'Read-Only · Locking Disabled')}</button>
+            <button class="q-btn q-btn-red q-grow" id="q-stake-submit" type="button" ${!canFunds || activeStep !== 2 ? 'disabled' : ''} ${activeStep === 2 ? '' : 'hidden'}>${qIcon('lock', 18)} ${canFunds ? (config.isDemo ? L('模拟锁仓', 'Simulate lock') : L('确认锁仓', 'Confirm Lock')) : L('当前只读 · 暂未开放锁仓', 'Read-Only · Locking Disabled')}</button>
           </div>`,
       }
     );
@@ -782,6 +786,10 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         inFirst6h: activeFirst6h,
       });
       const bill = renderBillHtml(calc);
+      const billCards = document.getElementById('q-stake-bill-cards');
+      if (billCards) billCards.textContent = calculator
+        ? L('账单示例', 'Bill preview')
+        : L('所选冲关卡', 'Selected cards') + ' · ' + (selectedCardSlots.map((card) => card.tier).join(' + ') || L('待选卡', 'Select cards'));
       for (const [id, icon, label] of [
         ['q-oc-win-label', 'trophy', bill.hasExisting ? L('通关 · 合计', 'Pass · Combined') : L('本次新增 · 若通关', 'This lock · Pass')],
         ['q-oc-lose-label', 'shield', bill.hasExisting ? L('未通关 · 合计', 'Miss · Combined') : L('本次新增 · 若未通关', 'This lock · Miss')],
@@ -2067,7 +2075,6 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       : (ui.stage === 'charge' && r.rawState !== 'ORACLE_PAUSED'
           ? L('冲价剩余', 'Time left in price push')
           : ui.title);
-    const isChargePriority = ui.stage === 'charge' || ui.stage === 'settling';
 
     // 主卡收益与未通关退本预览：有仓位时与仓位卡共用同一份 sharedPosCalc，严禁按当前时段比例覆盖已有分仓结果。
     let heroStatPreviewHtml = '';
@@ -2242,18 +2249,21 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             <span class="q-cart-tag">${L(`第 ${pad2(roundId)} 关`, `STAGE ${pad2(roundId)}`)}</span>
             <span class="q-phase-pill">${isLivePulse ? '<i class="q-live-dot"></i>' : ''}${escapeHtml(ui.badgeLabel)}</span>
           </div>
-          <div class="q-hero-label q-hero-slogan">${L('涨价分钱 · 没涨退本 · 永不爆仓', 'Rise to share · Otherwise refund · No liquidation')}</div>
+          <div class="q-hero-label q-hero-slogan">${L('涨价解锁 · 自动止损', 'Price Unlock · Automatic Stop-Loss')}</div>
           <div class="q-hero-phase-copy">${escapeHtml(heroLabelText)}</div>
           <div class="q-hero-count q-num" id="${ui.inFirst6h ? 'early-window-cd' : 'round-cd'}">${ui.inFirst6h ? fmtStageCountdown(ui.earlyCountdownMs) : escapeHtml(cdText)}</div>
           ${ui.inFirst6h ? `<div class="q-hero-sub">${L('距封盘', 'Lock closes in')} <span id="round-cd">${escapeHtml(cdText)}</span></div>` : ''}
           ${['stake', 'charge'].includes(ui.stage) ? '' : `<div class="q-hero-sub">${escapeHtml(ui.subtitle)}</div>`}
+          <div class="q-risk-line">${L('封顶风险一眼看清：前 6 小时入场最多亏 5%，之后最多亏 10%，绝不爆仓。', 'Risk at a glance: miss in the first 6 hours and lose up to 5%; later, up to 10%. No liquidation.')}</div>
+          <details class="q-how-to"><summary>${L('玩法与风险说明', 'How it works and risks')}</summary>
           <div class="q-simple-flow" aria-label="${L('三步了解玩法', 'Three steps')}">
             <span>${L('1. 锁仓 24 小时', '1. Lock for 24 hours')}</span>
             <span>${L('2. 12 小时涨够 8 段平分本轮奖池', '2. Meet 8 periods in 12 hours to split this round')}</span>
             <span>${L(`3. 没涨够自动退回 ${ui.inFirst6h ? '95%' : '90%'} 本金`, `3. If missed, ${ui.inFirst6h ? '95%' : '90%'} of principal is refunded automatically`)}</span>
           </div>
-          <div class="q-risk-line">${L('封顶风险一眼看清：前 6 小时入场最多亏 5%，之后最多亏 10%，绝不爆仓。', 'Risk at a glance: miss in the first 6 hours and lose up to 5%; later, up to 10%. No liquidation.')}</div>
           <a class="q-hero-rules-link" href="#/rules">${L('规则详情', 'Rule details')} ›</a>
+          ${ui.stage === 'stake' && !hasExistingPos ? heroStatPreviewHtml : ''}
+          </details>
           ${roundBudget ? `<div class="q-hero-budget"><span>${roundBudget.label}</span><b class="q-num">${escapeHtml(roundBudget.amount)}</b></div>` : ''}
           ${(ui.stage === 'stake' || ui.stage === 'sealed' || ui.stage === 'charge') ? `
             <div class="q-track">
@@ -2267,10 +2277,33 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
               <span style="flex:12">${L('冲价 12 小时', 'Push 12H')}</span>
             </div>
           ` : ''}
-          ${heroStatPreviewHtml}
-          ${heroCtaHtml}
+          ${ui.stage === 'stake' && !hasExistingPos ? '' : heroStatPreviewHtml}
           `}
         </section>
+        <div class="q-stage-workspace">
+          <aside class="q-stage-side">
+            <section class="q-card q-stage-action-card" id="q-stage-action-card" aria-label="${L('我的参赛', 'My participation')}">
+              <h3>${L('我的参赛', 'My participation')}</h3>
+              ${(!isLive || store.state.user.walletVerified) && !local.cardsError && (local.cardsMine || !local.cardsLoading)
+                ? `<a href="#/records" class="qc-market-link q-stage-records-desktop" id="qc-stage-goto-records-desktop">${L('参赛记录', 'Stage records')} ›</a>`
+                : ''}
+              <p class="q-small q-muted">${L('冲关卡提供入场额度，参赛需自备等额 A9 和 GRAM。', 'Quest Cards provide entry quota. Bring matching A9 and GRAM.')}</p>
+              ${(() => {
+                if ((isLive && !store.state.user.walletVerified) || local.cardsError || (!local.cardsMine && local.cardsLoading)) return '';
+                const slotUsage = computeRoundSlotUsage(local.cardsMine, roundId);
+                return ui.stage === 'stake' && slotUsage.usedSlots > 0
+                  ? `<div class="qc-stage-slot-links q-small q-muted q-stage-slots-desktop"><span>${L(`本轮剩余 ${slotUsage.remainingSlots} 个卡槽`, `${slotUsage.remainingSlots} slots left`)}</span></div>`
+                  : '';
+              })()}
+              ${heroCtaHtml}
+            </section>
+            ${poolCardHtml}
+          </aside>
+          <div class="q-stage-main">
+            ${raceCardHtml}
+            ${myPosHtml}
+          </div>
+        </div>
         ${showZeroA9StageStrip ? `
           <div class="q-zero-a9-cta" id="q-stage-zero-a9-strip">
             <span>${L(`当前可用 ${formatRoundA9(currentAvailRaw.toString())}（不足 100 A9 门槛）`, `Available ${formatRoundA9(currentAvailRaw.toString())} (below 100 A9 min)`)}</span>
@@ -2302,8 +2335,6 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           `;
         })()}
 
-        ${isChargePriority ? raceCardHtml : ''}
-        ${myPosHtml && !isChargePriority ? myPosHtml : ''}
 
         <div class="q-steps3" role="group" aria-label="${L('冲关流程', 'Quest timeline')}">
           <button type="button" class="q-st ${stepClass('lock')}" data-q-step="lock">${qIcon('lock', 17)}${L('锁仓 24 小时', '24H Lock')}<small>${L('头矿止损 5%', 'First 6H 5%')}</small></button>
@@ -2314,9 +2345,6 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         </div>
 
         ${warmupCardHtml}
-        ${!isChargePriority ? poolCardHtml : ''}
-        ${!isChargePriority ? raceCardHtml : poolCardHtml}
-        ${myPosHtml && isChargePriority ? myPosHtml : ''}
 
         ${historyHtml}
       </div>
@@ -2340,8 +2368,9 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     if (starterCardsBtn) starterCardsBtn.onclick = () => navigate('/market?tab=cards');
     const stageCardsRetry = root.querySelector('#qc-stage-cards-retry');
     if (stageCardsRetry) stageCardsRetry.onclick = () => void loadAuxData();
-    const stageGotoRecords = root.querySelector('#qc-stage-goto-records');
-    if (stageGotoRecords) stageGotoRecords.onclick = (e) => { e.preventDefault(); navigate('/records'); };
+    root.querySelectorAll('#qc-stage-goto-records, #qc-stage-goto-records-desktop').forEach((link) => {
+      link.onclick = (e) => { e.preventDefault(); navigate('/records'); };
+    });
     if (pendingScrollSelector) {
       root.querySelector(pendingScrollSelector)?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     }

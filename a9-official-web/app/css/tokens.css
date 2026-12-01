@@ -1,0 +1,223 @@
+/* ==========================================================================
+   A9 · 任天堂高彩度实体玩具触感 UI 设计变量（双端统一单源真值）
+   - 高饱和红 / 黄 / 蓝 / 绿标志色 + 蘑菇王国晴空浅蓝底与柔和波点纹理
+   - 浑圆大圆角 + 坚固深黑粗描边 + 实体厚底座阴影（支持亮暗双主题）
+   ========================================================================== */
+
+@font-face {
+  font-family: 'Rubik';
+  font-style: normal;
+  font-weight: 500 900;
+  font-display: swap;
+  src: url('../../assets/fonts/rubik-latin.woff2') format('woff2');
+}
+
+:root,
+[data-theme="light"] {
+  /* Telegram & iOS 安全区（四向） */
+  --wv-safe-top: max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px), var(--tg-content-safe-area-inset-top, 0px));
+  --wv-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px), var(--tg-content-safe-area-inset-bottom, 0px));
+  --wv-safe-left: max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left, 0px), var(--tg-content-safe-area-inset-left, 0px));
+  --wv-safe-right: max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px), var(--tg-content-safe-area-inset-right, 0px));
+
+  --app-dock-row-height: 50px;
+  --app-dock-bottom-padding: max(8px, var(--wv-safe-bottom));
+  --app-dock-viewport-gap: max(0px, calc(100dvh - var(--tg-viewport-stable-height, 100dvh)));
+  --app-dock-space: calc(var(--app-dock-row-height) + 12px + var(--app-dock-bottom-padding) + var(--app-dock-viewport-gap) + 16px);
+
+  /* 任天堂第一方雪白画布 + 极弱波点纹理（B1：画布 #F4F5F8，弱化通屏波点） */
+  --paper-bg: #F4F5F8;
+  --paper-bg-top: #EDF0F4;
+  --paper-dot: rgba(255, 255, 255, 0.34);
+  --paper-tray: #E8EBF0;
+  --paper-tray-deep: #DCE0E7;
+
+  /* 实体玩具卡片面 + 坚固深黑粗描边 */
+  --toy-stroke: #1A1D26;
+  --toy-stroke-w: 2.5px;
+  --toy-stroke-sm: 2px;
+  --card-bg: #FFFFFF;
+  --card-soft: #F7F8FA;
+  --card-border: #1A1D26;
+  --card-border-strong: #1A1D26;
+  --card-thickness: #1A1D26;
+  --card-highlight: rgba(255, 255, 255, 0.92);
+
+  /* 玩具硬边实体底座阴影 */
+  --surface-shadow: 0 4px 0 var(--toy-stroke);
+  --card-shadow: var(--surface-shadow);
+  --interactive-shadow:
+    inset 0 2px 0 var(--card-highlight),
+    0 4px 0 var(--toy-stroke);
+  --card-shadow-sm:
+    inset 0 1.5px 0 var(--card-highlight),
+    0 3px 0 var(--toy-stroke);
+
+  /* 浑圆玩具圆角 3 档 (20 / 14 / 999px) 与字号 5 档 (最小 11px) */
+  --radius-lg: 20px;
+  --radius-md: 14px;
+  --radius-pill: 999px;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 14px;
+  --fs-lg: 18px;
+  --fs-xl: 24px;
+
+  /* 高对比深炭黑字（全档 WCAG ≥ 4.5:1） */
+  --ink: #141720;
+  --nt-svg-stroke: #1A1D26;
+  --ink-soft: #374151;
+  --ink-muted: #475569;
+
+  /* 高饱和马里奥正红（白字 4.80:1；文字/浅红胶囊用 #BD000F > 5.4:1） */
+  --nt-red: #E60012;
+  --nt-red-top: #FF2436;
+  --nt-red-edge: #99000B;
+  --nt-red-soft: #FFE4E7;
+  --nt-red-ink: #BD000F;
+
+  /* 高饱和晴空/水蓝（白字 5.19:1；浅蓝底文字用 --nt-blue-ink #0052BD 达 6.21:1） */
+  --nt-blue: #0066E6;
+  --nt-blue-top: #1E90FF;
+  --nt-blue-edge: #00449E;
+  --nt-blue-soft: #DFF2FF;
+  --nt-blue-ink: #0052BD;
+  --on-nt-blue: #FFFFFF;
+
+  /* 高饱和洛伊吉翠绿（白底 5.42:1 / 浅绿底 4.95:1 / 托盘 4.98:1） */
+  --nt-green: #007A3D;
+  --nt-green-top: #00B85C;
+  --nt-green-edge: #005229;
+  --nt-green-soft: #E2FAED;
+  --nt-green-ink: #006633;
+  --nt-green-stamp-bg: #007A3D;
+  --on-nt-green: #FFFFFF;
+
+  /* 高饱和金币亮黄（浅黄底深金字 > 6.5:1） */
+  --nt-gold: #FFC400;
+  --nt-gold-top: #FFD53D;
+  --nt-gold-edge: #B57A00;
+  --nt-gold-soft: #FFF4CC;
+  --nt-gold-ink: #7A4B00;
+
+  /* 语义报错红（与品牌正红 --red #E60012 明确区分，白底 6.57:1 / 浅粉底 5.74:1） */
+  --nt-rose: #B42318;
+  --nt-rose-edge: #82170F;
+  --nt-rose-soft: #FDE8EA;
+  --err-red: #B42318;
+
+  --header-bg: #FFFFFF;
+  --tabbar-bg: #FFFFFF;
+  --paper-cut-shadow: drop-shadow(0 4px 0 rgba(26, 29, 38, 0.22));
+  --standee-filter: drop-shadow(0 4px 0 rgba(26, 29, 38, 0.24));
+  --glare-color: rgba(255, 255, 255, 0.55);
+
+  /* 语义别名兼容（--red 固定为品牌正红 #E60012，报错文案使用 --err-red） */
+  --bg-canvas: var(--paper-bg);
+  --bg-card: var(--card-bg);
+  --bg-subtile: var(--paper-tray);
+  --text-primary: var(--ink);
+  --text-secondary: var(--ink-soft);
+  --text-muted: var(--ink-muted);
+  --border-subtle: rgba(26, 29, 38, 0.16);
+  --green: var(--nt-green);
+  --emerald: var(--nt-green);
+  --red: #E60012;
+  --gold: var(--nt-gold-ink);
+  --cyan: var(--nt-blue);
+  --green-border: #1A1D26;
+  --emerald-border: #1A1D26;
+  --red-border: #1A1D26;
+  --gold-border: #1A1D26;
+  --blue-border: #1A1D26;
+  --ring-track: var(--paper-tray-deep);
+
+  /* 双端统一本地字体栈：自托管 Rubik + 原生中文无衬线；等宽数字使用原生 monospace 防止跳动 */
+  --font-sans: 'Rubik', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-decelerate: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+/* 暗夜石墨 × 高彩度实体玩具暗夜主题（B1：画布 #121318） */
+[data-theme="dark"] {
+  --paper-bg: #121318;
+  --paper-bg-top: #0B0C10;
+  --paper-dot: rgba(148, 197, 255, 0.05);
+  --paper-tray: #1A1D24;
+  --paper-tray-deep: #22262F;
+
+  --toy-stroke: #07080C;
+  --card-bg: #1A1D24;
+  --card-soft: #22262F;
+  --card-border: #07080C;
+  --card-border-strong: #3A3F4A;
+  --card-thickness: #050609;
+  --card-highlight: rgba(255, 255, 255, 0.10);
+
+  --surface-shadow:
+    inset 0 1.5px 0 var(--card-highlight),
+    0 4px 0 var(--toy-stroke);
+  --card-shadow: var(--surface-shadow);
+  --interactive-shadow:
+    inset 0 2px 0 var(--card-highlight),
+    0 4px 0 var(--toy-stroke);
+  --card-shadow-sm:
+    inset 0 1.5px 0 var(--card-highlight),
+    0 3px 0 var(--toy-stroke);
+
+  --ink: #F8FAFC;
+  --nt-svg-stroke: #070B12;
+  --ink-soft: #CBD5E1;
+  --ink-muted: #9FB0C8;
+
+  /* 暗夜主按钮红底 #D91424 配纯白字 5.15:1；深底红字 --nt-red-ink #FF7582 (> 5.6:1) */
+  --nt-red: #D91424;
+  --nt-red-top: #F22638;
+  --nt-red-edge: #8A0D18;
+  --nt-red-soft: #3B1B24;
+  --nt-red-ink: #FF7582;
+
+  --nt-blue: #63B3FF;
+  --nt-blue-top: #63B3FF;
+  --nt-blue-edge: #1A4E99;
+  --nt-blue-soft: #172C4A;
+  --nt-blue-ink: #63B3FF;
+  --on-nt-blue: #0B1324;
+
+  --nt-green: #26D982;
+  --nt-green-top: #26D982;
+  --nt-green-edge: #0E7A45;
+  --nt-green-soft: #133528;
+  --nt-green-ink: #52EBA0;
+  --nt-green-stamp-bg: #0E7A45;
+  --on-nt-green: #072214;
+
+  --nt-gold: #FFD038;
+  --nt-gold-top: #FFD038;
+  --nt-gold-edge: #996E00;
+  --nt-gold-soft: #382D14;
+  --nt-gold-ink: #FFD966;
+
+  /* 暗夜语义报错红（#FF8590 在卡片与柔红底均 > 5.5:1），与品牌正红 --red #E60012 区分 */
+  --nt-rose: #FF8590;
+  --nt-rose-edge: #962939;
+  --nt-rose-soft: #3B1C25;
+  --red: #E60012;
+  --err-red: #FF8590;
+
+  --header-bg: #1A1D24;
+  --tabbar-bg: #1A1D24;
+  --paper-cut-shadow: brightness(0.98) drop-shadow(0 5px 0 rgba(5, 8, 14, 0.65));
+  --standee-filter: brightness(0.98) drop-shadow(0 5px 0 rgba(5, 8, 14, 0.7));
+  --glare-color: rgba(255, 255, 255, 0.16);
+
+  --border-subtle: rgba(148, 180, 224, 0.20);
+  --green-border: #070B12;
+  --emerald-border: #070B12;
+  --red-border: #070B12;
+  --gold-border: #070B12;
+  --blue-border: #070B12;
+  --ring-track: #243350;
+}

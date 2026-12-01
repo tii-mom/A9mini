@@ -107,6 +107,10 @@ function formatVolume(raw, amount) {
 }
 
 /** 渲染 Tab 4 · 战队主视图 */
+export function renderTeamInviteView(root, navigate, param = null, query = {}) {
+  return renderTeamView(root, navigate, param, { ...query, inviteOnly: true });
+}
+
 export function renderTeamView(root, _navigate, _param = null, query = {}) {
   const seq = ++teamViewSeq;
   const isLive = !config.isDemo;
@@ -244,11 +248,14 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     const squadMemberCount = isLive ? t.memberCount : t.membersActive;
     const squadTgMemberCount = isLive ? t.tgMemberCount : t.tgGroupMembers;
     const activeTeamId = isLive ? String(t.teamId || '').trim() : (role !== 'none' ? String(t.id || '').trim() : '');
-    const teamName = (role !== 'none' && (t.name || activeTeamId)) || (state.loading
-      ? L('战队同步中…', 'Syncing squad…')
-      : state.teamError
-        ? L('战队读取失败', 'Squad unavailable')
-        : role === 'none' ? L('尚未加入战队', 'No squad yet') : L('A9 冲关小队', 'A9 Quest Squad'));
+    const rawTeamName = role !== 'none' ? (t.name || activeTeamId) : '';
+    const teamName = rawTeamName
+      ? (!isLive && rawTeamName === 'A9 冒险战队' ? L('A9 冒险战队', 'A9 Squad') : rawTeamName)
+      : (state.loading
+          ? L('战队同步中…', 'Syncing squad…')
+          : state.teamError
+            ? L('战队读取失败', 'Squad unavailable')
+            : role === 'none' ? L('尚未加入战队', 'No squad yet') : L('A9 冲关小队', 'A9 Squad'));
     const refCode = getShareRef();
     const posterReady = Boolean(activeTeamId && /^[A-Z0-9]{6}$/i.test(String(refCode || '')));
     const inviteLink = config.isDemo ? buildStartAppLink('invite', activeTeamId, refCode) : buildWebInviteLink(refCode);
@@ -285,7 +292,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     ];
 
     root.innerHTML = `
-      <div class="q-view" id="quest-team-view" data-team-role="${escapeHtml(role)}">
+      <div class="q-view${query.inviteOnly ? ' q-team-invite-view' : ''}" id="quest-team-view" data-team-role="${escapeHtml(role)}">
         ${state.inviteTeamId && !state.inviteDismissed ? `
           <section class="q-card" id="q-team-invite-card" data-invite-team="${escapeHtml(state.inviteTeamId)}">
             <div class="q-card-h">
@@ -318,6 +325,9 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           </div>` : ''}
           <h2 class="q-hero-count">${escapeHtml(teamName)}</h2>
           ${state.teamError ? `<button type="button" class="q-btn q-btn-white is-blue q-btn-sm" id="q-team-retry">${qIcon('refresh', 15)} ${L('重试同步', 'Retry Sync')}</button>` : ''}
+        </section>
+        <section class="q-card q-team-invite-panel" id="q-team-invite-panel">
+          <h3>${L('邀请与海报', 'Invitations and posters')}</h3>
           <dl class="q-team-rebates">
             <div><dt>${L('好友购箱返佣', 'Chest rebate')}</dt><dd class="q-num">${L('冲关卡', 'Cards')}</dd></div>
             <div><dt>${L('好友通关返佣', 'Pass rebate')}</dt><dd class="q-num">${L('冲关卡', 'Cards')}</dd></div>
@@ -331,6 +341,17 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           ${activeTeamId && !posterReady ? `<p class="q-team-invite-note">${L('获取服务端 6 位邀请短码后即可生成招募海报。', 'A server-issued 6-character invite code is required to create a poster.')}</p>` : ''}
           ${!inviteLink ? `<p class="q-team-invite-note">${L('验证钱包后即可复制专属邀请链接。', 'Verify your wallet to get your invite link.')}</p>` : ''}
         </section>
+
+        ${query.inviteOnly ? `<section class="q-card q-invite-details">
+          <h2>${L('邀请好友加入战队', 'Invite friends to your squad')}</h2>
+          <p>${escapeHtml(teamName)}</p>
+          <h3>${L('邀请链接', 'Invitation link')}</h3>
+          ${inviteLink ? `<code>${escapeHtml(inviteLink)}</code>` : `<p role="status">${L('验证钱包后获取专属邀请链接。', 'Verify your wallet to get your invitation link.')}</p>`}
+          <h3>${L('邀请码', 'Invitation code')}</h3>
+          <p>${posterReady ? escapeHtml(refCode) : L('邀请码待同步', 'Invitation code pending')}</p>
+          ${!posterReady ? `<button class="q-btn q-btn-ghost" id="q-invite-retry" type="button">${L('重新同步', 'Retry sync')}</button>` : ''}
+          <p>${L('上方可复制链接或生成海报，海报可预览并保存。', 'Copy your link or create a poster above to preview and save it.')}</p>
+        </section>` : ''}
 
         <section class="q-card q-report-slim" id="q-team-round-report-card" data-current-round="${escapeHtml(String(finiteOrNull(store.state.round?.currentRound) ?? ''))}">
           <div class="q-row q-grow" style="min-width:0;">
@@ -356,10 +377,10 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <a class="q-chip q-chip-green" href="#/rewards" style="text-decoration:none;">${L('查看金库', 'View in Vault')} ›</a>
           </div>
           <div class="q-grid2">
-            <div class="q-stat">
-              <small>${L('历史账目（只读）', 'Historical records (read-only)')}</small>
+            <details class="q-stat q-team-legacy">
+              <summary>${L('历史账目（只读）', 'Historical records (read-only)')}</summary>
               <b class="q-num">${escapeHtml(promoDisplay)}</b>
-            </div>
+            </details>
             <div class="q-stat">
               <small>${L('冲关卡返佣记录', 'Quest Card referral records')}</small>
               <b class="q-num">${refCount === null ? '—' : fmtIntOrDash(refCount)}</b>
@@ -683,6 +704,9 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
         root.querySelector(`[data-q-tier-tab="${nextIdx}"]`)?.focus?.({ preventScroll: true });
       };
     });
+
+    const inviteRetry = root.querySelector('#q-invite-retry');
+    if (inviteRetry) inviteRetry.onclick = () => void loadAll();
 
     const bindTgBtn = root.querySelector('#q-open-bind-tg');
     if (bindTgBtn) bindTgBtn.onclick = () => {

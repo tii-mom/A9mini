@@ -900,6 +900,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     openQuestSheet(
       title,
       `
+        <div class="q-purchase-grid"><div class="q-purchase-product">
         <div style="display:grid;place-items:center;padding:8px 0 12px;border-radius:16px;background:radial-gradient(circle at 50% 70%, ${pal.soft}, transparent 70%);">
           ${chestArtSvg(tier, 132)}
         </div>
@@ -909,6 +910,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             ? `<div class="q-stat"><small>${L('附赠冲关卡（仅入场额度）', 'Quest Cards (Quota Only)')}</small><b class="q-num">${escapeHtml(guaranteedCards || L('可交易冲关卡', 'Tradable Cards'))}</b>${rareDropText ? `<span>${escapeHtml(rareDropText)}</span>` : ''}</div>`
             : `<div class="q-stat"><small>${L('最高可得', 'Maximum')}</small><b class="q-num">${fmtIntOrDash(maxTotal)}</b>${maxTotal === null ? '' : `<span>A9 · +${fmtIntOrDash(maxBoost)}</span>`}</div>`}
         </div>
+        </div><div class="q-purchase-bill">
         <div class="q-kv"><span>${L('箱价', 'Chest Price')}</span><b class="q-num" id="q-buy-chest-price">${priceText ? `${priceText} GRAM` : '—'}</b></div>
         <div class="q-kv"><span>${L('配送费', 'Delivery Gas')}</span><b class="q-num" id="q-buy-delivery-fee">${feeText ? `${feeText} GRAM` : '—'}</b></div>
         <div class="q-kv"><span>${L('商品与配送合计', 'Total Payment')}</span><b class="red q-num" id="q-buy-total-pay">${totalText ? `${totalText} GRAM` : '—'}</b></div>
@@ -922,6 +924,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           <div class="q-kv"><span>${L('平均到手', 'Avg total')}</span><b class="q-num">${L(`约 ${fmtApproxA9(evStats.approxTotalA9)} A9`, `~${fmtApproxA9(evStats.approxTotalA9)} A9`)}</b></div>
           </details>
         ` : ''}
+        </div></div>
         <div class="q-foot-note">
           ${isFixedA9
             ? L('固定 A9 额度直发钱包，保底冲关卡与抽中的稀缺卡发至金库；冲关卡不含 A9 本金，仅提供冲关入场额度，参赛锁仓需自备等额 A9 和 GRAM（A9 市值随市场波动，另计）；钱包发起费由 TON 网络另行收取，逾期或异常退款固定扣除 0.03 GRAM。', 'Fixed A9 goes to your wallet. Guaranteed cards and any rare drops go to your Vault. Quest Cards provide entry quota only (no A9 principal); entering a round requires your own matching A9 and GRAM gas (market value fluctuates separately). Wallet tx fee is separate; expired or anomalous refunds deduct 0.03 GRAM.')
@@ -930,8 +933,9 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         ${blockMsg ? `<div class="q-notice yellow" style="margin-top:10px;">${qIcon('info', 16)}<span>${escapeHtml(blockMsg)}</span></div>` : ''}
       `,
       {
+        wide: true,
         footHtml: `<button class="q-btn q-btn-red q-btn-block" id="q-confirm-buy-chest" type="button" ${blockMsg || state.buying || pendingTxManager.isLocked('presale') ? 'disabled' : ''}>
-          ${qIcon(needsWallet && !blockMsg ? 'wallet' : 'chest', 18)} ${blockMsg ? L('暂不可下单', 'Ordering unavailable') : needsWallet ? L('连接钱包后下单', 'Connect Wallet to Order') : totalText ? L(`支付 ${totalText} GRAM`, `Pay ${totalText} GRAM`) : L('下单', 'Place order')}
+          ${qIcon(needsWallet && !blockMsg ? 'wallet' : 'chest', 18)} ${blockMsg ? L('暂不可下单', 'Ordering unavailable') : needsWallet ? L('连接钱包后下单', 'Connect Wallet to Order') : totalText ? L(`${config.isDemo ? '模拟支付' : '支付'} ${totalText} GRAM`, `${config.isDemo ? 'Simulate payment' : 'Pay'} ${totalText} GRAM`) : L('下单', 'Place order')}
         </button>`,
       }
     );
@@ -1530,9 +1534,9 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         <section class="q-mall-hero" id="q-mall-head-card">
           <div class="q-mall-hero-top">
             <span class="q-chip q-chip-ink">${hasCatalog ? (hasVariableA9Sku ? L(`${skus.length} 档直发`, `${skus.length} TIERS`) : L(`${skus.length} 档固定直发`, `${skus.length} FIXED TIERS`)) : L('待同步', 'Pending sync')}</span>
-            <a class="q-chip" href="#/rules#audit" style="text-decoration:none;">${qIcon('info', 13)} ${L('链上核验', 'On-chain audit')}</a>
+            <a class="q-chip q-mall-audit-link" href="#/rules#audit" style="text-decoration:none;">${qIcon('info', 13)} ${L('链上核验', 'On-chain audit')}</a>
           </div>
-          <h2>${L('宝箱商城', 'Chest Mall')}</h2>
+          <h2>${L('宝箱', 'Chests')}</h2>
           <p>${!hasCatalog
             ? L('宝箱商品配置待同步。', 'Chest catalog awaiting sync.')
             : hasVariableA9Sku

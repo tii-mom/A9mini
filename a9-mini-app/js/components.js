@@ -289,7 +289,9 @@ export function closeModal() {
   root.removeAttribute?.('aria-labelledby');
   root.innerHTML = '';
   if (modalScrollLocked) setModalScrollLock(false);
-  const toRestore = modalPrevFocus;
+  const toRestore = modalPrevFocus?.isConnected === false && modalPrevFocus.id
+    ? document.getElementById(modalPrevFocus.id)
+    : modalPrevFocus;
   modalPrevFocus = null;
   if (wasOpen && toRestore && toRestore.isConnected !== false && typeof toRestore.focus === 'function') {
     try {

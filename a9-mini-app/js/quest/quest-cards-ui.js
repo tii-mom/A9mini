@@ -981,6 +981,17 @@ export function mountStakeCardSlots(container, {
   return { reload, selectAmount, selectAll };
 }
 
+function formatOrderCreatedAt(value) {
+  const numeric = Number(value);
+  const timestamp = Number.isFinite(numeric)
+    ? (numeric > 0 ? (numeric < 1e12 ? numeric * 1000 : numeric) : NaN)
+    : Date.parse(String(value));
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime())
+    ? L('时间待同步', 'Time pending')
+    : date.toLocaleString(L('zh-CN', 'en-US'));
+}
+
 /** 3. 市场 Tab 第二子页：冲关卡交易（先看卡，再看价 · 买卡 / 卖卡 / 订单） */
 export function mountQuestCardMarketPanel(container, {
   navigate = null,
@@ -1349,6 +1360,7 @@ export function mountQuestCardMarketPanel(container, {
                 <b>${escapeHtml(tierLabel)}<span class="q-num">${escapeHtml(serialText)}</span></b>
               </div>
               <div class="q-small q-muted">${escapeHtml(orderStatusZh(o))}${countdownText(o.lockUntil, o.status, o.paymentSubmitted)}</div>
+              ${o.createdAt ? `<time class="q-small qc-order-time">${escapeHtml(formatOrderCreatedAt(o.createdAt))}</time>` : ''}
             </div>
             <div class="qc-vault-acts qc-order-right">
               <div class="qc-order-price q-num">${escapeHtml(formatRoundA9(o.askA9Raw))}</div>
@@ -1551,7 +1563,7 @@ export function mountQuestCardMarketPanel(container, {
       </div>
     ` : '';
     container.innerHTML = `
-      <div class="qc-panel qc-market-v2" id="qc-market-panel" aria-label="${L('冲关卡交易', 'Quest Card Trade')}">
+      <div class="qc-panel qc-market-v2" id="qc-market-panel" data-trade-view="${escapeHtml(activeTradeTab)}" aria-label="${L('冲关卡交易', 'Quest Card Trade')}">
         <div class="qc-trade-subtabs" role="tablist" aria-label="${L('交易分区', 'Trade sections')}">
           <button type="button" class="qc-subtab ${activeTradeTab === 'hall' ? 'is-active' : ''}" role="tab" aria-selected="${activeTradeTab === 'hall' ? 'true' : 'false'}" aria-label="${L('买卡', 'Buy')}" data-qc-trade-tab="hall">${L('买卡', 'Buy')}</button>
           <button type="button" class="qc-subtab ${activeTradeTab === 'list' ? 'is-active' : ''}" role="tab" aria-selected="${activeTradeTab === 'list' ? 'true' : 'false'}" aria-label="${L('卖卡', 'Sell')}" data-qc-trade-tab="list">${L('卖卡', 'Sell')}</button>
@@ -2256,7 +2268,7 @@ export function mountQuestCardFusionPanel(container, {
 
         <section class="qc-forge-workbench" data-qc-recipe="${r.from}" data-qc-target-tier="${r.to}">
           ${r.from === 'T1' ? `
-            <div class="q-btn-row" role="group" aria-label="${L('选择白卡材料类型', 'Choose white card material')}">
+            <div class="q-btn-row qc-forge-material-toggle" role="group" aria-label="${L('选择白卡材料类型', 'Choose white card material')}">
               <button type="button" class="q-btn ${bound ? 'q-btn-ghost' : 'q-btn-red'} q-btn-sm q-grow" data-qc-fusion-material="tradable" aria-pressed="${!bound}" ${busyTier ? 'disabled' : ''}>${L('可交易白卡', 'Tradable T1')}</button>
               <button type="button" class="q-btn ${bound ? 'q-btn-red' : 'q-btn-ghost'} q-btn-sm q-grow" data-qc-fusion-material="bound" aria-pressed="${bound}" ${busyTier ? 'disabled' : ''}>${L('新人绑定白卡', 'Bound newbie T1')}</button>
             </div>
@@ -2653,6 +2665,7 @@ export function mountQuestCardFusionPanel(container, {
           </div>
         `,
         {
+          wide: true,
           footHtml: `<button type="button" class="q-btn q-btn-red q-btn-block" id="qc-fuse-final">${config.isDemo ? L('确认合成（演示）', 'Confirm Fusion (Demo)') : L('确认合成并唤起钱包', 'Confirm & Sign in Wallet')}</button>`,
         },
       );
