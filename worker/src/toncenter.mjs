@@ -1,34 +1,107 @@
-// A9 Protocol v15 — Zero-dependency TonCenter v2/v3 HTTP client for live chain sync & inbound fee polling.
+// A9 Protocol v15/v16 — Zero-dependency TonCenter v2/v3 HTTP client for live chain sync,
+// cursor-paginated inbound scanning & downstream payout verification.
+import { addressKey } from './ton-address.mjs';
+import { parseBoc } from './ton-cell.mjs';
+
+const VALID_ACCOUNT_STATES = new Set(['active', 'uninitialized', 'frozen']);
+
+function deriveV3Base(v2Base) {
+  const clean = String(v2Base || '').replace(/\/+$/, '');
+  if (/\/api\/v3$/i.test(clean)) return clean;
+  if (/\/api\/v2$/i.test(clean)) return clean.replace(/\/api\/v2$/i, '/api/v3');
+  return `${clean}/v3`;
+}
+
+// A successful HTTP status is not proof of a successful indexer query. Never
+// turn an error envelope, missing list, or malformed page into an empty scan.
+function payoutPage(body, field, pageSize) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)
+      || body.ok === false || body.success === false || body.error
+      || (body.errors && (!Array.isArray(body.errors) || body.errors.length))
+      || (Number(body.code) >= 400)) return null;
+  const rows = Object.hasOwn(body, field) ? body[field] : body.result;
+  if (!Array.isArray(rows) || rows.length > pageSize
+      || rows.some((row) => !row || typeof row !== 'object' || Array.isArray(row))) return null;
+  const unsignedInteger = (value) => (typeof value === 'string' && /^\d+$/.test(value))
+    || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
+  if (rows.some((row) => typeof row.destination !== 'string' || !row.destination.trim()
+      || !unsignedInteger(field === 'messages' ? row.value : row.amount)
+      || (field === 'jetton_transfers' && !unsignedInteger(row.query_id)))) return null;
+  return rows;
+}
 
 export class TonCenterClient {
-  constructor({ apiBase, apiKey = '', fetchImpl = globalThis.fetch, minIntervalMs = null, maxRetries = 3 } = {}) {
+  constructor({ apiBase, v3ApiBase = null, apiKey = '', testnet = false, preferV3Inbound = null, fetchImpl = globalThis.fetch, minIntervalMs = null, maxRetries = 3, timeoutMs = 8000 } = {}) {
     if (!apiBase) throw new Error('TONCENTER_API_BASE is required');
     this.apiBase = apiBase.replace(/\/+$/, '');
+    this.v3ApiBase = v3ApiBase ? String(v3ApiBase).replace(/\/+$/, '') : deriveV3Base(this.apiBase);
     this.apiKey = apiKey;
-    this.fetch = fetchImpl;
+    this.testnet = Boolean(testnet) || /testnet/i.test(this.apiBase);
+    // 真实 TonCenter 节点优先使用基于索引库的 v3 /transactions 扫链，避免 v2 archival=false 命中剪枝块报 HTTP 500 并提供真实 mc_block_seqno 终局性
+    this.preferV3Inbound = preferV3Inbound !== null ? Boolean(preferV3Inbound) : /toncenter\.com/i.test(this.apiBase);
+    // Cloudflare workerd 禁止将 globalThis.fetch 挂载到实例上以 this.fetch(...) 方式调用（会触发 Illegal invocation）
+    this.fetch = fetchImpl === globalThis.fetch && typeof globalThis.fetch === 'function'
+      ? (...args) => globalThis.fetch(...args)
+      : fetchImpl;
     this.minIntervalMs = minIntervalMs ?? (apiKey ? 0 : 1100);
     this.maxRetries = maxRetries;
-    this._lastReqAt = 0;
+    this.timeoutMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : 8000;
+    this._nextAllowedAt = 0;
   }
 
-  async _request(path, options = {}) {
+  async _requestUrl(fullUrl, pathLabel, options = {}) {
     const headers = { 'content-type': 'application/json', ...(options.headers || {}) };
     if (this.apiKey) headers['X-API-Key'] = this.apiKey;
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
       if (this.minIntervalMs > 0) {
-        const wait = this.minIntervalMs - (Date.now() - this._lastReqAt);
+        const now = Date.now();
+        const slot = Math.max(now, this._nextAllowedAt);
+        this._nextAllowedAt = slot + this.minIntervalMs;
+        const wait = slot - now;
         if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       }
-      this._lastReqAt = Date.now();
-      const res = await this.fetch(`${this.apiBase}${path}`, { ...options, headers });
-      if (res.ok) return await res.json();
+      const signal = options.signal || (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(this.timeoutMs) : undefined);
+      let res;
+      try {
+        res = await this.fetch(fullUrl, { ...options, headers, ...(signal ? { signal } : {}) });
+      } catch (e) {
+        if (attempt < this.maxRetries) {
+          await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+          continue;
+        }
+        throw new Error(`TonCenter network/timeout error on ${pathLabel}: ${e?.message || e}`);
+      }
+      if (res.ok) {
+        try {
+          return await res.json();
+        } catch (e) {
+          if (attempt < this.maxRetries) {
+            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+            continue;
+          }
+          throw new Error(`TonCenter JSON parse error on ${pathLabel}: ${e?.message || e}`);
+        }
+      }
+      try { res.body?.cancel?.(); } catch {}
       if ((res.status === 429 || res.status === 503) && attempt < this.maxRetries) {
         await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
         continue;
       }
-      throw new Error(`TonCenter HTTP ${res.status} on ${path}`);
+      if ((res.status === 500 || res.status === 502 || res.status === 504 || res.status === 542) && attempt < this.maxRetries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
+      throw new Error(`TonCenter HTTP ${res.status} on ${pathLabel}`);
     }
-    throw new Error(`TonCenter request exhausted retries on ${path}`);
+    throw new Error(`TonCenter request exhausted retries on ${pathLabel}`);
+  }
+
+  async _request(path, options = {}) {
+    return this._requestUrl(`${this.apiBase}${path}`, path, options);
+  }
+
+  async _requestV3(path, options = {}) {
+    return this._requestUrl(`${this.v3ApiBase}${path}`, `v3:${path}`, options);
   }
 
   /** Call a TON get-method via TonCenter v2 /runGetMethod and return stack array. */
@@ -38,64 +111,256 @@ export class TonCenterClient {
       body: JSON.stringify({ address, method, stack }),
     });
     if (!body?.ok || body?.result?.exit_code !== 0) {
-      throw new Error(`runGetMethod ${method} failed (exit=${body?.result?.exit_code})`);
+      const err = new Error(`runGetMethod ${method} failed (exit=${body?.result?.exit_code})`);
+      if (body?.ok && body?.result && typeof body.result.exit_code === 'number') {
+        err.isTvmError = true;
+        err.exitCode = body.result.exit_code;
+      }
+      throw err;
     }
-    return body.result.stack || [];
+    if (!Array.isArray(body.result.stack)) {
+      throw new Error(`runGetMethod ${method} returned invalid stack`);
+    }
+    return body.result.stack;
   }
 
-  /** Parse num entry from TonCenter stack: ['num', '0x...' | '-0x...'] -> BigInt */
-  static parseNum(item) {
-    if (!Array.isArray(item) || item[0] !== 'num') return 0n;
-    const raw = String(item[1] || '0').trim();
-    if (raw.startsWith('-0x') || raw.startsWith('-0X')) {
-      return -BigInt(raw.slice(1));
-    }
-    return BigInt(raw);
+  /** Read a deployed wallet's ed25519 public key (get_public_key) as 64-char hex, or null. */
+  async fetchWalletPublicKey(walletAddress) {
+    const s = await this.runGetMethod(walletAddress, 'get_public_key');
+    const n = TonCenterClient.parseStrictNum(s[0], { allowNegative: false });
+    if (n === null || n <= 0n) return null;
+    return n.toString(16).padStart(64, '0');
   }
 
-  /** Read v15 RoundController.get_protocol_state() directly from chain. */
-  async fetchProtocolState(roundControllerAddress) {
-    const s = await this.runGetMethod(roundControllerAddress, 'get_protocol_state');
+  /**
+   * 读取链上账户活跃状态与当前已部署代码 BoC（供 WalletTg 校验及未部署账户判零核查使用）。
+   * 严格要求 body.result.state 存在且属于已知状态（active / uninitialized / frozen），
+   * 缺失或非法时显式抛错，绝不默认当作 uninitialized。
+   */
+  async fetchWalletAccountState(walletAddress) {
+    const q = new URLSearchParams({ address: walletAddress });
+    const body = await this._request(`/getAddressInformation?${q.toString()}`, { method: 'GET' });
+    if (!body?.ok || !body?.result || typeof body.result !== 'object') {
+      throw new Error('getAddressInformation returned invalid response');
+    }
+    const rawState = typeof body.result.state === 'string' ? body.result.state.trim() : '';
+    if (!VALID_ACCOUNT_STATES.has(rawState)) {
+      throw new Error(`getAddressInformation missing or invalid account state: ${rawState || '<empty>'}`);
+    }
+    const rawBalance = body.result.balance !== undefined && body.result.balance !== null
+      ? String(body.result.balance).trim()
+      : '';
+    const balanceNano = /^\d+$/.test(rawBalance) ? rawBalance : null;
     return {
-      currentRoundId: Number(TonCenterClient.parseNum(s[0])),
-      successCount: Number(TonCenterClient.parseNum(s[1])),
-      poolRemainingRaw: TonCenterClient.parseNum(s[2]).toString(),
-      carryRaw: TonCenterClient.parseNum(s[3]).toString(),
-      teamPoolRemainingRaw: TonCenterClient.parseNum(s[4]).toString(),
-      teamCarryRaw: TonCenterClient.parseNum(s[5]).toString(),
-      lastSuccessAt: Number(TonCenterClient.parseNum(s[6])),
-      endAt: Number(TonCenterClient.parseNum(s[7])),
-      activeLockedRounds: Number(TonCenterClient.parseNum(s[8])),
+      state: rawState,
+      balanceNano,
+      codeBoc: typeof body.result.code === 'string' && body.result.code.length > 0 ? body.result.code : null,
     };
   }
 
-  /** Read v15 RoundController.get_round(roundId) directly from chain. */
-  async fetchRound(roundControllerAddress, roundId) {
-    const s = await this.runGetMethod(roundControllerAddress, 'get_round', [['num', String(roundId)]]);
+  /** Read native GRAM balance (in nano) of an account; throws if RPC response omits valid balance. */
+  async fetchAccountBalanceNano(walletAddress) {
+    const info = await this.fetchWalletAccountState(walletAddress);
+    if (info.balanceNano === null) {
+      throw new Error('getAddressInformation missing valid numeric balance');
+    }
+    return BigInt(info.balanceNano);
+  }
+
+  /**
+   * Read JettonMaster.get_jetton_data() and strictly distinguish exact addr_none$00 (renounced)
+   * from active admin address or malformed BOCs.
+   */
+  async fetchJettonMasterState(jettonMasterAddress) {
+    const s = await this.runGetMethod(jettonMasterAddress, 'get_jetton_data');
+    if (!Array.isArray(s) || s.length < 3) {
+      throw new Error(`get_jetton_data returned truncated stack (len=${s?.length ?? 0})`);
+    }
+    const supply = TonCenterClient.parseStrictNum(s[0], { allowNegative: false });
+    const mintableFlag = TonCenterClient.parseStrictNum(s[1], { allowNegative: true });
+    if (supply === null || (mintableFlag !== 0n && mintableFlag !== -1n)) {
+      throw new Error('get_jetton_data returned invalid supply or mintable flag');
+    }
+    const addrItem = s[2];
+    const addrBoc = Array.isArray(addrItem) && (addrItem[0] === 'slice' || addrItem[0] === 'cell')
+      ? addrItem[1]?.bytes
+      : null;
+    if (typeof addrBoc !== 'string' || !addrBoc) {
+      throw new Error('get_jetton_data missing admin_address slice BOC');
+    }
+    const roots = parseBoc(addrBoc);
+    if (roots.length !== 1) throw new Error('get_jetton_data admin_address BOC must have 1 root');
+    const root = roots[0];
+    let adminAddress = null;
+    if (root.bits === 2 && root.refs.length === 0 && root.readBits(0, 2) === 0n) {
+      adminAddress = null;
+    } else {
+      adminAddress = decodeAddressFromCellBoc(addrBoc, { testnet: this.testnet });
+      if (!adminAddress) throw new Error('get_jetton_data admin_address is neither addr_none nor addr_std');
+    }
+    const mintable = mintableFlag === -1n;
     return {
-      status: Number(TonCenterClient.parseNum(s[0])),
-      targetPriceUsdE8: TonCenterClient.parseNum(s[1]).toString(),
-      twap24hUsdE8: TonCenterClient.parseNum(s[2]).toString(),
-      stakeOpenAt: Number(TonCenterClient.parseNum(s[3])),
-      stakeCloseAt: Number(TonCenterClient.parseNum(s[4])),
-      settledAt: Number(TonCenterClient.parseNum(s[5])),
-      totalStakeRaw: TonCenterClient.parseNum(s[6]).toString(),
-      totalWeightRaw: TonCenterClient.parseNum(s[7]).toString(),
-      rewardBudgetRaw: TonCenterClient.parseNum(s[8]).toString(),
-      qualifiedCandles: Number(TonCenterClient.parseNum(s[9])),
-      candleHash: `0x${TonCenterClient.parseNum(s[10]).toString(16)}`,
-      immediateBps: Number(TonCenterClient.parseNum(s[11])),
-      lockedSlices: Number(TonCenterClient.parseNum(s[12])),
-      unlockedSlices: Number(TonCenterClient.parseNum(s[13])),
-      burnedSlices: Number(TonCenterClient.parseNum(s[14])),
-      lockedTotalRaw: TonCenterClient.parseNum(s[15]).toString(),
-      stakeCount: Number(TonCenterClient.parseNum(s[16])),
+      totalSupplyRaw: supply.toString(),
+      mintable,
+      adminAddress,
+      adminRenounced: !mintable && adminAddress === null,
     };
   }
 
   /**
-   * Fetch recent finalized inbound TON transfers to a hot wallet (promo or presale).
-   * Normalizes each transaction to { txHash, finality, to, from, valueNano, memo, utime }.
+   * 严格解析 TonCenter stack 中的数值项 ['num', '0x...' | '-0x...' | '123'] -> BigInt | null。
+   * 缺失、类型错误、空字符串、非法格式或不允许负数时返回 null（绝不静默当 0n）。
+   */
+  static parseStrictNum(item, { allowNegative = false } = {}) {
+    if (!Array.isArray(item) || item.length < 2 || item[0] !== 'num' || typeof item[1] !== 'string') {
+      return null;
+    }
+    const raw = item[1].trim();
+    if (!raw || !/^-?(?:0[xX][0-9a-fA-F]+|\d+)$/.test(raw)) return null;
+    let val;
+    try {
+      val = (raw.startsWith('-0x') || raw.startsWith('-0X'))
+        ? -BigInt(raw.slice(1))
+        : BigInt(raw);
+    } catch {
+      return null;
+    }
+    if (!allowNegative && val < 0n) return null;
+    return val;
+  }
+
+  /** Parse num entry from TonCenter stack: ['num', '0x...' | '-0x...'] -> BigInt */
+  static parseNum(item) {
+    const parsed = TonCenterClient.parseStrictNum(item, { allowNegative: true });
+    return parsed === null ? 0n : parsed;
+  }
+
+  /** Read v16.2 RoundController.get_protocol_state() directly from chain (strict stack validation). */
+  async fetchProtocolState(roundControllerAddress) {
+    const s = await this.runGetMethod(roundControllerAddress, 'get_protocol_state');
+    if (!Array.isArray(s) || s.length < 9) {
+      throw new Error(`get_protocol_state returned truncated stack (len=${s?.length ?? 0})`);
+    }
+    const reqNum = (idx, label) => {
+      const v = TonCenterClient.parseStrictNum(s[idx], { allowNegative: false });
+      if (v === null) throw new Error(`get_protocol_state invalid ${label} at stack[${idx}]`);
+      return v;
+    };
+    const isV162 = s.length >= 10;
+    const pendingTeamReleaseRaw = isV162 ? reqNum(8, 'pendingTeamReleaseRaw').toString() : '0';
+    const pendingBurnRaw = isV162 ? reqNum(9, 'pendingBurnRaw').toString() : '0';
+    const activeLockedRounds = isV162 ? 0n : reqNum(8, 'activeLockedRounds');
+    return {
+      currentRoundId: Number(reqNum(0, 'currentRoundId')),
+      successCount: Number(reqNum(1, 'successCount')),
+      poolRemainingRaw: reqNum(2, 'poolRemainingRaw').toString(),
+      carryRaw: reqNum(3, 'carryRaw').toString(),
+      teamPoolRemainingRaw: reqNum(4, 'teamPoolRemainingRaw').toString(),
+      teamCarryRaw: reqNum(5, 'teamCarryRaw').toString(),
+      lastSuccessAt: Number(reqNum(6, 'lastSuccessAt')),
+      endAt: Number(reqNum(7, 'endAt')),
+      pendingTeamReleaseRaw,
+      pendingBurnRaw,
+      activeLockedRounds: activeLockedRounds <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(activeLockedRounds) : null,
+      activeLockedRoundsRaw: activeLockedRounds.toString(),
+    };
+  }
+
+  /** Read RoundController.get_round(roundId) directly from chain (16-item v17, 15-item v16.2 & legacy 17-item stack). */
+  async fetchRound(roundControllerAddress, roundId) {
+    const s = await this.runGetMethod(roundControllerAddress, 'get_round', [['num', String(roundId)]]);
+    if (!Array.isArray(s) || (s.length !== 16 && s.length !== 15 && s.length < 17)) {
+      throw new Error(`get_round(${roundId}) returned truncated stack (len=${s?.length ?? 0})`);
+    }
+    const reqNum = (idx, label) => {
+      const v = TonCenterClient.parseStrictNum(s[idx], { allowNegative: false });
+      if (v === null) throw new Error(`get_round(${roundId}) invalid ${label} at stack[${idx}]`);
+      return v;
+    };
+    const isV17 = s.length === 16;
+    const isV162 = s.length === 15;
+    const totalStakeRaw = reqNum(6, 'totalStakeRaw').toString();
+    const slot7Raw = reqNum(7, isV17 ? 'earlyStakeRaw' : 'totalWeightRaw').toString();
+    return {
+      status: Number(reqNum(0, 'status')),
+      targetPriceUsdE8: reqNum(1, 'targetPriceUsdE8').toString(),
+      twap24hUsdE8: reqNum(2, 'twap24hUsdE8').toString(),
+      stakeOpenAt: Number(reqNum(3, 'stakeOpenAt')),
+      stakeCloseAt: Number(reqNum(4, 'stakeCloseAt')),
+      settledAt: Number(reqNum(5, 'settledAt')),
+      totalStakeRaw,
+      earlyStakeRaw: isV17 ? slot7Raw : '0',
+      totalWeightRaw: isV17 ? totalStakeRaw : slot7Raw,
+      rewardBudgetRaw: reqNum(8, 'rewardBudgetRaw').toString(),
+      qualifiedCandles: Number(reqNum(9, 'qualifiedCandles')),
+      candleHash: `0x${reqNum(10, 'candleHash').toString(16).padStart(64, '0')}`,
+      immediateBps: Number(reqNum(11, 'immediateBps')),
+      vestingSeconds: (isV17 || isV162) ? Number(reqNum(12, 'vestingSeconds')) : 3456000,
+      earlyWindowSeconds: isV17 ? Number(reqNum(13, 'earlyWindowSeconds')) : 21600,
+      lockedSlices: (isV17 || isV162) ? 0 : Number(reqNum(12, 'lockedSlices')),
+      unlockedSlices: (isV17 || isV162) ? 0 : Number(reqNum(13, 'unlockedSlices')),
+      burnedSlices: (isV17 || isV162) ? 0 : Number(reqNum(14, 'burnedSlices')),
+      lockedTotalRaw: reqNum(isV17 ? 14 : (isV162 ? 13 : 15), 'lockedTotalRaw').toString(),
+      stakeCount: Number(reqNum(isV17 ? 15 : (isV162 ? 14 : 16), 'stakeCount')),
+    };
+  }
+
+  /**
+   * 判定 TON 标准的「未初始化账户 non-bounceable 纯收款」：
+   * 账户处于 uninit/nonexist 时收到 bounce=false 的普通 GRAM 转账，TVM 会跳过 compute（no_state）
+   * 并按 TL-B 标记 description.aborted=true，但资金已全额记入 credit_ph 且未发生 bounce。
+   * 仅当全部 5 项条件严格同时满足时才视为合法入账，其余任何 aborted 均继续拒绝。
+   */
+  _isUninitNoStateCredit(tx, inMsg, valBig) {
+    const d = tx?.description;
+    if (!d || d.aborted !== true || d.destroyed === true) return false;
+    if (d.bounce) return false;
+    if (inMsg?.bounced === true || inMsg?.bounce !== false) return false;
+    const c = d.compute_ph;
+    if (!c || c.skipped !== true || c.reason !== 'no_state') return false;
+    try {
+      const credited = BigInt(String(d.credit_ph?.credit ?? '0'));
+      return credited > 0n && credited === valBig;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 规范化单条 TonCenter v2 交易记录。
+   * 仅当未发生 bounced/aborted（或满足严格 uninit no_state 纯收款）且具备完整 txHash 时作为有效入账候选。
+   */
+  _normalizeInboundTx(tx, hotWalletAddress, { requireMasterchainFinality = false } = {}) {
+    const inMsg = tx?.in_msg;
+    if (!inMsg || !inMsg.source) return null;
+    const hash = tx.transaction_id?.hash;
+    if (!hash) return null;
+    const lt = tx.transaction_id?.lt ? String(tx.transaction_id.lt) : null;
+    const memo = typeof inMsg.message === 'string' ? inMsg.message.trim() : '';
+    const mcConfirmed = tx.finality === 'finalized'
+      || Number(tx.mc_block_seqno || 0) > 0
+      || (tx.finality === undefined && !requireMasterchainFinality);
+    const valBig = BigInt(String(inMsg.value || '0'));
+    const rawAborted = Boolean(tx.description?.aborted);
+    const effectiveAborted = rawAborted && !this._isUninitNoStateCredit(tx, inMsg, valBig);
+    return {
+      txHash: hash,
+      lt,
+      finality: mcConfirmed ? 'finalized' : 'pending',
+      to: inMsg.destination || hotWalletAddress,
+      from: inMsg.source,
+      valueNano: String(inMsg.value || '0'),
+      memo,
+      bounced: Boolean(inMsg.bounced),
+      aborted: effectiveAborted,
+      utime: Number(tx.utime || 0),
+    };
+  }
+
+  /**
+   * Fetch recent inbound TON transfers to a hot wallet (promo or presale).
+   * Preserves real destination, bounced, and aborted flags so failed bouncebacks
+   * are never mistaken for new customer deposits.
    */
   async fetchInboundTransfers(hotWalletAddress, limit = 30) {
     const q = new URLSearchParams({ address: hotWalletAddress, limit: String(limit), archival: 'false' });
@@ -103,35 +368,758 @@ export class TonCenterClient {
     if (!body?.ok || !Array.isArray(body.result)) return [];
     const out = [];
     for (const tx of body.result) {
-      const inMsg = tx.in_msg;
-      if (!inMsg || !inMsg.source) continue;
-      const hash = tx.transaction_id?.hash;
-      if (!hash) continue;
-      const memo = typeof inMsg.message === 'string' ? inMsg.message.trim() : '';
-      out.push({
-        txHash: hash,
-        finality: 'finalized',
-        to: hotWalletAddress,
-        from: inMsg.source,
-        valueNano: String(inMsg.value || '0'),
-        memo,
-        utime: Number(tx.utime || 0),
-      });
+      const norm = this._normalizeInboundTx(tx, hotWalletAddress);
+      if (norm) out.push(norm);
     }
     return out;
   }
 
-  /** Resolve a user's JettonWallet address & raw A9 balance from JettonMaster. */
+  _normalizeV3InboundTx(tx, hotWalletAddress, { requireMasterchainFinality = true } = {}) {
+    const inMsg = tx?.in_msg;
+    if (!inMsg || !inMsg.source || !tx?.hash || !tx?.lt) return null;
+    if (tx?.emulated === true) return null;
+    if (inMsg.bounced === true) return null;
+    const val = BigInt(inMsg.value || '0');
+    if (val <= 0n) return null;
+    if (tx?.description?.aborted === true && !this._isUninitNoStateCredit(tx, inMsg, val)) return null;
+
+    const mcSeqno = Number(tx.mc_block_seqno || 0);
+    const hasMcFinality = Number.isFinite(mcSeqno) && mcSeqno > 0;
+    if (requireMasterchainFinality && !hasMcFinality) return null;
+
+    let memo = '';
+    const decoded = inMsg.message_content?.decoded;
+    if (decoded && typeof decoded.comment === 'string') {
+      memo = decoded.comment.trim();
+    } else if (typeof inMsg.comment === 'string') {
+      memo = inMsg.comment.trim();
+    }
+    return {
+      txHash: String(tx.hash),
+      lt: String(tx.lt),
+      utime: Number(tx.now || 0),
+      to: String(inMsg.destination || tx.account || hotWalletAddress),
+      from: String(inMsg.source),
+      valueNano: val.toString(),
+      memo,
+      finality: hasMcFinality ? 'finalized' : 'unconfirmed',
+      mcBlockSeqno: hasMcFinality ? mcSeqno : null,
+    };
+  }
+
+  async _fetchInboundTransfersSinceV3(
+    hotWalletAddress,
+    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireMasterchainFinality = true } = {},
+  ) {
+    const stopLt = cursorLt ? BigInt(cursorLt) : null;
+    const seenHashes = new Set();
+    const collected = [];
+    let newestCursor = null;
+    let reachedCursor = stopLt === null;
+    let truncated = false;
+
+    if (stopLt !== null) {
+      // 有持久游标时：必须使用 TonCenter v3 的 start_lt + sort=asc 范围增量查询。
+      // 既彻底规避 offset 漂移漏单，又绕开 TonCenter v3 无边界 limit=50&sort=desc 的陈旧索引视图。
+      let currentStartLt = stopLt;
+      reachedCursor = true;
+      for (let page = 0; page < maxPages; page += 1) {
+        const params = new URLSearchParams({
+          account: hotWalletAddress,
+          limit: String(pageSize),
+          start_lt: currentStartLt.toString(),
+          sort: 'asc',
+        });
+        const body = await this._requestV3(`/transactions?${params.toString()}`, { method: 'GET' });
+        const rows = Array.isArray(body?.transactions) ? body.transactions : [];
+        if (!rows.length) break;
+
+        let lastRowLt = null;
+        let hitUnconfirmed = false;
+        for (const tx of rows) {
+          const hash = tx?.hash ? String(tx.hash) : null;
+          const ltStr = tx?.lt ? String(tx.lt) : null;
+          if (!hash || !ltStr) continue;
+          const ltBig = BigInt(ltStr);
+          lastRowLt = ltBig;
+
+          // 按 lt 升序消费：一旦遇到尚未进入主链终局块的交易即停止推进，下个 tick 再确认
+          const mcSeqno = Number(tx.mc_block_seqno || 0);
+          if (requireMasterchainFinality && (!Number.isFinite(mcSeqno) || mcSeqno <= 0)) {
+            hitUnconfirmed = true;
+            break;
+          }
+          if (ltBig < stopLt || (ltBig === stopLt && (!cursorHash || hash === cursorHash))) {
+            continue;
+          }
+          newestCursor = { lt: ltStr, hash };
+          if (seenHashes.has(hash)) continue;
+          seenHashes.add(hash);
+
+          const norm = this._normalizeV3InboundTx(tx, hotWalletAddress, { requireMasterchainFinality });
+          if (norm) collected.push(norm);
+        }
+
+        if (hitUnconfirmed || rows.length < pageSize || lastRowLt === null) break;
+        const nextStart = lastRowLt + 1n;
+        if (nextStart <= currentStartLt) break;
+        currentStartLt = nextStart;
+        if (page === maxPages - 1) truncated = true;
+      }
+
+      return {
+        transfers: collected,
+        nextCursor: newestCursor,
+        reachedCursor,
+        truncated,
+        // v3 start_lt + sort=asc 按 lt 严格升序连续消费、中间绝无空洞：
+        // 即使达到单次 maxPages 上限触发 truncated=true，也必须推进游标以逐批追平，杜绝死锁。
+        canAdvanceCursor: Boolean(newestCursor),
+      };
+    }
+
+    // 无游标冷启动：拉取最新一页（限定 limit<=30 避免 TonCenter v3 大窗口缓存陈旧），按 lt 升序返回
+    const coldLimit = Math.min(pageSize, 30);
+    const params = new URLSearchParams({
+      account: hotWalletAddress,
+      limit: String(coldLimit),
+      sort: 'desc',
+    });
+    const body = await this._requestV3(`/transactions?${params.toString()}`, { method: 'GET' });
+    const rows = Array.isArray(body?.transactions) ? body.transactions : [];
+    const ascRows = rows
+      .filter((tx) => tx?.hash && tx?.lt)
+      .slice()
+      .sort((a, b) => {
+        const la = BigInt(String(a.lt));
+        const lb = BigInt(String(b.lt));
+        return la < lb ? -1 : (la > lb ? 1 : 0);
+      });
+    // 按 lt 升序定位冷启动安全游标：遇到第一笔未进入主链终局块的交易即停止推进游标，防止跳过未终局交易
+    for (const tx of ascRows) {
+      const hash = String(tx.hash);
+      const ltStr = String(tx.lt);
+      const mcSeqno = Number(tx.mc_block_seqno || 0);
+      if (requireMasterchainFinality && (!Number.isFinite(mcSeqno) || mcSeqno <= 0)) {
+        break;
+      }
+      newestCursor = { lt: ltStr, hash };
+      if (seenHashes.has(hash)) continue;
+      seenHashes.add(hash);
+      const norm = this._normalizeV3InboundTx(tx, hotWalletAddress, { requireMasterchainFinality });
+      if (norm) collected.push(norm);
+    }
+
+    collected.sort((a, b) => {
+      const la = a.lt ? BigInt(a.lt) : 0n;
+      const lb = b.lt ? BigInt(b.lt) : 0n;
+      if (la < lb) return -1;
+      if (la > lb) return 1;
+      return (a.utime || 0) - (b.utime || 0);
+    });
+
+    const coldTruncated = rows.length >= coldLimit;
+    return {
+      transfers: collected,
+      nextCursor: newestCursor,
+      reachedCursor: !coldTruncated,
+      truncated: coldTruncated,
+      // 冷启动阶段即使历史总交易 >= coldLimit，只要拿到了已终局的 newestCursor 就必须允许首次落库，
+      // 否则游标永远无法初始化并陷入永久 30 笔窗口。
+      canAdvanceCursor: Boolean(newestCursor),
+    };
+  }
+
+  /**
+   * 基于持久化 (lt, hash) 游标向后分页补扫全部增量入账，彻底突破 30 笔窗口上限。
+   * - 真实 TonCenter 优先走索引库 v3 /transactions（抗剪枝块 500 并自带 mc_block_seqno 主链终局）；
+   * - 非 TonCenter 或自定义端点先走 v2 /getTransactions，遇 HTTP 5xx 自动降级到 v3 /transactions；
+   * - 按 lt 升序（由旧到新）返回增量 transfers，保证消费顺序确定。
+   */
+  async fetchInboundTransfersSince(
+    hotWalletAddress,
+    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireMasterchainFinality = false } = {},
+  ) {
+    if (this.preferV3Inbound) {
+      return this._fetchInboundTransfersSinceV3(hotWalletAddress, {
+        cursorLt,
+        cursorHash,
+        pageSize,
+        maxPages,
+        requireMasterchainFinality: true,
+      });
+    }
+
+    const stopLt = cursorLt ? BigInt(cursorLt) : null;
+    const seenHashes = new Set();
+    const collected = [];
+    const seenAll = [];
+    let pageLt = null;
+    let pageHash = null;
+    let reachedCursor = stopLt === null;
+    let truncated = false;
+
+    try {
+      for (let page = 0; page < maxPages; page += 1) {
+        const params = { address: hotWalletAddress, limit: String(pageSize), archival: 'false' };
+        if (pageLt && pageHash) {
+          params.lt = pageLt;
+          params.hash = pageHash;
+        }
+        const q = new URLSearchParams(params);
+        const body = await this._request(`/getTransactions?${q.toString()}`, { method: 'GET' });
+        const rows = body?.ok && Array.isArray(body.result) ? body.result : [];
+        if (!rows.length) {
+          reachedCursor = true;
+          break;
+        }
+
+        let hitBoundary = false;
+        for (const tx of rows) {
+          const hash = tx?.transaction_id?.hash;
+          const ltStr = tx?.transaction_id?.lt ? String(tx.transaction_id.lt) : null;
+          if (!hash || !ltStr) continue;
+
+          if (stopLt !== null && (BigInt(ltStr) < stopLt || (BigInt(ltStr) === stopLt && (!cursorHash || hash === cursorHash)))) {
+            hitBoundary = true;
+            reachedCursor = true;
+            break;
+          }
+          if (seenHashes.has(hash)) continue;
+          seenHashes.add(hash);
+
+          const mcConfirmed = tx.finality === 'finalized'
+            || Number(tx.mc_block_seqno || 0) > 0
+            || (tx.finality === undefined && !requireMasterchainFinality);
+          seenAll.push({ lt: ltStr, hash, finalized: mcConfirmed });
+
+          const norm = this._normalizeInboundTx(tx, hotWalletAddress, { requireMasterchainFinality });
+          if (norm) collected.push(norm);
+        }
+
+        if (hitBoundary || rows.length < pageSize) {
+          reachedCursor = true;
+          break;
+        }
+        const oldest = rows[rows.length - 1];
+        const nextLt = oldest?.transaction_id?.lt ? String(oldest.transaction_id.lt) : null;
+        const nextHash = oldest?.transaction_id?.hash || null;
+        if (!nextLt || !nextHash || (nextLt === pageLt && nextHash === pageHash)) {
+          break;
+        }
+        pageLt = nextLt;
+        pageHash = nextHash;
+        if (page === maxPages - 1) truncated = !reachedCursor;
+      }
+    } catch (e) {
+      if (this.v3ApiBase && /HTTP 5\d\d/.test(String(e?.message || ''))) {
+        return this._fetchInboundTransfersSinceV3(hotWalletAddress, {
+          cursorLt,
+          cursorHash,
+          pageSize,
+          maxPages,
+          requireMasterchainFinality: true,
+        });
+      }
+      throw e;
+    }
+
+    // 按逻辑时间 lt 升序返回（老交易先入账），并严格计算不越过任何未终局交易的安全游标
+    collected.sort((a, b) => {
+      const la = a.lt ? BigInt(a.lt) : 0n;
+      const lb = b.lt ? BigInt(b.lt) : 0n;
+      if (la < lb) return -1;
+      if (la > lb) return 1;
+      return (a.utime || 0) - (b.utime || 0);
+    });
+    seenAll.sort((a, b) => {
+      const la = BigInt(a.lt);
+      const lb = BigInt(b.lt);
+      return la < lb ? -1 : (la > lb ? 1 : 0);
+    });
+    let safeCursor = null;
+    if (reachedCursor && !truncated) {
+      for (const item of seenAll) {
+        if (!item.finalized) break; // 绝不越过未终局交易推进游标
+        safeCursor = { lt: item.lt, hash: item.hash };
+      }
+    }
+
+    return {
+      transfers: collected,
+      nextCursor: safeCursor,
+      reachedCursor,
+      truncated,
+      // v2 倒序回溯只有在完整接上旧游标且未截断时才无空洞，允许推进游标
+      canAdvanceCursor: Boolean(safeCursor && reachedCursor && !truncated),
+    };
+  }
+
+  /** 将 0x<hex1..64> / <hex64> / base64(32B) 交易哈希统一规范为 64 位小写 hex，消除前导零截断与 hex/base64 错配。 */
+  static normalizeTxHashHex(input) {
+    const raw = String(input || '').trim();
+    if (!raw) return null;
+    if (/^0x[0-9a-fA-F]{1,64}$/.test(raw)) {
+      return raw.slice(2).toLowerCase().padStart(64, '0');
+    }
+    if (/^[0-9a-fA-F]{64}$/.test(raw)) return raw.toLowerCase();
+    try {
+      const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+      let bytes;
+      if (typeof Buffer !== 'undefined') {
+        bytes = Buffer.from(b64, 'base64');
+      } else {
+        const bin = atob(b64);
+        bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      }
+      if (bytes.length === 32) {
+        return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch {}
+    return raw.replace(/^0x/i, '').toLowerCase();
+  }
+
+  /** Prove the buyer wallet emitted no messages during the market payment window. */
+  async verifyMarketNoPayment({ senderAddress, minUtime, expiresAt }) {
+    const pending = { state: 'PENDING' };
+    if (!senderAddress || !Number.isSafeInteger(minUtime) || minUtime <= 0
+        || !Number.isSafeInteger(expiresAt) || expiresAt <= minUtime) return pending;
+    const account = addressKey(senderAddress);
+    const state = await this._request(`/getAddressInformation?${new URLSearchParams({ address: senderAddress })}`);
+    const head = state?.result?.last_transaction_id;
+    const block = state?.result?.block_id;
+    if (state?.ok !== true || !head || !block?.root_hash || String(block.shard || '') === '') return pending;
+
+    const blockHash = TonCenterClient.normalizeTxHashHex(block.root_hash);
+    if (!/^[a-f0-9]{64}$/.test(blockHash || '')) return pending;
+    const blockParams = new URLSearchParams({ workchain: block.workchain, shard: block.shard, seqno: block.seqno });
+    const header = await this._request(`/getBlockHeader?${blockParams}`);
+    const coveredThrough = Number(header?.result?.gen_utime);
+    if (header?.ok !== true
+        || TonCenterClient.normalizeTxHashHex(header.result?.id?.root_hash) !== blockHash
+        || !Number.isSafeInteger(coveredThrough) || coveredThrough <= expiresAt) return pending;
+
+    let lt = String(head.lt);
+    let hash = TonCenterClient.normalizeTxHashHex(head.hash);
+    const limit = 40;
+    for (let page = 0; page < 3; page += 1) {
+      if (!/^[1-9]\d*$/.test(lt) || !/^[a-f0-9]{64}$/.test(hash || '')) return pending;
+      const params = new URLSearchParams({ account: senderAddress, end_lt: lt, limit: String(limit), sort: 'desc' });
+      const body = await this._requestV3(`/transactions?${params}`);
+      if (body?.error || !Array.isArray(body?.transactions) || !body.transactions.length || body.transactions.length > limit) return pending;
+      for (const tx of body.transactions) {
+        if (addressKey(tx.account) !== account || String(tx.lt) !== lt
+            || TonCenterClient.normalizeTxHashHex(tx.hash) !== hash
+            || !Number.isSafeInteger(tx.now) || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0
+            || !Array.isArray(tx.out_msgs)) return pending;
+        if (tx.now < minUtime - 60) return { state: 'FINAL_NO_PAYMENT', coveredThrough };
+        // Any outgoing message could correspond to payment or an in-flight wallet action.
+        if (tx.out_msgs.length) return pending;
+        const previousLt = String(tx.prev_trans_lt);
+        if (previousLt === '0') return { state: 'FINAL_NO_PAYMENT', coveredThrough };
+        if (!/^[1-9]\d*$/.test(previousLt) || BigInt(previousLt) >= BigInt(lt)) return pending;
+        lt = previousLt;
+        hash = TonCenterClient.normalizeTxHashHex(tx.prev_trans_hash);
+      }
+    }
+    return pending;
+  }
+
+  /**
+   * 链上 A9 Jetton Transfer 实单核验器（Batch 2 加固版）：
+   * - 通过 v3 /jetton/transfers 分页扫描已确认（非 aborted / bounced / incomplete）的 A9 出账；
+   * - 1-to-1 消费：同一条链上转账记录最多只能匹配 1 笔 expectedTransfers，杜绝一笔复用；
+   * - 返回每笔命中的真实 txHash 与 partialMatch 标记（便于上层识别双笔直付中的单边到账并进入对账）；
+   * - RPC 故障必须返回 rpcError，交由上层 fail-closed 返 503，绝不静默放行前端自报金额。
+   */
+  async verifyA9JettonTransfers({ senderAddress, jettonMasterAddress = null, expectedTransfers = [], minUtime = 0, limit = 50, maxPages = 3 } = {}) {
+    if (!senderAddress || !Array.isArray(expectedTransfers) || !expectedTransfers.length) {
+      return { verified: false, pending: true, reason: 'INVALID_VERIFY_REQUEST', matchedCount: 0, matchedTransfers: [] };
+    }
+    const pageSize = Math.min(Math.max(1, Math.floor(Number(limit) || 50)), 100);
+    const pagesToScan = Math.min(Math.max(1, Math.floor(Number(maxPages) || 3)), 5);
+    const useAscPagination = Number(minUtime) > 0;
+    const allTransfers = [];
+    for (let page = 0; page < pagesToScan; page += 1) {
+      const params = new URLSearchParams({
+        owner_address: senderAddress,
+        direction: 'out',
+        sort: useAscPagination ? 'asc' : 'desc',
+        limit: String(pageSize),
+      });
+      if (page > 0) params.set('offset', String(page * pageSize));
+      if (jettonMasterAddress) params.set('jetton_master', jettonMasterAddress);
+      if (useAscPagination) params.set('start_utime', String(Math.floor(Number(minUtime))));
+      let body;
+      try {
+        body = await this._requestV3(`/jetton/transfers?${params.toString()}`, { method: 'GET' });
+      } catch (e) {
+        return { verified: false, rpcError: true, reason: `V3_UNAVAILABLE: ${e?.message || e}` };
+      }
+      const transfers = payoutPage(body, 'jetton_transfers', pageSize);
+      if (!transfers) return { verified: false, rpcError: true, reason: 'V3_INVALID_TRANSFER_PAGE' };
+      allTransfers.push(...transfers);
+      if (transfers.length < pageSize || !useAscPagination) break;
+    }
+
+    const senderKey = addressKey(senderAddress);
+    const matched = new Map(); // expected index -> { index, txHash, destination, amountRaw, utime }
+    const usedTransferHashes = new Set(); // 防止分页重复返回同一笔转账
+    for (let tIdx = 0; tIdx < allTransfers.length; tIdx += 1) {
+      const tr = allTransfers[tIdx];
+      if (tr.transaction_aborted === true || tr.aborted === true || tr.bounced === true || tr.trace_incomplete === true) continue;
+      // 必须显式携带 source，禁止用 senderAddress 兜底伪造命中。
+      if (!tr.source || addressKey(tr.source) !== senderKey) continue;
+      const utime = Number(tr.transaction_now || tr.utime || 0);
+      if (Number(minUtime) > 0 && utime < Number(minUtime)) continue;
+      // 只认真实链上 transaction_hash，绝不回退 trace_id 等弱标识。
+      const txHash = tr.transaction_hash || null;
+      const txKey = TonCenterClient.normalizeTxHashHex(txHash);
+      if (!txKey || usedTransferHashes.has(txKey)) continue;
+      const destKey = addressKey(tr.destination || '');
+      let amountBig;
+      try { amountBig = BigInt(tr.amount || 0); } catch { continue; }
+      const comments = [
+        tr.decoded_payload?.decoded?.comment,
+        tr.decoded_payload?.comment,
+        tr.forward_payload?.decoded?.comment,
+        tr.forward_payload?.comment,
+        tr.comment,
+      ]
+        .filter((v) => typeof v === 'string')
+        .map((v) => v.trim());
+      for (let i = 0; i < expectedTransfers.length; i += 1) {
+        if (matched.has(i)) continue;
+        const item = expectedTransfers[i] || {};
+        let minBig;
+        try { minBig = BigInt(item.minAmountRaw || 0); } catch { continue; }
+        if (destKey !== addressKey(item.destination || '')) continue;
+        if (amountBig < minBig) continue;
+        if (!item.memo || !comments.includes(String(item.memo).trim())) continue;
+        matched.set(i, {
+          index: i,
+          txHash: String(txHash),
+          destination: String(tr.destination || item.destination || ''),
+          amountRaw: amountBig.toString(),
+          utime,
+        });
+        usedTransferHashes.add(txKey);
+        break; // 1-to-1 消费：单条链上记录绝不同时匹配多笔预期转账
+      }
+    }
+    const matchedCount = matched.size;
+    const matchedTransfers = expectedTransfers.map((_, i) => matched.get(i) || null).filter(Boolean);
+    const txHashes = [...new Set(matchedTransfers.map((m) => m.txHash))];
+    if (matchedCount < expectedTransfers.length) {
+      return {
+        verified: false,
+        pending: true,
+        partialMatch: matchedCount > 0,
+        reason: 'ONCHAIN_TRANSFER_NOT_FOUND',
+        matchedCount,
+        matchedTransfers,
+        txHashes,
+      };
+    }
+    return {
+      verified: true,
+      txHash: matched.get(0).txHash,
+      txHashes,
+      matchedCount,
+      matchedTransfers: expectedTransfers.map((_, i) => matched.get(i)),
+    };
+  }
+
+  /**
+   * 基于 TonCenter v3 下游真实链上执行结果的出账终局核验器（彻底消除外层 out_msgs 假确认）：
+   * - kind === 'A9'：使用 start_utime + sort=asc 受限分页查询 v3 /jetton/transfers，避免高并发挤出窗口；
+   *   先扫描全部结果匹配 CONFIRMED，再判定 FAILED；超过安全确认窗仍完全无链上记录时返回 NOT_FOUND。
+   * - kind === 'REFUND'：使用 direction=in（带 source + destination）查询 v3 /messages，统一 hex/base64 哈希与 memo 比对，
+   *   强制校验 in_msg_tx_hash 非空落地且非 bounced/aborted；超过安全确认窗无记录返回 NOT_FOUND。
+   */
+  async verifyOutboundPayout(
+    hotWalletAddress,
+    payout,
+    { jettonMasterAddress = null, limit = 50, maxPages = 10, startUtime = null, nowSec = Math.floor(Date.now() / 1000), notFoundAfterSec = 300 } = {},
+  ) {
+    if (!hotWalletAddress || !payout) return { state: 'PENDING' };
+    const kind = String(payout.kind || 'A9').toUpperCase();
+    const targetRecipientKey = addressKey(payout.recipient);
+    const targetAmount = BigInt(payout.amount || payout.jettonAmountRaw || payout.tonNano || 0);
+    const targetQueryId = payout.queryId !== undefined && payout.queryId !== null ? String(payout.queryId) : null;
+    const rawCreated = Number(payout.createdAt ?? payout.created_at ?? 0);
+    const rawUpdated = Number(payout.updatedAt ?? payout.updated_at ?? 0);
+    const normSec = (v) => (v > 1e12 ? Math.floor(v / 1000) : Math.floor(v));
+    const createdSec = normSec(rawCreated);
+    const updatedSec = normSec(rawUpdated);
+    // 重试（attempts > 1）时新 queryId 在 updatedAt 附近发出，优先锚定 updatedAt 避免被历史 500 笔窗口挤出
+    const anchorSec = (Number(payout.attempts || 0) > 1 && updatedSec > 1_000_000_000)
+      ? updatedSec
+      : (createdSec > 1_000_000_000 ? createdSec : updatedSec);
+    const effectiveStartUtime = startUtime !== null
+      ? Math.max(0, Math.floor(Number(startUtime)))
+      : (anchorSec > 1_000_000_000
+          ? Math.max(0, anchorSec - 300)
+          : Math.max(0, Math.floor(Date.now() / 1000) - 86400));
+    const canDeclareNotFound = anchorSec > 1_000_000_000 && (Number(nowSec) - anchorSec) >= Number(notFoundAfterSec || 300);
+
+    if (kind === 'A9') {
+      if (!targetQueryId) return { state: 'PENDING', reason: 'MISSING_QUERY_ID' };
+      const pageSize = Math.min(Math.max(1, Math.floor(Number(limit) || 50)), 100);
+      if (!Number.isInteger(Number(maxPages)) || Number(maxPages) < 1 || Number(maxPages) > 100) {
+        return { state: 'PENDING', reason: 'INVALID_PAGINATION' };
+      }
+      let pendingHit = null;
+      let failedHit = null;
+      let truncated = false;
+      const seenPages = new Set();
+      for (let page = 0; page < maxPages; page += 1) {
+        const params = new URLSearchParams({
+          owner_address: hotWalletAddress,
+          direction: 'out',
+          start_utime: String(effectiveStartUtime),
+          sort: 'asc',
+          limit: String(pageSize),
+        });
+        if (page > 0) params.set('offset', String(page * pageSize));
+        if (jettonMasterAddress) params.set('jetton_master', jettonMasterAddress);
+        let body;
+        try {
+          body = await this._requestV3(`/jetton/transfers?${params.toString()}`, { method: 'GET' });
+        } catch (e) {
+          return { state: 'PENDING', reason: `V3_UNAVAILABLE: ${e?.message || e}` };
+        }
+        const transfers = payoutPage(body, 'jetton_transfers', pageSize);
+        if (!transfers) return { state: 'PENDING', reason: 'V3_INVALID_TRANSFER_PAGE' };
+        const pageFingerprint = JSON.stringify(transfers);
+        if (transfers.length && seenPages.has(pageFingerprint)) return { state: 'PENDING', reason: 'V3_REPEATED_PAGE' };
+        seenPages.add(pageFingerprint);
+        for (const tr of transfers) {
+          if (String(tr.query_id ?? '') !== targetQueryId) continue;
+          if (!tr.destination || !/^\d+$/.test(String(tr.amount ?? ''))
+              || ['transaction_aborted', 'aborted', 'bounced', 'trace_incomplete'].some((key) => tr[key] != null && typeof tr[key] !== 'boolean')) {
+            return { state: 'PENDING', reason: 'V3_INVALID_TRANSFER_RECORD' };
+          }
+          const destKey = addressKey(tr.destination || '');
+          const amt = BigInt(tr.amount || 0);
+          const aborted = Boolean(tr.transaction_aborted || tr.aborted || tr.bounced);
+          const incomplete = Boolean(tr.trace_incomplete);
+          const txHash = tr.transaction_hash || tr.trace_id || payout.txHash || null;
+          if (!aborted && !incomplete && destKey === targetRecipientKey && amt === targetAmount) {
+            return { state: 'CONFIRMED', txHash };
+          }
+          if (incomplete && !pendingHit) {
+            pendingHit = { state: 'PENDING', txHash, reason: 'TRACE_INCOMPLETE' };
+          } else if (aborted && destKey === targetRecipientKey && amt === targetAmount && txHash) {
+            failedHit = { state: 'FAILED', txHash, reason: 'JETTON_TRANSFER_ABORTED' };
+          } else if (destKey !== targetRecipientKey || amt !== targetAmount) {
+            // A query-id collision/mismatch is not proof that our transfer failed.
+            pendingHit ||= { state: 'PENDING', reason: 'JETTON_TRANSFER_MISMATCH' };
+          }
+        }
+        if (transfers.length < pageSize) break;
+        if (page === maxPages - 1) truncated = true;
+      }
+      if (pendingHit) return pendingHit;
+      if (truncated) return { state: 'PENDING', reason: 'V3_SCAN_TRUNCATED' };
+      if (failedHit) return failedHit;
+      if (canDeclareNotFound && !truncated) {
+        return { state: 'NOT_FOUND', reason: 'ONCHAIN_TRANSFER_NOT_FOUND' };
+      }
+      return { state: 'PENDING' };
+    }
+
+    if (kind === 'REFUND') {
+      const pageSize = Math.min(Math.max(1, Math.floor(Number(limit) || 50)), 100);
+      const params = new URLSearchParams({
+        source: hotWalletAddress,
+        direction: 'in',
+        start_utime: String(effectiveStartUtime),
+        sort: 'desc',
+        limit: String(pageSize),
+      });
+      if (payout.recipient) params.set('destination', payout.recipient);
+      let body;
+      try {
+        body = await this._requestV3(`/messages?${params.toString()}`, { method: 'GET' });
+      } catch (e) {
+        return { state: 'PENDING', reason: `V3_UNAVAILABLE: ${e?.message || e}` };
+      }
+      const msgs = payoutPage(body, 'messages', pageSize);
+      if (!msgs) return { state: 'PENDING', reason: 'V3_INVALID_REFUND_PAGE' };
+      const expectedMemo = targetQueryId ? `refund:${targetQueryId}` : null;
+      const targetHashHex = TonCenterClient.normalizeTxHashHex(payout.txHash);
+      let pendingHit = null;
+      let failedHit = null;
+      for (const m of msgs) {
+        const destKey = addressKey(m.destination || '');
+        if (destKey !== targetRecipientKey) continue;
+        const comment = String(m.message_content?.decoded?.comment ?? m.comment ?? '').trim();
+        const txHash = m.in_msg_tx_hash || m.out_msg_tx_hash || m.tx_hash || m.hash || null;
+        const candidateHashes = [m.in_msg_tx_hash, m.out_msg_tx_hash, m.tx_hash, m.hash]
+          .map((h) => TonCenterClient.normalizeTxHashHex(h))
+          .filter(Boolean);
+        const memoHit = Boolean(expectedMemo && comment === expectedMemo);
+        const hashHit = Boolean(targetHashHex && candidateHashes.includes(targetHashHex));
+        if (!memoHit && !hashHit) continue;
+        if (!/^\d+$/.test(String(m.value ?? ''))
+            || ['bounced', 'aborted', 'trace_incomplete'].some((key) => m[key] != null && typeof m[key] !== 'boolean')) {
+          return { state: 'PENDING', reason: 'V3_INVALID_REFUND_RECORD' };
+        }
+        const val = BigInt(m.value);
+        if (m.trace_incomplete === true) {
+          if (!pendingHit) pendingHit = { state: 'PENDING', txHash: txHash || payout.txHash || null, reason: 'TRACE_INCOMPLETE' };
+          continue;
+        }
+        if (m.bounced === true || m.aborted === true) {
+          failedHit = { state: 'FAILED', txHash: m.in_msg_tx_hash, reason: 'REFUND_BOUNCED_OR_ABORTED' };
+          continue;
+        }
+        // direction=in 必须存在非空 in_msg_tx_hash 才证明已在目标账户真实落地执行
+        if (!m.in_msg_tx_hash) {
+          if (!pendingHit) pendingHit = { state: 'PENDING', txHash: txHash || payout.txHash || null, reason: 'IN_MSG_NOT_DELIVERED' };
+          continue;
+        }
+        if (val >= targetAmount) {
+          return { state: 'CONFIRMED', txHash: m.in_msg_tx_hash || txHash || payout.txHash || null };
+        }
+      }
+      if (pendingHit) return pendingHit;
+      if (msgs.length >= pageSize) return { state: 'PENDING', reason: 'V3_SCAN_TRUNCATED' };
+      if (failedHit) return failedHit;
+      if (canDeclareNotFound && msgs.length < pageSize) {
+        return { state: 'NOT_FOUND', reason: 'ONCHAIN_REFUND_NOT_FOUND' };
+      }
+      return { state: 'PENDING' };
+    }
+
+    return { state: 'PENDING' };
+  }
+
+  /** Read the balance and transaction position from the same indexed JettonWallet state. */
+  async fetchHotWalletInventoryState(jettonMasterAddress, ownerAddress) {
+    const params = new URLSearchParams({ owner_address: ownerAddress, jetton_address: jettonMasterAddress, limit: '2' });
+    const body = await this._requestV3(`/jetton/wallets?${params}`);
+    const rows = body?.jetton_wallets;
+    const wallet = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+    const jettonWallet = addressKey(wallet?.address);
+    const walletLt = wallet?.last_transaction_lt;
+    if (body?.error || !/^0:[0-9a-f]{64}$/.test(jettonWallet || '')
+        || addressKey(wallet?.owner) !== addressKey(ownerAddress)
+        || addressKey(wallet?.jetton) !== addressKey(jettonMasterAddress)
+        || !/^(?:0|[1-9]\d*)$/.test(typeof wallet?.balance === 'string' ? wallet.balance : '')
+        || !/^[1-9]\d{0,19}$/.test(typeof walletLt === 'string' ? walletLt : '')) {
+      throw new Error('Invalid indexed JettonWallet inventory state');
+    }
+
+    // A lagging index must not resurrect inventory already debited on the account chain.
+    const direct = await this._request(`/getAddressInformation?${new URLSearchParams({ address: jettonWallet })}`);
+    if (!direct?.ok || direct.result?.state !== 'active'
+        || direct.result?.last_transaction_id?.lt !== walletLt) {
+      throw new Error('Indexed JettonWallet inventory is not at the current account head');
+    }
+    return { jettonWallet, walletLt, a9BalanceRaw: wallet.balance, balanceAvailable: true };
+  }
+
+  async verifyQuestCardStake(roundController, { intentId, walletAddress, roundId, amountRaw, createdAt }) {
+    if (!/^qsi_[a-f0-9]{12}$/.test(intentId) || !roundController || !walletAddress) return { verified: false };
+    const queryId = BigInt(`0x${intentId.slice(4)}`);
+    const ticket = await this.fetchUserTicket(roundController, walletAddress, roundId);
+    const ticketKey = addressKey(ticket?.ticketAddress || '');
+    if (!ticketKey || Number(ticket.roundId) !== Number(roundId)) return { verified: false };
+
+    const limit = 50;
+    for (let page = 0; page < 4; page += 1) {
+      const params = new URLSearchParams({
+        account: ticket.ticketAddress, start_utime: String(createdAt), sort: 'asc',
+        limit: String(limit), offset: String(page * limit),
+      });
+      const body = await this._requestV3(`/transactions?${params}`);
+      if (!Array.isArray(body?.transactions) || body.error) throw new Error('Stake ticket transaction index unavailable');
+      for (const tx of body.transactions) {
+        if (addressKey(tx.account || '') !== ticketKey || addressKey(tx.in_msg?.source || '') !== addressKey(roundController)
+          || tx.description?.aborted !== false || tx.description?.compute_ph?.success !== true
+          || tx.description?.action?.success !== true || tx.in_msg.bounced !== false
+          || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0 || !(tx.now >= createdAt)) continue;
+        let cell;
+        try {
+          [cell] = parseBoc(tx.in_msg.message_content?.body);
+        } catch {
+          continue;
+        }
+        if (cell?.bits !== 193 || cell.readBits(0, 32) !== 0x52540301n
+          || cell.readBits(32, 64) !== queryId || cell.readBits(96, 32) !== BigInt(roundId)
+          || cell.readBits(128, 64) !== BigInt(amountRaw)) continue;
+        const txHash = TonCenterClient.normalizeTxHashHex(tx.hash);
+        if (/^[a-f0-9]{64}$/.test(txHash || '')) return { verified: true, txHash };
+      }
+      if (body.transactions.length < limit) break;
+    }
+    return { verified: false };
+  }
+
+  /** Resolve a payout's exact, successful sender-side debit on this JettonWallet. */
+  async fetchHotWalletPayoutDebitLt(jettonWallet, ownerAddress, txHash) {
+    const hash = TonCenterClient.normalizeTxHashHex(txHash);
+    if (!/^[a-f0-9]{64}$/.test(hash || '')) return null;
+    const params = new URLSearchParams({ account: jettonWallet, hash, limit: '2' });
+    const body = await this._requestV3(`/transactions?${params}`);
+    const rows = body?.transactions;
+    const tx = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+    if (body?.error || TonCenterClient.normalizeTxHashHex(tx?.hash) !== hash
+        || addressKey(tx?.account) !== addressKey(jettonWallet)
+        || addressKey(tx?.in_msg?.source) !== addressKey(ownerAddress)
+        || ![0x0f8a7ea5, '0x0f8a7ea5', '0xf8a7ea5'].includes(tx?.in_msg?.opcode)
+        || tx?.in_msg?.bounced !== false || tx?.description?.aborted !== false
+        || tx?.description?.action?.success !== true
+        || !Array.isArray(tx.out_msgs)
+        || !tx.out_msgs.some((msg) => [0x178d4519, '0x178d4519'].includes(msg?.opcode))
+        || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0
+        || !/^[1-9]\d{0,19}$/.test(typeof tx.lt === 'string' ? tx.lt : '')) return null;
+    return tx.lt;
+  }
+
+  /**
+   * 解析用户 JettonWallet 地址与 A9 链上余额（P0-G）。
+   * 仅在 get_wallet_data 成功，或通过 /getAddressInformation 明确核实合约处于 uninitialized（未部署）时
+   * 才返回具体余额（含真实 '0'）；任何 HTTP/网络/RPC 故障或 active 合约调用失败一律返回 a9BalanceRaw: null, balanceAvailable: false。
+   */
   async fetchUserJettonWallet(jettonMasterAddress, ownerAddress) {
     const ownerBoc = encodeAddressSliceBoc(ownerAddress);
     const s = await this.runGetMethod(jettonMasterAddress, 'get_wallet_address', [['tvm.Slice', ownerBoc]]);
-    const jwAddr = decodeAddressFromStackItem(s[0]);
-    if (!jwAddr) return { jettonWallet: null, a9BalanceRaw: '0' };
+    if (!Array.isArray(s) || s.length < 1) {
+      return { jettonWallet: null, a9BalanceRaw: null, balanceAvailable: false };
+    }
+    const jwAddr = decodeAddressFromStackItem(s[0], { testnet: this.testnet });
+    if (!jwAddr) return { jettonWallet: null, a9BalanceRaw: null, balanceAvailable: false };
     try {
       const wd = await this.runGetMethod(jwAddr, 'get_wallet_data');
-      return { jettonWallet: jwAddr, a9BalanceRaw: TonCenterClient.parseNum(wd[0]).toString() };
-    } catch {
-      return { jettonWallet: jwAddr, a9BalanceRaw: '0' };
+      // 严格校验结果栈非空且余额字段为合法非负数值项（缺失/空栈/类型错误绝不解释为 0）。
+      if (!Array.isArray(wd) || wd.length < 1) {
+        return { jettonWallet: jwAddr, a9BalanceRaw: null, balanceAvailable: false };
+      }
+      const balance = TonCenterClient.parseStrictNum(wd[0], { allowNegative: false });
+      if (balance === null) {
+        return { jettonWallet: jwAddr, a9BalanceRaw: null, balanceAvailable: false };
+      }
+      return {
+        jettonWallet: jwAddr,
+        a9BalanceRaw: balance.toString(),
+        balanceAvailable: true,
+      };
+    } catch (err) {
+      if (err?.isTvmError) {
+        try {
+          const info = await this.fetchWalletAccountState(jwAddr);
+          if (info?.state === 'uninitialized') {
+            return { jettonWallet: jwAddr, a9BalanceRaw: '0', balanceAvailable: true };
+          }
+        } catch {
+          // 账户状态查询失败或缺少 state 字段时绝不能假定余额为 0
+        }
+      }
+      return { jettonWallet: jwAddr, a9BalanceRaw: null, balanceAvailable: false };
     }
   }
 
@@ -142,50 +1130,140 @@ export class TonCenterClient {
       ['tvm.Slice', ownerBoc],
       ['num', String(roundId)],
     ]);
-    const ticketAddr = decodeAddressFromStackItem(s[0]);
-    if (!ticketAddr) return null;
+    if (!Array.isArray(s) || s.length < 1) throw new Error('get_ticket_address returned empty stack');
+    const ticketAddr = decodeAddressFromStackItem(s[0], { testnet: this.testnet });
+    if (!ticketAddr) throw new Error('get_ticket_address returned invalid address');
     try {
       const td = await this.runGetMethod(ticketAddr, 'get_ticket_data');
+      if (!Array.isArray(td) || td.length < 9) {
+        throw new Error('get_ticket_data returned incomplete stack');
+      }
+      const isV17Ticket = td.length >= 12;
+      const parsedRoundId = TonCenterClient.parseStrictNum(td[2], { allowNegative: false });
+      const amountRaw = TonCenterClient.parseStrictNum(td[3], { allowNegative: false });
+      if (isV17Ticket) {
+        const earlyAmountRaw = TonCenterClient.parseStrictNum(td[4], { allowNegative: false });
+        const lateAmountRaw = TonCenterClient.parseStrictNum(td[5], { allowNegative: false });
+        const principalDone = TonCenterClient.parseStrictNum(td[6], { allowNegative: true });
+        const immediateClaimed = TonCenterClient.parseStrictNum(td[7], { allowNegative: true });
+        const lockedClaimedRaw = TonCenterClient.parseStrictNum(td[8], { allowNegative: false });
+        const exited = TonCenterClient.parseStrictNum(td[9], { allowNegative: true });
+        const forfeited = TonCenterClient.parseStrictNum(td[10], { allowNegative: true });
+        const pending = TonCenterClient.parseStrictNum(td[11], { allowNegative: true });
+        if (
+          parsedRoundId === null || amountRaw === null || earlyAmountRaw === null || lateAmountRaw === null ||
+          principalDone === null || immediateClaimed === null || lockedClaimedRaw === null ||
+          exited === null || forfeited === null || pending === null
+        ) {
+          throw new Error('get_ticket_data returned malformed field types');
+        }
+        return {
+          ticketAddress: ticketAddr,
+          roundId: Number(parsedRoundId),
+          amountRaw: amountRaw.toString(),
+          earlyAmountRaw: earlyAmountRaw.toString(),
+          lateAmountRaw: lateAmountRaw.toString(),
+          weightRaw: amountRaw.toString(),
+          principalDone: principalDone !== 0n,
+          immediateClaimed: immediateClaimed !== 0n,
+          lockedClaimedRaw: lockedClaimedRaw.toString(),
+          exited: exited !== 0n,
+          forfeited: forfeited !== 0n,
+          pending: pending !== 0n,
+        };
+      }
+      const weightRaw = TonCenterClient.parseStrictNum(td[4], { allowNegative: false });
+      const principalDone = TonCenterClient.parseStrictNum(td[5], { allowNegative: true });
+      const immediateClaimed = TonCenterClient.parseStrictNum(td[6], { allowNegative: true });
+      const lockedClaimedRaw = TonCenterClient.parseStrictNum(td[7], { allowNegative: false });
+      const pending = TonCenterClient.parseStrictNum(td[8], { allowNegative: true });
+      if (
+        parsedRoundId === null || amountRaw === null || weightRaw === null ||
+        principalDone === null || immediateClaimed === null || lockedClaimedRaw === null || pending === null
+      ) {
+        throw new Error('get_ticket_data returned malformed field types');
+      }
       return {
         ticketAddress: ticketAddr,
-        roundId: Number(TonCenterClient.parseNum(td[2])),
-        amountRaw: TonCenterClient.parseNum(td[3]).toString(),
-        weightRaw: TonCenterClient.parseNum(td[4]).toString(),
-        principalDone: TonCenterClient.parseNum(td[5]) !== 0n,
-        immediateClaimed: TonCenterClient.parseNum(td[6]) !== 0n,
-        lockedClaimedRaw: TonCenterClient.parseNum(td[7]).toString(),
-        pending: TonCenterClient.parseNum(td[8]) !== 0n,
+        roundId: Number(parsedRoundId),
+        amountRaw: amountRaw.toString(),
+        earlyAmountRaw: '0',
+        lateAmountRaw: amountRaw.toString(),
+        weightRaw: weightRaw.toString(),
+        principalDone: principalDone !== 0n,
+        immediateClaimed: immediateClaimed !== 0n,
+        lockedClaimedRaw: lockedClaimedRaw.toString(),
+        exited: false,
+        forfeited: false,
+        pending: pending !== 0n,
       };
-    } catch {
-      return null; // ticket not deployed for this round
+    } catch (err) {
+      if (err?.isTvmError) {
+        const info = await this.fetchWalletAccountState(ticketAddr);
+        if (info?.state === 'uninitialized') return null; // 该轮凭证合约确实未部署
+      }
+      throw err;
     }
   }
 
-  /** Read user's on-chain JettonWallet, A9 balance, and active StakeTickets across roundIds. */
+  /**
+   * 读取用户链上 JettonWallet、A9 余额与活跃 StakeTicket（P0-G）。
+   * 链上未配置或请求失败时严格返回 null 与不可用标记，绝不将查询失败显示为余额 0。
+   */
   async fetchUserPortfolio(ownerAddress, { jettonMasterAddress = null, roundControllerAddress = null, roundIds = [] } = {}) {
     let jettonWallet = null;
-    let a9BalanceRaw = '0';
+    let a9BalanceRaw = null;
+    let balanceAvailable = false;
     if (jettonMasterAddress) {
       try {
         const jw = await this.fetchUserJettonWallet(jettonMasterAddress, ownerAddress);
         jettonWallet = jw.jettonWallet;
         a9BalanceRaw = jw.a9BalanceRaw;
+        balanceAvailable = Boolean(jw.balanceAvailable);
       } catch {
-        // leave default if unreachable
+        jettonWallet = null;
+        a9BalanceRaw = null;
+        balanceAvailable = false;
       }
     }
     const tickets = [];
-    if (roundControllerAddress && Array.isArray(roundIds)) {
-      for (const rId of roundIds) {
-        try {
-          const t = await this.fetchUserTicket(roundControllerAddress, ownerAddress, rId);
-          if (t && BigInt(t.amountRaw) > 0n) tickets.push(t);
-        } catch {
-          // ignore uninitialized ticket
-        }
+    let ticketsAvailable = Boolean(roundControllerAddress);
+    if (roundControllerAddress && Array.isArray(roundIds) && roundIds.length) {
+      const results = new Array(roundIds.length).fill(null);
+      const concurrency = Math.min(4, roundIds.length);
+      let cursor = 0;
+      await Promise.all(
+        Array.from({ length: concurrency }, async () => {
+          while (cursor < roundIds.length) {
+            const idx = cursor;
+            cursor += 1;
+            const rId = roundIds[idx];
+            try {
+              const t = await this.fetchUserTicket(roundControllerAddress, ownerAddress, rId);
+              if (t && BigInt(t.amountRaw) > 0n) results[idx] = t;
+            } catch {
+              ticketsAvailable = false;
+            }
+          }
+        }),
+      );
+      for (const item of results) {
+        if (item) tickets.push(item);
       }
     }
-    return { jettonWallet, a9BalanceRaw, tickets };
+    const onchainAvailable = Boolean(
+      (jettonMasterAddress || roundControllerAddress) &&
+      (!jettonMasterAddress || balanceAvailable) &&
+      (!roundControllerAddress || ticketsAvailable),
+    );
+    return {
+      jettonWallet,
+      a9BalanceRaw,
+      balanceAvailable,
+      tickets,
+      ticketsAvailable,
+      onchainAvailable,
+    };
   }
 }
 
@@ -281,10 +1359,10 @@ export function decodeAddressFromCellBoc(b64, { testnet = false } = {}) {
   return formatFriendlyAddress(wc, hash, { bounceable: true, testnet });
 }
 
-function decodeAddressFromStackItem(item) {
+function decodeAddressFromStackItem(item, opts = {}) {
   if (!Array.isArray(item)) return null;
   if ((item[0] === 'cell' || item[0] === 'slice') && item[1]?.bytes) {
-    return decodeAddressFromCellBoc(item[1].bytes);
+    return decodeAddressFromCellBoc(item[1].bytes, opts);
   }
   return null;
 }

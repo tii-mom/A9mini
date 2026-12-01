@@ -1,45 +1,104 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#211935" />
-  <title>A9 · 财富进化世界</title>
-  <script>
-    (function(){try{var t=localStorage.getItem('a9_theme_mode');if(t==='dark'||t==='light'){document.documentElement.dataset.theme=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',t==='dark'?'#211935':'#f1ecf9');}}catch(e){}})();
-  </script>
-  <!-- Telegram WebApp SDK -->
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <!-- TON Connect 2.0 UI SDK -->
-  <script src="https://unpkg.com/@tonconnect/ui@2.0.9/dist/tonconnect-ui.min.js" defer></script>
-  <!-- Fonts: Inter & JetBrains Mono -->
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./css/tokens.css" />
-  <link rel="stylesheet" href="./css/animations.css" />
-  <link rel="stylesheet" href="./css/components.css" />
-  <link rel="stylesheet" href="./css/wealthverse.css" />
-  <link rel="stylesheet" href="./css/game.css">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F4F5F8" />
+  <meta name="description" content="A9 — 基于 TON 的全球首个涨价解锁（Price-Unlock）协议，头矿 6H 5% 止损，12H 冲价 ≥ 8/12 平分奖池，20% 秒提 + 14 天逐秒解锁（支持 3 折急提）。" />
+  <meta property="og:title" content="A9" />
+  <meta property="og:description" content="基于 TON 的涨价解锁协议，头矿 6H 5% 止损、永不爆仓，12H 冲价 ≥ 8/12 平分奖池，14 天逐秒解锁支持 3 折急提。" />
+  <link rel="preconnect" href="https://api.a9.lat" crossorigin />
+  <link rel="dns-prefetch" href="https://api.a9.lat" />
+  <meta property="og:image" content="https://app.a9.lat/assets/token/a9-token-2048.png" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:site" content="@A9_Ton" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./assets/brand/favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="16x16" href="./assets/brand/favicon-16.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/brand/apple-touch-icon.png" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <title>A9</title>
+  <script src="./js/theme-init.js"></script>
+  <!-- 首屏关键 ES 模块并行预加载（拍平模块瀑布流） -->
+  <link rel="modulepreload" href="./js/app.js" />
+  <link rel="modulepreload" href="./js/config.js" />
+  <link rel="modulepreload" href="./js/store.js" />
+  <link rel="modulepreload" href="./js/router.js" />
+  <link rel="modulepreload" href="./js/tma.js" />
+  <link rel="modulepreload" href="./js/data.js" />
+  <link rel="modulepreload" href="./js/quest/stage-view.js" />
+  <!-- 双端统一设计变量 + 底层弹窗兼容样式 + Quest 视图层样式 -->
+  <link rel="stylesheet" href="./css/tokens.css?v=17.1-rc3" />
+  <link rel="stylesheet" href="./css/components.css?v=17.1-rc3" />
+  <link rel="stylesheet" href="./css/quest.css?v=17.1-rc3" />
 </head>
-<body>
-  <div id="tma-shell" class="tma-shell">
-    <!-- Quiet Architectural Studio Backdrop (Zero visual clutter; purely subtle ambient light + micro-grid) -->
-    <div class="liquid-ambient" aria-hidden="true">
-      <div class="ambient-wash"></div>
-      <div class="ambient-grid"></div>
+<body class="quest-shell-active">
+  <section id="in-app-browser-guide" class="in-app-browser-guide" role="dialog" aria-modal="true" aria-labelledby="in-app-browser-title" hidden>
+    <div class="q-card">
+      <h1 id="in-app-browser-title">请在默认浏览器打开 A9</h1>
+      <p>点击右上角的菜单，选择「在默认浏览器打开」，然后连接钱包。</p>
+      <p lang="en">Tap the menu in the top-right corner, choose “Open in default browser,” then connect your wallet.</p>
     </div>
+  </section>
+  <div id="tma-shell" class="tma-shell">
+    <div class="liquid-ambient" aria-hidden="true"></div>
 
-    <header id="app-header" class="app-header"></header>
+    <header id="app-header" class="app-header" data-static-shell="1">
+      <div class="header-left">
+        <a class="quest-brand" href="#/profile"><img class="quest-brand-mark" src="./assets/brand/apple-touch-icon.png" width="34" height="34" alt="" /><span class="quest-brand-copy"><b>A9</b><small>轮次待同步</small></span></a>
+      </div>
+      <div class="header-right">
+        <button class="wallet-pill disconnected" id="btn-wallet-pill" type="button" disabled>
+          <span>连接钱包</span>
+        </button>
+        <button class="icon-btn" id="btn-header-more" type="button" aria-label="设置" disabled>···</button>
+      </div>
+    </header>
     <div id="ticker-bar" class="ticker-bar hidden"></div>
     <section class="realm-banner" id="realm-banner" hidden></section>
-    <main id="app-main" class="app-main" role="main"></main>
-    <nav id="app-tabbar" class="app-tabbar" aria-label="Primary Navigation"></nav>
+    <main id="app-main" class="app-main" role="main">
+      <div class="q-view nt-static-first-paint">
+        <section class="q-hero nt-boot-skeleton" aria-busy="true" aria-label="Loading current stage">
+          <div class="q-hero-top">
+            <span class="q-cart-tag">STAGE --</span>
+            <span class="q-phase-pill">同步中…</span>
+          </div>
+          <div class="q-hero-label">正在同步最新轮次状态…</div>
+          <div class="q-hero-count q-num">加载中…</div>
+          <div class="q-hero-sub">24H 锁仓 A9 → 12H 冲价 ≥ 8/12 段 → 达标分奖，未达标自动止损退本。</div>
+        </section>
+        <section class="q-card">
+          <div class="q-card-h">
+            <h3>快捷入口</h3>
+            <a class="q-chip" href="#/rules" style="text-decoration:none;">先看规则</a>
+          </div>
+          <div class="q-grid2">
+            <a class="q-stat" href="#/rewards" style="text-decoration:none;">
+              <small>金库</small>
+              <b>逐秒解锁</b>
+              <span>查看票据与领取</span>
+            </a>
+            <a class="q-stat" href="#/market" style="text-decoration:none;">
+              <small>宝箱商城</small>
+              <b>6 档直发</b>
+              <span>固定 A9 + 赠卡</span>
+            </a>
+          </div>
+        </section>
+      </div>
+    </main>
+    <nav id="app-tabbar" class="app-tabbar" aria-label="主导航" data-static-shell="1">
+      <a class="tab-item active" data-tab-key="round" href="#/round" aria-current="page" aria-label="冲关"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">冲关</span></a>
+      <a class="tab-item" data-tab-key="rewards" href="#/rewards" aria-label="金库"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">金库</span></a>
+      <a class="tab-item" data-tab-key="market" href="#/market" aria-label="市场"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">市场</span></a>
+      <a class="tab-item" data-tab-key="team" href="#/team" aria-label="战队"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">战队</span></a>
+    </nav>
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
     <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true"></div>
     <div id="sim-drawer" class="sim-drawer hidden"></div>
   </div>
 
+  <script src="./js/runtime-config.js?v=rc1-wave2"></script>
+  <script type="module" async src="./js/web-entry.js"></script>
   <script type="module" src="./js/app.js"></script>
 </body>
 </html>

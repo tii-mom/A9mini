@@ -1,24 +1,30 @@
 /**
- * A9 Protocol v15 — Zero-dependency TON Connect 2.0 transaction builders.
+ * A9 Protocol v16 — Zero-dependency TON Connect 2.0 transaction builders.
  *
- * Covers ALL 3 user-initiated on-chain actions in v15:
+ * Covers ALL 4 user-initiated on-chain actions in v16:
  *   1) Stake A9: standard TEP-74 AskToTransfer (0x0f8a7ea5) -> user's A9 JettonWallet
- *      with forwardPayload ^Cell(0x5254000F + roundId + addr_none)
- *   2) Claim: TicketClaim (0x52540303) -> user's StakeTicket (>= 0.22 TON)
- *   3) Promo reward claim: 0.06 TON + "claim:<id>" text comment -> promoHotWallet (0 contract)
+ *      with forwardPayload ^Cell(0x52540010 + roundId:uint32 + addr_none)
+ *   2) Claim: TicketClaim (0x52540303) -> user's StakeTicket (>= 0.22 GRAM)
+ *   3) Promo reward claim: 0.06 GRAM + "claim:<id>" text comment -> promoHotWallet (0 contract)
+ *   4) Chest Mall / fixed exchange: GRAM + "buy:<orderId>" text comment -> presaleHotWallet
  */
 
 export const V15_OPCODES = Object.freeze({
   JETTON_TRANSFER: 0x0f8a7ea5,
-  STAKE_DEPOSIT: 0x5254000f,
+  STAKE_DEPOSIT_V16: 0x52540010,
+  STAKE_DEPOSIT_V17: 0x52540010,
   TICKET_CLAIM: 0x52540303,
+  TICKET_EARLY_EXIT: 0x52540306,
 });
 
 export const V15_GAS = Object.freeze({
-  STAKE_FORWARD_NANO: '150000000', // 0.15 TON forward to RoundController
-  STAKE_TOTAL_NANO: '300000000',   // 0.30 TON attached to user's JettonWallet
-  CLAIM_NANO: '220000000',         // 0.22 TON attached to StakeTicket
-  PROMO_FEE_NANO: '60000000',      // 0.06 TON user-covered gas to promo hot wallet
+  STAKE_FORWARD_NANO: '150000000',       // 0.15 GRAM forward to RoundController
+  STAKE_TOTAL_NANO: '300000000',         // 0.30 GRAM attached to user's JettonWallet
+  CLAIM_NANO: '220000000',               // 0.22 GRAM attached to StakeTicket (normal claim / stop-loss refund)
+  DUAL_CLAIM_NANO: '340000000',          // 0.34 GRAM attached to StakeTicket (EarlyExit / 30% Instant Cashout dual-action)
+  PROMO_FEE_NANO: '60000000',            // 0.06 GRAM user-covered gas to promo hot wallet
+  A9_JETTON_TRANSFER_NANO: '120000000',  // 0.12 GRAM attached to user's A9 JettonWallet per P2P transfer
+  A9_JETTON_FORWARD_NANO: '1',           // minimal forward_ton_amount carrying the text-comment memo
 });
 
 function bytesToBase64(bytes) {
@@ -37,20 +43,86 @@ function base64UrlToBytes(str) {
   return out;
 }
 
-/** Parse friendly (EQ/UQ/kQ/0Q...) or raw (0:64hex) TON address into { workchain, hash }. */
+function crc16Ccitt(bytes) {
+  let crc = 0;
+  for (let i = 0; i < bytes.length; i += 1) {
+    crc ^= bytes[i] << 8;
+    for (let b = 0; b < 8; b += 1) {
+      crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  return crc;
+}
+
+/** Parse friendly (EQ/UQ/kQ/0Q...) or raw (0:64hex) TON address into { workchain, hash, bounceable, testOnly }. */
 export function parseTonAddress(addr) {
   const s = String(addr || '').trim();
   if (s.includes(':')) {
-    const [wcStr, hex] = s.split(':');
-    if (!/^[0-9a-fA-F]{64}$/.test(hex || '')) throw new Error(`invalid raw TON address: ${s}`);
+    const parts = s.split(':');
+    if (parts.length !== 2) throw new Error(`invalid raw TON address: ${s}`);
+    const [wcStr, hex] = parts;
+    if (!/^-?\d+$/.test(wcStr) || !/^[0-9a-fA-F]{64}$/.test(hex || '')) throw new Error(`invalid raw TON address: ${s}`);
+    const wc = Number(wcStr);
+    if (wc !== 0 && wc !== -1) throw new Error(`invalid TON workchain: ${wcStr}`);
     const hash = new Uint8Array(32);
     for (let i = 0; i < 32; i += 1) hash[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-    return { workchain: Number(wcStr), hash };
+    return { workchain: wc, hash, bounceable: null, testOnly: null };
   }
   const bytes = base64UrlToBytes(s);
   if (bytes.length !== 36) throw new Error(`invalid friendly TON address length: ${bytes.length}`);
+  const expectedCrc = (bytes[34] << 8) | bytes[35];
+  if (crc16Ccitt(bytes.subarray(0, 34)) !== expectedCrc) {
+    throw new Error('invalid friendly TON address CRC16 checksum');
+  }
+  const tag = bytes[0];
+  const testOnly = (tag & 0x80) !== 0;
+  const baseTag = tag & 0x7f;
+  if (baseTag !== 0x11 && baseTag !== 0x51) {
+    throw new Error(`invalid friendly TON address tag: 0x${tag.toString(16)}`);
+  }
   const workchain = bytes[1] === 0xff ? -1 : bytes[1];
-  return { workchain, hash: bytes.subarray(2, 34) };
+  if (workchain !== 0 && workchain !== -1) throw new Error(`invalid TON workchain: ${workchain}`);
+  return { workchain, hash: bytes.subarray(2, 34), bounceable: baseTag === 0x11, testOnly };
+}
+
+/** Display/copy format only; never changes the wallet identity or transaction source. */
+export function formatTonAddress(addr, { testnet = false, bounceable = false } = {}) {
+  const { workchain, hash } = parseTonAddress(addr);
+  const bytes = new Uint8Array(36);
+  bytes[0] = (bounceable ? 0x11 : 0x51) | (testnet ? 0x80 : 0);
+  bytes[1] = workchain & 0xff;
+  bytes.set(hash, 2);
+  const checksum = crc16Ccitt(bytes.subarray(0, 34));
+  bytes[34] = checksum >> 8;
+  bytes[35] = checksum & 0xff;
+  return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+/** 强校验所有链上交易目标地址为 Basechain(workchain=0) 合法地址；主网模式额外拒绝 testOnly(kQ/0Q)。 */
+function assertValidBasechainAddress(addr, label, network = null) {
+  if (!addr) throw new Error(`${label} is required`);
+  const parsed = parseTonAddress(addr);
+  if (parsed.workchain !== 0) {
+    throw new Error(`${label} must be a Basechain (workchain 0) address`);
+  }
+  if (String(network || '').trim().toLowerCase() === 'mainnet' && parsed.testOnly === true) {
+    throw new Error(`${label} cannot use a testnet-only address on mainnet`);
+  }
+  return parsed;
+}
+
+/** 计算并钳制 TON Connect validUntil：若提供服务端订单过期时间 expiresAt，留出 30s 安全缓冲。 */
+function resolveValidUntil(expiresAt = null, nowSec = Math.floor(Date.now() / 1000)) {
+  const defaultUntil = nowSec + 300;
+  if (expiresAt === null || expiresAt === undefined || expiresAt === '') return defaultUntil;
+  const rawExp = Number(expiresAt);
+  if (!Number.isFinite(rawExp) || rawExp <= 0) return defaultUntil;
+  const expSec = rawExp > 1e12 ? Math.floor(rawExp / 1000) : Math.floor(rawExp);
+  const clamped = Math.min(defaultUntil, expSec - 30);
+  if (clamped <= nowSec) {
+    throw new Error('支付单即将过期或已过期，请刷新重新下单后再签名');
+  }
+  return clamped;
 }
 
 /** Minimalist TON bit-level cell builder (supports <= 1023 bits and child refs). */
@@ -66,8 +138,15 @@ class BitBuilder {
   }
 
   storeUint(value, bitLen) {
+    const len = Number(bitLen);
+    if (!Number.isInteger(len) || len < 0 || len > 256) {
+      throw new Error(`invalid uint bitLen: ${bitLen}`);
+    }
     const v = BigInt(value);
-    for (let i = bitLen - 1; i >= 0; i -= 1) {
+    if (v < 0n || v >= (1n << BigInt(len))) {
+      throw new Error(`uint${len} out of range: ${v.toString()}`);
+    }
+    for (let i = len - 1; i >= 0; i -= 1) {
       this.bits.push(Number((v >> BigInt(i)) & 1n));
     }
     return this;
@@ -84,6 +163,7 @@ class BitBuilder {
     if (v === 0n) return this.storeUint(0, 4);
     const hex = v.toString(16);
     const byteLen = Math.ceil(hex.length / 2);
+    if (byteLen > 15) throw new Error(`coins overflow (>120 bits): ${v.toString()}`);
     this.storeUint(byteLen, 4);
     this.storeUint(v, byteLen * 8);
     return this;
@@ -167,17 +247,141 @@ export function encodeTextCommentBoc(text) {
   return encodeSingleCellBoc(payload);
 }
 
-/** Build v15 StakeTicket TicketClaim BOC: op(0x52540303, 32b) + queryId(64b) */
-export function encodeTicketClaimBoc(queryId = BigInt(Date.now())) {
+/** 规范化 TON 地址身份（workchain:hex），用于交易目标精确比对，不受 friendly/testOnly 显示格式影响。 */
+export function canonicalTonAddress(addr) {
+  const { workchain, hash } = parseTonAddress(addr);
+  return `${workchain}:${Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** 构造带 text-comment forward_payload 的 TEP-74 AskToTransfer BOC（A9 P2P / 合成费通用）。 */
+export function encodeJettonTransferWithMemoBoc({
+  destination,
+  responseDestination,
+  amountA9Raw,
+  memo,
+  queryId = BigInt(Date.now()),
+  forwardTonNano = V15_GAS.A9_JETTON_FORWARD_NANO,
+  network = null,
+}) {
+  assertValidBasechainAddress(destination, 'destination', network);
+  assertValidBasechainAddress(responseDestination, 'responseDestination', network);
+  const amount = BigInt(amountA9Raw || 0);
+  if (amount <= 0n) throw new Error('amountA9Raw must be positive');
+  const memoText = String(memo || '').trim();
+  if (!memoText) throw new Error('memo is required');
+  const memoBytes = new TextEncoder().encode(memoText);
+
+  const forwardPayload = new BitBuilder()
+    .storeUint(0, 32) // text comment opcode
+    .storeBytes(memoBytes);
+
+  const root = new BitBuilder()
+    .storeUint(V15_OPCODES.JETTON_TRANSFER, 32)
+    .storeUint(BigInt(queryId), 64)
+    .storeCoins(amount)
+    .storeAddress(destination)
+    .storeAddress(responseDestination)
+    .storeBit(0) // custom_payload = null
+    .storeCoins(BigInt(forwardTonNano || 0))
+    .storeBit(1) // forward_payload = Either right (^Cell)
+    .storeRef(forwardPayload);
+
+  return encodeCellsBoc(root);
+}
+
+class BitReader {
+  constructor(bytes) {
+    this.bytes = bytes;
+    this.pos = 0;
+  }
+
+  readUint(bits) {
+    let value = 0n;
+    for (let i = 0; i < bits; i += 1) {
+      const bit = (this.bytes[this.pos >> 3] >> (7 - (this.pos & 7))) & 1;
+      value = (value << 1n) | BigInt(bit);
+      this.pos += 1;
+    }
+    return value;
+  }
+
+  readCoins() {
+    const byteLen = Number(this.readUint(4));
+    return this.readUint(byteLen * 8).toString();
+  }
+
+  readAddress() {
+    const kind = Number(this.readUint(2));
+    if (kind === 0) return null;
+    if (kind !== 2) throw new Error(`unsupported address kind: ${kind}`);
+    this.readUint(1); // anycast flag
+    const wcByte = Number(this.readUint(8));
+    const workchain = wcByte === 0xff ? -1 : wcByte;
+    const hash = new Uint8Array(32);
+    for (let i = 0; i < 32; i += 1) hash[i] = Number(this.readUint(8));
+    return `${workchain}:${Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  }
+}
+
+/** 解析本模块生成的 Jetton Transfer BOC，供单测/风控核对目标地址、A9 原始金额与 memo。 */
+export function decodeJettonTransferBoc(bocBase64) {
+  if (typeof bocBase64 !== 'string' || !bocBase64) throw new Error('bocBase64 is required');
+  const raw = base64UrlToBytes(bocBase64);
+  const magic = Array.from(raw.subarray(0, 4), (b) => b.toString(16).padStart(2, '0')).join('');
+  if (raw.length < 13 || magic !== 'b5ee9c72') {
+    throw new Error('invalid BOC header');
+  }
+  const cellCount = raw[6];
+  if (cellCount < 1) throw new Error('BOC has no cells');
+  const rootDataBytes = Math.ceil(raw[12] / 2);
+  const rootRefs = raw[11] & 0x07;
+  const childOffset = 11 + 2 + rootDataBytes + rootRefs;
+  const reader = new BitReader(raw.subarray(13, 13 + rootDataBytes));
+  const opcode = Number(reader.readUint(32));
+  if (opcode !== V15_OPCODES.JETTON_TRANSFER) throw new Error(`unexpected jetton opcode: 0x${opcode.toString(16)}`);
+  const queryId = reader.readUint(64).toString();
+  const amountA9Raw = reader.readCoins();
+  const destination = reader.readAddress();
+  const responseDestination = reader.readAddress();
+  reader.readUint(1); // custom_payload
+  const forwardTonNano = reader.readCoins();
+  const hasForwardPayload = Number(reader.readUint(1)) === 1;
+  let memo = '';
+  if (hasForwardPayload) {
+    if (cellCount < 2 || childOffset + 2 > raw.length) throw new Error('forward_payload ref missing');
+    const childDataBytes = Math.ceil(raw[childOffset + 1] / 2);
+    const child = raw.subarray(childOffset + 2, childOffset + 2 + childDataBytes);
+    const childReader = new BitReader(child);
+    const commentOp = Number(childReader.readUint(32));
+    if (commentOp !== 0) throw new Error(`unexpected forward payload opcode: 0x${commentOp.toString(16)}`);
+    const memoBytes = child.subarray(4);
+    memo = Array.from(memoBytes, (b) => String.fromCharCode(b)).join('');
+    // TextEncoder 产出 UTF-8；浏览器与 Node 均可用 TextDecoder 还原中文 memo。
+    if (typeof TextDecoder !== 'undefined') memo = new TextDecoder().decode(memoBytes);
+  }
+  return { opcode, queryId, amountA9Raw, destination, responseDestination, forwardTonNano, memo };
+}
+
+/** Build v17 StakeTicket TicketClaim BOC: op(0x52540303, 32b) + queryId(64b) + instantDiscount(1b) */
+export function encodeTicketClaimBoc(queryId = BigInt(Date.now()), instantDiscount = false) {
   const b = new BitBuilder()
     .storeUint(V15_OPCODES.TICKET_CLAIM, 32)
+    .storeUint(BigInt(queryId), 64)
+    .storeBit(Boolean(instantDiscount) ? 1 : 0);
+  return encodeCellsBoc(b);
+}
+
+/** Build v17 StakeTicket TicketEarlyExit BOC: op(0x52540306, 32b) + queryId(64b) */
+export function encodeEarlyExitBoc(queryId = BigInt(Date.now())) {
+  const b = new BitBuilder()
+    .storeUint(V15_OPCODES.TICKET_EARLY_EXIT, 32)
     .storeUint(BigInt(queryId), 64);
   return encodeCellsBoc(b);
 }
 
 /**
- * Build standard TEP-74 AskToTransfer BOC for staking A9 into v15 RoundController.
- * Sends to user's A9 JettonWallet; forwards ^Cell(0x5254000F + roundId + addr_none) with 0.15 TON.
+ * Build standard TEP-74 AskToTransfer BOC for staking A9 into v17/v16 RoundController.
+ * Sends to user's A9 JettonWallet; forwards ^Cell(0x52540010 + roundId:uint32 + addr_none) with 0.15 GRAM.
  */
 export function encodeStakeJettonTransferBoc({
   roundController,
@@ -186,15 +390,22 @@ export function encodeStakeJettonTransferBoc({
   roundId,
   queryId = BigInt(Date.now()),
   forwardTonNano = V15_GAS.STAKE_FORWARD_NANO,
+  protocolVersion = 'v17',
+  network = null,
 }) {
-  if (!roundController || !responseDestination) throw new Error('roundController and responseDestination required');
+  assertValidBasechainAddress(roundController, 'roundController', network);
+  assertValidBasechainAddress(responseDestination, 'responseDestination', network);
   if (BigInt(amountA9Raw) <= 0n) throw new Error('amountA9Raw must be positive');
+  if (protocolVersion !== 'v17' && protocolVersion !== 'v16') {
+    throw new Error(`unsupported stake protocol version: ${protocolVersion}`);
+  }
+  const maxRoundId = 0xffffffff;
   const rId = Number(roundId);
-  if (!Number.isInteger(rId) || rId < 1 || rId > 255) throw new Error('roundId must be 1..255');
+  if (!Number.isInteger(rId) || rId < 1 || rId > maxRoundId) throw new Error(`roundId must be 1..${maxRoundId}`);
 
   const forwardCell = new BitBuilder()
-    .storeUint(V15_OPCODES.STAKE_DEPOSIT, 32)
-    .storeUint(rId, 8)
+    .storeUint(V15_OPCODES.STAKE_DEPOSIT_V16, 32)
+    .storeUint(rId, 32)
     .storeUint(0, 2); // beneficiary = addr_none (uses transferInitiator)
 
   const root = new BitBuilder()
@@ -219,10 +430,13 @@ export function buildV15StakeTx({
   amountA9Raw,
   roundId,
   queryId = BigInt(Date.now()),
+  protocolVersion = 'v17',
+  network = null,
+  expiresAt = null,
 }) {
-  if (!userJettonWallet) throw new Error('userJettonWallet is required');
+  assertValidBasechainAddress(userJettonWallet, 'userJettonWallet', network);
   return {
-    validUntil: Math.floor(Date.now() / 1000) + 300,
+    validUntil: resolveValidUntil(expiresAt),
     messages: [
       {
         address: userJettonWallet,
@@ -233,37 +447,147 @@ export function buildV15StakeTx({
           amountA9Raw,
           roundId,
           queryId,
+          protocolVersion,
+          network,
         }),
       },
     ],
   };
 }
 
-/** Ready-to-sign TON Connect 2.0 tx for claiming principal + unlocked rewards from StakeTicket */
-export function buildV15ClaimTx(ticketAddress, queryId = BigInt(Date.now())) {
-  if (!ticketAddress) throw new Error('ticketAddress is required');
+/** Ready-to-sign TON Connect 2.0 tx for claiming principal + unlocked rewards (or 30% instant cashout) from StakeTicket */
+export function buildV15ClaimTx(ticketAddress, queryId = BigInt(Date.now()), { network = null, instantDiscount = false } = {}) {
+  assertValidBasechainAddress(ticketAddress, 'ticketAddress', network);
+  const useDiscount = Boolean(instantDiscount);
   return {
-    validUntil: Math.floor(Date.now() / 1000) + 300,
+    validUntil: resolveValidUntil(null),
     messages: [
       {
         address: ticketAddress,
-        amount: V15_GAS.CLAIM_NANO,
-        payload: encodeTicketClaimBoc(queryId),
+        amount: useDiscount ? V15_GAS.DUAL_CLAIM_NANO : V15_GAS.CLAIM_NANO,
+        payload: encodeTicketClaimBoc(queryId, useDiscount),
       },
     ],
   };
 }
 
-/** Ready-to-sign TON Connect 2.0 tx for 0-contract promo hot-wallet claim (user pays 0.06 TON) */
-export function buildV15PromoFeeTx({ payTo, feeRequiredNano = V15_GAS.PROMO_FEE_NANO, memo }) {
-  if (!payTo) throw new Error('payTo (promo hot wallet address) is required');
-  if (!memo || !String(memo).startsWith('claim:')) throw new Error('valid claim:<id> memo is required');
+/** Ready-to-sign TON Connect 2.0 tx for v17 lock-window Early Exit (85% refund / 15% burn) */
+export function buildV17EarlyExitTx(ticketAddress, queryId = BigInt(Date.now()), { network = null } = {}) {
+  assertValidBasechainAddress(ticketAddress, 'ticketAddress', network);
   return {
-    validUntil: Math.floor(Date.now() / 1000) + 300,
+    validUntil: resolveValidUntil(null),
+    messages: [
+      {
+        address: ticketAddress,
+        amount: V15_GAS.DUAL_CLAIM_NANO,
+        payload: encodeEarlyExitBoc(queryId),
+      },
+    ],
+  };
+}
+
+/** Ready-to-sign TON Connect 2.0 tx for 0-contract promo hot-wallet claim (user pays 0.06 GRAM) */
+export function buildV15PromoFeeTx({ payTo, feeRequiredNano = V15_GAS.PROMO_FEE_NANO, memo, expiresAt = null, network = null, nowSec = Math.floor(Date.now() / 1000) }) {
+  assertValidBasechainAddress(payTo, 'payTo (promo hot wallet address)', network);
+  if (!memo || !String(memo).startsWith('claim:')) throw new Error('valid claim:<id> memo is required');
+  const feeNano = BigInt(feeRequiredNano || 0);
+  if (feeNano <= 0n) throw new Error('feeRequiredNano must be positive');
+  return {
+    validUntil: resolveValidUntil(expiresAt, nowSec),
     messages: [
       {
         address: payTo,
-        amount: String(feeRequiredNano),
+        amount: feeNano.toString(),
+        payload: encodeTextCommentBoc(memo),
+      },
+    ],
+  };
+}
+
+/**
+ * 冲关卡交易双消息 A9 直付：两笔独立 TEP-74 Jetton Transfer 均发往用户的 A9 JettonWallet，
+ * payload 分别指向卖家与团队钱包，并携带同一笔订单 memo。96%/4% 的拆分由调用方传入，构造器不做二次随机。
+ */
+export function buildDualA9MarketTransferTx({
+  userJettonWallet,
+  sellerAddress,
+  sellerA9Raw,
+  teamWallet,
+  teamFeeA9Raw,
+  memo,
+  userAddress,
+  queryId = BigInt(Date.now()),
+  network = null,
+  expiresAt = null,
+}) {
+  assertValidBasechainAddress(userJettonWallet, 'userJettonWallet', network);
+  assertValidBasechainAddress(sellerAddress, 'sellerAddress', network);
+  assertValidBasechainAddress(teamWallet, 'teamWallet', network);
+  assertValidBasechainAddress(userAddress, 'userAddress', network);
+  const memoText = String(memo || '').trim();
+  if (!memoText) throw new Error('memo is required');
+  const shared = { responseDestination: userAddress, memo: memoText, queryId, network };
+  const message = (destination, amountA9Raw) => ({
+    address: userJettonWallet,
+    amount: V15_GAS.A9_JETTON_TRANSFER_NANO,
+    payload: encodeJettonTransferWithMemoBoc({ ...shared, destination, amountA9Raw }),
+  });
+  return {
+    validUntil: resolveValidUntil(expiresAt),
+    messages: [
+      message(sellerAddress, sellerA9Raw),
+      message(teamWallet, teamFeeA9Raw),
+    ],
+  };
+}
+
+/** 阶梯合成费：单笔 TEP-74 Jetton Transfer 将 A9 合成费转入团队钱包并附 fuse:<tier>:<ts> memo。 */
+export function buildA9FusionFeeTx({
+  userJettonWallet,
+  teamWallet,
+  fusionFeeA9Raw,
+  memo,
+  userAddress,
+  queryId = BigInt(Date.now()),
+  network = null,
+  expiresAt = null,
+}) {
+  assertValidBasechainAddress(userJettonWallet, 'userJettonWallet', network);
+  assertValidBasechainAddress(teamWallet, 'teamWallet', network);
+  assertValidBasechainAddress(userAddress, 'userAddress', network);
+  const memoText = String(memo || '').trim();
+  if (!memoText) throw new Error('memo is required');
+  return {
+    validUntil: resolveValidUntil(expiresAt),
+    messages: [
+      {
+        address: userJettonWallet,
+        amount: V15_GAS.A9_JETTON_TRANSFER_NANO,
+        payload: encodeJettonTransferWithMemoBoc({
+          destination: teamWallet,
+          responseDestination: userAddress,
+          amountA9Raw: fusionFeeA9Raw,
+          memo: memoText,
+          queryId,
+          network,
+        }),
+      },
+    ],
+  };
+}
+
+/** Ready-to-sign TON Connect 2.0 tx for 0-contract Chest Mall fixed-A9 direct payout */
+export function buildV15PresaleTx({ payTo, tonNano, memo, expiresAt = null, network = null, nowSec = Math.floor(Date.now() / 1000) }) {
+  assertValidBasechainAddress(payTo, 'payTo (presale hot wallet address)', network);
+  if (!memo || !String(memo).startsWith('buy:')) throw new Error('valid buy:<orderId> memo is required');
+  const amtNano = BigInt(tonNano || 0);
+  if (amtNano <= 0n) throw new Error('tonNano must be positive');
+  return {
+    validUntil: resolveValidUntil(expiresAt, nowSec),
+    messages: [
+      {
+        address: payTo,
+        amount: amtNano.toString(),
         payload: encodeTextCommentBoc(memo),
       },
     ],

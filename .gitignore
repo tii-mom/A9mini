@@ -22,9 +22,11 @@ Thumbs.db
 node_modules/
 .wrangler/
 worker/.wrangler/
-v15/.acton/
-v15/build/
-v15/gen/
+v16/.acton/
+v16/build/
+v16/gen/
+v17/.acton/
+v17/gen/
 *.log
 *.sqlite
 *.sqlite3
@@ -33,6 +35,10 @@ v15/gen/
 # Local Debug, Agent Memory & Temporary Acceptance Artifacts
 .playwright-cli/
 .workbuddy/
+/.a9-cloudflare-release/
+/.a9-official-site-preview/
+/.a9-stitch-exact-preview/
+/.a9-stitch-preview/
 output/
 a9-mini-app/output/
 ops/.acceptance/

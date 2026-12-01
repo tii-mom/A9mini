@@ -1,39 +1,74 @@
-# A9mini — A9 Protocol 新主项目（v15 极简架构）
+# A9mini — A9 Protocol 主项目（v17.0 涨价解锁 + v17.1 宝箱直发 + 冲关卡与集市）
 
-本目录是 A9 Protocol 的新主项目，采用 **v15 极简 4 合约架构**（已通过本地 Acton 11/11 单元测试）。小程序唯一运行与发布目录为 `a9-mini-app/`，采用已验收的「A9 财富进化世界」2.5D 界面。静态托管根目录指向该目录，默认入口为 `index.html`。BAM（`/Users/yu1/Desktop/BAM`）仅作为只读参考来源。
+本目录是 A9 Protocol 的唯一主项目，现役主网生产合约采用 **v17.0 涨价解锁（Price-Unlock）极简 4 合约架构**（严格 O(1) 状态、零待决字典、32 位无限轮次、6 个合约源码文件、24H 锁仓〔头矿 6H 5% 止损 / 普通 10% 止损，锁仓期可提前解押退 85% 烧 15%〕→ 12H 冲价 ≥ 8/12 达标、通关退 100% 本金 + 20% 秒提 + 14 天逐秒解锁 + 3 折急提、空轮 100% 滚存零销毁、7 天超时无许可 `AbortRound` 100% 退本，编译产物 SHA-256 已锁定于 `v17/ci/artifacts.sha256`）。
 
-## 目录
+小程序主导航为 **冲关 / 金库 / 市场 / 战队**。六档付费宝箱由商城热钱包把固定 A9 直发买家钱包，随箱冲关卡进入金库。邀请返佣、免费宝箱、队长奖励、预热和活动奖励按渠道配额发卡。冲关卡支持 T1 到 T5 的四级阶梯合成和 A9 计价交易。
+
+推广热钱包出账与旧推广领币签名入口已退役。原绑定钱包可查询历史推广余额与旧单，新发推广奖励直入金库。商城出账、退款和发卡重试由 Worker 与 `payout-daemon.mjs` 负责。奖励明细和页面入口见 [Worker 说明](worker/README.md)、[小程序说明](a9-mini-app/README.md) 和 [现役文档索引](docs/00-文档索引与冻结清单.md)。
+
+官网 Web 与 Telegram 小程序共用纯钱包身份会话：钱包通过 `ton_proof` 验证后，由 Worker 以 `__Host-a9_session` Secure、HttpOnly Cookie 维持会话；每个钱包对应一个 6 位邀请码，用于短链归因。Telegram SDK 按需加载，微信与 QQ 内打开时提供跳转默认浏览器引导。开箱、通关、助力和战队招募分享提供 4 套 `1080×1920` Canvas 海报，二维码由本地前端绘制，不依赖第三方二维码服务。
+
+## 目录结构
 
 | 路径 | 用途 |
 |---|---|
-| `v15/` | A9 v15 极简 4 合约套件（标准 TEP-74 `JettonMaster`/`JettonWallet` + `RoundController` + `StakeTicket`）与 11 项单元测试 |
-| `ops/` | v15 部署脚本、轮次运维（`OpenRound` / `SettleRound` / `AbortRound` / `BurnInactiveLocked`）、测试网/主网参数与离线自测 |
-| `a9-mini-app/` | Telegram Mini App 实现（原生 ES Modules，零构建） |
+| `v17/` | A9 v17.0 唯一主网 4 合约套件（标准 TEP-74 `JettonMaster` / `JettonWallet` + `RoundController` + `StakeTicket`）、Acton 单测与锁定哈希 `ci/artifacts.sha256` |
+| `v16/` | v16.2 只读归档合约套件（已冻结不改，`ci/artifacts.sha256` 仅作完整性校验） |
+| `ops/` | v17 主网部署包与控制台（`deploy-console/bundle-mainnet-v17.0.json`）、部署与轮次运维脚本（`deploy-v15.mjs --protocol v17` / `round-ops.mjs --protocol v17`）、Bot Webhook 注册（`setup-tg-bot.mjs`）及分波次主网上线手册（`MAINNET_LAUNCH_RUNBOOK.md`） |
+| `worker/` | Cloudflare Worker + D1 后端（`0001..0026` 增量迁移与 `schema.sql`、钱包 Cookie 会话、6 位邀请码、轮次状态、商城出账、冲关卡及私人告警） |
+| `a9-mini-app/` | Telegram Mini App（原生 ES Modules，零构建）、合规条款页（`terms.html` / `privacy.html`）、TEP-64 代币元数据（`a9.json`）及本地开发辅助 Bot（`bot/a9_bot.py`） |
+| `a9-official-web/` | 项目官网（独立 worktree 维护，含 Cloudflare Worker 静态托管配置与红皮书） |
 | `stitch_a9_telegram_mini_app/` | 设计参考，只读 |
-| `docs/` | 迁移记录、v15 合约基线与测试计划、验收报告 |
+| `docs/` | 现役索引、[冲关卡产品方案](docs/25-A9冲关卡产品方案与实施任务.md)与[用户指南](docs/a9-user-guide.html)。历史过程资料保存在 Git 记录中 |
 
-## 当前进度
+D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、精算预留和出账保护，`0019..0024` 增加冲关卡及支付核验，`0025_promo_to_quest_cards_v2.sql` 增加推广发卡配额、任务、配方快照、告警及旧单回填，`0026_wallet_sessions.sql` 增加钱包证明挑战、服务端钱包会话、6 位邀请码和旧身份映射审计。各环境是否已应用以各自 D1 迁移记录为准；空库以迁移和 `worker/schema.sql` 的一致性测试为准。
 
-- **已完成**：
-  1. `v15/` 4 合约重构（从 v14 的 8 合约 6,059 行精简至 4 合约 1,745 行），`acton build && acton test` **11/11 全绿**，编译产物 SHA-256 锁定于 `v15/ci/artifacts.sha256`。
-  2. `ops/` 极简部署与轮次运维工具链就绪（默认 dry-run，含离线自测与测试网/主网参数配置）。
-  3. `a9-mini-app/` 已完成 demo/live 模式隔离与只读首页接入（下一步切至 v15 规则并接通 TonConnect 真实交易）。
-- **待推进**：`worker/`（v15 状态索引 + `0.06 TON → 自动发 A9` 推广热钱包发币 Runner）、`a9-mini-app/` v15 真金链路、Testnet 全链路验收。
+## Telegram Bot 入口与 Token 边界
 
-## 常用命令
+- **生产 Webhook** 由 Cloudflare Worker `POST /api/telegram/webhook` 承载。Webhook 与菜单按钮由 `ops/scripts/setup-tg-bot.mjs` 注册。`A9_BOT_TOKEN` 与 `A9_TG_WEBHOOK_SECRET` 由部署环境注入，严禁入库。
+- **本地轮询** 使用 `a9-mini-app/bot/a9_bot.py` 的 `run_polling()` 和独立测试 Bot。生产 `A9_BOT_TOKEN` 专用于 Worker Webhook。
+
+## 分波次发布与生产总闸矩阵
+
+主网上线按 `ops/MAINNET_LAUNCH_RUNBOOK.md` 分波次独立书面授权。波次 1A 建只读基础设施（`0001..0015` 基础库，按环境记录与功能依赖续补 `0016..0026`），波次 1B 部署 4 个合约并完成铸币、弃权和注资，波次 1C 回填主网地址与只读 Worker，波次 2 验收宝箱商城与链下推广发卡，波次 3 验收冲关开轮与终局核验。
+
+未获对应波次单独书面授权前，1 项前端总闸与 7 项 Worker 开关保持关闭。
+
+1. 前端实盘签名总闸 `window.__A9_CONFIG__.liveFundsEnabled === false`（`a9-mini-app/js/runtime-config.js`，签发时复验 `config.allowedLiveActions`）
+2. 宝箱商城下单开关 `A9_PRESALE_OPEN = "0"`（`worker/wrangler.toml` 的生产段）
+3. 免费开箱与队长创世金库发卡开关 `A9_CHEST_OPEN_ENABLED = "0"`
+4. Telegram 群和私聊播报开关 `A9_BROADCAST_ENABLED = "0"`
+5. 冲关卡二级交易开关 `A9_CARD_MARKET_ENABLED = "0"`
+6. 冲关卡阶梯合成开关 `A9_CARD_FUSE_ENABLED = "0"`
+7. 冲关卡官方封顶价购卡开关 `A9_CARD_OFFICIAL_CAP_ENABLED = "0"`
+8. 冲关卡插卡参赛锁仓开关 `A9_CARD_STAKE_ENABLED = "0"`
+
+生产灰度使用 `A9_PILOT_MODE = "allowlist"` 与 `A9_PILOT_ALLOWLIST_WALLETS`，出账心跳守卫保持 `A9_REQUIRE_RUNNER_HEARTBEAT = "1"`。生产钱包名单默认留空，须在获对应波次授权后配置；旧 Telegram ID 名单不作为钱包写操作放行依据。
+
+主网通关返佣和空投写入继续由 `V17_CHAIN_SETTLEMENT_UNAVAILABLE`（HTTP 503）保护，待链上终局核验的运行时入口单独验收。
+
+## 常用验证命令
+
+以下命令在仓库根目录执行。干净检出需先用仓库指定的 Acton 版本生成构建产物。主网严格干跑由运维准备部署配置与 TonCenter 凭证，并将 `A9_SIGNER_MANIFEST_PATH` 指向已核验的签名来源清单。
 
 ```bash
-# 1. 合约编译与单元测试（11/11）
-cd /Users/yu1/Desktop/A9mini/v15
+# 1. 合约构建与编译产物 SHA-256 锁定校验（v17 主网 + v16 归档）
 export PATH="$HOME/.acton/bin:$PATH"
-acton build && acton test
-shasum -a 256 -c ci/artifacts.sha256
+(cd v17 && acton build && shasum -a 256 -c ci/artifacts.sha256)
+(cd v16 && acton build && shasum -a 256 -c ci/artifacts.sha256)
 
-# 2. 运维工具离线自测与 dry-run 检查
-cd /Users/yu1/Desktop/A9mini/ops
-node scripts/selftest.mjs
-node scripts/deploy-v15.mjs --network testnet --dry-run
+# 2. v17 合约 Acton 单元测试
+(cd v17 && acton test)
 
-# 3. 本地启动前端
-cd /Users/yu1/Desktop/A9mini/a9-mini-app && node dev-server.mjs
+# 3. 全栈 Node 必跑基线（前端守卫 + 视图/交易测试 + Worker 全套 + Ops 离线自测）
+node --test --test-concurrency=1 a9-mini-app/js/*.test.mjs worker/tests/*.test.mjs ops/scripts/selftest.mjs
+
+# 4. Telegram Bot 单元测试
+python3 -m unittest a9-mini-app/bot/test_a9_bot.py
+
+# 5. 主网部署只读干跑预检（零链上消息）
+(cd ops && node scripts/deploy-v15.mjs --protocol v17 --profile mainnet --strict --dry-run --signer-manifest "$A9_SIGNER_MANIFEST_PATH")
+
+# 6. 本地启动 Mini App 前端开发服务
+(cd a9-mini-app && node dev-server.mjs)
 ```

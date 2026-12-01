@@ -1,28 +1,61 @@
-import { PROTOCOL_META, I18N, ROUNDS_DATA, STATE_LABELS, EVOLUTION_CARDS } from './data.js';
+import { referralUrl } from './referral-links.js';
+import {
+  PROTOCOL_SPECS,
+  CHAIN_TELEMETRY,
+  SAMPLE_ROUNDS,
+  STATE_LABELS,
+  ECOSYSTEM_PILLARS,
+  GAS_ROWS,
+  I18N,
+  readPrincipal,
+} from './data.js';
 
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const ICONS = {
+  flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
+  vault: '<rect x="3" y="4.5" width="18" height="15" rx="3.5"/><circle cx="12" cy="12" r="3.4"/><path d="M12 8.6V7.4M15.4 12h1.2M7 19.5V21M17 19.5V21"/>',
+  market: '<path d="M3.5 9.5L5.2 4.5h13.6l1.7 5"/><path d="M3.5 9.5a2.5 2.5 0 0 0 5 0 2.5 2.5 0 0 0 5 0 2.5 2.5 0 0 0 5 0"/><path d="M5 11.5V20h14v-8.5"/><path d="M9.5 20v-5h5v5"/>',
+  team: '<circle cx="9" cy="8" r="3.3"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17.2" cy="9" r="2.6"/><path d="M15.8 14.3A5 5 0 0 1 21 19.5"/>',
+};
+
+function iconSvg(name, size = 22) {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+}
 
 const state = {
-  lang: localStorage.getItem('a9_official_lang') === 'en' ? 'en' : 'zh',
+  lang: document.documentElement.lang === 'en' ? 'en' : 'zh',
   theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
   selectedRoundId: 3,
-  selectedAllocId: 3,
   selectedCandleIdx: null,
-  simWeight: 2.0,
-  activeNavSection: 'top',
+  simRefundRatio: 0.95,
+  simUnlockTier: '0',
+  simSelectedMult: 3, // keeps assumed reward synced when user edits principal
+  wasCapped: false,
+  lastSandboxOutcome: 'pass',
+  activeNavSection: 'observatory',
   lastModalTrigger: null,
   modalTimer: null,
-  modalFrame: null,
-  previousOverflow: null,
-  hasAwakenedObs: false,
 };
 
 const sandboxStamps = Array.from(
-  { length: PROTOCOL_META.candleCount },
-  (_, index) => index < PROTOCOL_META.minQualified,
+  { length: PROTOCOL_SPECS.passTotal },
+  (_, index) => index < PROTOCOL_SPECS.passRequired,
 );
 
 const $ = (sel) => document.querySelector(sel);
+
+function syncScrollLock() {
+  const overlayOpen = $('#round-modal:not([hidden]), #mobile-drawer:not([hidden])');
+  document.documentElement.classList.toggle('is-scroll-locked', Boolean(overlayOpen));
+}
+
+function setText(sel, val) {
+  const el = $(sel);
+  if (el) el.textContent = val;
+  return el;
+}
 
 function t(key) {
   return I18N[state.lang][key] ?? key;
@@ -32,7 +65,7 @@ function stateBadgeClass(roundState) {
   if (roundState === 'SUCCEEDED') return 'pass';
   if (roundState === 'FAILED_PERMANENT') return 'burn';
   if (roundState === 'UNOPENED') return 'upcoming';
-  return '';
+  return 'live';
 }
 
 function formatUsd(val) {
@@ -41,7 +74,7 @@ function formatUsd(val) {
 }
 
 /* ==========================================================================
-   01. DATA AWAKENING — Smooth Ease-Out Count-Up (Runs Once, Stays Stable)
+   DATA AWAKENING — Ease-Out Count-Up
    ========================================================================== */
 function animateCounter(el) {
   const target = Number(el.dataset.countTarget);
@@ -55,18 +88,15 @@ function animateCounter(el) {
     return;
   }
 
-  const duration = 950;
+  const duration = 900;
   const start = performance.now();
   function frame(now) {
     const progress = Math.min(1, (now - start) / duration);
-    const eased = 1 - Math.pow(1 - progress, 3); // Ease-Out Cubic
+    const eased = 1 - Math.pow(1 - progress, 3);
     const current = Math.round(target * eased);
     el.textContent = `${fmt.format(current)}${suffix}`;
-    if (progress < 1) {
-      requestAnimationFrame(frame);
-    } else {
-      el.textContent = `${fmt.format(target)}${suffix}`;
-    }
+    if (progress < 1) requestAnimationFrame(frame);
+    else el.textContent = `${fmt.format(target)}${suffix}`;
   }
   requestAnimationFrame(frame);
 }
@@ -77,77 +107,31 @@ function setupDataAwakening() {
     counters.forEach(animateCounter);
     return;
   }
-
-  const counterObserver = new IntersectionObserver((entries, observer) => {
+  const observer = new IntersectionObserver((entries, obs) => {
     entries.forEach((entry) => {
       if (entry.isIntersecting) {
         animateCounter(entry.target);
-        observer.unobserve(entry.target);
+        obs.unobserve(entry.target);
       }
     });
   }, { threshold: 0.25 });
-
-  counters.forEach((el) => counterObserver.observe(el));
-
-  const obsEl = $('#observatory');
-  if (obsEl) {
-    const obsObserver = new IntersectionObserver((entries, observer) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting && !state.hasAwakenedObs) {
-          state.hasAwakenedObs = true;
-          $('#ladder-grid')?.classList.add('is-awakening');
-          $('#stamp-grid')?.classList.add('is-awakening');
-          setTimeout(() => {
-            $('#ladder-grid')?.classList.remove('is-awakening');
-            $('#stamp-grid')?.classList.remove('is-awakening');
-          }, 950);
-          observer.unobserve(obsEl);
-        }
-      });
-    }, { threshold: 0.18 });
-    obsObserver.observe(obsEl);
-  }
+  counters.forEach((el) => observer.observe(el));
 }
 
 /* ==========================================================================
-   04. SLIDING HIGHLIGHT — Desktop Nav & Early-Bird Weight Segmented Control
+   NAV & SCROLL SPY
    ========================================================================== */
-function moveIndicator(container, indicator, activeEl) {
-  if (!container || !indicator || !activeEl) return;
-  const cRect = container.getBoundingClientRect();
-  const aRect = activeEl.getBoundingClientRect();
-  if (aRect.width === 0) return;
-  const x = aRect.left - cRect.left;
-  indicator.style.width = `${aRect.width}px`;
-  indicator.style.transform = `translateX(${x}px)`;
-}
-
-function updateNavIndicator(sectionId) {
+function updateNavActive(sectionId) {
   const nav = $('#desktop-nav');
-  const indicator = $('#nav-indicator');
-  if (!nav || !indicator) return;
-  const links = nav.querySelectorAll('a[data-section]');
-  let targetLink = null;
-  links.forEach((link) => {
-    const match = link.dataset.section === sectionId;
-    link.classList.toggle('is-active', match);
-    if (match) targetLink = link;
+  if (!nav) return;
+  state.activeNavSection = sectionId;
+  nav.querySelectorAll('a[data-section]').forEach((link) => {
+    link.classList.toggle('is-active', link.dataset.section === sectionId);
   });
-  if (targetLink) {
-    state.activeNavSection = sectionId;
-    moveIndicator(nav, indicator, targetLink);
-  }
-}
-
-function updateSegIndicator() {
-  const group = $('#sim-weight-group');
-  const indicator = $('#seg-indicator');
-  const activeBtn = group?.querySelector('.seg-btn.is-active');
-  moveIndicator(group, indicator, activeBtn);
 }
 
 function setupScrollSpy() {
-  const sections = ['top', 'observatory', 'unlock', 'allocation', 'ledger']
+  const sections = ['observatory', 'unlock', 'allocation', 'ecosystem']
     .map((id) => document.getElementById(id))
     .filter(Boolean);
   if (!('IntersectionObserver' in window) || sections.length === 0) return;
@@ -156,10 +140,8 @@ function setupScrollSpy() {
     const visible = entries
       .filter((e) => e.isIntersecting)
       .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
-    if (visible.length > 0) {
-      updateNavIndicator(visible[0].target.id);
-    }
-  }, { rootMargin: '-28% 0px -55% 0px', threshold: [0.1, 0.4] });
+    if (visible.length > 0) updateNavActive(visible[0].target.id);
+  }, { rootMargin: '-22% 0px -56% 0px', threshold: [0.1, 0.35] });
 
   sections.forEach((sec) => spy.observe(sec));
 }
@@ -169,410 +151,244 @@ function setupScrollSpy() {
    ========================================================================== */
 function applyTheme() {
   document.documentElement.dataset.theme = state.theme;
-  localStorage.setItem('a9_official_theme', state.theme);
+  officialPreferences.write('theme', state.theme);
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', state.theme === 'dark' ? '#161619' : '#F6F6F8');
-  $('#theme-icon').textContent = state.theme === 'dark' ? '☀' : '☾';
-  $('#theme-label').textContent = state.theme === 'dark' ? t('themeToLight') : t('themeToDark');
+  if (meta) meta.setAttribute('content', state.theme === 'dark' ? '#121318' : '#F4F5F8');
+  const toggleBtn = $('#theme-toggle');
+  if (toggleBtn) toggleBtn.setAttribute('aria-pressed', String(state.theme === 'dark'));
+  setText('#theme-label', state.theme === 'dark' ? t('themeToLight') : t('themeToDark'));
 }
 
 function applyI18n() {
   document.documentElement.lang = state.lang === 'zh' ? 'zh-CN' : 'en';
   document.title = t('pageTitle');
-  localStorage.setItem('a9_official_lang', state.lang);
-  $('#lang-toggle').textContent = state.lang === 'zh' ? 'EN' : '中文';
+  officialPreferences.write('lang', state.lang);
+  setText('#lang-toggle', state.lang === 'zh' ? 'EN' : '中文');
 
   document.querySelectorAll('[data-i18n]').forEach((el) => {
     const key = el.getAttribute('data-i18n');
     const val = I18N[state.lang][key];
-    if (typeof val === 'string') {
-      el.textContent = val;
-    }
+    if (typeof val === 'string') el.textContent = val;
   });
 
   applyTheme();
-  renderLadder();
+  renderHeroFocal();
+  renderRoundTabs();
   renderObservatoryDetail();
-  renderSandbox();
-  renderAllocationRibbon();
-  renderStages();
-  renderLedger();
-  renderEvolution();
+  renderSandbox(false);
+  renderGasMatrix();
+  renderEcosystem();
   updateSimulator();
-
-  requestAnimationFrame(() => {
-    updateNavIndicator(state.activeNavSection);
-    updateSegIndicator();
-  });
 }
 
 /* ==========================================================================
    CORE RENDERERS
    ========================================================================== */
-function renderLadder() {
-  const container = $('#ladder-grid');
+function renderHeroFocal() {
+  const sample = SAMPLE_ROUNDS[SAMPLE_ROUNDS.length - 1];
+  if (!sample) return;
+  const pct = Math.min(100, Math.round((sample.qualified / PROTOCOL_SPECS.passRequired) * 1000) / 10);
+  setText('#focal-corridor', `${sample.multiplier} ${t('focalCorridorSuffix')}`);
+  setText('#focal-target', formatUsd(sample.targetPrice));
+  setText('#focal-twap', formatUsd(sample.latestTwap));
+  setText('#focal-progress-text', `${sample.qualified} / ${PROTOCOL_SPECS.passRequired}`);
+  setText('#focal-pool', `${sample.poolA9} A9`);
+  const barEl = $('#focal-progress-bar');
+  if (barEl) barEl.setAttribute('width', String(pct));
+}
+
+function renderRoundTabs() {
+  const container = $('#round-tabs');
+  if (!container) return;
   container.innerHTML = '';
-  ROUNDS_DATA.forEach((round, i) => {
+  SAMPLE_ROUNDS.forEach((round) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `ladder-btn${round.id === state.selectedRoundId ? ' is-selected' : ''}`;
+    const selected = round.id === state.selectedRoundId;
+    btn.className = `round-tab${selected ? ' is-selected' : ''}`;
     btn.dataset.state = round.state;
-    btn.dataset.round = String(round.id);
-    btn.style.setProperty('--idx', String(i));
-    btn.setAttribute('aria-pressed', String(round.id === state.selectedRoundId));
+    btn.setAttribute('aria-pressed', String(selected));
     const tag = String(round.id).padStart(2, '0');
-    const label = round.targetLocked ? formatUsd(round.targetPrice) : t('targetTbd');
+    const title = state.lang === 'zh' ? `第 ${tag} 轮` : `Round ${tag}`;
     const status = STATE_LABELS[round.state][state.lang];
-    btn.setAttribute('aria-label', state.lang === 'zh'
-      ? `第 ${tag} 轮，${status}，目标价 ${label}`
-      : `Round ${tag}, ${status}, target price ${label}`);
-
     btn.innerHTML = `
-      <span class="ladder-bar mono">${round.targetLocked ? label : '—'}</span>
-      <span class="ladder-idx mono">${tag}</span>
+      <span class="round-tab-top">
+        <strong class="mono">${title}</strong>
+        <span class="status-badge ${stateBadgeClass(round.state)}">${status}</span>
+      </span>
+      <span class="round-tab-meta mono">${round.multiplier} · ${formatUsd(round.targetPrice)} · ${round.qualified}/${PROTOCOL_SPECS.passTotal}</span>
     `;
-
-    const selectRound = (index) => {
-      state.selectedRoundId = ROUNDS_DATA[index].id;
+    btn.addEventListener('click', () => {
+      state.selectedRoundId = round.id;
       state.selectedCandleIdx = null;
-      renderLadder();
+      renderRoundTabs();
       renderObservatoryDetail();
-      container.querySelector('[aria-pressed="true"]').focus();
-    };
-
-    btn.addEventListener('click', () => selectRound(i));
-    btn.addEventListener('keydown', (event) => {
-      const total = ROUNDS_DATA.length;
-      const destinations = new Map([
-        ['ArrowLeft', (i + total - 1) % total],
-        ['ArrowRight', (i + 1) % total],
-        ['Home', 0],
-        ['End', total - 1],
-      ]);
-      if (!destinations.has(event.key)) return;
-      event.preventDefault();
-      selectRound(destinations.get(event.key));
     });
     container.appendChild(btn);
   });
 }
 
+function selectObservatoryCandle(round, candle) {
+  state.selectedCandleIdx = candle.index;
+  const stampGrid = $('#stamp-grid');
+  if (stampGrid) {
+    stampGrid.querySelectorAll('button[data-slot]').forEach((tile) => {
+      const active = Number(tile.dataset.slot) === candle.index;
+      tile.classList.toggle('is-active', active);
+      tile.setAttribute('aria-pressed', String(active));
+    });
+  }
+  const chartWrap = $('#obs-twap-chart');
+  if (chartWrap) {
+    chartWrap.querySelectorAll('[data-bar-slot]').forEach((bar) => {
+      bar.classList.toggle('is-active', Number(bar.dataset.barSlot) === candle.index);
+    });
+  }
+  const statusTxt = candle.status === 'hit'
+    ? t('stampLegendHit')
+    : candle.status === 'miss'
+      ? t('stampLegendMiss')
+      : t('stampLegendPending');
+  const priceTxt = candle.price !== null ? formatUsd(candle.price) : '—';
+  let deltaTxt = '';
+  if (candle.price !== null && round.targetPrice) {
+    const pct = ((candle.price - round.targetPrice) / round.targetPrice) * 100;
+    deltaTxt = ` (${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%)`;
+  }
+  setText('#stamp-inspector', `H${String(candle.index).padStart(2, '0')} (${candle.hour}) · TWAP ${priceTxt}${deltaTxt} · ${statusTxt}`);
+}
+
+function renderTwapChart(round) {
+  const wrap = $('#obs-twap-chart');
+  if (!wrap) return;
+  setText('#chart-target-tag', `${t('chartTargetTag')} ${formatUsd(round.targetPrice)}`);
+
+  const prices = round.candles.map((c) => c.price).filter((p) => p !== null);
+  const minVal = Math.min(round.targetPrice * 0.88, ...prices);
+  const maxVal = Math.max(round.targetPrice * 1.12, ...prices);
+  const span = Math.max(0.0001, maxVal - minVal);
+
+  const W = 320;
+  const H = 96;
+  const padTop = 10;
+  const padBottom = 18;
+  const plotH = H - padTop - padBottom;
+  const barGap = 5;
+  const barW = (W - barGap * 11) / 12;
+
+  const yOf = (val) => padTop + plotH - ((val - minVal) / span) * plotH;
+  const targetY = yOf(round.targetPrice);
+
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('class', 'twap-svg');
+  svg.setAttribute('role', 'group');
+  svg.setAttribute('aria-label', t('chartTitle'));
+
+  round.candles.forEach((c, i) => {
+    const x = i * (barW + barGap);
+    const valY = c.price !== null ? yOf(c.price) : padTop + plotH * 0.62;
+    const h = Math.max(8, padTop + plotH - valY);
+
+    const rect = document.createElementNS(SVG_NS, 'rect');
+    rect.setAttribute('x', x.toFixed(1));
+    rect.setAttribute('y', valY.toFixed(1));
+    rect.setAttribute('width', barW.toFixed(1));
+    rect.setAttribute('height', h.toFixed(1));
+    rect.setAttribute('rx', '4');
+    rect.setAttribute('tabindex', '0');
+    rect.setAttribute('role', 'button');
+    rect.setAttribute('aria-label', `H${String(c.index).padStart(2, '0')} TWAP ${c.price !== null ? formatUsd(c.price) : '—'}`);
+    rect.setAttribute('data-bar-slot', String(c.index));
+    rect.setAttribute('class', `twap-bar ${c.status}${state.selectedCandleIdx === c.index ? ' is-active' : ''}`);
+    rect.addEventListener('click', () => selectObservatoryCandle(round, c));
+    rect.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectObservatoryCandle(round, c);
+      }
+    });
+    svg.appendChild(rect);
+
+    if (i === 0 || i === 7 || i === 11) {
+      const label = document.createElementNS(SVG_NS, 'text');
+      label.setAttribute('x', (x + barW / 2).toFixed(1));
+      label.setAttribute('y', String(H - 3));
+      label.setAttribute('text-anchor', 'middle');
+      label.setAttribute('class', 'twap-axis-label');
+      label.textContent = `H${String(c.index).padStart(2, '0')}`;
+      svg.appendChild(label);
+    }
+  });
+
+  const targetLine = document.createElementNS(SVG_NS, 'line');
+  targetLine.setAttribute('x1', '0');
+  targetLine.setAttribute('x2', String(W));
+  targetLine.setAttribute('y1', targetY.toFixed(1));
+  targetLine.setAttribute('y2', targetY.toFixed(1));
+  targetLine.setAttribute('class', 'twap-target-line');
+  svg.appendChild(targetLine);
+
+  wrap.replaceChildren(svg);
+}
+
 function renderObservatoryDetail() {
-  const round = ROUNDS_DATA.find((r) => r.id === state.selectedRoundId) || ROUNDS_DATA[2];
+  const round = SAMPLE_ROUNDS.find((r) => r.id === state.selectedRoundId) || SAMPLE_ROUNDS[SAMPLE_ROUNDS.length - 1];
+  if (!round) return;
   const tag = String(round.id).padStart(2, '0');
-  $('#obs-round-title').textContent = state.lang === 'zh' ? `第 ${tag} 轮` : `ROUND ${tag}`;
+  setText('#obs-round-title', state.lang === 'zh' ? `第 ${tag} 轮（${round.multiplier}）` : `ROUND ${tag} (${round.multiplier})`);
 
   const statusEl = $('#obs-round-status');
-  statusEl.textContent = STATE_LABELS[round.state][state.lang];
-  statusEl.className = `status-badge ${stateBadgeClass(round.state)}`;
+  if (statusEl) {
+    statusEl.textContent = STATE_LABELS[round.state][state.lang];
+    statusEl.className = `status-badge ${stateBadgeClass(round.state)}`;
+  }
 
-  $('#obs-target').textContent = round.targetPrice !== null ? formatUsd(round.targetPrice) : t('targetTbd');
-  $('#obs-twap').textContent = round.latestTwap !== null ? formatUsd(round.latestTwap) : '—';
-  $('#obs-qualified').textContent = round.seen > 0 ? `${round.qualified} / 24` : '0 / 24';
+  setText('#obs-target', formatUsd(round.targetPrice));
+  setText('#obs-twap', round.latestTwap !== null ? formatUsd(round.latestTwap) : '—');
+  setText('#obs-qualified', `${round.qualified} / ${PROTOCOL_SPECS.passTotal}`);
+  setText('#obs-pool', `${round.poolA9} A9`);
+
+  renderTwapChart(round);
 
   const stampGrid = $('#stamp-grid');
+  if (!stampGrid) return;
   stampGrid.innerHTML = '';
-  round.candles.forEach((c, idx) => {
+  round.candles.forEach((c) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `stamp-tile ${c.status}${state.selectedCandleIdx === c.index ? ' is-active' : ''}`;
-    btn.style.setProperty('--idx', String(idx));
+    const isActive = state.selectedCandleIdx === c.index;
+    const isThreshold = c.index === PROTOCOL_SPECS.passRequired;
+    btn.dataset.slot = String(c.index);
+    btn.className = `flag-tile ${c.status}${isActive ? ' is-active' : ''}${isThreshold ? ' is-threshold' : ''}`;
+    btn.setAttribute('aria-pressed', String(isActive));
     const mark = c.status === 'hit' ? '✓' : c.status === 'miss' ? '×' : '·';
-    btn.innerHTML = `<span>H${String(c.index).padStart(2, '0')}</span><span>${mark}</span>`;
-    btn.addEventListener('click', () => {
-      state.selectedCandleIdx = c.index;
-      renderObservatoryDetail();
-      const statusTxt = c.status === 'hit'
-        ? t('stampLegendHit')
-        : c.status === 'miss'
-          ? t('stampLegendMiss')
-          : t('stampLegendPending');
-      const priceTxt = c.price !== null ? formatUsd(c.price) : '—';
-      $('#stamp-inspector').textContent = `H${String(c.index).padStart(2, '0')} (${c.hour}) · TWAP ${priceTxt} · ${statusTxt}`;
-    });
+    btn.innerHTML = `<span class="flag-h mono">H${String(c.index).padStart(2, '0')}</span><span class="flag-m">${mark}</span>`;
+    btn.addEventListener('click', () => selectObservatoryCandle(round, c));
     stampGrid.appendChild(btn);
   });
 
   if (state.selectedCandleIdx === null) {
-    $('#stamp-inspector').textContent = t('stampHint');
-  }
-}
-
-function renderAllocationRibbon() {
-  const container = $('#alloc-ribbon');
-  container.innerHTML = '';
-  ROUNDS_DATA.forEach((round) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `ribbon-seg${round.id === state.selectedAllocId ? ' is-lit' : ''}`;
-    btn.textContent = String(round.id).padStart(2, '0');
-    btn.addEventListener('click', () => {
-      state.selectedAllocId = round.id;
-      renderAllocationRibbon();
-    });
-    container.appendChild(btn);
-  });
-
-  const reserve = document.createElement('div');
-  reserve.className = 'ribbon-reserve';
-  reserve.textContent = t('ribbonReserve');
-  container.appendChild(reserve);
-
-  const selected = ROUNDS_DATA.find((r) => r.id === state.selectedAllocId) || ROUNDS_DATA[2];
-  const tag = String(selected.id).padStart(2, '0');
-  const tier = selected.multiplier
-      ? (state.lang === 'zh' ? `${selected.multiplier} 动态走廊` : `${selected.multiplier} Corridor`)
-      : t('targetTbd');
-
-  $('#alloc-ribbon-note').textContent = state.lang === 'zh'
-    ? `第 ${tag} 轮 · ${tier} · 基础预算 700,000,000 A9（7%）`
-    : `Round ${tag} · ${tier} · Base pool 700,000,000 A9 (7%)`;
-}
-
-function renderStages() {
-  const container = $('#stages-grid');
-  container.innerHTML = '';
-  I18N[state.lang].stages.forEach((s) => {
-    const li = document.createElement('li');
-    li.className = 'stage-item';
-    li.innerHTML = `
-      <div class="stage-top">
-        <span class="stage-idx">${s.idx}</span>
-        <span class="stage-dur mono">${s.dur}</span>
-      </div>
-      <p>${s.desc}</p>
-    `;
-    container.appendChild(li);
-  });
-}
-
-function renderLedger() {
-  const tbody = $('#ledger-tbody');
-  tbody.innerHTML = '';
-  ROUNDS_DATA.forEach((round) => {
-    const tr = document.createElement('tr');
-    if (round.state === 'OBSERVING') tr.className = 'is-live';
-    const tag = String(round.id).padStart(2, '0');
-    const corridor = round.multiplier || '—';
-    const target = round.targetPrice !== null ? formatUsd(round.targetPrice) : t('targetTbd');
-    const qual = round.seen > 0 ? `${round.qualified} / 24` : '—';
-    const badgeCls = stateBadgeClass(round.state);
-    const statusText = STATE_LABELS[round.state][state.lang];
-
-    tr.innerHTML = `
-      <td class="mono"><strong>${tag}</strong></td>
-      <td class="mono">${corridor}</td>
-      <td class="mono">${target}</td>
-      <td class="mono">${qual}</td>
-      <td class="mono">${round.poolA9} A9</td>
-      <td><span class="status-badge ${badgeCls}">${statusText}</span></td>
-      <td><button type="button" class="pill-btn mono" data-inspect="${round.id}">${t('inspectBtn')}</button></td>
-    `;
-    tbody.appendChild(tr);
-  });
-
-  tbody.querySelectorAll('[data-inspect]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      openRoundModal(Number(btn.getAttribute('data-inspect')), e.currentTarget);
-    });
-  });
-}
-
-/* ==========================================================================
-   03. RESTRAINED 3D HOVER & FLIP — Expressive Collector Cards Only (A1–A9)
-   ========================================================================== */
-function attachSubtleTilt(el, maxDeg = 7) {
-  if (!el || prefersReducedMotion) return;
-  el.addEventListener('pointermove', (e) => {
-    if (e.pointerType !== 'mouse') return;
-    const rect = el.getBoundingClientRect();
-    const px = (e.clientX - rect.left) / rect.width - 0.5;
-    const py = (e.clientY - rect.top) / rect.height - 0.5;
-    const rx = (-py * maxDeg * 2).toFixed(2);
-    const ry = (px * maxDeg * 2).toFixed(2);
-    el.style.transform = `perspective(700px) rotateX(${rx}deg) rotateY(${ry}deg) translateY(-2px)`;
-  });
-  el.addEventListener('pointerleave', () => {
-    el.style.transform = '';
-  });
-}
-
-function renderEvolution() {
-  const strip = $('#evo-strip');
-  strip.innerHTML = '';
-  EVOLUTION_CARDS.forEach((item) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'evo-card';
-    btn.setAttribute('aria-pressed', 'false');
-    const req = state.lang === 'zh' ? item.reqZh : item.reqEn;
-    const perk = state.lang === 'zh' ? item.perkZh : item.perkEn;
-
-    btn.innerHTML = `
-      <div class="evo-card-inner">
-        <div class="evo-face evo-front">
-          <img src="${item.img}" alt="${item[state.lang]}" loading="lazy" />
-          <span>${item[state.lang]}</span>
-        </div>
-        <div class="evo-face evo-back">
-          <div>
-            <span class="evo-back-id mono">${item.id}</span>
-            <div class="evo-back-title">${item[state.lang]}</div>
-            <div class="evo-back-req">${req}</div>
-          </div>
-          <div class="evo-back-perk">${perk}</div>
-        </div>
-      </div>
-    `;
-
-    btn.addEventListener('click', () => {
-      const flipped = btn.classList.toggle('is-flipped');
-      btn.setAttribute('aria-pressed', String(flipped));
-    });
-
-    if (!prefersReducedMotion) {
-      btn.addEventListener('pointermove', (e) => {
-        if (e.pointerType !== 'mouse' || btn.classList.contains('is-flipped')) return;
-        const rect = btn.getBoundingClientRect();
-        const px = (e.clientX - rect.left) / rect.width - 0.5;
-        const py = (e.clientY - rect.top) / rect.height - 0.5;
-        const inner = btn.querySelector('.evo-card-inner');
-        inner.style.transform = `rotateX(${(-py * 12).toFixed(1)}deg) rotateY(${(px * 12).toFixed(1)}deg) translateY(-3px)`;
-      });
-      btn.addEventListener('pointerleave', () => {
-        if (btn.classList.contains('is-flipped')) return;
-        const inner = btn.querySelector('.evo-card-inner');
-        inner.style.transform = '';
-      });
-    }
-
-    strip.appendChild(btn);
-  });
-}
-
-function updateSimulator() {
-  const stakeInput = $('#sim-stake');
-  const principal = Math.max(PROTOCOL_META.minStake, Number(stakeInput.value) || PROTOCOL_META.minStake);
-  const instantRate = Number($('#sim-tier').value) || 0.2;
-  const weightShare = Math.round(principal * state.simWeight);
-  const maxCapReward = principal * 15;
-  const sampleReward = Math.min(maxCapReward, Math.round(principal * 1.5 * state.simWeight));
-  const instantClaim = Math.round(principal + sampleReward * instantRate);
-  const lockedReward = Math.round(sampleReward * (1 - instantRate));
-
-  const fmt = new Intl.NumberFormat('en-US');
-  $('#sim-out-weight').textContent = fmt.format(weightShare);
-  $('#sim-out-cap').textContent = `${fmt.format(maxCapReward)} A9`;
-  $('#sim-out-instant').textContent = `${fmt.format(instantClaim)} A9`;
-  $('#sim-out-locked').textContent = `${fmt.format(lockedReward)} A9`;
-}
-
-/* ==========================================================================
-   05. SPATIAL CARD EXPANSION (FLIP Open & Collapse — 4-Column Hourly Grid)
-   ========================================================================== */
-function openRoundModal(roundId, triggerEl = null) {
-  const round = ROUNDS_DATA.find((r) => r.id === roundId) || ROUNDS_DATA[2];
-  const tag = String(round.id).padStart(2, '0');
-  $('#modal-title').textContent = `${t('modalTitlePrefix')}${tag}${t('modalTitleSuffix')}`;
-
-  const body = $('#modal-body');
-  const listHtml = round.candles.map((c, idx) => {
-    const st = c.status === 'hit' ? t('stampLegendHit') : c.status === 'miss' ? t('stampLegendMiss') : t('stampLegendPending');
-    const pr = c.price !== null ? formatUsd(c.price) : '—';
-    return `
-      <div class="modal-candle ${c.status} mono" style="--idx:${idx}">
-        <div><strong>H${String(c.index).padStart(2, '0')}</strong> · ${c.hour}</div>
-        <div>TWAP: ${pr}</div>
-        <div>${st}</div>
-      </div>
-    `;
-  }).join('');
-
-  body.innerHTML = `<div class="modal-candle-list">${listHtml}</div>`;
-
-  const backdrop = $('#round-modal');
-  const sheet = backdrop.querySelector('.modal-sheet');
-  clearTimeout(state.modalTimer);
-  state.modalTimer = null;
-  cancelAnimationFrame(state.modalFrame);
-  state.lastModalTrigger = triggerEl;
-  if (state.previousOverflow === null) state.previousOverflow = document.body.style.overflow;
-  document.body.style.overflow = 'hidden';
-  backdrop.hidden = false;
-  sheet.style.transition = 'none';
-  sheet.style.transform = '';
-  $('#modal-close').focus();
-
-  if (!prefersReducedMotion && triggerEl) {
-    const from = triggerEl.getBoundingClientRect();
-    const to = sheet.getBoundingClientRect();
-    const dx = (from.left + from.width / 2) - (to.left + to.width / 2);
-    const dy = (from.top + from.height / 2) - (to.top + to.height / 2);
-    const sx = Math.max(0.25, from.width / to.width);
-    const sy = Math.max(0.18, from.height / to.height);
-
-    sheet.style.transition = 'none';
-    sheet.style.transform = `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`;
-    sheet.style.opacity = '0.3';
-    sheet.getBoundingClientRect(); // force layout
-
-    state.modalFrame = requestAnimationFrame(() => {
-      backdrop.classList.add('is-open');
-      sheet.style.transition = 'transform 0.38s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease-out';
-      sheet.style.transform = 'translate(0, 0) scale(1)';
-      sheet.style.opacity = '1';
-    });
+    setText('#stamp-inspector', t('stampHint'));
   } else {
-    backdrop.classList.add('is-open');
-    sheet.style.transform = '';
-    sheet.style.opacity = '1';
+    const activeCandle = round.candles.find((c) => c.index === state.selectedCandleIdx);
+    if (activeCandle) selectObservatoryCandle(round, activeCandle);
   }
 }
 
-function closeRoundModal() {
-  const backdrop = $('#round-modal');
-  const sheet = backdrop.querySelector('.modal-sheet');
-  if (backdrop.hidden || state.modalTimer !== null) return;
-  cancelAnimationFrame(state.modalFrame);
-  backdrop.classList.remove('is-open');
-
-  const finishClose = () => {
-    backdrop.hidden = true;
-    sheet.style.transform = '';
-    sheet.style.opacity = '';
-    document.body.style.overflow = state.previousOverflow;
-    state.previousOverflow = null;
-    state.modalTimer = null;
-    state.lastModalTrigger?.focus();
-  };
-  if (!prefersReducedMotion && state.lastModalTrigger) {
-    const to = state.lastModalTrigger.getBoundingClientRect();
-    const from = sheet.getBoundingClientRect();
-    const dx = (to.left + to.width / 2) - (from.left + from.width / 2);
-    const dy = (to.top + to.height / 2) - (from.top + from.height / 2);
-    sheet.style.transition = 'transform 0.26s cubic-bezier(0.4, 0, 1, 1), opacity 0.22s ease-in';
-    sheet.style.transform = `translate(${dx}px, ${dy}px) scale(0.35)`;
-    sheet.style.opacity = '0';
-    state.modalTimer = setTimeout(finishClose, 260);
-  } else {
-    finishClose();
-  }
-}
-
-/* ==========================================================================
-   EVENTS & BOOT
-   ========================================================================== */
-function renderSandbox() {
+function renderSandbox(animateTransition = true) {
   const grid = $('#sandbox-stamps');
+  if (!grid) return;
   if (!grid.childElementCount) {
     sandboxStamps.forEach((_, index) => {
       const tile = document.createElement('button');
       tile.type = 'button';
-      tile.innerHTML = '<span></span><span aria-hidden="true"></span>';
+      tile.tabIndex = index === 0 ? 0 : -1;
+      tile.innerHTML = '<span class="flag-h mono"></span><span class="flag-m" aria-hidden="true"></span>';
       tile.firstElementChild.textContent = `H${String(index + 1).padStart(2, '0')}`;
       tile.addEventListener('click', () => {
         sandboxStamps[index] = !sandboxStamps[index];
-        renderSandbox();
+        renderSandbox(true);
       });
       grid.append(tile);
     });
@@ -580,120 +396,677 @@ function renderSandbox() {
 
   Array.from(grid.children).forEach((tile, index) => {
     const hit = sandboxStamps[index];
-    tile.className = `stamp-tile ${hit ? 'hit' : 'miss'}`;
+    const isThreshold = index + 1 === PROTOCOL_SPECS.passRequired;
+    tile.className = `flag-tile ${hit ? 'hit' : 'miss'}${isThreshold ? ' is-threshold' : ''}`;
     tile.lastElementChild.textContent = hit ? '✓' : '×';
     tile.setAttribute('aria-pressed', String(hit));
     tile.setAttribute('aria-label', `${tile.firstElementChild.textContent} · ${t(hit ? 'stampLegendHit' : 'stampLegendMiss')}`);
   });
 
   const qualified = sandboxStamps.filter(Boolean).length;
-  const pass = qualified >= PROTOCOL_META.minQualified;
-  $('#sandbox-count').textContent = `${qualified} / ${PROTOCOL_META.candleCount}`;
-  $('#sandbox-verdict').textContent = t(pass ? 'sandboxPass' : 'sandboxFail');
-  $('#sandbox-result').dataset.outcome = pass ? 'pass' : 'fail';
+  const outcome = qualified === 0 ? 'empty' : qualified >= PROTOCOL_SPECS.passRequired ? 'pass' : 'fail';
+  setText('#sandbox-count', `${qualified} / ${PROTOCOL_SPECS.passTotal}`);
+  setText('#sandbox-verdict', t(outcome === 'empty' ? 'sandboxEmpty' : outcome === 'pass' ? 'sandboxPass' : 'sandboxFail'));
+
+  const resEl = $('#sandbox-result');
+  if (resEl) {
+    resEl.dataset.outcome = outcome;
+    if (animateTransition && !prefersReducedMotion && outcome !== state.lastSandboxOutcome) {
+      resEl.classList.remove('is-transitioning');
+      void resEl.offsetWidth;
+      resEl.classList.add('is-transitioning');
+    }
+  }
+  state.lastSandboxOutcome = outcome;
+
+  const resetBtn = $('#sandbox-reset');
+  if (resetBtn) {
+    if (qualified === 0 && document.activeElement === resetBtn) grid.firstElementChild?.focus();
+    resetBtn.disabled = qualified === 0;
+  }
 }
 
+function bindSandboxNavigation() {
+  const grid = $('#sandbox-stamps');
+  if (!grid) return;
+
+  grid.addEventListener('focusin', (event) => {
+    if (event.target.parentElement !== grid) return;
+    grid.querySelector('[tabindex="0"]')?.setAttribute('tabindex', '-1');
+    event.target.tabIndex = 0;
+  });
+
+  grid.addEventListener('keydown', (event) => {
+    const tiles = Array.from(grid.children);
+    const index = tiles.indexOf(event.target);
+    if (index < 0) return;
+
+    const columns = Number(getComputedStyle(grid).getPropertyValue('--flag-columns')) || 6;
+    const rowStart = index - index % columns;
+    const rowEnd = Math.min(rowStart + columns - 1, tiles.length - 1);
+    const destinations = {
+      ArrowLeft: Math.max(rowStart, index - 1),
+      ArrowRight: Math.min(rowEnd, index + 1),
+      ArrowUp: index - columns,
+      ArrowDown: index + columns,
+      Home: event.ctrlKey ? 0 : rowStart,
+      End: event.ctrlKey ? tiles.length - 1 : rowEnd,
+    };
+    const next = destinations[event.key];
+    if (typeof next !== 'number') return;
+    event.preventDefault();
+    tiles[next]?.focus();
+  });
+}
+
+/* ==========================================================================
+   14D INTERACTIVE UNLOCK CURVE (SVG synced with Simulator Tier)
+   ========================================================================== */
+const unlockCheckpoints = [0, 7, 10, PROTOCOL_SPECS.linearVestingDays];
+
+function selectUnlockTier(tier) {
+  const { immediateUnlockPct, instantCashoutPct, linearVestingDays } = PROTOCOL_SPECS;
+  const isCashout = tier === 'cashout';
+  const day = isCashout ? 0 : Number(tier);
+  const remainingPct = 100 - immediateUnlockPct;
+  const denominator = isCashout ? 10_000 : 100 * linearVestingDays;
+  const numerator = isCashout
+    ? immediateUnlockPct * 100 + remainingPct * instantCashoutPct
+    : immediateUnlockPct * linearVestingDays + remainingPct * day;
+  return { day, isCashout, numerator, denominator, pct: numerator * 100 / denominator };
+}
+
+function applyUnlockTier(tier) {
+  state.simUnlockTier = tier;
+  $('#sim-tier-group')?.querySelectorAll('[data-tier]').forEach((button) => {
+    const active = button.dataset.tier === tier;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-checked', String(active));
+    button.tabIndex = active ? 0 : -1;
+  });
+  updateSimulator();
+}
+
+function renderUnlockCurve() {
+  const wrap = $('#unlock-curve-wrap');
+  if (!wrap) return;
+
+  const { day: activeDay, pct: activePct, isCashout } = selectUnlockTier(state.simUnlockTier);
+  const pctLabel = Number(activePct.toFixed(2));
+
+  const pillLabel = isCashout
+    ? (state.lang === 'zh' ? '第 0 天 · 急提 44%（烧 56%）' : 'Day 0 · 44% Fast (56% Burn)')
+    : (state.lang === 'zh' ? `第 ${activeDay} 天 · 已解锁 ${pctLabel}%` : `Day ${activeDay} · ${pctLabel}% Vested`);
+  setText('#curve-active-pill', pillLabel);
+
+  const W = 420;
+  const H = 176;
+  const padL = 38;
+  const padR = 16;
+  const padT = 16;
+  const padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const xOf = (d) => padL + (d / PROTOCOL_SPECS.linearVestingDays) * plotW;
+  const yOf = (p) => padT + plotH - (p / 100) * plotH;
+
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('class', 'curve-svg');
+  svg.setAttribute('role', 'group');
+  svg.setAttribute('aria-label', t('curveCardTitle'));
+
+  const addEl = (tag, attrs, text = null, parent = svg) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, String(v)));
+    if (text !== null) el.textContent = text;
+    parent.appendChild(el);
+    return el;
+  };
+
+  // Horizontal grid lines (0%, 20%, 60%, 100%)
+  [0, 20, 60, 100].forEach((p) => {
+    const y = yOf(p);
+    addEl('line', { x1: padL, x2: W - padR, y1: y.toFixed(1), y2: y.toFixed(1), class: 'curve-grid-line' });
+    addEl('text', { x: padL - 6, y: (y + 3).toFixed(1), 'text-anchor': 'end', class: 'curve-axis-text' }, `${p}%`);
+  });
+
+  // X-axis labels
+  unlockCheckpoints.forEach((d) => {
+    addEl('text', { x: xOf(d).toFixed(1), y: H - 6, 'text-anchor': 'middle', class: 'curve-axis-text' }, `D${d}`);
+  });
+
+  if (isCashout) {
+    // Day 0 Instant 20% (green) + 24% cashout (gold) + 56% burn (red)
+    addEl('rect', {
+      x: padL, y: yOf(20).toFixed(1), width: plotW, height: (yOf(0) - yOf(20)).toFixed(1),
+      class: 'curve-area-vested',
+    });
+    addEl('rect', {
+      x: padL, y: yOf(44).toFixed(1), width: plotW, height: (yOf(20) - yOf(44)).toFixed(1),
+      class: 'curve-area-cashout',
+    });
+    addEl('rect', {
+      x: padL, y: yOf(100).toFixed(1), width: plotW, height: (yOf(44) - yOf(100)).toFixed(1),
+      class: 'curve-area-burn',
+    });
+  } else {
+    // Pending area under full 14D curve
+    const fullPoly = [
+      `${xOf(0).toFixed(1)},${yOf(0).toFixed(1)}`,
+      `${xOf(0).toFixed(1)},${yOf(20).toFixed(1)}`,
+      `${xOf(14).toFixed(1)},${yOf(100).toFixed(1)}`,
+      `${xOf(14).toFixed(1)},${yOf(0).toFixed(1)}`,
+    ].join(' ');
+    addEl('polygon', { points: fullPoly, class: 'curve-area-pending' });
+
+    // Vested area up to activeDay
+    if (activeDay > 0) {
+      const vestedPoly = [
+        `${xOf(0).toFixed(1)},${yOf(0).toFixed(1)}`,
+        `${xOf(0).toFixed(1)},${yOf(20).toFixed(1)}`,
+        `${xOf(activeDay).toFixed(1)},${yOf(activePct).toFixed(1)}`,
+        `${xOf(activeDay).toFixed(1)},${yOf(0).toFixed(1)}`,
+      ].join(' ');
+      addEl('polygon', { points: vestedPoly, class: 'curve-area-vested' });
+    } else {
+      addEl('rect', {
+        x: padL, y: yOf(20).toFixed(1), width: 12, height: (yOf(0) - yOf(20)).toFixed(1),
+        class: 'curve-area-vested',
+      });
+    }
+  }
+
+  // Main 14D linear unlock curve
+  addEl('path', {
+    d: `M ${xOf(0).toFixed(1)} ${yOf(0).toFixed(1)} L ${xOf(0).toFixed(1)} ${yOf(20).toFixed(1)} L ${xOf(14).toFixed(1)} ${yOf(100).toFixed(1)}`,
+    class: 'curve-line',
+  });
+
+  // Active checkpoint marker
+  const mx = xOf(activeDay);
+  const my = yOf(activePct);
+  addEl('line', {
+    x1: mx.toFixed(1), x2: mx.toFixed(1), y1: padT, y2: yOf(0).toFixed(1),
+    class: 'curve-marker-line',
+  });
+
+  // Interactive checkpoint nodes (bi-directionally synced with simulator tier radiogroup)
+  unlockCheckpoints.forEach((day) => {
+    const tier = String(day);
+    const { pct } = selectUnlockTier(tier);
+    const cx = xOf(day).toFixed(1);
+    const cy = yOf(pct).toFixed(1);
+    const isCurrent = state.simUnlockTier === tier;
+    const label = Number(pct.toFixed(2));
+    const node = addEl('g', {
+      tabindex: '0',
+      role: 'button',
+      'aria-label': state.lang === 'zh' ? `第 ${day} 天 · ${label}%` : `Day ${day} · ${label}%`,
+      'aria-pressed': String(isCurrent),
+      'data-curve-tier': tier,
+      class: `curve-node${isCurrent ? ' is-active' : ''}`,
+    });
+    addEl('circle', { cx, cy, r: 16, fill: 'transparent', 'aria-hidden': 'true' }, null, node);
+    addEl('circle', { cx, cy, r: isCurrent ? 6 : 4.5, class: 'curve-node-dot', 'aria-hidden': 'true' }, null, node);
+    node.addEventListener('click', () => applyUnlockTier(tier));
+    node.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        applyUnlockTier(tier);
+      }
+    });
+  });
+
+  if (isCashout) {
+    addEl('circle', { cx: mx.toFixed(1), cy: my.toFixed(1), r: '6', class: 'curve-dot' });
+  }
+
+  const focusedTier = document.activeElement?.dataset.curveTier;
+  wrap.replaceChildren(svg);
+  if (focusedTier) svg.querySelector(`[data-curve-tier="${focusedTier}"]`)?.focus({ preventScroll: true });
+}
+
+/* ==========================================================================
+   SIMULATOR — Presets + Validation + Synced Multiplier + 5x Cap Damping
+   ========================================================================== */
+function syncPrincipalPresetButtons(principal) {
+  document.querySelectorAll('[data-stake-preset]').forEach((btn) => {
+    const val = Number(btn.dataset.stakePreset);
+    const active = principal === val;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function syncMultiplierPresetButtons(principal, rawAssumed) {
+  document.querySelectorAll('[data-reward-mult]').forEach((btn) => {
+    const mult = Number(btn.dataset.rewardMult) || 0;
+    const isMatch = principal > 0 && Math.round(principal * mult) === rawAssumed;
+    btn.classList.toggle('is-active', isMatch);
+    btn.setAttribute('aria-pressed', String(isMatch));
+  });
+}
+
+function updateSimulator() {
+  const stakeInput = $('#sim-stake');
+  const assumedInput = $('#sim-assumed-reward');
+  const errRow = $('#sim-stake-error');
+  if (!stakeInput) return;
+
+  renderUnlockCurve();
+
+  const principal = readPrincipal(stakeInput);
+  const validPrincipal = principal !== null;
+
+  stakeInput.setAttribute('aria-invalid', String(!validPrincipal));
+  if (errRow) errRow.hidden = validPrincipal;
+
+  if (!validPrincipal) {
+    syncPrincipalPresetButtons(-1);
+    syncMultiplierPresetButtons(-1, -1);
+    const capBadge = $('#sim-cap-badge');
+    if (capBadge) capBadge.hidden = true;
+    setText('#sim-out-pass', '—');
+    setText('#sim-out-locked', '—');
+    setText('#sim-out-fail', '—');
+    setText('#sim-out-cap', '—');
+    return;
+  }
+
+  syncPrincipalPresetButtons(principal);
+
+  const { isCashout, numerator, denominator } = selectUnlockTier(state.simUnlockTier);
+
+  const allowedRatios = new Set([0.95, 0.90, 0.85]);
+  const refundRatio = allowedRatios.has(state.simRefundRatio) ? state.simRefundRatio : 0.95;
+  const refundA9 = Math.floor(principal * refundRatio);
+  const burnA9 = principal - refundA9;
+
+  const maxCapReward = principal * PROTOCOL_SPECS.maxRewardMultiplier;
+  const rawAssumed = Math.max(0, Math.floor(Number(assumedInput?.value) || 0));
+  const isCapped = rawAssumed > maxCapReward;
+  const effectiveReward = Math.min(maxCapReward, rawAssumed);
+  const unlockedReward = Math.floor(effectiveReward * numerator / denominator);
+  const passTotal = principal + unlockedReward;
+  const remainingOrBurn = effectiveReward - unlockedReward;
+
+  syncMultiplierPresetButtons(principal, rawAssumed);
+
+  const capBadge = $('#sim-cap-badge');
+  if (capBadge) capBadge.hidden = !isCapped;
+  if (isCapped && !state.wasCapped && !prefersReducedMotion) {
+    const lcd = $('#sim-lcd');
+    if (lcd) {
+      lcd.classList.remove('is-cap-bump');
+      void lcd.offsetWidth;
+      lcd.classList.add('is-cap-bump');
+    }
+  }
+  state.wasCapped = isCapped;
+
+  const fmt = new Intl.NumberFormat('en-US');
+  const burnTag = state.lang === 'zh' ? '（急提销毁）' : ' (Burn)';
+  const pendingTag = state.lang === 'zh' ? '（14 天待解锁）' : ' (14D Vesting)';
+
+  setText('#sim-out-pass', `${fmt.format(passTotal)} A9`);
+  setText(
+    '#sim-out-locked',
+    remainingOrBurn > 0 ? `${fmt.format(remainingOrBurn)} A9${isCashout ? burnTag : pendingTag}` : '0 A9',
+  );
+  setText('#sim-out-fail', `${fmt.format(refundA9)} A9 (-${fmt.format(burnA9)})`);
+  setText('#sim-out-cap', `${fmt.format(maxCapReward)} A9`);
+}
+
+function renderGasMatrix() {
+  const grid = $('#gas-grid');
+  if (!grid) return;
+  grid.innerHTML = GAS_ROWS.map((row) => `
+    <li class="gas-item">
+      <strong>${state.lang === 'zh' ? row.actionZh : row.actionEn}</strong>
+      <span class="gas-pill mono">${row.fee}</span>
+      <p>${state.lang === 'zh' ? row.noteZh : row.noteEn}</p>
+    </li>
+  `).join('');
+}
+
+function renderEcosystem() {
+  const container = $('#eco-grid');
+  if (!container) return;
+  container.innerHTML = ECOSYSTEM_PILLARS.map((item) => `
+    <article class="eco-card tone-${item.tone}">
+      <div class="eco-head">
+        <span class="eco-icon">${iconSvg(item.icon, 22)}</span>
+        <span class="eco-tag mono">${state.lang === 'zh' ? item.tagZh : item.tagEn}</span>
+      </div>
+      <h3>${state.lang === 'zh' ? item.titleZh : item.titleEn}</h3>
+      <div class="eco-stat mono">${state.lang === 'zh' ? item.statZh : item.statEn}</div>
+      <p>${state.lang === 'zh' ? item.descZh : item.descEn}</p>
+    </article>
+  `).join('');
+}
+
+/* ==========================================================================
+   MODAL (12H Log Details — Accessible Focus Trap & Scrollable)
+   ========================================================================== */
+function getFocusableElements(container) {
+  return Array.from(
+    container.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+  ).filter((el) => !el.hidden && el.offsetParent !== null);
+}
+
+function handleModalKeydown(e) {
+  const backdrop = $('#round-modal');
+  if (!backdrop || backdrop.hidden) return;
+  if (e.key === 'Tab') {
+    const focusables = getFocusableElements(backdrop);
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+}
+
+function openRoundModal(roundId, triggerEl = null) {
+  const round = SAMPLE_ROUNDS.find((r) => r.id === roundId) || SAMPLE_ROUNDS[SAMPLE_ROUNDS.length - 1];
+  const backdrop = $('#round-modal');
+  const body = $('#modal-body');
+  if (!round || !backdrop || !body) return;
+
+  const tag = String(round.id).padStart(2, '0');
+  setText('#modal-title', `${t('modalTitlePrefix')}${tag}${t('modalTitleSuffix')}`);
+
+  body.innerHTML = `
+    <div class="modal-candle-list">
+      ${round.candles.map((c) => {
+        const st = c.status === 'hit' ? t('stampLegendHit') : c.status === 'miss' ? t('stampLegendMiss') : t('stampLegendPending');
+        const pr = c.price !== null ? formatUsd(c.price) : '—';
+        return `
+          <div class="modal-candle ${c.status} mono">
+            <div class="modal-candle-top"><strong>H${String(c.index).padStart(2, '0')}</strong><span>${st}</span></div>
+            <div class="modal-candle-time">${c.hour}</div>
+            <div class="modal-candle-price">TWAP ${pr}</div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+
+  clearTimeout(state.modalTimer);
+  state.modalTimer = null;
+  state.lastModalTrigger = triggerEl || document.activeElement;
+  backdrop.hidden = false;
+  syncScrollLock();
+  document.addEventListener('keydown', handleModalKeydown);
+  requestAnimationFrame(() => {
+    if (!backdrop.hidden && state.modalTimer === null) backdrop.classList.add('is-open');
+  });
+  $('#modal-close')?.focus();
+}
+
+function closeRoundModal() {
+  const backdrop = $('#round-modal');
+  if (!backdrop || backdrop.hidden || state.modalTimer !== null) return;
+  backdrop.classList.remove('is-open');
+  document.removeEventListener('keydown', handleModalKeydown);
+  const finish = () => {
+    backdrop.hidden = true;
+    syncScrollLock();
+    state.modalTimer = null;
+    state.lastModalTrigger?.focus?.({ preventScroll: true });
+  };
+  if (prefersReducedMotion) finish();
+  else state.modalTimer = setTimeout(finish, 180);
+}
+
+/* ==========================================================================
+   EVENTS & BOOT
+   ========================================================================== */
 function bindEvents() {
+  bindSandboxNavigation();
   document.querySelectorAll('[data-sandbox-preset]').forEach((preset) => {
     preset.addEventListener('click', () => {
       const qualified = Number(preset.dataset.sandboxPreset);
       sandboxStamps.forEach((_, index) => { sandboxStamps[index] = index < qualified; });
-      renderSandbox();
+      renderSandbox(true);
     });
   });
-  $('#theme-toggle').addEventListener('click', () => {
+
+  $('#sandbox-reset')?.addEventListener('click', () => {
+    sandboxStamps.fill(false);
+    renderSandbox(true);
+  });
+
+  $('#theme-toggle')?.addEventListener('click', () => {
     state.theme = state.theme === 'dark' ? 'light' : 'dark';
     applyTheme();
   });
 
-  $('#lang-toggle').addEventListener('click', () => {
+  $('#lang-toggle')?.addEventListener('click', () => {
     state.lang = state.lang === 'zh' ? 'en' : 'zh';
     applyI18n();
   });
 
   $('#desktop-nav')?.querySelectorAll('a[data-section]').forEach((link) => {
-    link.addEventListener('click', () => {
-      updateNavIndicator(link.dataset.section);
-    });
+    link.addEventListener('click', () => updateNavActive(link.dataset.section));
   });
 
   const menuBtn = $('#mobile-menu-btn');
   const drawer = $('#mobile-drawer');
-  menuBtn.addEventListener('click', () => {
-    const open = drawer.hidden;
-    drawer.hidden = !open;
-    menuBtn.setAttribute('aria-expanded', String(open));
+  const closeDrawer = () => {
+    if (!drawer || drawer.hidden) return;
+    const restoreFocus = drawer.contains(document.activeElement);
+    drawer.hidden = true;
+    menuBtn?.setAttribute('aria-expanded', 'false');
+    syncScrollLock();
+    if (restoreFocus) menuBtn?.focus({ preventScroll: true });
+  };
+
+  menuBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!drawer) return;
+    if (!drawer.hidden) {
+      closeDrawer();
+      return;
+    }
+    drawer.hidden = false;
+    menuBtn.setAttribute('aria-expanded', 'true');
+    syncScrollLock();
+    drawer.querySelector('a')?.focus();
   });
 
-  drawer.querySelectorAll('a').forEach((link) => {
-    link.addEventListener('click', () => {
-      drawer.hidden = true;
-      menuBtn.setAttribute('aria-expanded', 'false');
-    });
+  drawer?.querySelectorAll('a').forEach((link) => link.addEventListener('click', closeDrawer));
+  window.matchMedia('(max-width: 980px)').addEventListener('change', (event) => {
+    if (!event.matches) closeDrawer();
   });
 
-  $('#obs-open-modal').addEventListener('click', (e) => openRoundModal(state.selectedRoundId, e.currentTarget));
-  $('#modal-close').addEventListener('click', closeRoundModal);
-  $('#round-modal').addEventListener('click', (e) => {
+  document.addEventListener('click', (e) => {
+    if (!drawer || drawer.hidden) return;
+    if (!drawer.contains(e.target) && !menuBtn?.contains(e.target)) closeDrawer();
+  });
+
+  $('#obs-open-modal')?.addEventListener('click', (e) => openRoundModal(state.selectedRoundId, e.currentTarget));
+  $('#modal-close')?.addEventListener('click', closeRoundModal);
+  $('#round-modal')?.addEventListener('click', (e) => {
     if (e.target === $('#round-modal')) closeRoundModal();
   });
+
   document.addEventListener('keydown', (e) => {
-    if ($('#round-modal').hidden) return;
-    if (e.key === 'Escape') closeRoundModal();
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      $('#modal-close').focus();
+    if (e.key === 'Escape') {
+      closeDrawer();
+      const modal = $('#round-modal');
+      if (modal && !modal.hidden) closeRoundModal();
     }
   });
 
   const stakeInput = $('#sim-stake');
-  stakeInput.min = String(PROTOCOL_META.minStake);
-  stakeInput.addEventListener('input', updateSimulator);
-  stakeInput.addEventListener('blur', () => {
-    if (stakeInput.valueAsNumber >= PROTOCOL_META.minStake) return;
-    stakeInput.value = String(PROTOCOL_META.minStake);
+  const assumedInput = $('#sim-assumed-reward');
+
+  const applyPrincipalValue = (val) => {
+    if (!stakeInput) return;
+    stakeInput.value = String(val);
+    if (state.simSelectedMult && assumedInput) {
+      assumedInput.value = String(Math.round(val * state.simSelectedMult));
+    }
     updateSimulator();
-  });
-  $('#sim-tier').addEventListener('change', updateSimulator);
-  $('#sim-weight-group').querySelectorAll('.seg-btn').forEach((btn) => {
+  };
+
+  if (stakeInput) {
+    stakeInput.min = String(PROTOCOL_SPECS.minStakeA9);
+    stakeInput.addEventListener('input', () => {
+      const n = readPrincipal(stakeInput);
+      if (state.simSelectedMult && assumedInput && n !== null) {
+        assumedInput.value = String(Math.round(n * state.simSelectedMult));
+      }
+      updateSimulator();
+    });
+  }
+
+  document.querySelectorAll('[data-stake-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      $('#sim-weight-group').querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('is-active'));
-      btn.classList.add('is-active');
-      state.simWeight = Number(btn.dataset.weight) || 2.0;
-      updateSegIndicator();
+      const val = Number(btn.dataset.stakePreset) || 10000;
+      applyPrincipalValue(val);
+    });
+  });
+
+  $('#sim-stake-reset')?.addEventListener('click', () => applyPrincipalValue(10000));
+
+  if (assumedInput) {
+    assumedInput.addEventListener('input', () => {
+      state.simSelectedMult = null;
+      updateSimulator();
+    });
+    assumedInput.addEventListener('blur', () => {
+      const principal = readPrincipal(stakeInput);
+      if (principal === null) return;
+      const capped = Math.min(principal * PROTOCOL_SPECS.maxRewardMultiplier, Math.max(0, Math.round(Number(assumedInput.value) || 0)));
+      assumedInput.value = String(capped);
+      updateSimulator();
+    });
+  }
+
+  document.querySelectorAll('[data-reward-mult]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mult = Number(btn.dataset.rewardMult) || 1;
+      state.simSelectedMult = mult;
+      const principal = readPrincipal(stakeInput);
+      if (assumedInput && principal !== null) assumedInput.value = String(Math.round(principal * mult));
       updateSimulator();
     });
   });
 
-  $('#back-to-top').addEventListener('click', () => {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+  const tierGroup = $('#sim-tier-group');
+  if (tierGroup) {
+    const tierBtns = Array.from(tierGroup.querySelectorAll('[data-tier]'));
+    tierBtns.forEach((btn, idx) => {
+      btn.addEventListener('click', () => applyUnlockTier(btn.dataset.tier));
+      btn.addEventListener('keydown', (e) => {
+        const last = tierBtns.length - 1;
+        const positions = {
+          ArrowRight: idx === last ? 0 : idx + 1,
+          ArrowDown: idx === last ? 0 : idx + 1,
+          ArrowLeft: idx === 0 ? last : idx - 1,
+          ArrowUp: idx === 0 ? last : idx - 1,
+          Home: 0,
+          End: last,
+        };
+        const next = tierBtns[positions[e.key]];
+        if (!next) return;
+        e.preventDefault();
+        applyUnlockTier(next.dataset.tier);
+        next.focus();
+      });
+    });
+  }
+
+  $('#sim-weight-group')?.querySelectorAll('.seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $('#sim-weight-group')?.querySelectorAll('.seg-btn').forEach((b) => {
+        b.classList.remove('is-active');
+        b.setAttribute('aria-pressed', 'false');
+      });
+      btn.classList.add('is-active');
+      btn.setAttribute('aria-pressed', 'true');
+      state.simRefundRatio = Number(btn.dataset.weight) || 0.95;
+      updateSimulator();
+    });
   });
 
-  window.addEventListener('resize', () => {
-    updateNavIndicator(state.activeNavSection);
-    updateSegIndicator();
+  $('#back-to-top')?.addEventListener('click', () => {
+    window.scrollTo({ top: 0, behavior: prefersReducedMotion ? 'auto' : 'smooth' });
   });
 }
 
+// 初始化巨型奖池与链上销毁计数（null 严禁伪造为 0，保持主网待同步空状态）
+const poolCounter = document.getElementById('pool-giant-num');
+if (poolCounter) {
+  poolCounter.dataset.countTarget = String(PROTOCOL_SPECS.rewardPoolA9);
+  poolCounter.textContent = `${PROTOCOL_SPECS.rewardPoolA9.toLocaleString('en-US')}${poolCounter.dataset.countSuffix || ''}`;
+}
 for (const [id, amount] of [
-  ['pool-giant-num', PROTOCOL_META.rewardPool],
-  ['burn-counter', PROTOCOL_META.confirmedBurned],
-  ['remain-counter', PROTOCOL_META.remainingSupply],
+  ['burn-counter', CHAIN_TELEMETRY.confirmedBurned],
+  ['remain-counter', CHAIN_TELEMETRY.remainingSupply],
 ]) {
   if (amount === null) continue;
   const counter = document.getElementById(id);
+  if (!counter) continue;
+  counter.classList.remove('is-pending');
+  counter.removeAttribute('data-i18n');
   counter.dataset.countTarget = String(amount);
-  counter.textContent = `${amount.toLocaleString('en-US')}${counter.dataset.countSuffix}`;
-}
-
-if (PROTOCOL_META.confirmedBurned !== null) {
-  const fill = $('#burn-ratio-fill');
-  fill.style.width = `${PROTOCOL_META.confirmedBurned / PROTOCOL_META.totalSupply * 100}%`;
-  fill.parentElement.hidden = false;
+  counter.textContent = `${amount.toLocaleString('en-US')}${counter.dataset.countSuffix || ''}`;
 }
 
 bindEvents();
+
+const miniAppHref = 'https://app.a9.lat/';
+const miniAppEntry = referralUrl(miniAppHref);
+document.querySelectorAll('a[href^="./redpaper/"]').forEach((el) => {
+  el.setAttribute('href', referralUrl(el.getAttribute('href')));
+});
+document.querySelectorAll('[data-miniapp-cta]').forEach((el) => {
+  el.setAttribute('href', miniAppEntry);
+  el.setAttribute('target', '_blank');
+  el.setAttribute('rel', 'noopener noreferrer');
+});
+
+// Hydrate official community & legal links from a9.json with resilient fallback
+const footerNav = document.querySelector('.footer-nav');
+if (footerNav && !footerNav.dataset.officialLinksMounted) {
+  footerNav.dataset.officialLinksMounted = '1';
+  const mountedHrefs = new Set();
+  const appendLink = (href, label, i18nKey = null) => {
+    if (mountedHrefs.has(href)) return;
+    mountedHrefs.add(href);
+    const a = document.createElement('a');
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    if (i18nKey) a.setAttribute('data-i18n', i18nKey);
+    a.textContent = label;
+    footerNav.appendChild(a);
+  };
+  appendLink(`${miniAppHref}terms.html`, t('footerTerms'), 'footerTerms');
+  appendLink(`${miniAppHref}privacy.html`, t('footerPrivacy'), 'footerPrivacy');
+  fetch('./a9.json')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((meta) => {
+      if (!meta || !Array.isArray(meta.social)) return;
+      meta.social.forEach((url) => {
+        if (typeof url !== 'string') return;
+        const label = url.includes('t.me/') ? 'Telegram' : url.includes('x.com/') ? 'X (@A9_Ton)' : 'Community';
+        appendLink(url, label);
+      });
+    })
+    .catch(() => {});
+}
+
 applyI18n();
 setupDataAwakening();
 setupScrollSpy();
-attachSubtleTilt($('#focal-art'), 7);

@@ -1,323 +1,643 @@
-import { portfolioPanel } from './wealthverse.js';
 /**
- * 我的 / 资产 / 结算页
- * 顺序：可领取金额与操作 → 参与中 / 待解锁奖励与下一步 → 凭证 / 海报 / 设置。
- * 金额未知显示明确状态；真实的零值显示为 0，不再用演示数字替代。
+ * 我的 / 资产 / 结算 / 凭证 / 账本 / 记录页（5e 极简重构）
+ * - 我的主页：资产主卡 + 唯一领取主按钮 + 一张 4 项列表卡（记录 / 规则与透明 / 设置 / 语言与主题），首屏 ≤ 4 块、全页 ≤ 8 块
+ * - /proof 凭证详情：清除跨界 12H 冲价雷达盘，改为 1 行指向 #/round 的轻链接，清除全部 StakeTicket 工程词
+ * - 严格遵循 Demo / Live 模式隔离，绝不把 null 当 0，也不混用演示与真实只读数据
  */
 
 import { store } from '../store.js';
 import { config } from '../config.js';
-import { demoTxHash } from '../demo-data.js';
-import { A9Haptic } from '../tma.js';
-import { formatNum, showToast, copyText, mountSlider, renderCorridorRadar, bindCorridorRadarEvents, animateSlotCounter, openChoiceSheet, openModal, closeModal } from '../components.js';
+import { A9Haptic, A9TMA } from '../tma.js';
+import { A9Audio } from '../audio.js';
+import { escapeHtml, formatNum, showToast, copyText, openModal, closeModal, openChoiceSheet, openActionSheet } from '../components.js';
+import { renderNintendoGateIcon } from '../paper-art.js';
 import { renderProofFlexPoster, renderStoryPoster, downloadPosterPng } from '../poster.js';
 import { openXShareSheet, triggerStoryShare } from '../share.js';
 import { icon } from '../icons.js';
-import { L } from '../i18n.js';
+import { L, LANGUAGES } from '../i18n.js';
 import { tonConnect } from '../tonconnect.js';
+import { hasWalletSession, fetchUserPortfolio, fetchPromoBalance, fetchPredictionUser, fetchPresaleOrders, fetchMyStakeReferrals, getEffectiveUserId, formatRoundA9, formatPromoReward, parseA9InputToRaw, rawToA9, serverNowMs } from '../data.js';
+import { deriveRoundUiState, deriveTicketRoundStatusLabel } from '../round-state.js';
+import { renderMyRewardsPage } from './rewards.js';
+import { buildTonviewerUrl } from '../tx-ux.js';
 
-const amountOrDash = (v, suffix = '') => (v === null || v === undefined ? L('未获取', 'Unavailable') : `${formatNum(v)}${suffix}`);
-
-export function renderProfileHome(root, navigate) {
-  if (!config.isDemo) { root.replaceChildren(); portfolioPanel(root); return; }
-  const { user, certificates } = store.state;
-  const round = store.state.round;
-  const isEmpty = user.profileMode === 'empty';
-  const unknown = !user.connected && !config.isDemo;
-  const modePill = `<button class="pill-trigger neutral" id="btn-profile-mode" type="button">${isEmpty ? L('空态', 'Empty') : L('持仓', 'Vault')} ${icon('chevronDown', 12)}</button>`;
-
-  if (isEmpty && !unknown) {
-    root.innerHTML = `
-      <div class="col-gap anim-page-enter">
-        <div class="card card-hero">
-          <div class="row-between" style="margin-bottom:8px;">
-            <span class="num-xs text-muted">${user.shortAddress || L('未连接钱包', 'Wallet not connected')}</span>
-            ${modePill}
-          </div>
-          <div class="empty-state" style="padding:18px 8px 8px;">
-            <div class="icon-badge" style="width:48px;height:48px;border-radius:12px;">${icon('wallet', 24)}</div>
-            <div style="font-size:17px;font-weight:700;margin-top:4px;">${L('还没有持仓与收益', 'No Active Position Yet')}</div>
-            <div class="text-sec" style="font-size:12px;max-width:260px;">${L('最低 10 TON 即可参与，达标后按权重瓜分本轮奖励。', 'Join from 10 TON; rewards are shared by weight if the round passes.')}</div>
-            <button class="btn btn-primary" style="margin-top:10px;" data-nav="/challenge/confirm">${icon('bolt', 16)} ${L('立即参与', 'Stake Now')}</button>
-            <button class="btn btn-secondary" data-nav="/internal/market">${icon('swap', 15)} ${L('内盘购买 A9', 'Presale Swap')}</button>
-          </div>
-        </div>
-        <div class="grid-2">
-          <button class="cmd-tile" data-nav="/team/invite"><span class="icon-badge amber">${icon('qr', 15)}</span><span>${L('海报', 'Poster')}</span></button>
-          <button class="cmd-tile" data-nav="/settings"><span class="icon-badge">${icon('settings', 15)}</span><span>${L('设置', 'Settings')}</span></button>
-        </div>
-      </div>
-    `;
-  } else {
-    const claimable = unknown ? null : (user.a9Claimable || 0);
-    const hasClaim = claimable !== null && claimable > 0;
-
-    root.innerHTML = `
-      <div class="col-gap anim-page-enter">
-        ${unknown ? `
-          <div class="card row-between" style="border-color:var(--gold-border);">
-            <div>
-              <div class="row-start" style="font-weight:600;">${icon('shieldAlert', 15, 'text-gold')} ${L('未连接钱包，金额不可读取', 'Wallet not connected')}</div>
-              <div class="num-xs text-muted" style="margin-top:3px;">${L('连接后显示可领取、参与中与待解锁奖励', 'Connect to view claimable, active and locked rewards')}</div>
-            </div>
-            <button class="btn btn-primary btn-sm" id="profile-connect">${L('连接', 'Connect')}</button>
-          </div>
-        ` : `
-          <div class="card card-hero vault-claim">
-            <div class="row-between" style="margin-bottom:10px;">
-              <span class="chip chip-gold">${user.tonBalance === null ? L('TON 余额未知', 'TON balance unknown') : `${formatNum(user.tonBalance, 2)} TON`}</span>
-              ${modePill}
-            </div>
-            <div class="num-xs text-muted">${L('当前可领取', 'Claimable Now')}</div>
-            <div class="num-hero" style="margin-top:4px;"><span id="a9-claim-num">${formatNum(claimable)}</span> <span class="num-md text-green">A9</span></div>
-            <div class="num-xs text-sec" style="margin:4px 0 12px;">${hasClaim ? L('达标结算后确认的实际可领金额', 'Actual claimable confirmed at settlement') : L('当前无待领取金额', 'Nothing claimable right now')}</div>
-            ${hasClaim ? `
-              ${store.fundsEnabled ? `<div id="profile-quick-slider"></div>` : `<div class="card row-between" style="border-color:var(--gold-border);"><span class="num-xs text-sec">${L('真实只读模式：当前仅支持查看，暂未开放凭证领取签名', 'Live read-only: claiming and wallet signing are currently disabled')}</span><button class="btn btn-secondary btn-sm" data-nav="/claim">${L('查看', 'View')}</button></div>`}
-            ` : `
-              <button class="btn btn-secondary" data-nav="/records">${icon('clock', 15)} ${L('查看奖励明细', 'View Ledger')}</button>
-            `}
-          </div>
-        `}
-
-        <div class="card">
-          <div class="card-header"><div class="card-title">${icon('shieldCheck', 16)} ${L('凭证收藏册','Ticket collection')}</div><span>${certificates.length}</span></div>
-          <nav class="ticket-tabs" aria-label="${L('筛选凭证','Filter tickets')}">${[['all',L('全部','All')],['observation',L('观察中','Observing')],['settled',L('已结算','Settled')]].map(([value,label])=>`<button type="button" data-ticket-filter="${value}" aria-pressed="${value==='all'}">${label}</button>`).join('')}</nav>
-          <p class="ticket-empty" hidden>${L('此状态暂无凭证','No tickets in this state')}</p>
-          ${certificates.length === 0
-            ? `<div class="empty-state" style="padding:14px;"><div class="num-xs text-muted">${L('暂无参与中的质押', 'No active stake')}</div><button class="btn btn-primary btn-sm" style="margin-top:8px;" data-nav="/challenge">${L('去参与', 'Join')}</button></div>`
-            : certificates.map(c => `
-              <div class="list-row clickable collectible-ticket" data-ticket-state="${c.status}" data-nav="/proof/${c.id}"><img src="./assets/wealthverse/game/scroll.webp" alt="">
-                <div><div class="num-sm">#${c.id}</div><div class="num-xs text-muted">${L('第', 'R')} ${c.round} ${L('轮', '')} · ${formatNum(c.stakeTon)} TON</div></div>
-                <div style="text-align:right;"><div class="num-xs text-muted">${L('预计奖励','Est. reward')}</div><div class="num-sm text-green">${formatNum(c.estRewardA9)} A9</div><span class="chip ${c.status === 'settled' ? 'chip-green' : 'chip-gold'}" style="height:17px;font-size:9px;">${c.status === 'settled' ? L('已结算', 'Settled') : L('观察中', 'Observing')}</span></div>
-              </div>
-            `).join('')}
-        </div>
-
-        <div class="card">
-          <div class="card-header"><div class="card-title">${icon('lock', 15, 'text-gold')} ${L('待解锁奖励', 'Locked Rewards')}</div></div>
-          <div class="metric-strip cols-2" style="margin-top:0;">
-            <div class="metric-cell"><span class="num-xs text-muted">${L('待解锁', 'Vesting')}</span><span class="num-md">${unknown ? L('—', '—') : formatNum(user.a9Locked)} A9</span></div>
-            <div class="metric-cell"><span class="num-xs text-muted">${L('下一步', 'Next step')}</span><span class="num-xs text-sec">${L('任一后续轮达标后线性解锁', 'Unlocks on a later passing round')}</span></div>
-          </div>
-        </div>
-
-        <div class="grid-4">
-          <button class="cmd-tile" data-nav="/proof"><span class="icon-badge orange">${icon('shieldCheck', 16)}</span><span>${L('凭证', 'Proof')}</span></button>
-          <button class="cmd-tile" data-nav="/ledger"><span class="icon-badge emerald">${icon('receipt', 16)}</span><span>${L('明细', 'Ledger')}</span></button>
-          <button class="cmd-tile" data-nav="/renew"><span class="icon-badge sky">${icon('refresh', 16)}</span><span>${L('续期', 'Renew')}</span></button>
-          <button class="cmd-tile" data-nav="/settings"><span class="icon-badge">${icon('settings', 16)}</span><span>${L('设置', 'Config')}</span></button>
-        </div>
-      </div>
-    `;
-
-    root.querySelector('.ticket-tabs')?.addEventListener('click', e=>{
-      const button=e.target.closest('[data-ticket-filter]');
-      if (!button) return;
-      const filter=button.dataset.ticketFilter;
-      let visible=0;
-      root.querySelectorAll('[data-ticket-state]').forEach(ticket=>{
-        ticket.hidden=filter!=='all' && ticket.dataset.ticketState!==filter;
-        if(!ticket.hidden) visible++;
-      });
-      root.querySelectorAll('[data-ticket-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
-      root.querySelector('.ticket-empty').hidden=visible>0 || certificates.length===0;
-    });
-    if (hasClaim) {
-      animateSlotCounter(root.querySelector('#a9-claim-num'), claimable, { duration: 420 });
-    }
-    const sliderEl = root.querySelector('#profile-quick-slider');
-    if (sliderEl) {
-      mountSlider(sliderEl, {
-        label: L(`右滑领取 ${formatNum(claimable)} A9`, `Slide to Claim ${formatNum(claimable)} A9`),
-        onConfirm: () => {
-          const amt = store.claimRewards();
-          showToast(L(`已提取 ${formatNum(amt)} A9`, `Claimed ${formatNum(amt)} A9`));
-          renderProfileHome(root, navigate);
-        }
-      });
-    }
-    const connectBtn = root.querySelector('#profile-connect');
-    if (connectBtn) connectBtn.onclick = () => tonConnect.openConnectModal(() => renderProfileHome(root, navigate));
-  }
-
-  const modeBtn = root.querySelector('#btn-profile-mode');
-  if (modeBtn) {
-    modeBtn.onclick = () => openChoiceSheet({
-      title: L('切换资产视图状态', 'Switch Vault State'),
-      selected: user.profileMode,
-      options: [
-        { value: 'active', label: L('持仓与待领态', 'Active Vault'), sub: L('展示余额、待领与凭证', 'Balance, claimable & proofs') },
-        { value: 'empty',  label: L('新用户空状态', 'Empty State'),  sub: L('展示零门槛新手引导', 'Onboarding state') }
-      ],
-      onSelect: (val) => {
-        store.update(s => { s.user.profileMode = val; });
-        renderProfileHome(root, navigate);
-      }
-    });
-  }
+function renderMiniBarcode() {
+  const bars = [2, 1, 3, 1, 2, 2, 1, 3, 1, 2];
+  return `<span class="receipt-barcode" aria-hidden="true">${bars.map((w) => `<i style="width:${w}px;"></i>`).join('')}</span>`;
 }
 
-export function renderClaimPage(root) {
-  const { user } = store.state;
-  const claimable = config.isDemo ? user.a9Claimable : null;
+function parseA9Number(str) {
+  const m = String(str || '').replace(/,/g, '').match(/-?\d+(\.\d+)?/);
+  return m ? Number(m[0]) : 0;
+}
 
-  if (!config.isDemo || !store.fundsEnabled) {
-    root.innerHTML = `
-      <div class="col-gap anim-page-enter">
-        <div class="card card-hero">
-          <div class="row-between" style="margin-bottom:8px;">
-            <span class="num-xs text-muted">${L('当前可领取', 'Claimable Now')}</span>
-            <span class="chip chip-muted">${L('只读模式', 'READ-ONLY')}</span>
+let profileRenderSeq = 0;
+
+function formatA9Amount(val) {
+  if (val === null || val === undefined || !Number.isFinite(Number(val))) {
+    return '—';
+  }
+  return `${Number(val).toLocaleString('en-US', { maximumFractionDigits: 9 })} A9`;
+}
+
+function walletAmountRaw(value) {
+  return /^\d+$/.test(String(value)) ? BigInt(value) : null;
+}
+
+function demoWalletAmountRaw(value) {
+  return value == null ? null : parseA9InputToRaw(Number(value).toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 9 }));
+}
+
+function getActiveThemeMode() {
+  if (store.state.settings.themeMode === 'dark') return 'dark';
+  if (typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'dark') return 'dark';
+  return 'light';
+}
+
+function renderProfileSwitchView({
+  hasWallet = false,
+  availableRaw = null,
+  gramBalance = null,
+  roundClaimableRaw = null,
+  promoClaimableRaw = null,
+  roundLockedRaw = null,
+  predPendingRaw = null,
+  certsCount = null,
+  loading = false,
+  claimError = false,
+  predError = false,
+  isLive = false,
+} = {}) {
+  const gramText = (gramBalance !== null && gramBalance !== undefined && Number.isFinite(Number(gramBalance)))
+    ? `${Number(gramBalance).toLocaleString('en-US', { maximumFractionDigits: 9 })} GRAM`
+    : '—';
+
+  const isReadOnlyLive = isLive && !store.fundsEnabled;
+  const assetBadge = !hasWallet
+    ? `<span class="chip chip-amber">${L('未连接', 'Unlinked')}</span>`
+    : loading
+      ? `<span class="chip chip-muted">${L('读取中', 'Syncing')}</span>`
+      : isReadOnlyLive
+        ? `<span class="chip chip-muted">${L('只读', 'Read-Only')}</span>`
+        : '';
+
+  const assetMainHtml = !hasWallet
+    ? `<div class="sw-asset-main text-muted" style="font-size:20px;">${L('未连接钱包', 'Wallet Not Connected')}</div>`
+    : availableRaw !== null
+      ? `<div class="sw-asset-main">${formatRoundA9(availableRaw).slice(0, -3)} <span class="sw-asset-main-unit">A9</span></div>`
+      : `<div class="sw-asset-main">${loading ? '…' : '—'}</div>`;
+
+  // 严格防假 0：轮次可领取独立展示，历史推广余额单独以只读行展示，绝不混入可领取或阻断轮次展示
+  const roundClaimableDisplayRaw = hasWallet && !loading && !claimError && roundClaimableRaw !== null
+    ? roundClaimableRaw
+    : null;
+  const hasLegacyPromo = hasWallet && !loading && promoClaimableRaw !== null && promoClaimableRaw > 0n;
+
+  const amountDisplay = (raw) => raw === null && loading ? '…' : formatRoundA9(raw);
+  const claimableDisplay = hasWallet ? amountDisplay(roundClaimableDisplayRaw) : '—';
+  const lockedDisplay = hasWallet ? amountDisplay(roundLockedRaw) : '—';
+  const pendingDisplay = amountDisplay(predPendingRaw);
+
+  const curLangObj = LANGUAGES.find((l) => l.code === store.state.settings.language) || LANGUAGES[0];
+  const curThemeLabel = getActiveThemeMode() === 'dark' ? L('暗夜', 'Dark') : L('亮色', 'Light');
+  const langShortLabel = curLangObj.code === 'zh-CN' ? '中文' : 'EN';
+  const recordsBadge = (certsCount !== null && certsCount !== undefined && Number.isFinite(Number(certsCount)))
+    ? L(`${formatNum(certsCount)} 张凭证`, `${formatNum(certsCount)} passes`)
+    : '';
+
+  const primaryCtaHtml = !hasWallet
+    ? `<button type="button" class="btn btn-primary" id="profile-asset-connect">${icon('wallet', 15)} ${L('连接钱包', 'Connect Wallet')}</button>`
+    : `<a class="btn btn-primary" id="profile-claim-cta" href="#/rewards">${icon('trophy', 15)} ${L('查看奖励', 'View rewards')} ›</a>`;
+
+  return `
+    <div class="col-gap anim-page-enter" id="profile-home-root">
+      <section class="sw-asset-card" id="profile-asset-card">
+        <span class="sw-asset-accent" aria-hidden="true"></span>
+        <div class="sw-asset-body" style="gap:10px;">
+          <div class="row-between" style="gap:8px;">
+            <span class="sw-section-label profile-asset-label">${L('可用 A9 余额', 'Available A9')}</span>
+            ${assetBadge}
           </div>
-          <div class="num-hero" style="margin-top:4px;">${claimable === null ? L('未获取', 'Unavailable') : formatNum(claimable)} <span class="num-md text-green">A9</span></div>
+          ${assetMainHtml}
+          <div class="num-xs text-muted mono profile-gas-balance">${L('钱包 Gas 余额', 'Wallet gas')} <b>${escapeHtml(gramText)}</b></div>
+          <div class="check-list profile-asset-details">
+            <div class="check-row">
+              <span class="text-sec">${L('轮次可领取', 'Round Claimable')}</span>
+              <b class="mono ${roundClaimableDisplayRaw > 0n ? 'text-green' : 'text-sec'}" id="profile-round-claimable">${claimableDisplay}</b>
+            </div>
+            ${predPendingRaw > 0n ? `<div class="check-row">
+              <span class="text-sec">${L('历史待激活 A9（只读）', 'Historical Pending A9 (Read-Only)')}</span>
+              <span class="mono text-sec">${pendingDisplay}</span>
+            </div>` : ''}
+            <div class="check-row">
+              <span class="text-sec">${L('解锁中（14 天）', 'Unlocking (14D)')}</span>
+              <span class="mono">${lockedDisplay}</span>
+            </div>
+            ${hasLegacyPromo ? `
+              <div class="check-row" id="profile-legacy-promo-row">
+                <span class="text-sec">${L('历史推广余额（只读）', 'Historical Promo (Read-Only)')}</span>
+                <span class="mono text-muted">${formatRoundA9(promoClaimableRaw)}</span>
+              </div>
+            ` : ''}
+          </div>
+          ${claimError || predError ? `
+            <div class="row-between num-xs text-red" role="alert">
+              <span>${L('部分资产数据读取失败', 'Some asset data failed to load')}</span>
+              <button type="button" class="sw-retry-link" data-profile-retry="1">${L('重试', 'Retry')}</button>
+            </div>
+          ` : ''}
+          ${primaryCtaHtml}
         </div>
-        <div class="card" id="live-readonly-claim-notice" style="border-color:var(--gold-border);">
-          <div class="row-start" style="font-weight:600;margin-bottom:4px;">${icon('shieldAlert', 15, 'text-gold')} ${L('真实只读模式 · 暂未开放领取签名', 'Live Read-Only · Claiming Disabled')}</div>
-          <div class="num-xs text-sec" style="line-height:1.5;">${L('当前真实模式处于只读验收阶段，凭证领取与钱包签名暂未开放，请等待主网验收完成后开放。', 'Live mode is currently read-only; StakeTicket claim signing will open after mainnet acceptance.')}</div>
-        </div>
-        <button class="btn btn-secondary" id="btn-claim-readonly" type="button">${icon('lock', 15)} ${L('真实模式只读 · 暂未开放领取', 'Read-Only Mode · Claim Disabled')}</button>
-        <button class="btn btn-secondary" data-nav="/profile">${icon('arrowLeft', 15)} ${L('返回我的', 'Back to Vault')}</button>
+      </section>
+
+      <div class="sw-menu-group" id="profile-main-menu">
+        <a class="sw-menu-row" href="#/records">
+          <span class="sw-row-icon is-red" aria-hidden="true">${icon('receipt', 16)}</span>
+          <div class="sw-menu-left">
+            <span class="sw-menu-title">${L('记录', 'Records')}</span>
+            <span class="sw-menu-sub">${L('闯关凭证、宝箱小票与收支账本', 'Quest passes, chest receipts & ledger')}</span>
+          </div>
+          <div class="sw-menu-right">
+            ${recordsBadge ? `<span class="sw-menu-amount is-muted" style="white-space:nowrap;">${escapeHtml(recordsBadge)}</span>` : ''}
+            <span class="sw-menu-arrow" aria-hidden="true">›</span>
+          </div>
+        </a>
+        <a class="sw-menu-row" href="#/rules">
+          <span class="sw-row-icon is-green" aria-hidden="true">${icon('book', 16)}</span>
+          <div class="sw-menu-left">
+            <span class="sw-menu-title">${L('规则与透明', 'Rules & Transparency')}</span>
+            <span class="sw-menu-sub">${L('规则说明、费用明细与合约地址', 'Rules, fees & contract addresses')}</span>
+          </div>
+          <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+        </a>
+        <a class="sw-menu-row" href="#/settings">
+          <span class="sw-row-icon is-muted" aria-hidden="true">${icon('settings', 16)}</span>
+          <div class="sw-menu-left">
+            <span class="sw-menu-title">${L('设置', 'Settings')}</span>
+            <span class="sw-menu-sub">${L('通知提醒、音效、震动与钱包管理', 'Alerts, audio, haptics & wallet')}</span>
+          </div>
+          <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+        </a>
+        <button type="button" class="sw-menu-row" id="profile-lang-theme-row">
+          <span class="sw-row-icon is-blue" aria-hidden="true">${icon('globe', 16)}</span>
+          <div class="sw-menu-left">
+            <span class="sw-menu-title">${L('语言与主题', 'Language & Theme')}</span>
+          </div>
+          <div class="sw-menu-right">
+            <span class="sw-menu-amount" style="white-space:nowrap;">${escapeHtml(`${langShortLabel} · ${curThemeLabel}`)}</span>
+            <span class="sw-menu-arrow" aria-hidden="true">›</span>
+          </div>
+        </button>
       </div>
-    `;
-    const roBtn = root.querySelector('#btn-claim-readonly');
-    if (roBtn) {
-      roBtn.onclick = () => {
-        A9Haptic.warning();
-        showToast(L('真实模式当前为只读验收阶段，暂未开放凭证领取签名', 'Live mode is read-only; claim signing is disabled'), 'amber');
-      };
+    </div>
+  `;
+}
+
+function bindProfileLangThemeAction(root, navigate) {
+  const row = root.querySelector('#profile-lang-theme-row');
+  if (!row) return;
+  row.onclick = () => {
+    const curTheme = getActiveThemeMode();
+    const curLangObj = LANGUAGES.find((l) => l.code === store.state.settings.language) || LANGUAGES[0];
+    openActionSheet({
+      title: L('语言与主题', 'Language & Theme'),
+      subtitle: L('即时生效并保存在本地偏好', 'Applies immediately to local preferences'),
+      items: [
+        {
+          icon: curTheme === 'dark' ? 'moon' : 'sun',
+          tone: 'is-amber',
+          label: L('切换主题', 'Theme'),
+          sub: L('雪白亮色 / 石墨暗夜', 'Crisp Light / Switch Dark'),
+          badge: curTheme === 'dark' ? L('石墨暗夜', 'Dark') : L('雪白亮色', 'Light'),
+          keepOpen: true,
+          onSelect: () => openChoiceSheet({
+            title: L('选择界面主题', 'Select Theme'),
+            selected: getActiveThemeMode(),
+            options: [
+              { value: 'light', icon: 'sun', tone: 'is-amber', label: L('雪白亮色', 'Crisp Light'), sub: L('任天堂红白日间配色', 'Nintendo light theme') },
+              { value: 'dark', icon: 'moon', tone: 'is-blue', label: L('石墨暗夜', 'Switch Dark'), sub: L('OLED 深石墨夜间配色', 'Switch OLED dark theme') },
+            ],
+            onSelect: (mode) => {
+              if (mode === getActiveThemeMode()) return;
+              store.update((s) => { s.settings.themeMode = mode; });
+              if (typeof document !== 'undefined' && document.documentElement) {
+                document.documentElement.dataset.theme = mode;
+              }
+              import('../app.js').then((m) => {
+                m.applyTheme?.(mode);
+                m.renderCurrentRoute?.();
+              }).catch(() => renderProfileHome(root, navigate));
+              showToast(mode === 'dark' ? L('已切换石墨暗夜主题', 'Switched to Switch Dark') : L('已切换雪白亮色主题', 'Switched to Crisp Light'));
+            },
+          }),
+        },
+        {
+          icon: 'globe',
+          tone: 'is-blue',
+          label: L('切换语言', 'Language'),
+          sub: L('实时切换中英文', 'Switch Chinese / English'),
+          badge: curLangObj.label,
+          keepOpen: true,
+          onSelect: () => openChoiceSheet({
+            title: L('选择界面语言', 'Select Language'),
+            selected: store.state.settings.language,
+            options: LANGUAGES.map((l) => ({ value: l.code, icon: 'globe', tone: 'is-blue', label: l.label, sub: l.sub })),
+            onSelect: (code) => {
+              store.update((s) => { s.settings.language = code; });
+              showToast(`${L('已切换语言', 'Language')}: ${code}`);
+              import('../app.js').then((m) => m.renderCurrentRoute?.()).catch(() => renderProfileHome(root, navigate));
+            },
+          }),
+        },
+      ],
+    });
+  };
+}
+
+export function renderProfileHome(root, navigate) {
+  if (!config.isDemo) {
+    const seq = ++profileRenderSeq;
+    const u = store.state.user;
+    const addr = u.address || null;
+    const uid = getEffectiveUserId(u);
+    const roundId = store.state.round?.currentRound || null;
+
+    const paintLive = (state) => {
+      if (seq !== profileRenderSeq || !root.isConnected) return;
+      root.innerHTML = renderProfileSwitchView({
+        ...state,
+        hasWallet: Boolean(store.state.user.address),
+        gramBalance: store.state.user.tonBalance,
+        isLive: true,
+      });
+      const connBtn = root.querySelector('#profile-asset-connect');
+      if (connBtn) connBtn.onclick = () => tonConnect.openConnectModal(() => renderProfileHome(root, navigate));
+      bindProfileLangThemeAction(root, navigate);
+      root.querySelectorAll('[data-profile-retry]').forEach((btn) => {
+        btn.onclick = () => {
+          A9Haptic.light();
+          renderProfileHome(root, navigate);
+        };
+      });
+    };
+
+    paintLive({ loading: Boolean(addr || uid) });
+
+    if (addr || uid) {
+      Promise.allSettled([
+        addr ? fetchUserPortfolio(addr) : Promise.resolve(null),
+        addr ? fetchPromoBalance(addr) : Promise.resolve(null),
+        uid ? fetchPredictionUser(uid, roundId) : Promise.resolve(null),
+      ]).then(([portRes, promoRes, predRes]) => {
+        if (seq !== profileRenderSeq || !root.isConnected || store.state.user.address !== addr) return;
+        const portData = portRes.status === 'fulfilled' ? portRes.value : null;
+        const promoData = promoRes.status === 'fulfilled' ? promoRes.value : null;
+        const predData = predRes.status === 'fulfilled' ? predRes.value : null;
+
+        const portErr = Boolean(addr && (portRes.status === 'rejected' || portData?.ticketsAvailable === false));
+        const predErr = Boolean(uid && predRes.status === 'rejected');
+
+        const availableRaw = portData?.balanceAvailable !== false ? walletAmountRaw(portData?.a9BalanceRaw) : null;
+        const tickets = Array.isArray(portData?.tickets) ? portData.tickets : [];
+
+        paintLive({
+          availableRaw,
+          roundClaimableRaw: walletAmountRaw(portData?.claimableRaw),
+          promoClaimableRaw: walletAmountRaw(promoData?.claimableRaw),
+          roundLockedRaw: walletAmountRaw(portData?.lockedRaw),
+          predPendingRaw: walletAmountRaw(predData?.pendingActivationRaw),
+          certsCount: portData?.ticketsAvailable ? tickets.length : null,
+          loading: false,
+          claimError: portErr,
+          predError: predErr,
+        });
+      });
     }
     return;
   }
 
-  let claimedAmount = 0;
-  const paint = () => {
-    if (claimedAmount > 0) {
-      const txHash = demoTxHash('EQC');
-      root.innerHTML = `
-        <div class="col-gap anim-page-enter">
-          <div class="card card-hero" style="text-align:center;padding:26px 14px;">
-            <div class="icon-badge neon" style="width:52px;height:52px;margin:0 auto 12px;border-radius:14px;">${icon('checkCircle', 28)}</div>
-            <div style="font-size:18px;font-weight:700;">${L('演示领取完成', 'Demo claim complete')}</div>
-            <div class="num-hero" style="margin:6px 0;">+${formatNum(claimedAmount)} <span class="num-md text-green">A9</span></div>
-            <div class="num-xs text-sec clickable" id="copy-claim-tx">${txHash} ${icon('copy', 12)}</div>
-            <div class="num-xs text-muted" style="margin-top:6px;">${L('演示哈希 · 非链上交易', 'Demo hash · not an on-chain tx')}</div>
-          </div>
-          <button class="btn btn-primary" data-nav="/ledger">${icon('receipt', 15)} ${L('查看收益明细', 'View Ledger')}</button>
-          <button class="btn btn-secondary" data-nav="/profile">${icon('arrowLeft', 15)} ${L('返回资产', 'Back to Vault')}</button>
-        </div>
-      `;
-      root.querySelector('#copy-claim-tx').onclick = () => copyText(txHash, L('已复制哈希', 'Copied Hash'));
-      return;
-    }
+  const { user, certificates } = store.state;
+  const isEmpty = user.profileMode === 'empty';
 
-    root.innerHTML = `
-      <div class="col-gap anim-page-enter">
-        <div class="card card-hero">
-          <div class="row-between" style="margin-bottom:8px;">
-            <span class="num-xs text-muted">${L('即刻可领 (20%)', 'Claimable Now (20%)')}</span>
-            <span class="chip chip-green">${L('演示', 'DEMO')}</span>
-          </div>
-          <div class="num-hero" id="claim-counter">${formatNum(claimable || 0)} A9</div>
-        </div>
-        ${claimable > 0
-          ? `<div id="claim-slider-mount"></div>`
-          : `<div class="card empty-state"><div class="num-sm text-sec">${L('当前无可领余额', 'Nothing to claim right now')}</div></div>`
-        }
-      </div>
-    `;
-    if (claimable > 0) {
-      animateSlotCounter(root.querySelector('#claim-counter'), claimable, { duration: 550, suffix: ' A9' });
-      mountSlider(root.querySelector('#claim-slider-mount'), {
-        label: L(`右滑提取 ${formatNum(claimable)} A9`, `Slide to Claim ${formatNum(claimable)} A9`),
-        onConfirm: async () => {
-          claimedAmount = store.claimRewards();
-          showToast(L(`已提取 ${formatNum(claimedAmount)} A9`, `Claimed ${formatNum(claimedAmount)} A9`));
-          paint();
-        }
-      });
-    }
-  };
-  paint();
+  root.innerHTML = renderProfileSwitchView({
+    hasWallet: Boolean(user.connected),
+    availableRaw: isEmpty ? 0n : demoWalletAmountRaw(user.a9Available),
+    gramBalance: isEmpty ? 0 : user.tonBalance,
+    roundClaimableRaw: isEmpty ? 0n : demoWalletAmountRaw(user.a9Claimable ?? 0),
+    promoClaimableRaw: isEmpty ? 0n : demoWalletAmountRaw(user.promoClaimableA9 ?? 0),
+    roundLockedRaw: isEmpty ? 0n : demoWalletAmountRaw(user.a9Locked ?? 0),
+    predPendingRaw: isEmpty ? 0n : (walletAmountRaw(store.state.prediction?.pendingActivationRaw) ?? 0n),
+    certsCount: isEmpty ? 0 : (certificates || []).length,
+    loading: false,
+    claimError: false,
+    predError: false,
+    isLive: false,
+  });
+
+  const connBtn = root.querySelector('#profile-asset-connect');
+  if (connBtn) connBtn.onclick = () => tonConnect.openConnectModal(() => renderProfileHome(root, navigate));
+  bindProfileLangThemeAction(root, navigate);
+}
+
+/** 历史 #/claim 兼容导出：统一委托至最终形态「我的奖励」（js/pages/rewards.js）。 */
+export function renderClaimPage(root, navigate, param, query = {}) {
+  return renderMyRewardsPage(root, navigate, param, query);
+}
+
+let proofRenderSeq = 0;
+
+function liveTicketStatusText(t) {
+  const ticketStage = deriveRoundUiState({ detail: { rawState: t?.roundState }, user: { connected: true }, serverNowMs: serverNowMs() }).stage;
+  if (t?.pending) return L('链上确认中', 'Pending');
+  if (t?.exited) return L('已提前解押', 'Early Exited');
+  if (t?.forfeited) return L('已 3 折急提', 'Instant Cashed Out');
+  if (ticketStage === 'stake') return L('24H 锁仓中', '24H Lock Open');
+  if (ticketStage === 'sealed') return L('已封盘 · 待冲价', 'Sealed · Awaiting Push');
+  if (ticketStage === 'charge') return L('12H 冲价中', '12H Push');
+  if (ticketStage === 'settling') return L('结算中', 'Settling');
+  if (ticketStage === 'failed') return t?.principalDone ? L('已领止损退本', 'Refunded') : L('可领止损退本', 'Stop-Loss Refund');
+  if (ticketStage === 'aborted') return t?.principalDone ? L('已全额退本', 'Refunded') : L('可领全额退本', '100% Refund');
+  if (t?.canClaim) return L('可领取', 'Claimable');
+  if (t?.principalDone) return Number(rawToA9(t?.lockedRemainingRaw) || 0) > 0 ? L('14 天解锁中', '14D Unlocking') : L('已全额领完', 'Fully Claimed');
+  if (ticketStage === 'unknown') return L('持有中', 'Active');
+  return deriveTicketRoundStatusLabel(t, null, serverNowMs());
 }
 
 export function renderProofDetail(root, navigate, certId) {
-  const cert = store.state.certificates.find(c => c.id === certId) || store.state.certificates[0];
+  if (config.isDemo && certId && !store.state.certificates.some(cert => cert.id === certId)) {
+    root.innerHTML = `<section class="card col-gap"><strong>${L('找不到该凭证', 'Ticket not found')}</strong><a class="btn btn-secondary" href="#/records?type=round">${L('返回凭证列表', 'Back to tickets')}</a></section>`;
+    return;
+  }
+  if (!config.isDemo) {
+    const seq = ++proofRenderSeq;
+    const addr = store.state.user.address || null;
+
+    const paintLive = ({ loading = false, error = false, data = null } = {}) => {
+      if (seq !== proofRenderSeq || !root.isConnected) return;
+      const tickets = (data?.tickets || []).filter(ticket => !certId || ticket.ticketAddress === certId);
+      if (certId && data?.ticketsAvailable && tickets.length === 0) {
+        root.innerHTML = `<section class="card col-gap"><strong>${L('找不到该凭证', 'Ticket not found')}</strong><a class="btn btn-secondary" href="#/records?type=round">${L('返回凭证列表', 'Back to tickets')}</a></section>`;
+        return;
+      }
+      const range = data?.ticketRange || null;
+      root.innerHTML = `
+        <div class="col-gap anim-page-enter">
+          <section class="card card-hero">
+            <div class="row-between" style="margin-bottom:6px;">
+              <span class="card-title">${icon('shieldCheck', 15, 'text-green')} ${L('我的链上闯关凭证', 'My On-Chain Passes')}</span>
+              ${tickets.length ? `<span class="chip chip-muted mono">${tickets.length}</span>` : ''}
+            </div>
+            <div class="num-xs text-sec" style="line-height:1.5;">
+              ${range && range.fromRound && range.toRound
+                ? L(`已扫描第 ${range.fromRound} 至第 ${range.toRound} 轮链上闯关凭证，点击任意凭证查看领奖与解锁详情。`, `Scanned Rounds ${range.fromRound}–${range.toRound} Quest Passes. Tap any pass to view claim & unlock details.`)
+                : L('连接 TON 钱包即可读取链上闯关凭证，点击直达我的奖励页查看详情。', 'Connect TON wallet to load on-chain Quest Passes and jump directly to My Rewards.')}
+            </div>
+          </section>
+
+          ${!addr ? `
+            <section class="card empty-state">
+              <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 34)}</span>
+              <div style="font-weight:900;font-size:15px;margin-top:4px;">${L('请先连接钱包', 'Connect Wallet First')}</div>
+              <div class="num-xs text-sec" style="max-width:250px;">${L('连接非托管 TON 钱包后即可查看各轮闯关凭证与解锁状态。', 'Connect your non-custodial TON wallet to view Quest Passes.')}</div>
+              <button class="btn btn-primary btn-sm" id="btn-proof-live-connect" style="margin-top:10px;" type="button">${L('连接钱包', 'Connect Wallet')}</button>
+            </section>
+          ` : loading ? `
+            <div class="sw-menu-group">
+              <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('正在读取链上凭证…', 'Loading on-chain passes…')}</span></div></div>
+            </div>
+          ` : error ? `
+            <div class="sw-menu-group">
+              <div class="sw-menu-error" role="alert">
+                <span>${L('读取失败', 'Read failed')}</span>
+                <button type="button" class="sw-retry-link" id="btn-proof-live-retry">${L('重试', 'Retry')}</button>
+              </div>
+            </div>
+          ` : tickets.length === 0 ? `
+            <section class="card empty-state">
+              <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 34)}</span>
+              <div style="font-weight:900;font-size:15px;margin-top:4px;">${L('暂无闯关凭证', 'No Quest Passes Yet')}</div>
+              <div class="num-xs text-sec" style="max-width:250px;">${L('完成任意一轮 A9 锁仓入场后，链上将自动铸造闯关凭证。', 'Lock A9 in any round to mint an on-chain Quest Pass.')}</div>
+              <a class="btn btn-primary btn-sm" style="margin-top:10px;" href="#/round">${icon('bolt', 14)} ${L('查看本轮闯关', 'View Current Round')}</a>
+            </section>
+          ` : `
+            <div>
+              <div class="sw-section-label">${L('全部凭证', 'All Passes')}</div>
+              <div class="sw-menu-group">
+                ${tickets.map((t) => {
+                  const amtA9 = rawToA9(t.amountRaw);
+                  const earlyA9 = rawToA9(t.earlyAmountRaw) ?? 0;
+                  const lateA9 = rawToA9(t.lateAmountRaw) ?? 0;
+                  const splitText = (earlyA9 > 0 && lateA9 > 0)
+                    ? L(`头矿 ${formatNum(earlyA9, 0)} / 普通 ${formatNum(lateA9, 0)}`, `First 6H ${formatNum(earlyA9, 0)} / Std ${formatNum(lateA9, 0)}`)
+                    : (earlyA9 > 0 ? L('头矿 6H · 5% 止损', 'First 6H · 5% SL') : L('普通 · 10% 止损', 'Standard · 10% SL'));
+                  const statusTxt = liveTicketStatusText(t);
+                  const href = t.ticketAddress ? `#/rewards?ticket=${encodeURIComponent(t.ticketAddress)}` : '#/rewards';
+                  return `
+                    <a class="sw-menu-row" href="${href}">
+                      <div class="sw-menu-left">
+                        <span class="sw-menu-title">${L(`第 ${escapeHtml(String(t.roundId ?? '—'))} 轮`, `Round #${escapeHtml(String(t.roundId ?? '—'))}`)} · ${escapeHtml(statusTxt)}</span>
+                        <span class="sw-menu-sub">${escapeHtml(splitText)}</span>
+                      </div>
+                      <div class="sw-menu-right">
+                        <span class="sw-menu-amount ${t.canClaim ? 'is-green' : ''}">${formatA9Amount(amtA9)}</span>
+                        <span class="sw-menu-arrow" aria-hidden="true">›</span>
+                      </div>
+                    </a>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          `}
+
+          <div class="sw-menu-group">
+            <a class="sw-menu-row" id="proof-round-progress-link" href="#/round">
+              <div class="sw-menu-left"><span class="sw-menu-title">${L('查看当前轮次进度', 'View Current Quest Progress')}</span></div>
+              <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+            </a>
+            <a class="sw-menu-row" href="#/rewards">
+              <div class="sw-menu-left"><span class="sw-menu-title">${L('前往我的奖励', 'Go to My Rewards')}</span></div>
+              <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+            </a>
+            <a class="sw-menu-row" href="#/profile">
+              <div class="sw-menu-left"><span class="sw-menu-title">${L('返回我的', 'Back to Me')}</span></div>
+              <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+            </a>
+          </div>
+        </div>
+      `;
+      const connBtn = root.querySelector('#btn-proof-live-connect');
+      if (connBtn) connBtn.onclick = () => tonConnect.openConnectModal(() => renderProofDetail(root, navigate, certId));
+      const retryBtn = root.querySelector('#btn-proof-live-retry');
+      if (retryBtn) retryBtn.onclick = () => renderProofDetail(root, navigate, certId);
+    };
+
+    if (!addr) {
+      paintLive({ loading: false });
+      return;
+    }
+    paintLive({ loading: true });
+    fetchUserPortfolio(addr)
+      .then((data) => {
+        if (seq !== proofRenderSeq || !root.isConnected || store.state.user.address !== addr) return;
+        paintLive({ loading: false, data, error: data?.ticketsAvailable === false });
+      })
+      .catch(() => {
+        if (seq !== proofRenderSeq || !root.isConnected || store.state.user.address !== addr) return;
+        paintLive({ loading: false, error: true });
+      });
+    return;
+  }
+
+  const certs = Array.isArray(store.state.certificates) ? store.state.certificates : [];
+  const cert = certId ? certs.find(c => c.id === certId) : certs[0];
   if (!cert) {
     root.innerHTML = `
       <div class="col-gap anim-page-enter">
-        <div class="card empty-state">
-          <div class="icon-badge orange" style="width:48px;height:48px;border-radius:14px;">${icon('shieldCheck', 22)}</div>
-          <div style="font-weight:700;font-size:15px;margin-top:4px;">${L('暂无质押凭证', 'No Certificate Yet')}</div>
-          <div class="num-xs text-muted" style="max-width:240px;">${L('完成任意一轮 TON 参与后，将自动铸造链上 SBT 质押凭证。', 'Complete any round stake to mint your on-chain SBT certificate.')}</div>
-          <button class="btn btn-primary btn-sm" style="margin-top:10px;" data-nav="/challenge/confirm">${icon('bolt', 14)} ${L('立即参与获取凭证', 'Stake to Mint')}</button>
+        <div class="card card-hero empty-state">
+          <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 34)}</span>
+          <div style="font-weight:900;font-size:16px;margin-top:4px;">${L('暂无闯关凭证', 'No Quest Pass Yet')}</div>
+          <div class="num-xs text-muted" style="max-width:250px;">${L('完成任意一轮 A9 锁仓入场后，将自动铸造链上 SBT 锁仓凭证。', 'Complete any round A9 lock entry to mint your on-chain SBT pass.')}</div>
+          <button class="btn btn-primary btn-sm" style="margin-top:10px;" data-nav="/challenge/confirm" type="button">${icon('bolt', 14)} ${L('立即入场获取凭证', 'Enter to Mint')}</button>
         </div>
-        <button class="btn btn-secondary" data-nav="/profile">${icon('arrowLeft', 15)} ${L('返回我的', 'Back')}</button>
+        <button class="btn btn-secondary" data-nav="/profile" type="button">${icon('arrowLeft', 15)} ${L('返回我的', 'Back to Me')}</button>
       </div>
     `;
     return;
   }
+
   const round = store.state.round;
-  const estLabel = cert.status === 'settled' ? L('实际 A9', 'Actual A9') : L('估算 A9', 'Est. A9');
+  const isSettled = cert.status === 'settled';
+  const estLabel = isSettled ? L('实际奖励', 'Confirmed reward') : L('奖励状态', 'Reward status');
+  const txHash = cert.txHash || 'PENDING';
+
+  const switcherHtml = certs.length > 1 ? `
+    <div class="seg-tabs" role="tablist" aria-label="${L('切换凭证', 'Switch pass')}">
+      ${certs.map((c) => {
+        const active = c.id === cert.id;
+        const tag = c.status === 'settled' ? `+${formatNum(c.estRewardA9)} A9` : L('待结算', 'Unsettled');
+        return `<button type="button" class="seg-tab ${active ? 'active' : ''}" data-pick-cert="${escapeHtml(c.id)}">R${c.round} · ${escapeHtml(tag)}</button>`;
+      }).join('')}
+    </div>
+  ` : '';
 
   root.innerHTML = `
     <div class="col-gap anim-page-enter">
+      ${switcherHtml}
       <div class="cert-flip-scene" id="cert-flip-scene" role="button" tabindex="0" aria-label="${L('轻点翻转查看链上核验背面', 'Tap to flip for on-chain verification')}">
         <div class="cert-flip-card" id="cert-flip-card">
-          <div class="cert-pass cert-detail-card cert-face front">
-            <span class="cert-corner tl"></span><span class="cert-corner tr"></span>
-            <span class="cert-corner bl"></span><span class="cert-corner br"></span>
-            <div class="row-between" style="margin-bottom:12px;">
-              <span class="cert-serial">SBT PASS · R0${cert.round}</span>
-              <span class="chip ${config.isDemo ? 'chip-amber' : 'chip-green'}">${icon('shieldCheck', 11)} ${config.isDemo ? L('演示凭证', 'DEMO') : L('链上已验真', 'VERIFIED')}</span>
+          <div class="cert-pass cert-detail-card cert-face front ${isSettled ? 'is-settled' : ''}">
+            <div class="cert-top-bar">
+              <span class="row-start" style="gap:7px;">
+                <span class="cert-grip-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="cert-serial">SBT PASS · R${String(cert.round).padStart(2, '0')}</span>
+              </span>
+              <span class="cert-status-pill">${icon('shieldCheck', 11)} ${L('链上验真', 'VERIFIED')}</span>
             </div>
-            <div class="num-lg">#${cert.id}</div>
-            <div class="row-between num-xs text-muted" style="margin-top:4px;">
-              <span>${cert.txHash}</span>
-              <span>${L('轻点翻转核验', 'Tap to flip')} ${icon('refresh', 11)}</span>
+            <div class="cert-body">
+              <div class="cert-id-row">
+                <div style="min-width:0;">
+                  <div class="cert-id-title">#${escapeHtml(cert.id)}</div>
+                  <button type="button" class="cert-hash-copy-btn" id="copy-cert-hash" title="${L('复制存证哈希', 'Copy Proof Hash')}">
+                    <span class="mono">${escapeHtml(txHash)}</span>
+                    ${icon('copy', 11)}
+                  </button>
+                </div>
+                <span class="cert-flip-pill">${icon('refresh', 11)} ${L('翻转验真', 'Flip')}</span>
+              </div>
+
+              <div class="cert-perf" aria-hidden="true"><span class="cert-perf-line"></span></div>
+
+              <div class="cert-metrics-grid">
+                <div class="cert-metric-tile">
+                  <small>${L('锁仓本金', 'Locked')}</small>
+                  <strong>${formatNum(cert.stakeTon)} <span class="cert-unit">A9</span></strong>
+                </div>
+                <div class="cert-metric-tile is-gold">
+                  <small>${L('单轮封顶', 'Round Cap')}</small>
+                  <strong class="text-gold">5×</strong>
+                </div>
+                <div class="cert-metric-tile is-green">
+                  <small>${estLabel}</small>
+                  <strong class="text-green">${isSettled ? '+' + formatNum(cert.estRewardA9) + ' A9' : L('待结算', 'Unsettled')}</strong>
+                </div>
+              </div>
             </div>
-            <div class="metric-strip cols-3" style="margin-bottom:0;border-bottom:none;padding-bottom:0;">
-              <div class="metric-cell"><span class="num-xs text-muted">${L('本金', 'Stake')}</span><span class="num-md">${formatNum(cert.stakeTon)} TON</span></div>
-              <div class="metric-cell"><span class="num-xs text-muted">${L('权重', 'Boost')}</span><span class="num-md text-gold">${(Number(cert.multiplier) || 1).toFixed(1)}x</span></div>
-              <div class="metric-cell"><span class="num-xs text-muted">${estLabel}</span><span class="num-md text-green">${formatNum(cert.estRewardA9)}</span></div>
+            <div class="cert-foot">
+              <span class="num-xs text-muted mono">A9 v17.0 · ${isSettled ? L('已结算', 'SETTLED') : L('12H 冲价中', '12H PUSH')}</span>
+              ${renderMiniBarcode()}
             </div>
           </div>
+
           <div class="cert-pass cert-face back">
-            <span class="cert-corner tl"></span><span class="cert-corner tr"></span>
-            <span class="cert-corner bl"></span><span class="cert-corner br"></span>
-            <div class="row-between">
-              <span class="cert-serial">TVM L1 VERIFICATION</span>
-              <span class="num-xs text-muted">${L('轻点翻回正面', 'Flip back')} ${icon('refresh', 11)}</span>
+            <div class="cert-top-bar">
+              <span class="row-start" style="gap:7px;">
+                <span class="cert-grip-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="cert-serial">TVM L1 VERIFICATION</span>
+              </span>
+              <span class="cert-status-pill">${icon('refresh', 11)} ${L('翻回正面', 'Front')}</span>
             </div>
-            <div class="col-gap" style="gap:6px;margin:10px 0;">
-              <div class="row-between num-xs"><span class="text-muted">${L('凭证编号', 'Pass ID')}</span><span class="mono">#${cert.id}</span></div>
-              <div class="row-between num-xs"><span class="text-muted">${L('链上哈希', 'TX Hash')}</span><span class="mono text-green">${cert.txHash || 'PENDING'}</span></div>
-              <div class="row-between num-xs"><span class="text-muted">${L('持有地址', 'Holder')}</span><span class="mono">${store.state.user.shortAddress || '—'}</span></div>
-              <div class="row-between num-xs"><span class="text-muted">${L('铸造时间', 'Minted')}</span><span class="mono">${cert.timestamp || '—'}</span></div>
+            <div class="cert-body">
+              <div class="cert-back-grid">
+                <div class="cert-back-row"><span class="text-muted">${L('凭证编号', 'Pass ID')}</span><span class="mono">#${escapeHtml(cert.id)}</span></div>
+                <div class="cert-back-row"><span class="text-muted">${L('链上哈希', 'TX Hash')}</span><span class="mono text-green">${escapeHtml(cert.txHash || 'PENDING')}</span></div>
+                <div class="cert-back-row"><span class="text-muted">${L('持有地址', 'Holder')}</span><span class="mono">${escapeHtml(store.state.user.shortAddress || '—')}</span></div>
+                <div class="cert-back-row"><span class="text-muted">${L('铸造时间', 'Minted')}</span><span class="mono">${escapeHtml(cert.timestamp || '—')}</span></div>
+              </div>
+              <div class="num-xs text-muted" style="margin-top:auto;">${L('TON 非托管链上存证 · 不可篡改', 'Non-custodial TON on-chain proof')}</div>
             </div>
-            <div class="num-xs text-muted">${L('TVM 非托管链上存证 · 不可篡改', 'Non-custodial TVM on-chain proof')}</div>
           </div>
         </div>
       </div>
 
       <div class="grid-2">
-        <button class="btn btn-primary" id="btn-flex-cert" style="min-height:46px;font-size:14px;">${icon('qr', 15)} ${L('生成凭证海报', 'Proof Poster')}</button>
-        <button class="btn btn-secondary" id="btn-x-proof" style="min-height:46px;font-size:14px;">${icon('xBrand', 14)} ${L('发 X 炫耀凭证', 'Share Proof on X')}</button>
+        <button class="btn btn-nt-green" id="btn-flex-cert" style="min-height:46px;font-size:14px;" type="button">${icon('qr', 15)} ${L('生成凭证海报', 'Proof Poster')}</button>
+        <button class="btn btn-secondary" id="btn-x-proof" style="min-height:46px;font-size:14px;" type="button">${icon('xBrand', 14)} ${L('发 X 炫耀凭证', 'Share on X')}</button>
       </div>
-      <button class="btn btn-secondary" id="copy-cert-hash" style="min-height:42px;font-size:13.5px;">${icon('copy', 14)} ${L('复制存证哈希', 'Copy Proof Hash')}</button>
 
-      ${renderCorridorRadar(round.candles || [], round.targetPrice, round.activeCandleSec || 0, round.livePrice, { qualified: round.qualifiedCandles || 0, minQualified: round.minQualifiedCandles || 16, seen: round.candlesSeen || 0 })}
-
-      <div class="card row-between">
-        <span class="row-start" style="font-weight:600;">${icon('refresh', 15, 'text-gold')} ${L('到期自动续期', 'Auto-Rollover')}</span>
-        <div class="a9-switch ${cert.autoRenew ? 'on' : ''}" id="cert-renew-switch"></div>
+      <div class="sw-menu-group">
+        <a class="sw-menu-row" id="proof-round-progress-link" href="#/round">
+          <div class="sw-menu-left">
+            <span class="sw-menu-title">${L('查看本轮 12H 冲价进度', 'View 12H Push Progress')}</span>
+            <span class="sw-menu-sub">${L('前往闯关页查看 12 格达标板与当前阶段', 'Inspect 12-slot qualification board on Quest page')}</span>
+          </div>
+          <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+        </a>
+        <a class="sw-menu-row" href="#/rewards">
+          <div class="sw-menu-left">
+            <span class="sw-menu-title">${L('前往我的奖励', 'Go to My Rewards')}</span>
+            <span class="sw-menu-sub">${L('领取已解锁奖金或查看 14 天解锁', 'Claim rewards or inspect 14D unlock')}</span>
+          </div>
+          <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+        </a>
+        <a class="sw-menu-row" href="#/settings">
+          <div class="sw-menu-left">
+            <span class="sw-menu-title">${L('头矿 6H 开盘提醒', 'First 6H Opening Alert')}</span>
+            <span class="sw-menu-sub">${L('非托管不代扣 · 开盘 Bot 私信通知', 'Non-custodial · Bot DM on open')}</span>
+          </div>
+          <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+        </a>
+        <a class="sw-menu-row" href="#/profile">
+          <div class="sw-menu-left"><span class="sw-menu-title">${L('返回我的', 'Back to Me')}</span></div>
+          <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+        </a>
       </div>
     </div>
   `;
 
+  root.querySelectorAll('[data-pick-cert]').forEach((btn) => {
+    btn.onclick = () => {
+      const nextId = btn.dataset.pickCert;
+      if (!nextId || nextId === cert.id) return;
+      A9Haptic.light();
+      A9Audio.tick();
+      navigate(`/proof/${encodeURIComponent(nextId)}`, { replace: true });
+    };
+  });
+
   const flipScene = root.querySelector('#cert-flip-scene');
   const flipCard = root.querySelector('#cert-flip-card');
   if (flipScene && flipCard) {
-    const doFlip = () => { A9Haptic.light(); flipCard.classList.toggle('flipped'); };
+    const doFlip = () => { A9Haptic.light(); A9Audio.flip(); flipCard.classList.toggle('flipped'); };
     flipScene.onclick = doFlip;
     flipScene.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); doFlip(); } };
   }
@@ -338,7 +658,7 @@ export function renderProofDetail(root, navigate, certId) {
         <div class="sheet-handle"></div>
         <div class="row-between">
           <div class="card-title">${icon('qr', 15, 'text-gold')} ${L('链上凭证炫耀海报', 'Proof Poster')}</div>
-          <button class="icon-btn" id="flex-close" aria-label="Close">${icon('x', 15)}</button>
+          <button class="icon-btn" id="flex-close" aria-label="Close" type="button">${icon('x', 15)}</button>
         </div>
         <div class="seg-tabs">
           <button class="seg-tab ${posterMode === 'flex' ? 'active' : ''}" data-pmode="flex" type="button">${L('凭证战报卡', 'Proof Card')}</button>
@@ -346,8 +666,8 @@ export function renderProofDetail(root, navigate, certId) {
         </div>
         <canvas id="flex-modal-canvas" class="poster-canvas ${posterMode === 'story' ? 'story-aspect' : ''}"></canvas>
         <div class="grid-2">
-          <button class="btn btn-primary" id="flex-dl-btn" style="min-height:46px;font-size:14px;">${icon('download', 15)} ${L('保存高清 PNG', 'Save PNG')}</button>
-          <button class="btn btn-secondary" id="flex-story-btn" style="min-height:46px;font-size:14px;">${icon('story', 15)} ${L('一键发 TG Story', 'Post TG Story')}</button>
+          <button class="btn btn-nt-green" id="flex-dl-btn" style="min-height:46px;font-size:14px;" type="button">${icon('download', 15)} ${L('保存高清 PNG', 'Save PNG')}</button>
+          <button class="btn btn-secondary" id="flex-story-btn" style="min-height:46px;font-size:14px;" type="button">${icon('story', 15)} ${L('一键发 TG Story', 'Post TG Story')}</button>
         </div>
       `);
       const cv = document.getElementById('flex-modal-canvas');
@@ -378,13 +698,9 @@ export function renderProofDetail(root, navigate, certId) {
     };
     openProofModal();
   };
-  root.querySelector('#cert-renew-switch').onclick = () => {
-    A9Haptic.tick();
-    store.update(s => { const target = s.certificates.find(c => c.id === cert.id); if (target) target.autoRenew = !target.autoRenew; });
-    root.querySelector('#cert-renew-switch').classList.toggle('on');
-    showToast(L('已更新续期设置', 'Rollover updated'));
-  };
-  bindCorridorRadarEvents(root);
+
+
+
   root.querySelectorAll('[data-x-share="round"]').forEach(btn => {
     btn.onclick = () => openXShareSheet({
       type: 'round',
@@ -392,134 +708,470 @@ export function renderProofDetail(root, navigate, certId) {
       context: { roundId: round.currentRound, qualified: round.qualifiedCandles, required: round.minQualifiedCandles }
     });
   });
-  root.querySelector('#copy-cert-hash').onclick = () => copyText(cert.txHash, L('已复制哈希', 'Copied'));
+  const copyHashBtn = root.querySelector('#copy-cert-hash');
+  if (copyHashBtn) {
+    copyHashBtn.onclick = (e) => {
+      e.stopPropagation();
+      A9Haptic.light();
+      copyText(cert.txHash, L('已复制存证哈希', 'Proof hash copied'));
+    };
+  }
 }
 
-export function renderRenewPage(root) {
-  const { user, round } = store.state;
-  root.innerHTML = `
-    <div class="col-gap anim-page-enter">
-      <div class="card card-hero">
-        <div class="row-between" style="margin-bottom:8px;">
-          <div class="card-title">${icon('refresh', 16, 'text-gold')} ${L('自动续期', 'Auto-Rollover')}</div>
-          <div class="a9-switch ${user.autoRenew ? 'on' : ''}" id="global-renew-sw"></div>
-        </div>
-        <div class="text-sec" style="font-size:12px;">${L(`达标结算后自动将当前质押转入第 ${round.currentRound + 1} 轮，按参与时段锁定早鸟权重。`, `Auto-rolls stake into round ${round.currentRound + 1} after a passing settlement.`)}</div>
-      </div>
-    </div>
-  `;
-  root.querySelector('#global-renew-sw').onclick = () => {
-    A9Haptic.tick();
-    store.update(s => { s.user.autoRenew = !s.user.autoRenew; });
-    renderRenewPage(root);
-  };
-}
+let ledgerRenderSeq = 0;
 
 export function renderLedgerPage(root) {
   if (!config.isDemo) {
-    root.innerHTML=`<section class="card"><p>${L('领取历史等待核验','Claim history awaits verification')}</p><a href="#/profile">${L('查看钱包资产','View wallet assets')}</a></section>`;
-    return;
-  }
-  let viewMode = 'ledger';
-  let activeFilter = 'all';
-  const rowsAll = store.state.ledger.length ? store.state.ledger : [
-    { type: L('暂无收益记录', 'No reward records'), time: '—', amount: '0 A9', status: L('空', 'Empty'), cat: 'all' }
-  ];
-  const categories = [
-    ['all', L('全部', 'All')], ['user', L('用户奖励', 'User')], ['promo', L('推广奖励', 'Promo')], ['warmup', L('预热奖励', 'Warm-Up')]
-  ];
-  const paint = () => {
-    if (viewMode === 'records') {
-      const history = store.state.certificates;
+    const seq = ++ledgerRenderSeq;
+    const addr = store.state.user.address || null;
+    const hasWallet = hasWalletSession();
+    const activeNet = store.state.round?.protocolConfig?.network || config.network || 'mainnet';
+    const tonviewerHref = addr ? buildTonviewerUrl(addr, activeNet) : null;
+
+    const paintLive = ({ loading = false, orders = [], ordersErr = false, refs = null, refsErr = false } = {}) => {
+      if (seq !== ledgerRenderSeq || !root.isConnected) return;
+      const refItems = Array.isArray(refs?.items) ? refs.items : [];
+      const completedOrdersA9 = ordersErr ? null : orders.reduce((s, o) => s + (o.status === 'COMPLETED' ? (rawToA9(o.totalA9Raw ?? o.a9AmountRaw) || 0) : 0), 0);
+      const refTotalA9 = refs && refs.totalCommissionRaw !== undefined && refs.totalCommissionRaw !== null ? rawToA9(refs.totalCommissionRaw) : null;
+
       root.innerHTML = `
         <div class="col-gap anim-page-enter">
-          <div class="seg-tabs">
-            <button class="seg-tab" data-lmode="ledger" type="button">${L('奖励明细', 'Ledger')}</button>
-            <button class="seg-tab active" data-lmode="records" type="button">${L('参与战绩', 'History')}</button>
-          </div>
-          <div class="card card-hero">
-            <div class="num-xs text-muted">${L('累计质押本金', 'Total Staked')}</div>
-            <div class="num-hero">${formatNum(history.reduce((s, c) => s + (c.stakeTon || 0), 0), 2)} <span class="num-md text-green">TON</span></div>
-          </div>
-          <div class="col-gap">
-            ${history.length === 0 ? `<div class="card empty-state"><div class="num-xs text-muted">${L('暂无参与记录', 'No records')}</div></div>` : history.map(h => `
-              <div class="card clickable" data-nav="/proof/${h.id}">
-                <div class="row-between">
-                  <div><div style="font-weight:700;">${L('第', 'R')} ${h.round} ${L('轮', '')} · <span class="text-sec">${formatNum(h.stakeTon)} TON</span></div><div class="num-xs text-muted">${h.status === 'settled' ? L('已结算', 'Settled') : L('观察中', 'Observing')}</div></div>
-                  <div style="text-align:right;"><div class="num-sm text-green">${formatNum(h.estRewardA9)} A9</div><div class="num-xs text-muted">${L('凭证', 'Proof')} ${icon('chevronRight', 11)}</div></div>
+          <section class="card card-hero col-gap">
+            <div class="row-between">
+              <span class="card-title">${icon('receipt', 15, 'text-green')} ${L('链上收支账本', 'On-Chain Ledger')}</span>
+              ${tonviewerHref ? `<button type="button" class="text-link-btn" id="btn-ledger-tonviewer">Tonviewer ›</button>` : ''}
+            </div>
+            <div class="check-list">
+              <div class="check-row">
+                <div style="min-width:0;">
+                  <div class="num-xs" style="font-weight:700;">${L('商城订单已入账', 'Mall Orders Credited')}</div>
+                  <div class="num-xs text-muted">${addr ? (ordersErr ? L('读取失败', 'Read failed') : L(`共 ${orders.length} 笔订单`, `${orders.length} order(s)`)) : L('连接钱包后查看', 'Connect wallet to view')}</div>
                 </div>
+                <b class="mono ${Number(completedOrdersA9) > 0 ? 'text-green' : ''}" style="white-space:nowrap;">${addr ? (loading ? '…' : formatA9Amount(completedOrdersA9)) : '—'}</b>
               </div>
-            `).join('')}
+              <div class="check-row">
+                <div style="min-width:0;">
+                  <div class="num-xs" style="font-weight:700;">${L('好友通关返佣', 'Pass Referral Rewards')}</div>
+                  <div class="num-xs text-muted">${hasWallet ? (refsErr ? L('读取失败', 'Read failed') : L(`共 ${refItems.length} 笔返佣`, `${refItems.length} credit(s)`)) : L('在 Telegram 内打开查看', 'Open in Telegram to view')}</div>
+                </div>
+                <b class="mono ${Number(refTotalA9) > 0 ? 'text-green' : 'text-muted'}" style="white-space:nowrap;">${hasWallet ? (loading ? '…' : formatA9Amount(refTotalA9)) : '—'}</b>
+              </div>
+            </div>
+            ${!addr ? `<button class="btn btn-primary btn-sm" id="btn-ledger-connect" type="button">${icon('wallet', 14)} ${L('连接钱包同步账本', 'Connect Wallet to Sync')}</button>` : ''}
+          </section>
+
+          <div>
+            <div class="row-between" style="margin-bottom:6px;padding:0 2px;">
+              <span class="sw-section-label" style="margin:0;padding:0;">${L('商城购箱订单', 'Chest Mall Orders')}</span>
+              <a class="text-link-btn" href="#/records?type=market">${L('全部小票', 'All Receipts')} ›</a>
+            </div>
+            <div class="sw-menu-group">
+              ${!addr ? `
+                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('未连接钱包', 'Wallet not connected')}</span></div></div>
+              ` : loading ? `
+                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('正在读取商城订单…', 'Loading mall orders…')}</span></div></div>
+              ` : ordersErr ? `
+                <div class="sw-menu-error" role="alert"><span>${L('读取失败', 'Read failed')}</span><button type="button" class="sw-retry-link" data-ledger-retry="1">${L('重试', 'Retry')}</button></div>
+              ` : orders.length === 0 ? `
+                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('暂无商城购箱记录', 'No Chest Mall orders yet')}</span></div></div>
+              ` : orders.slice(0, 8).map((o) => {
+                const a9Val = rawToA9(o.totalA9Raw ?? o.a9AmountRaw);
+                const ts = o.createdAt ? new Date(Number(o.createdAt) * 1000).toLocaleString() : '—';
+                return `
+                  <a class="sw-menu-row" href="#/internal/records">
+                    <div class="sw-menu-left">
+                      <span class="sw-menu-title">${L('商城购箱', 'Chest Order')} · #${escapeHtml(String(o.orderId || '—'))}</span>
+                      <span class="sw-menu-sub">${escapeHtml(String(o.status || '—'))} · ${escapeHtml(ts)}</span>
+                    </div>
+                    <div class="sw-menu-right">
+                      <span class="sw-menu-amount ${o.status === 'COMPLETED' ? 'is-green' : ''}">${a9Val != null ? `+${formatA9Amount(a9Val)}` : '—'}</span>
+                      <span class="sw-menu-arrow" aria-hidden="true">›</span>
+                    </div>
+                  </a>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <div>
+            <div class="row-between" style="margin-bottom:6px;padding:0 2px;">
+              <span class="sw-section-label" style="margin:0;padding:0;">${L('好友通关返佣', 'Pass Referral Rewards')}</span>
+              <a class="text-link-btn" href="#/team/invite">${L('推广明细', 'Referral')} ›</a>
+            </div>
+            <div class="sw-menu-group">
+              ${!hasWallet ? `
+                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('请在 Telegram 内打开查看返佣记录', 'Open in Telegram to view referral credits')}</span></div></div>
+              ` : loading ? `
+                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('正在读取返佣记录…', 'Loading referral rewards…')}</span></div></div>
+              ` : refsErr ? `
+                <div class="sw-menu-error" role="alert"><span>${L('读取失败', 'Read failed')}</span><button type="button" class="sw-retry-link" data-ledger-retry="1">${L('重试', 'Retry')}</button></div>
+              ` : refItems.length === 0 ? `
+                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('暂无好友通关返佣记录', 'No pass referral rewards yet')}</span></div></div>
+              ` : refItems.slice(0, 8).map((it) => {
+                const amount = formatPromoReward(it, it.commissionRaw);
+                const isCred = String(it.status || '').toUpperCase() === 'CREDITED';
+                return `
+                  <div class="sw-menu-row is-static">
+                    <div class="sw-menu-left">
+                      <span class="sw-menu-title">${L(`第 ${escapeHtml(String(it.roundId ?? '—'))} 轮返佣`, `Round #${escapeHtml(String(it.roundId ?? '—'))} Credit`)} · <span class="mono">${escapeHtml(it.refereeWallet || '—')}</span></span>
+                      <span class="sw-menu-sub">${it.status === 'PENDING_BIND' ? L('绑定钱包后可认领', 'Link wallet to collect') : isCred ? L('已到账', 'Credited') : L('待入账', 'Pending')}</span>
+                    </div>
+                    <div class="sw-menu-right">
+                      <span class="sw-menu-amount is-green">${escapeHtml(it.rewardMode === 'QUEST_CARDS' || amount === '—' ? amount : `+${amount}`)}</span>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <div class="sw-menu-group">
+            <a class="sw-menu-row" href="#/proof">
+              <div class="sw-menu-left"><span class="sw-menu-title">${L('查看链上闯关凭证', 'View On-Chain Passes')}</span></div>
+              <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+            </a>
+            <a class="sw-menu-row" href="#/profile">
+              <div class="sw-menu-left"><span class="sw-menu-title">${L('返回我的', 'Back to Me')}</span></div>
+              <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+            </a>
           </div>
         </div>
       `;
-      root.querySelectorAll('[data-lmode]').forEach(b => { b.onclick = () => { A9Haptic.light(); viewMode = b.dataset.lmode; paint(); }; });
+
+      const connBtn = root.querySelector('#btn-ledger-connect');
+      if (connBtn) connBtn.onclick = () => tonConnect.openConnectModal(() => renderLedgerPage(root));
+      const tvBtn = root.querySelector('#btn-ledger-tonviewer');
+      if (tvBtn && tonviewerHref) tvBtn.onclick = () => A9TMA.openExternalLink(tonviewerHref);
+      root.querySelectorAll('[data-ledger-retry]').forEach((b) => { b.onclick = () => renderLedgerPage(root); });
+    };
+
+    if (!addr && !hasWallet) {
+      paintLive({ loading: false });
+      return;
+    }
+    paintLive({ loading: true });
+    Promise.allSettled([
+      addr ? fetchPresaleOrders(addr) : Promise.resolve([]),
+      hasWallet ? fetchMyStakeReferrals(20) : Promise.resolve(null),
+    ]).then(([ordRes, refRes]) => {
+      if (seq !== ledgerRenderSeq || !root.isConnected || store.state.user.address !== addr) return;
+      paintLive({
+        loading: false,
+        orders: ordRes.status === 'fulfilled' && Array.isArray(ordRes.value) ? ordRes.value : [],
+        ordersErr: Boolean(addr && ordRes.status === 'rejected'),
+        refs: refRes.status === 'fulfilled' ? refRes.value : null,
+        refsErr: Boolean(hasWallet && refRes.status === 'rejected'),
+      });
+    });
+    return;
+  }
+
+  let viewMode = 'ledger';
+  let activeFilter = 'all';
+  const rowsAll = store.state.ledger.length ? store.state.ledger : [];
+  const categories = [
+    ['all', L('全部', 'All')],
+    ['user', L('用户奖励', 'User')],
+    ['promo', L('邀友奖励', 'Invite')],
+    ['warmup', L('开局预热', 'Pre-Round')]
+  ];
+
+  const paint = () => {
+    if (viewMode === 'records') {
+      const history = store.state.certificates;
+      const totalStaked = history.reduce((s, c) => s + (c.stakeTon || 0), 0);
+      const settledCnt = history.filter(c => c.status === 'settled').length;
+      const obsCnt = history.length - settledCnt;
+
+      root.innerHTML = `
+        <div class="col-gap anim-page-enter">
+          <div class="seg-tabs">
+            <button class="seg-tab" data-lmode="ledger" type="button">${L('收支账本', 'Ledger')}</button>
+            <button class="seg-tab active" data-lmode="records" type="button">${L('闯关战绩', 'History')}</button>
+          </div>
+
+          <section class="card card-hero col-gap">
+            <div>
+              <div class="num-xs text-muted">${L('累计锁仓本金', 'Total Locked Principal')}</div>
+              <div class="sw-asset-main" style="margin-top:4px;">${formatNum(totalStaked)} <span class="sw-asset-main-unit">A9</span></div>
+            </div>
+            <div class="metric-strip cols-3" style="margin:0;padding:8px 0 0;border-bottom:0;">
+              <div class="metric-cell"><span class="num-xs text-muted">${L('已结算', 'Settled')}</span><span class="num-sm text-green mono">${settledCnt}</span></div>
+              <div class="metric-cell"><span class="num-xs text-muted">${L('12H 冲价中', '12H Push')}</span><span class="num-sm text-cyan mono">${obsCnt}</span></div>
+              <div class="metric-cell"><span class="num-xs text-muted">${L('单轮封顶', 'Round Cap')}</span><span class="num-sm text-gold mono">5×</span></div>
+            </div>
+          </section>
+
+          <div class="sw-menu-group">
+            ${history.length === 0
+              ? `<div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('暂无闯关战绩', 'No history')}</span></div></div>`
+              : history.map(h => `
+                <a class="sw-menu-row" href="${h.id ? `#/proof/${encodeURIComponent(h.id)}` : '#/proof'}">
+                  <div class="sw-menu-left">
+                    <span class="sw-menu-title">${L(`第 ${h.round} 轮`, `Round #${h.round}`)} · #${escapeHtml(h.id)}</span>
+                    <span class="sw-menu-sub">${L('锁仓', 'Locked')} ${formatNum(h.stakeTon)} A9 · ${h.status === 'settled' ? L('已结算', 'Settled') : L('12H 冲价中', '12H Push')}</span>
+                  </div>
+                  <div class="sw-menu-right">
+                    <span class="sw-menu-amount ${h.status === 'settled' ? 'is-green' : 'is-amber'}">${h.status === 'settled' ? `+${formatNum(h.estRewardA9)} A9` : L('待结算', 'Unsettled')}</span>
+                    <span class="sw-menu-arrow" aria-hidden="true">›</span>
+                  </div>
+                </a>
+              `).join('')}
+          </div>
+        </div>
+      `;
+      root.querySelectorAll('[data-lmode]').forEach(b => { b.onclick = () => { A9Haptic.light(); A9Audio.tick(); viewMode = b.dataset.lmode; paint(); }; });
       return;
     }
 
     const list = activeFilter === 'all' ? rowsAll : rowsAll.filter(r => r.cat === activeFilter);
+    const totalEarned = rowsAll.reduce((s, r) => s + parseA9Number(r.amount), 0);
+    const userCnt = rowsAll.filter(r => r.cat === 'user').length;
+    const promoCnt = rowsAll.filter(r => r.cat === 'promo').length;
+    const warmupCnt = rowsAll.filter(r => r.cat === 'warmup').length;
+
     root.innerHTML = `
       <div class="col-gap anim-page-enter">
         <div class="seg-tabs">
-          <button class="seg-tab active" data-lmode="ledger" type="button">${L('奖励明细', 'Ledger')}</button>
-          <button class="seg-tab" data-lmode="records" type="button">${L('参与战绩', 'History')}</button>
+          <button class="seg-tab active" data-lmode="ledger" type="button">${L('收支账本', 'Ledger')}</button>
+          <button class="seg-tab" data-lmode="records" type="button">${L('闯关战绩', 'History')}</button>
         </div>
-        <div class="filter-row">${categories.map(([v, label]) => `<button class="filter-pill ${activeFilter === v ? 'active' : ''}" data-lf="${v}">${label}</button>`).join('')}</div>
-        <div class="card"><div class="col-gap">
-          ${list.map(l => `
-            <div class="list-row">
-              <div><div style="font-weight:600;font-size:12px;">${l.type}</div><div class="num-xs text-muted">${l.time || '—'} · ${l.status || ''}</div></div>
-              <div class="num-sm text-green">${l.amount || '0 A9'}</div>
-            </div>
-          `).join('')}
-        </div></div>
+
+        <section class="card card-hero col-gap">
+          <div>
+            <div class="num-xs text-muted">${L('累计记录收益', 'Cumulative Ledger Total')}</div>
+            <div class="sw-asset-main text-green" style="margin-top:4px;">+${formatNum(totalEarned)} <span class="sw-asset-main-unit">A9</span></div>
+          </div>
+          <div class="metric-strip cols-3" style="margin:0;padding:8px 0 0;border-bottom:0;">
+            <div class="metric-cell"><span class="num-xs text-muted">${L('用户奖励', 'User')}</span><span class="num-sm mono">${userCnt}</span></div>
+            <div class="metric-cell"><span class="num-xs text-muted">${L('邀友奖励', 'Invite')}</span><span class="num-sm text-gold mono">${promoCnt}</span></div>
+            <div class="metric-cell"><span class="num-xs text-muted">${L('开局预热', 'Pre-Round')}</span><span class="num-sm text-cyan mono">${warmupCnt}</span></div>
+          </div>
+        </section>
+
+        <div class="row-between" style="gap:8px;">
+          <span class="sw-section-label" style="margin:0;">${L('记录筛选', 'Filter Records')}</span>
+          <button type="button" class="sw-filter-trigger" id="btn-ledger-filter-sheet">
+            <span class="row-start" style="gap:6px;">${icon('filter', 14)} ${escapeHtml(categories.find(([v]) => v === activeFilter)?.[1] || L('全部', 'All'))}</span>
+            ${icon('chevronDown', 13)}
+          </button>
+        </div>
+
+        <div class="sw-menu-group">
+          ${list.length === 0
+            ? `<div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('该分类下暂无收益记录', 'No reward records in this category')}</span></div></div>`
+            : list.map(l => `
+              <div class="sw-menu-row is-static">
+                <div class="sw-menu-left">
+                  <span class="sw-menu-title">${escapeHtml(l.type)}</span>
+                  <span class="sw-menu-sub">${escapeHtml(l.time || '—')}${l.status ? ` · ${escapeHtml(l.status)}` : ''}</span>
+                </div>
+                <div class="sw-menu-right">
+                  <span class="sw-menu-amount is-green">${escapeHtml(l.amount || '0 A9')}</span>
+                </div>
+              </div>
+            `).join('')}
+        </div>
       </div>
     `;
-    root.querySelectorAll('[data-lmode]').forEach(b => { b.onclick = () => { A9Haptic.light(); viewMode = b.dataset.lmode; paint(); }; });
-    root.querySelectorAll('[data-lf]').forEach(b => { b.onclick = () => { A9Haptic.light(); activeFilter = b.dataset.lf; paint(); }; });
+    root.querySelectorAll('[data-lmode]').forEach(b => { b.onclick = () => { A9Haptic.light(); A9Audio.tick(); viewMode = b.dataset.lmode; paint(); }; });
+    const filterSheetBtn = root.querySelector('#btn-ledger-filter-sheet');
+    if (filterSheetBtn) {
+      filterSheetBtn.onclick = () => openChoiceSheet({
+        title: L('筛选收支记录', 'Filter Ledger Records'),
+        selected: activeFilter,
+        options: categories.map(([v, label]) => ({ value: v, icon: 'filter', tone: v === activeFilter ? 'is-green' : 'is-blue', label })),
+        onSelect: (val) => { activeFilter = val; paint(); },
+      });
+    }
   };
   paint();
 }
 
-export function renderRecordsPage(root) {
-  if (!config.isDemo) {
-    root.innerHTML=`<section class="card"><p>${L('领取历史等待核验','Claim history awaits verification')}</p><a href="#/profile">${L('查看钱包资产','View wallet assets')}</a></section>`;
+let recordsRenderSeq = 0;
+
+export function renderRecordsPage(root, navigate, _param = null, query = {}) {
+  const rawType = String(query?.type || 'round').toLowerCase();
+  const activeType = (rawType === 'ledger' || rawType === 'market') ? rawType : 'round';
+
+  const renderTabsHeader = () => `
+    <div class="seg-tabs" id="records-type-tabs" style="margin-bottom:10px;">
+      <button class="seg-tab ${activeType === 'round' ? 'active' : ''}" data-rec-type="round" type="button">${L('冲关记录', 'Quest')}</button>
+      <button class="seg-tab ${activeType === 'ledger' ? 'active' : ''}" data-rec-type="ledger" type="button">${L('收支账本', 'Ledger')}</button>
+      <button class="seg-tab ${activeType === 'market' ? 'active' : ''}" data-rec-type="market" type="button">${L('宝箱小票', 'Receipts')}</button>
+    </div>
+  `;
+
+  const bindTabs = (container) => {
+    container.querySelectorAll('[data-rec-type]').forEach((btn) => {
+      btn.onclick = () => {
+        const nextType = btn.dataset.recType || 'round';
+        if (nextType === activeType) return;
+        A9Haptic.light();
+        const target = nextType === 'round' ? '/records' : `/records?type=${nextType}`;
+        if (typeof navigate === 'function') navigate(target, { replace: true });
+        else renderRecordsPage(root, navigate, _param, { type: nextType });
+      };
+    });
+  };
+
+  if (activeType === 'ledger') {
+    root.innerHTML = `<div class="col-gap anim-page-enter">${renderTabsHeader()}<div id="records-sub-host"></div></div>`;
+    bindTabs(root);
+    const subHost = root.querySelector('#records-sub-host');
+    if (subHost) renderLedgerPage(subHost);
     return;
   }
+
+  if (activeType === 'market') {
+    root.innerHTML = `<div class="col-gap anim-page-enter">${renderTabsHeader()}<div id="records-sub-host"><div class="card num-xs text-muted">${L('加载中…', 'Loading…')}</div></div></div>`;
+    bindTabs(root);
+    const subHost = root.querySelector('#records-sub-host');
+    import('./warmup_market.js')
+      .then((m) => {
+        if (subHost && subHost.isConnected && typeof m.renderInternalRecords === 'function') {
+          m.renderInternalRecords(subHost, navigate);
+        }
+      })
+      .catch(() => {
+        if (subHost && subHost.isConnected) {
+          subHost.innerHTML = `<div class="card num-xs text-red">${L('宝箱记录加载失败，请重试', 'Failed to load receipts, please retry')}</div>`;
+        }
+      });
+    return;
+  }
+
+  if (!config.isDemo) {
+    const seq = ++recordsRenderSeq;
+    const addr = store.state.user.address || null;
+    const paintLiveRecords = ({ loading = false, error = false, tickets = [] } = {}) => {
+      if (seq !== recordsRenderSeq || !root.isConnected) return;
+      root.innerHTML = `
+        <div class="col-gap anim-page-enter" id="live-records-round-view">
+          ${renderTabsHeader()}
+          ${!addr ? `
+            <section class="card empty-state">
+              <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 32)}</span>
+              <div style="font-size:15px;font-weight:900;margin-top:4px;">${L('连接钱包查看冲关记录', 'Connect Wallet for Quest Records')}</div>
+              <p class="num-xs text-sec" style="margin:0;max-width:260px;">${L('连接非托管 TON 钱包后即可直接查看你的各轮锁仓票据与结算状态。', 'Connect your TON wallet to load your round tickets and settlement history.')}</p>
+              <button class="btn btn-primary btn-sm" id="btn-rec-live-connect" style="margin-top:10px;" type="button">${icon('wallet', 14)} ${L('连接钱包', 'Connect Wallet')}</button>
+            </section>
+          ` : loading ? `
+            <div class="sw-menu-group">
+              <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('正在读取链上冲关票据…', 'Loading on-chain quest tickets…')}</span></div></div>
+            </div>
+          ` : error ? `
+            <div class="sw-menu-group">
+              <div class="sw-menu-error" role="alert">
+                <span>${L('读取冲关记录失败', 'Failed to load quest records')}</span>
+                <button type="button" class="sw-retry-link" id="btn-rec-live-retry">${L('重试', 'Retry')}</button>
+              </div>
+            </div>
+          ` : tickets.length === 0 ? `
+            <section class="card empty-state">
+              <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 32)}</span>
+              <div style="font-size:15px;font-weight:900;margin-top:4px;">${L('暂无冲关记录', 'No Quest Records Yet')}</div>
+              <p class="num-xs text-sec" style="margin:0;max-width:260px;">${L('参与任意一轮 A9 锁仓后，票据记录会直接展示在这里。', 'Lock A9 in any round and your tickets will appear directly here.')}</p>
+              <a class="btn btn-primary btn-sm" style="margin-top:10px;" href="#/round">${icon('bolt', 14)} ${L('前往冲关', 'Go to Quest')}</a>
+            </section>
+          ` : `
+            <div class="sw-menu-group" id="live-records-ticket-list">
+              ${tickets.map((t) => {
+                const amtA9 = rawToA9(t.amountRaw);
+                const statusTxt = liveTicketStatusText(t);
+                const href = t.ticketAddress ? `#/rewards?ticket=${encodeURIComponent(t.ticketAddress)}` : '#/rewards';
+                return `
+                  <a class="sw-menu-row" href="${href}" data-record-ticket="${escapeHtml(t.ticketAddress || '')}">
+                    <div class="sw-menu-left">
+                      <span class="sw-menu-title">${L(`第 ${escapeHtml(String(t.roundId ?? '—'))} 关`, `Stage ${escapeHtml(String(t.roundId ?? '—'))}`)} · ${escapeHtml(statusTxt)}</span>
+                      <span class="sw-menu-sub mono">${t.ticketAddress ? escapeHtml(t.ticketAddress.slice(0, 12) + '…') : '—'}</span>
+                    </div>
+                    <div class="sw-menu-right">
+                      <span class="sw-menu-amount ${t.canClaim ? 'is-green' : ''}">${formatA9Amount(amtA9)}</span>
+                      <span class="sw-menu-arrow" aria-hidden="true">›</span>
+                    </div>
+                  </a>
+                `;
+              }).join('')}
+            </div>
+          `}
+          <div class="sw-menu-group">
+            <a class="sw-menu-row" href="#/rewards">
+              <div class="sw-menu-left"><span class="sw-menu-title">${L('前往金库', 'Go to Vault')}</span></div>
+              <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+            </a>
+            <a class="sw-menu-row" href="#/profile">
+              <div class="sw-menu-left"><span class="sw-menu-title">${L('返回我的', 'Back to Me')}</span></div>
+              <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
+            </a>
+          </div>
+        </div>
+      `;
+      bindTabs(root);
+      const connBtn = root.querySelector('#btn-rec-live-connect');
+      if (connBtn) connBtn.onclick = () => tonConnect.openConnectModal(() => renderRecordsPage(root, navigate, _param, query));
+      const retryBtn = root.querySelector('#btn-rec-live-retry');
+      if (retryBtn) retryBtn.onclick = () => renderRecordsPage(root, navigate, _param, query);
+    };
+
+    if (!addr) {
+      paintLiveRecords({ loading: false });
+      return;
+    }
+    paintLiveRecords({ loading: true });
+    fetchUserPortfolio(addr)
+      .then((pf) => {
+        if (seq !== recordsRenderSeq || !root.isConnected || store.state.user.address !== addr) return;
+        const ok = pf?.ticketsAvailable === true;
+        paintLiveRecords({ loading: false, error: !ok, tickets: ok && Array.isArray(pf.tickets) ? pf.tickets : [] });
+      })
+      .catch(() => {
+        if (seq !== recordsRenderSeq || !root.isConnected || store.state.user.address !== addr) return;
+        paintLiveRecords({ loading: false, error: true });
+      });
+    return;
+  }
+
   let activeFilter = 'all';
   const history = store.state.certificates;
+  const totalStaked = history.reduce((s, c) => s + (c.stakeTon || 0), 0);
+
   const paint = () => {
     const list = activeFilter === 'all' ? history : history.filter(h => h.status === activeFilter);
     root.innerHTML = `
       <div class="col-gap anim-page-enter">
-        <div class="card card-hero">
-          <div class="num-xs text-muted">${L('累计质押本金', 'Total Staked')}</div>
-          <div class="num-hero">${formatNum(history.reduce((s, c) => s + (c.stakeTon || 0), 0), 2)} <span class="num-md text-green">TON</span></div>
-        </div>
+        ${renderTabsHeader()}
+        <section class="card card-hero">
+          <div class="num-xs text-muted">${L('累计锁仓本金', 'Total Locked')} · ${history.length} ${L('轮', 'Rounds')}</div>
+          <div class="sw-asset-main" style="margin-top:4px;">${formatNum(totalStaked)} <span class="sw-asset-main-unit">A9</span></div>
+        </section>
+
         <div class="filter-row">
-          <button class="filter-pill ${activeFilter === 'all' ? 'active' : ''}" data-rf="all">${L('全部', 'All')}</button>
-          <button class="filter-pill ${activeFilter === 'observation' ? 'active' : ''}" data-rf="observation">${L('进行中', 'Live')}</button>
-          <button class="filter-pill ${activeFilter === 'settled' ? 'active' : ''}" data-rf="settled">${L('已结算', 'Settled')}</button>
+          <button class="filter-pill ${activeFilter === 'all' ? 'active' : ''}" data-rf="all" type="button">${L('全部', 'All')}</button>
+          <button class="filter-pill ${activeFilter === 'observation' ? 'active' : ''}" data-rf="observation" type="button">${L('进行中', 'Live')}</button>
+          <button class="filter-pill ${activeFilter === 'settled' ? 'active' : ''}" data-rf="settled" type="button">${L('已结算', 'Settled')}</button>
         </div>
-        <div class="col-gap">
-          ${list.length === 0 ? `<div class="card empty-state"><div class="num-xs text-muted">${L('暂无记录', 'No records')}</div></div>` : list.map((h, i) => `
-            <div class="card clickable" data-drawer="${i}">
-              <div class="row-between">
-                <div><div style="font-weight:700;">${L('第', 'R')} ${h.round} ${L('轮', '')} · <span class="text-sec">${formatNum(h.stakeTon)} TON</span></div><div class="num-xs text-muted">${h.status === 'settled' ? L('已结算', 'Settled') : L('观察中', 'Observing')}</div></div>
-                <div style="text-align:right;"><div class="num-sm text-green">${formatNum(h.estRewardA9)} A9</div><div class="num-xs text-muted">${L('存证', 'Proof')} ${icon('chevronDown', 11)}</div></div>
-              </div>
-              <div class="drawer-body hidden" id="drawer-${i}" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border-subtle);">
-                <div class="row-between num-xs"><span class="text-muted">TX Hash</span><span class="text-gold">${h.txHash}</span></div>
-              </div>
-            </div>
-          `).join('')}
+
+        <div class="sw-menu-group">
+          ${list.length === 0
+            ? `<div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('暂无记录', 'No records')}</span></div></div>`
+            : list.map((h) => `
+              <a class="sw-menu-row" href="${h.id ? `#/proof/${encodeURIComponent(h.id)}` : '#/proof'}">
+                <div class="sw-menu-left">
+                  <span class="sw-menu-title">${L(`第 ${h.round} 轮`, `Round #${h.round}`)} · ${formatNum(h.stakeTon)} A9</span>
+                  <span class="sw-menu-sub">#${escapeHtml(h.id)} · ${h.status === 'settled' ? L('已结算', 'Settled') : L('12H 冲价中', '12H Push')}</span>
+                </div>
+                <div class="sw-menu-right">
+                  <span class="sw-menu-amount ${h.status === 'settled' ? 'is-green' : 'is-amber'}">${h.status === 'settled' ? `+${formatNum(h.estRewardA9)} A9` : L('待结算', 'Unsettled')}</span>
+                  <span class="sw-menu-arrow" aria-hidden="true">›</span>
+                </div>
+              </a>
+            `).join('')}
         </div>
       </div>
     `;
+    bindTabs(root);
     root.querySelectorAll('[data-rf]').forEach(b => { b.onclick = () => { A9Haptic.light(); activeFilter = b.dataset.rf; paint(); }; });
-    root.querySelectorAll('[data-drawer]').forEach(card => {
-      card.onclick = () => { A9Haptic.light(); root.querySelector(`#drawer-${card.dataset.drawer}`).classList.toggle('hidden'); };
-    });
   };
   paint();
 }

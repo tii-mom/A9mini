@@ -20,8 +20,15 @@ const params = new URLSearchParams(window.location.search);
 const injected = window.__A9_CONFIG__ || {};
 
 function readMode() {
+  if (injected.lockMode === true) return 'live';
   const raw = params.get('mode') || injected.mode || 'demo';
   return raw === 'live' ? 'live' : 'demo';
+}
+
+function readNetwork() {
+  const raw = String(injected.network || '').trim().toLowerCase();
+  if (raw === 'mainnet' || raw === 'testnet') return raw;
+  return null;
 }
 
 function isLoopbackHost(hostname) {
@@ -60,6 +67,15 @@ function buildAllowedApiOrigins() {
   return allowed;
 }
 
+function isEnglishLocale() {
+  try {
+    const lang = String(typeof navigator !== 'undefined' ? (navigator.language || '') : '').toLowerCase();
+    return Boolean(lang) && !lang.startsWith('zh');
+  } catch (_) {
+    return false;
+  }
+}
+
 function resolveApiBase() {
   const deployedRaw = String(injected.apiBase || '').trim();
   const deployedUrl = parseHttpUrl(deployedRaw);
@@ -70,12 +86,15 @@ function resolveApiBase() {
     return { apiBase: deployedBase, apiOverrideRejected: false, apiOverrideError: null };
   }
 
+  const en = isEnglishLocale();
   const candidate = parseHttpUrl(paramRaw);
   if (!candidate) {
     return {
       apiBase: deployedBase,
       apiOverrideRejected: true,
-      apiOverrideError: 'URL 参数 api 不是合法的 HTTP(S) 地址，已忽略并回退至部署配置'
+      apiOverrideError: en
+        ? 'Query param ?api is not a valid HTTP(S) URL; ignored and fell back to deployed config'
+        : 'URL 参数 api 不是合法的 HTTP(S) 地址，已忽略并回退至部署配置'
     };
   }
 
@@ -93,34 +112,67 @@ function resolveApiBase() {
   return {
     apiBase: deployedBase,
     apiOverrideRejected: true,
-    apiOverrideError: `未受信任的 API 数据源 (${candidate.origin}) 已被拦截，仅信任部署配置允许的数据源`
+    apiOverrideError: en
+      ? `Untrusted API origin (${candidate.origin}) blocked; only deployed allowlisted origins are trusted`
+      : `未受信任的 API 数据源 (${candidate.origin}) 已被拦截，仅信任部署配置允许的数据源`
   };
 }
 
 export const V15_SOURCE = Object.freeze({
   project: 'A9mini',
-  protocolVersion: 'v15',
-  contractsDir: 'A9mini/v15/',
+  protocolVersion: 'v17',
+  contractsDir: 'A9mini/v17/',
   workerDir: 'A9mini/worker/',
-  spec: '4 合约极简架构（标准 TEP-74 Jetton + RoundController + StakeTicket）+ 0 合约推广热钱包（0.06 TON）',
-  note: 'Batch A 已关闭 live 资金入口并限制非信任 API URL 覆盖；待 B–F 独立验收通过后再开放实盘。'
+  spec: '4 合约极简架构（标准零魔改 TEP-74 Jetton + O(1) 涨价解锁 RoundController + StakeTicket）+ 宝箱商城固定 A9 直发与推广冲关卡奖励',
+  note: 'v17.0 涨价解锁已锁定为唯一主网基准；live 资金入口默认关闭并限制非信任 API URL 覆盖。'
 });
 
 // 保留别名兼容旧引用
 export const BAM_SOURCE = V15_SOURCE;
 
+function resolveStakeProtocolVersion(raw) {
+  if (raw === undefined || raw === null || raw === '') return 'v17';
+  const v = String(raw).trim().toLowerCase();
+  if (v === 'v17' || v === 'v16') return v;
+  throw new Error(`不支持的质押协议版本配置: ${raw}（仅允许 v17 或 v16）`);
+}
+
 const resolvedMode = readMode();
+const resolvedNetwork = readNetwork();
 const resolvedApi = resolveApiBase();
+
+const actions = injected.allowedLiveActions;
+const ALLOWED_LIVE_ACTION_KINDS = Object.freeze([
+  'presale',
+  'promo',
+  'card_market',
+  'card_fuse',
+  'official_cap',
+  'stake',
+  'claim',
+  'early_exit',
+]);
+const allowedLiveActions = Object.freeze(
+  Array.isArray(actions) && Array.from(actions).every(action => ALLOWED_LIVE_ACTION_KINDS.includes(action))
+    ? [...new Set(actions)] : []
+);
 
 export const config = Object.freeze({
   mode: resolvedMode,
+  lockMode: injected.lockMode === true,
+  network: resolvedNetwork,
+  expectedChainId: resolvedNetwork === 'mainnet' ? '-239' : (resolvedNetwork === 'testnet' ? '-3' : null),
   apiBase: resolvedApi.apiBase,
   apiOverrideRejected: resolvedApi.apiOverrideRejected,
   apiOverrideError: resolvedApi.apiOverrideError,
   isDemo: resolvedMode === 'demo',
-  liveFundsEnabled: false,
+  // 真实资金签名总闸：仅允许由受信任部署配置 window.__A9_CONFIG__.liveFundsEnabled === true 显式开启，
+  // 绝不接受 URL 参数覆盖，默认严格保持 false（只读验收态）。
+  liveFundsEnabled: resolvedMode === 'live' && injected.liveFundsEnabled === true,
+  allowedLiveActions,
+  stakeProtocolVersion: resolveStakeProtocolVersion(injected.stakeProtocolVersion),
   timeoutMs: Number(params.get('timeout')) > 0 ? Number(params.get('timeout')) : 15000,
-  pollMs: Number(params.get('poll')) > 0 ? Number(params.get('poll')) : 5000
+  pollMs: Number(params.get('poll')) > 0 ? Number(params.get('poll')) : 15000
 });
 
 export function apiUrl(path) {

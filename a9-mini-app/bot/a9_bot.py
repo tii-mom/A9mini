@@ -1,90 +1,361 @@
 #!/usr/bin/env python3
 """
-A9 Telegram Bot Companion Service (Implements a9_telegram_bot.md)
-Supports all 7 BotFather commands (/start, /round, /position, /team, /claim, /rank, /help)
-and deep-linking WebApp inline keyboard buttons.
+A9 Telegram Bot 配套服务（命令菜单 + 安全 Mini App 深链）。
 
-Usage:
+数据真实性约束（P0-3）：
+- 严禁打印任何硬编码轮次、价格、锁仓或收益数字；
+- 实时数据经异步线程从 Worker API（A9_API_BASE）拉取，不可达或缺失时一律显示“待核验”；
+- 个人余额与可领取数额仅在小程序内完成 Telegram initData + ton_proof 验签后展示。
+
+用法：
   export A9_BOT_TOKEN="your_botfather_token"
-  export A9_MINI_APP_URL="https://your-deployed-domain.com"
-  pip install python-telegram-bot>=21.0
+  export A9_MINI_APP_URL="https://app.a9.lat/?mode=live"
+  export A9_API_BASE="https://api.a9.lat"
+  pip install "python-telegram-bot>=21.0"
   python3 bot/a9_bot.py
 """
 
+import asyncio
+import html
+import json
+import logging
 import os
+import re
+import urllib.parse
+import urllib.request
+
+logging.basicConfig(level=logging.INFO, format="[a9-bot] %(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger("a9_bot")
 
 BOT_TOKEN = os.getenv("A9_BOT_TOKEN", "")
-MINI_APP_URL = os.getenv("A9_MINI_APP_URL", "https://t.me/A9Terminal_bot/app")
+MINI_APP_URL = os.getenv("A9_MINI_APP_URL", "https://app.a9.lat/?mode=live").strip()
+API_BASE = os.getenv("A9_API_BASE", "").rstrip("/")
 
-TEMPLATES = {
-    "start": (
-        "⚡️ *A9 // TON QUANTUM TERMINAL* ⚡️\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "欢迎接入 *A9* 链上自动化挑战协议。基于 TON 主网智能合约与高频预言机驱动。\n\n"
-        "📊 *当前轮次状态*：`ROUND #03` (观察阶段)\n"
-        "🎯 *走廊基准线*：`$0.1850 USD`\n"
-        "📈 *实时 24H TWAP*：`$0.1895 USD` (+2.43%)\n"
-        "🔥 *全网质押总额*：`5,200,000 TON` (池子：700M A9)\n\n"
-        "您的专属节点已就绪，立即启动终端进入实盘博弈："
-    ),
-    "hourly_candle": (
-        "🟢 *A9 预言机定盘通知 // 第 16/24 根收盘*\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "第 16 根 1H K 线已正式在链上锁定归档！\n\n"
-        "• 目标考核底价：`$0.1850 USD`\n"
-        "• 本小时收盘均价：`$0.1910 USD` (▲ 阳烛达标)\n"
-        "• 累计达标统计：*12 根达标* / 16 根必须 (剩余 8 根)\n"
-        "• 当前达标概率模型：`94.2% HIGH_BULLISH`"
-    ),
-    "settlement": (
-        "🎉 *第 3 轮挑战成功达标！收益流星已就绪* 🎉\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "本轮最终达标根数 *18/24*（达成率 112%），700M A9 奖池全额激活！\n\n"
-        "• 质押本金：`5,000 TON` (安全保本解冻)\n"
-        "• 本轮总收益：`1,260,000 A9` (倍率 2.15x)\n"
-        "• 🟢 *即刻可领 (20%)*：`252,000 A9`\n"
-        "• 🔒 *线性释放 (80%)*：`1,008,000 A9`"
-    ),
+PENDING = "待核验"
+SAFE_STARTAPP_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+ACTIVE_STATES = {
+    "STAKING_OPEN",
+    "STAKING_CLOSED",
+    "OBSERVING",
+    "ORACLE_PAUSED",
+    "SETTLING_SUCCESS",
+    "SETTLING_FAILURE",
+}
+STATE_LABELS = {
+    "STAKING_OPEN": "24H 锁仓开放中",
+    "STAKING_CLOSED": "锁仓已封盘",
+    "OBSERVING": "12H 冲价中",
+    "ORACLE_PAUSED": "预言机保护暂停",
+    "SETTLING_SUCCESS": "通关结算中",
+    "SETTLING_FAILURE": "未通关 · 自动止损结算中",
+    "SUCCEEDED": "已通关",
+    "FAILED": "未通关 · 自动止损",
+    "FAILED_PERMANENT": "未通关 · 自动止损",
+    "TECHNICAL_ABORTED": "异常中止 · 退回本金",
+    "UNOPENED": "未开启",
+}
+ROUTE_MAP = {
+    "market": "market",
+    "claim": "claim",
+    "position": "profile",
+    "team": "team",
+    "rank": "leaderboard",
+    "help": "rules",
 }
 
 
+def build_mini_app_url(startapp=None):
+    """安全拼接 Mini App URL，保留现有查询参数并默认注入 mode=live，避免出现双问号破坏链接。"""
+    parsed = urllib.parse.urlsplit(MINI_APP_URL or "https://app.a9.lat/?mode=live")
+    params = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=False))
+    params.setdefault("mode", "live")
+    if startapp:
+        clean = str(startapp).strip()
+        if SAFE_STARTAPP_RE.match(clean):
+            params["startapp"] = clean
+    query = urllib.parse.urlencode(params)
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", query, parsed.fragment))
+
+
+def _fetch_json_sync(path, timeout=4):
+    """同步请求 Worker API（供 asyncio.to_thread 调用，绝不阻塞事件循环）。"""
+    if not API_BASE:
+        return None
+    try:
+        req = urllib.request.Request(f"{API_BASE}{path}", headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            body = json.loads(res.read().decode("utf-8"))
+        return body.get("data") if isinstance(body, dict) and body.get("ok") else None
+    except Exception:
+        return None
+
+
+async def fetch_json(path, timeout=4):
+    return await asyncio.to_thread(_fetch_json_sync, path, timeout)
+
+
+def usd_e8(raw):
+    try:
+        v = int(str(raw))
+    except (TypeError, ValueError):
+        return PENDING
+    return f"${v / 1e8:.4f}" if v > 0 else PENDING
+
+
+ASCII_DIGITS_RE = re.compile(r"^[0-9]+$")
+
+
+def pick_focus_round(rounds):
+    """与前端 data.js 保持一致：先校验 state 为字符串，再优先进行中最高轮 -> 最近已开启轮 -> 首轮。"""
+    if not isinstance(rounds, list) or not rounds:
+        return None
+    valid_dicts = [r for r in rounds if isinstance(r, dict) and isinstance(r.get("state"), str)]
+    opened = [r for r in valid_dicts if r.get("state") != "UNOPENED"]
+    active = [r for r in opened if r.get("state") in ACTIVE_STATES]
+    if active:
+        return active[-1]
+    if opened:
+        return opened[-1]
+    return valid_dicts[0] if valid_dicts else None
+
+
+def _parse_positive_round_id(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str):
+        trimmed = value.strip()
+        if not ASCII_DIGITS_RE.match(trimmed):
+            return None
+        try:
+            parsed = int(trimmed, 10)
+        except ValueError:
+            return None
+        return parsed if parsed > 0 else None
+    return None
+
+
+async def current_round_summary():
+    """从实时协议接口读取焦点轮摘要，显式区分未开轮（unopened）、接口故障/数据异常（unavailable）与已开轮（active）。"""
+    unavailable = {
+        "status": "unavailable",
+        "round": PENDING,
+        "state": PENDING,
+        "target": PENDING,
+        "twap": PENDING,
+        "qualified": PENDING,
+    }
+    rounds = await fetch_json("/api/rounds")
+    if rounds is None or not isinstance(rounds, list):
+        return unavailable
+    if not rounds:
+        return {
+            "status": "unopened",
+            "round": PENDING,
+            "state": STATE_LABELS["UNOPENED"],
+            "target": PENDING,
+            "twap": PENDING,
+            "qualified": PENDING,
+        }
+    r = pick_focus_round(rounds)
+    if not isinstance(r, dict):
+        return unavailable
+    raw_state = r.get("state")
+    if raw_state == "UNOPENED":
+        return {
+            "status": "unopened",
+            "round": PENDING,
+            "state": STATE_LABELS["UNOPENED"],
+            "target": PENDING,
+            "twap": PENDING,
+            "qualified": PENDING,
+        }
+    round_id = _parse_positive_round_id(r.get("roundId"))
+    if round_id is None or not isinstance(raw_state, str) or not raw_state.strip():
+        return unavailable
+    q = r.get("qualifiedCandles")
+    raw_1h = r.get("priceUsdE8") if r.get("priceValid") is not False else None
+    if raw_1h is not None:
+        raw_twap = raw_1h
+        twap_label = "1H 均价"
+    else:
+        raw_twap = r.get("twap24hUsdE8")
+        twap_label = "24H 参考均价" if raw_twap is not None else "1H 均价"
+    return {
+        "status": "active",
+        "round_id": round_id,
+        "round": f"#{round_id}",
+        "state": STATE_LABELS.get(raw_state, raw_state),
+        "target": usd_e8(r.get("targetPriceUsdE8")),
+        "twap": usd_e8(raw_twap),
+        "twap_label": twap_label,
+        "qualified": f"{q}/12" if isinstance(q, int) and not isinstance(q, bool) else PENDING,
+    }
+
+
+def _esc(value):
+    return html.escape(str(value or ""))
+
+
+async def render_start():
+    s = await current_round_summary()
+    if s["status"] == "unopened":
+        return (
+            "<b>A9</b>\n"
+            "首轮涨价解锁蓄水筹备中，免费青铜宝箱与宝箱商城入口已就绪。\n\n"
+            "• 免费宝箱：0 成本秒开 200 A9 青铜新手箱，进阶 5 阶梯队最高可领 200,000 A9（好友购箱 1 抵 3 助力加速）\n"
+            "• 宝箱商城：0.99–500 GRAM 共 6 档纯区间随机开箱，保底 + 随机加赠合并直发钱包（最高 1,300,000 A9）\n"
+            "• 战队与返佣：好友锁仓通关享 8% 返佣 · 每轮空投，商城直推 6% 返佣，绑定 ≥50 人真实 TG 群且满 3 名已绑定成员享 5,000 A9 创世金库\n\n"
+            "点击下方按钮打开小程序。参与有风险，一切规则与结果以链上及协议公示为准。"
+        )
+    if s["status"] == "unavailable":
+        return (
+            "<b>A9</b>\n"
+            "协议状态接口暂不可达或返回数据异常，当前轮次与行情数据待核验，请稍后重试或在小程序内刷新查看。\n\n"
+            "你仍可直接打开小程序查看规则、免费宝箱与宝箱商城入口。参与有风险，结果以链上结算为准。"
+        )
+    return (
+        "<b>A9</b>\n"
+        "基于 TON 区块链智能合约（v17.0 涨价解锁）。以下数据来自协议接口，缺失时显示“待核验”。\n\n"
+        f"• 当前轮次：<code>{_esc(s['round'])}</code>（{_esc(s['state'])}）\n"
+        f"• 目标价：<code>{_esc(s['target'])}</code>\n"
+        f"• {_esc(s.get('twap_label', '1H 均价'))}：<code>{_esc(s['twap'])}</code>\n\n"
+        "进入小程序查看实时详情。参与有风险，结果以链上结算为准。"
+    )
+
+
+def build_status_button(summary, lang="zh"):
+    """构造 /status 与 /round 的一致跳转按钮：已知轮次直达 round_<id>，未知回冲关 round，绝不指向商城。"""
+    is_en = str(lang or "").lower().startswith("en")
+    round_id = summary.get("round_id") if isinstance(summary, dict) else None
+    if isinstance(round_id, int) and round_id > 0:
+        label = f"View Stage #{round_id} Report" if is_en else f"查看第 #{round_id} 关战报"
+        return label, build_mini_app_url(f"round_{round_id}")
+    label = "View Round Status" if is_en else "查看轮次状态"
+    return label, build_mini_app_url("round")
+
+
+async def render_round(lang="zh"):
+    s = await current_round_summary()
+    is_en = str(lang or "").lower().startswith("en")
+    if s["status"] == "unavailable":
+        if is_en:
+            return (
+                f"<b>Round {_esc(s['round'])} Live Status</b>\n"
+                "• Phase: Pending\n"
+                "• Target Price: <code>Pending</code>\n"
+                "• Confirmed Slots: <code>Pending</code> (need >= 8/12)\n"
+                "Protocol status API is temporarily unavailable; please retry later."
+            )
+        return (
+            f"<b>轮次 {_esc(s['round'])} 实时状态</b>\n"
+            f"• 阶段：{_esc(s['state'])}\n"
+            f"• 目标价：<code>{_esc(s['target'])}</code>\n"
+            f"• 达标时段：<code>{_esc(s['qualified'])}</code>（需 ≥ 8/12）\n"
+            "协议状态接口暂不可达或返回数据异常，当前数据待核验，请稍后重试。"
+        )
+    if is_en:
+        return (
+            f"<b>Stage {_esc(s['round'])} Live Status</b>\n"
+            f"• Phase: {_esc(s['state'])}\n"
+            f"• Target Price: <code>{_esc(s['target'])}</code>\n"
+            f"• Confirmed Slots: <code>{_esc(s['qualified'])}</code> (need >= 8/12)\n"
+            "Data from protocol API; missing fields are marked Pending."
+        )
+    return (
+        f"<b>轮次 {_esc(s['round'])} 实时状态</b>\n"
+        f"• 阶段：{_esc(s['state'])}\n"
+        f"• 目标价：<code>{_esc(s['target'])}</code>\n"
+        f"• 达标时段：<code>{_esc(s['qualified'])}</code>（需 ≥ 8/12）\n"
+        "数据来自协议接口；缺失项显示“待核验”。"
+    )
+
+
+CLAIM_TEXT = (
+    "<b>金库领奖入口</b>\n"
+    "你的可领取数额仅在小程序内完成 Telegram 身份与钱包归属验签后显示。\n"
+    "机器人消息不会展示任何个人收益数字。"
+)
+
+
 def build_bot():
-    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, WebAppInfo
+    from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonWebApp, Update, WebAppInfo
     from telegram.ext import Application, CommandHandler, ContextTypes
 
-    async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("🚀 启动 A9 交易终端 (Mini App)", web_app=WebAppInfo(url=MINI_APP_URL))],
-            [InlineKeyboardButton("⚡ 滑动立即提取奖励", web_app=WebAppInfo(url=f"{MINI_APP_URL}?startapp=claim"))],
+    async def post_init(app: Application):
+        await app.bot.set_my_commands([
+            BotCommand("start", "打开 A9"),
+            BotCommand("status", "查看当前轮次状态"),
+            BotCommand("round", "查看当前轮次状态"),
+            BotCommand("claim", "打开金库领奖页"),
+            BotCommand("position", "查看我的资产与凭证"),
+            BotCommand("team", "查看我的战队"),
+            BotCommand("rank", "查看财富榜"),
+            BotCommand("help", "查看闯关指南"),
         ])
-        await update.message.reply_text(TEMPLATES["start"], parse_mode="Markdown", reply_markup=kb)
+        await app.bot.set_chat_menu_button(
+            menu_button=MenuButtonWebApp(text="A9", web_app=WebAppInfo(url=build_mini_app_url()))
+        )
+
+    async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE):
+        logger.warning("bot handler error: %s", context.error)
+
+    async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        msg = update.effective_message
+        if msg is None:
+            return
+        # 保留 /start <payload> 归因参数（如 invite_* / chest_* / round_*），防止邀请归因丢失
+        start_payload = context.args[0].strip() if context.args else None
+        primary_url = build_mini_app_url(start_payload)
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("打开 A9", web_app=WebAppInfo(url=primary_url))],
+            [InlineKeyboardButton("免费领青铜宝箱 / 宝箱商城", web_app=WebAppInfo(url=build_mini_app_url("market")))],
+            [InlineKeyboardButton("查看我的领取状态", web_app=WebAppInfo(url=build_mini_app_url("claim")))],
+        ])
+        await msg.reply_text(await render_start(), parse_mode="HTML", reply_markup=kb)
 
     async def cmd_round(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📊 查看实时 24H 走廊雷达", web_app=WebAppInfo(url=f"{MINI_APP_URL}?startapp=proof_R03_088921"))]
-        ])
-        await update.message.reply_text(TEMPLATES["hourly_candle"], parse_mode="Markdown", reply_markup=kb)
+        msg = update.effective_message
+        if msg is None:
+            return
+        lang = getattr(update.effective_user, "language_code", None) or "zh"
+        summary = await current_round_summary()
+        btn_label, btn_url = build_status_button(summary, lang=lang)
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(btn_label, web_app=WebAppInfo(url=btn_url))]])
+        await msg.reply_text(await render_round(lang=lang), parse_mode="HTML", reply_markup=kb)
 
     async def cmd_claim(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("⚡ 滑动提取 252,000 A9", web_app=WebAppInfo(url=f"{MINI_APP_URL}?startapp=claim"))]
-        ])
-        await update.message.reply_text(TEMPLATES["settlement"], parse_mode="Markdown", reply_markup=kb)
+        msg = update.effective_message
+        if msg is None:
+            return
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("打开领取页", web_app=WebAppInfo(url=build_mini_app_url("claim")))]])
+        await msg.reply_text(CLAIM_TEXT, parse_mode="HTML", reply_markup=kb)
 
     async def cmd_simple(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        cmd = (update.message.text or "").split()[0].lstrip("/")
-        route_map = {"position": "proof_R03_088921", "team": "invite_UQ9921_8892", "rank": "warmup", "help": ""}
-        param = route_map.get(cmd, "")
-        url = f"{MINI_APP_URL}?startapp={param}" if param else MINI_APP_URL
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"打开 A9 /{cmd} 终端视图", web_app=WebAppInfo(url=url))]])
-        await update.message.reply_text(f"⚡️ A9 终端指令 `/{cmd}` 已就绪，请点击下方入口查看实时链上数据：", parse_mode="Markdown", reply_markup=kb)
+        msg = update.effective_message
+        if msg is None:
+            return
+        parts = (msg.text or "").split()
+        raw_token = parts[0].lstrip("/") if parts else ""
+        cmd = raw_token.split("@")[0].lower() or "start"
+        param = ROUTE_MAP.get(cmd, "")
+        url = build_mini_app_url(param or None)
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"打开 A9 /{cmd}", web_app=WebAppInfo(url=url))]])
+        await msg.reply_text(
+            f"指令 <code>/{_esc(cmd)}</code>：请在小程序内查看你的实时数据。",
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
 
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("status", cmd_round))
     app.add_handler(CommandHandler("round", cmd_round))
     app.add_handler(CommandHandler("claim", cmd_claim))
     for c in ("position", "team", "rank", "help"):
         app.add_handler(CommandHandler(c, cmd_simple))
+    app.add_error_handler(on_error)
     return app
 
 

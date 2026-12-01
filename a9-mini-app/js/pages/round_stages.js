@@ -1,438 +1,904 @@
-import { tower } from './wealthverse.js';
+import { renderNintendoGateIcon } from '../paper-art.js';
 import { store } from '../store.js';
 import { config } from '../config.js';
-import { formatNum, formatTimer, renderCorridorRadar, renderViralStrip, renderLiveSparkline } from '../components.js';
+import { uiMemory } from '../app.js';
+import { escapeHtml, formatNum, formatTimer } from '../components.js';
+import { renderViralStrip } from '../components-heavy.js';
+import { A9Haptic } from '../tma.js';
+import { A9Audio } from '../audio.js';
 import { icon } from '../icons.js';
 import { L } from '../i18n.js';
-import { estimateRewardA9, rawToA9, getEffectiveUserId } from '../data.js';
+import { estimateRewardRaw, formatRoundA9, formatPromoReward, PROTOCOL_SPECS, rawToA9, serverNowMs } from '../data.js';
+import { deriveRoundUiState } from '../round-state.js';
 
-function stagePillTrigger(stage, roundNum) {
-  const labels = {
-    warmup: L(`第 ${roundNum} 轮 · 预热阶段`, `Round ${roundNum} · Warm-Up`),
-    participation: L(`第 ${roundNum} 轮 · 参与阶段`, `Round ${roundNum} · Entry`),
-    observation: L(`第 ${roundNum} 轮 · 观察阶段`, `Round ${roundNum} · Observing`),
-    settlement_success: L(`第 ${roundNum} 轮 · 结算达标`, `Round ${roundNum} · Passed`),
-    settlement_burn: L(`第 ${roundNum} 轮 · 未达标`, `Round ${roundNum} · Missed`),
-    halted: L(`第 ${roundNum} 轮 · 技术中止`, `Round ${roundNum} · Halted`)
-  };
-  const text = labels[stage] || labels.participation;
+function stagePillTrigger(roundOrStage, roundNum) {
+  const detail = (roundOrStage && typeof roundOrStage === 'object') ? roundOrStage : { stage: roundOrStage };
+  const ui = deriveRoundUiState({ detail, user: store.state.user, serverNowMs: serverNowMs() });
+  const text = L(`第 ${roundNum} 轮 · ${ui.badgeLabel}`, `Round ${roundNum} · ${ui.badgeLabel}`);
   if (!config.isDemo) return `<span class="pill-trigger neutral">${text}</span>`;
   return `<button class="pill-trigger" id="btn-stage-sheet" type="button">${text} ${icon('chevronDown', 12)}</button>`;
 }
 
-/** 展示口径：目标价未锁定 / 价格无效时不得显示 0 或伪造数值。 */
+function toFiniteNum(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 function priceOrDash(v) {
-  return (v === null || v === undefined || !Number.isFinite(Number(v)) || Number(v) <= 0) ? '—' : `$${Number(v).toFixed(4)}`;
+  const n = toFiniteNum(v);
+  return (n === null || n <= 0) ? '—' : `$${n.toFixed(4)}`;
 }
 
 /**
- * 方案一：24H 生死预言局嵌入式卡片（0 TON 参战 + 防薅激活闭环）
- * - 未质押用户默认展开操作区；已质押用户默认折叠为紧凑单行状态条（点击可展开）
- * - 完整覆盖 4 种状态：未下注 / 已下注锁定 / 已结算 / 待激活补贴
+ * 统一计算本轮实时价格、目标价、差幅与水位标尺位置（严格隔离 Demo/Live，绝不把 null 当 0）
  */
-export function renderPredictionCard(round, pred, user) {
-  if (!config.isDemo && (!pred?.loaded || pred.roundId !== round.currentRound)) {
-    return `<div class="card" id="a9-prediction-card"><h3>${L('24 小时预言','24H prediction')}</h3><p>${L('正在读取预言数据','Reading prediction data')}</p></div>`;
+export function computeRoundPriceMetrics(round) {
+  const r = round || {};
+  const priceAllowed = r.priceValid !== false;
+  const rawLive = priceAllowed ? (r.livePrice ?? r.twap24h) : null;
+  const livePrice = toFiniteNum(rawLive);
+  const validLive = livePrice !== null && livePrice > 0 ? livePrice : null;
+  const rawTarget = toFiniteNum(r.targetPrice);
+  const validTarget = rawTarget !== null && rawTarget > 0 ? rawTarget : null;
+
+  let deltaPct = null;
+  let isAbove = false;
+  let rulerPct = 0;
+  if (validLive !== null && validTarget !== null) {
+    deltaPct = ((validLive - validTarget) / validTarget) * 100;
+    isAbove = deltaPct >= 0;
+    const minBound = validTarget * 0.75;
+    const maxBound = validTarget * 1.15;
+    const rawPct = ((validLive - minBound) / (maxBound - minBound)) * 100;
+    rulerPct = Math.max(8, Math.min(100, Math.round(rawPct * 10) / 10));
   }
-  const p = pred || {};
-  const roundNum = round?.currentRound || 1;
-  const hasStaked = Number(round?.myStakeTon) > 0 || store.state.certificates.some(c => Number(c.round) === Number(roundNum));
-  const isExpanded = p.expanded !== null && p.expanded !== undefined ? Boolean(p.expanded) : !hasStaked;
-  const passPct = Number.isFinite(Number(p.passPct)) ? Number(p.passPct) : 50;
-  const burnPct = Number.isFinite(Number(p.burnPct)) ? Number(p.burnPct) : 50;
-  const total = Number(p.total) || 0;
-  const bet = p.currentBet || null;
-  const settled = Boolean(p.settled || round?.stage === 'settlement_success' || round?.stage === 'settlement_burn');
-  const winningSide = p.winningSide || (round?.stage === 'settlement_success' ? 'PASS' : round?.stage === 'settlement_burn' ? 'BURN' : null);
-  const pendingA9 = rawToA9(p.pendingActivationRaw) || 0;
-  const effectiveUid = getEffectiveUserId(user);
-  const needsIdentity = !effectiveUid;
 
-  // 1. Live USD valuation (strictly hidden when price invalid or <= 0; NEVER show $0.00)
-  const refPrice = (round?.priceValid !== false) ? Number(round?.livePrice || round?.twap24h || 0) : 0;
-  const usdEst = (pendingA9 > 0 && refPrice > 0) ? pendingA9 * refPrice : null;
-  const expAt = Number(p.pendingExpiresAt);
-  const expRemSec = (Number.isFinite(expAt) && expAt > Date.now()) ? Math.floor((expAt - Date.now()) / 1000) : null;
+  const deltaText = deltaPct === null
+    ? L('价格待同步', 'Syncing price')
+    : isAbove
+      ? L(`已站上目标价 +${deltaPct.toFixed(1)}%`, `Above target +${deltaPct.toFixed(1)}%`)
+      : L(`距目标价差 ${deltaPct.toFixed(1)}%`, `Below target ${deltaPct.toFixed(1)}%`);
 
-  // 2. Prediction weight leverage (base 1.0x + exact slots +0.5x + 0.1x/invite, cap 2.0x)
-  const inviteCnt = Math.max(0, Number(p.inviteBoostCount) || 0);
-  const inviteBonus = Math.min(0.5, inviteCnt * 0.1);
-  const hasExactSlot = bet && bet.guessSlots !== null && bet.guessSlots !== undefined;
-  const curWeight = Math.min(2.0, 1.0 + (hasExactSlot ? 0.5 : 0) + inviteBonus);
-  const streak = Number(p.streak) || 0;
-  const winRate = p.winRate !== null && p.winRate !== undefined && Number.isFinite(Number(p.winRate)) ? Number(p.winRate) : null;
-  const rankMeta = streak >= 2
-    ? `${L(`${streak} 连胜`, `${streak}W`)}${winRate !== null ? ` · ${L(`胜率 ${winRate}%`, `${winRate}% WR`)}` : ''}`
-    : (winRate !== null ? L(`预言胜率 ${winRate}%`, `${winRate}% WR`) : '');
+  return {
+    livePrice: validLive,
+    targetPrice: validTarget,
+    liveText: validLive !== null ? `$${validLive.toFixed(4)}` : '—',
+    targetText: validTarget !== null ? `$${validTarget.toFixed(4)}` : '—',
+    deltaPct,
+    isAbove,
+    deltaText,
+    rulerPct,
+  };
+}
 
-  const weightHintHtml = `
-    <div class="row-between num-xs" style="margin-top:8px;padding:7px 10px;border-radius:10px;background:var(--bg-subtile);border:1px solid var(--border-subtle);">
-      <span class="text-sec">${L('分配权重', 'Weight')} <b id="pred-cur-weight" class="mono text-green">${curWeight.toFixed(1)}x</b>${rankMeta ? ` <span class="text-muted">· ${rankMeta}</span>` : ''}</span>
-      <span class="text-muted">${L('邀友 +0.1x · 顶 2.0x', '+0.1x/inv · 2.0x cap')}</span>
-    </div>
-  `;
-
-  // 3. Single high-signal header tag (zero sticker pile-up)
-  const isSprint4h = round?.stage === 'observation' && Number(round?.countdownSec) > 0 && Number(round?.countdownSec) <= 14400;
-  const headerTag = isSprint4h
-    ? `<span class="chip chip-red">${L('最后 4H 冲刺', 'Last 4H')}</span>`
-    : settled
-      ? `<span class="chip chip-muted">${L('已结算', 'Settled')}</span>`
-      : bet
-        ? `<span class="chip ${bet.side === 'BURN' ? 'chip-red' : 'chip-green'}">${bet.side === 'BURN' ? L('已押 BURN', 'BURN') : L('已押 PASS', 'PASS')}</span>`
-        : `<span class="chip chip-green">${L('0 TON 参战', '0 TON')}</span>`;
-
-  const pendingBlock = pendingA9 > 0 ? `
-    <div class="sub-tile" style="border-color:var(--green-border);margin-top:12px;">
-      <div class="row-between" style="margin-bottom:4px;">
-        <span class="num-xs text-green" style="font-weight:700;">${L('预言胜者加成券', 'Winner Voucher')}</span>
-        <span class="num-md text-green mono">${formatNum(pendingA9)} A9${usdEst !== null ? ` <span class="num-xs text-sec">(${L('约', '~')} $${formatNum(usdEst, 2)})</span>` : ''}</span>
-      </div>
-      <div class="num-xs text-muted" style="margin-bottom:6px;">${expRemSec !== null ? `<span id="pred-exp-cd" class="mono text-red">${L('距过期', 'Expires')} ${formatTimer(expRemSec)}</span>` : L('2 轮内未激活将自动过期回流奖池', 'Expires after 2 rounds if unactivated')}</div>
-      <div class="num-xs text-sec" style="line-height:1.5;margin-bottom:10px;">${L('完成 1 笔内盘买币（5 TON 起）或链上质押即可激活，走 0.06 TON 提现。', 'Complete 1 presale buy (5 TON+) or on-chain stake to activate via 0.06 TON.')}</div>
-      <div class="col-gap" style="gap:8px;">
-        <button class="btn btn-primary btn-sm" id="btn-pred-activate" type="button" style="width:100%;min-height:40px;">${icon('bolt', 14)} ${L('立即激活奖励', 'Activate Reward')}</button>
-        <div class="grid-2">
-          <button class="btn btn-secondary btn-sm" data-nav="/internal/market" type="button" style="width:100%;">${icon('swap', 13)} ${L('去内盘 (5 TON 起)', 'Presale (5 TON+)')}</button>
-          <button class="btn btn-secondary btn-sm" data-nav="/challenge/confirm" type="button" style="width:100%;">${icon('shieldCheck', 13)} ${L('链上质押', 'Stake')}</button>
-        </div>
-      </div>
-    </div>
-  ` : '';
-
-  let bodyHtml = '';
-  if (settled) {
-    const won = bet && winningSide && bet.side === winningSide;
-    const outcomeText = winningSide === 'BURN' ? L('本轮结果：销毁 (BURN)', 'Outcome: BURN') : L('本轮结果：达标 (PASS)', 'Outcome: PASS');
-    bodyHtml = `
-      <div class="sub-tile" style="margin-top:12px;">
-        <div class="row-between">
-          <span class="num-sm" style="font-weight:700;">${outcomeText}</span>
-          ${bet ? `<span class="chip ${won ? 'chip-green' : 'chip-red'}">${won ? L('预言命中', 'Won') : L('未命中', 'Missed')}</span>` : `<span class="chip chip-muted">${L('未参战', 'No Entry')}</span>`}
-        </div>
-        ${bet ? `<div class="num-xs text-sec" style="margin-top:6px;">${L('我的立场', 'My Call')}: <b>${bet.side === 'BURN' ? 'BURN' : 'PASS'}</b>${bet.guessSlots !== null && bet.guessSlots !== undefined ? ` · ${L(`精准 ${bet.guessSlots} 段`, `${bet.guessSlots} slots`)}` : ''}</div>` : ''}
-      </div>
-    `;
-  } else if (bet) {
-    bodyHtml = `
-      <div class="sub-tile" style="margin-top:12px;border-color:${bet.side === 'BURN' ? 'var(--red-border)' : 'var(--emerald-border)'};">
-        <div class="row-between">
-          <div class="num-sm" style="font-weight:700;">
-            <span class="${bet.side === 'BURN' ? 'text-red' : 'text-green'}">${bet.side === 'BURN' ? L('已押销毁 BURN', 'BURN') : L('已押达标 PASS', 'PASS')}</span>
-            ${bet.guessSlots !== null && bet.guessSlots !== undefined ? `<span class="text-sec"> · ${L(`精准 ${bet.guessSlots}/24`, `${bet.guessSlots}/24`)}</span>` : ''}
-          </div>
-          <span class="num-xs text-muted">${icon('lock', 11)} ${L('每轮限 1 次', 'Locked')}</span>
-        </div>
-        ${weightHintHtml}
-        <div class="grid-2" style="margin-top:10px;">
-          <button class="btn btn-primary btn-sm" id="btn-pred-tg-share" type="button" style="width:100%;min-height:40px;">${icon('send', 13)} ${L('甩进 TG 群约战', 'Challenge TG')}</button>
-          <button class="btn btn-secondary btn-sm" id="btn-pred-x-share" type="button" style="width:100%;min-height:40px;">${icon('xBrand', 13)} ${L('发 X 晒立场', 'Post on X')}</button>
-        </div>
-      </div>
-    `;
-  } else if (needsIdentity) {
-    bodyHtml = `
-      <div class="sub-tile" style="margin-top:12px;border-color:var(--gold-border);">
-        <div class="num-xs text-sec" style="line-height:1.5;margin-bottom:10px;">${L('请在 Telegram 内打开或先连接 TON 钱包，即可 0 TON 参战 24H 生死预言局。', 'Open in Telegram or connect a TON wallet to join the 0 TON prediction.')}</div>
-        <button class="btn btn-primary btn-sm" id="btn-pred-connect" type="button" style="width:100%;min-height:40px;">${icon('wallet', 14)} ${L('连接 TON 钱包参战', 'Connect Wallet')}</button>
-      </div>
-    `;
-  } else {
-    bodyHtml = `
-      <div class="grid-2" style="margin-top:12px;">
-        <button class="pred-side-btn pass" data-pred-side="PASS" type="button">${icon('checkCircle', 15)} ${L('押达标 PASS', 'Bet PASS')}</button>
-        <button class="pred-side-btn burn" data-pred-side="BURN" type="button">${icon('flame', 15)} ${L('押销毁 BURN', 'Bet BURN')}</button>
-      </div>
-      <div class="row-between" style="margin-top:10px;">
-        <div>
-          <div class="num-xs" style="font-weight:600;">${L('精准格数（选填 0–24）', 'Exact Slots (0-24)')}</div>
-          <div class="num-xs text-muted">${L('猜中达标时段数享 +0.5x 权重', 'Exact match adds +0.5x weight')}</div>
-        </div>
-        <input id="pred-guess-slots" class="pred-slot-input" type="number" min="0" max="24" placeholder="0-24" aria-label="${L('精准达标格数', 'Exact qualified slots')}" />
-      </div>
-      ${weightHintHtml}
-      <button class="btn btn-primary" id="btn-pred-submit" type="button" style="margin-top:12px;min-height:46px;">${icon('bolt', 15)} ${L('0 TON 锁定本轮预言', 'Lock 0 TON Prediction')}</button>
-    `;
-  }
+/**
+ * 实时 A9 价格作战看板（24H 锁仓与 12H 冲价首屏必显）
+ */
+export function renderPriceArenaBoard(round, { mode = 'observation' } = {}) {
+  const m = computeRoundPriceMetrics(round);
+  const uiState = deriveRoundUiState({ detail: round, user: store.state.user, serverNowMs: serverNowMs() });
+  const cdSec = uiState.countdownMs !== null ? Math.ceil(uiState.countdownMs / 1000) : null;
+  const cdDisplay = cdSec !== null && cdSec > 0 ? formatTimer(cdSec) : uiState.countdownLabel;
+  const isUrgent = cdSec !== null && cdSec > 0 && cdSec <= 3600;
+  const dotCls = m.deltaPct === null ? '' : (m.isAbove ? 'is-up' : 'is-down');
+  const chipCls = m.deltaPct === null ? 'chip-muted' : (m.isAbove ? 'chip-green' : 'chip-red');
+  const poolText = formatRoundA9(!round?.stale && !round?.detailStale ? round?.rewardBudgetRaw : null);
+  const cdLabel = mode === 'participation'
+    ? L('锁仓倒计时', 'Lock Closes')
+    : L('本轮冲价剩余', 'Push Left');
 
   return `
-    <div class="card" id="a9-prediction-card">
-      <div class="pred-card-head" id="pred-toggle-head" role="button" tabindex="0" aria-expanded="${isExpanded}">
-        <div class="row-start" style="gap:8px;">
-          <span class="card-title">${icon('radar', 15, 'text-green')} ${L('24H 预言星盘', '24H prediction')}</span>
-          ${headerTag}
+    <div class="sw-price-arena" id="round-price-arena">
+      <div class="sw-price-arena-top">
+        <div class="sw-price-live-block">
+          <span class="sw-price-token">
+            <img src="./assets/token/a9-token.svg" alt="A9" width="28" height="28" decoding="async" />
+          </span>
+          <div style="min-width:0;">
+            <div class="row-start" style="gap:5px;margin-bottom:2px;">
+              <span class="sw-pulse-dot ${dotCls}" id="round-live-pulse" aria-hidden="true"></span>
+              <span class="num-xs text-muted">${L('A9 当前参考价', 'A9 Ref Price')}</span>
+            </div>
+            <div class="sw-price-main" id="round-live-price">${m.liveText}</div>
+          </div>
         </div>
-        <div class="row-start num-xs text-muted">
-          ${!isExpanded ? `<span class="mono">${passPct}% / ${burnPct}%</span>` : ''}
-          ${icon(isExpanded ? 'chevronDown' : 'chevronRight', 14)}
+        <div class="sw-price-target-block">
+          <span class="num-xs text-muted">${L('目标通关价', 'Target Price')}</span>
+          <span class="sw-price-target-val" id="round-target-price">${m.targetText}</span>
+          <span class="sw-price-cd ${isUrgent ? 'is-urgent' : ''}">${cdLabel} <b id="round-cd">${cdDisplay}</b></span>
         </div>
       </div>
-      <div class="pred-expand-wrap ${isExpanded ? 'open' : ''}">
-        <div class="pred-expand-inner">
-          <div style="margin-top:12px;">
-            <div class="row-between num-xs" style="margin-bottom:6px;">
-              <span style="color:var(--emerald);font-weight:600;">${L('押达标 PASS', 'PASS')} ${passPct}%</span>
-              <span class="text-muted mono">${L(`共 ${formatNum(total)} 人参战`, `${formatNum(total)} entries`)}</span>
-              <span class="text-red" style="font-weight:600;">${L('押销毁 BURN', 'BURN')} ${burnPct}%</span>
-            </div>
-            <div class="pred-split-bar">
-              <div class="pred-split-pass" style="width:${passPct}%;"></div>
-              <div class="pred-split-burn" style="width:${burnPct}%;"></div>
-            </div>
-            ${bodyHtml}
-            ${pendingBlock}
-          </div>
+
+      <div class="row-between" style="flex-wrap:wrap;gap:6px;">
+        <span class="chip ${chipCls} mono" id="round-target-delta">${m.deltaText}</span>
+        ${mode === 'observation' ? `<span class="num-xs text-sec mono">${L('本轮奖励预算', 'Round reward budget')} <b>${poolText}</b></span>` : ''}
+      </div>
+
+      <div class="sw-price-ruler-wrap">
+        <div class="sw-price-ruler" aria-label="${L('实时价格距目标价水位条', 'Live price vs target gauge')}">
+          <div class="sw-price-ruler-fill ${m.isAbove ? 'is-up' : ''}" id="round-price-ruler-fill" style="width:${m.rulerPct}%;"></div>
+          <span class="sw-price-ruler-target" title="${L('目标通关价', 'Target Price')}" aria-hidden="true"></span>
+        </div>
+        <div class="sw-price-ruler-labels">
+          <span>${L('开盘区间', 'Base')}</span>
+          <span style="color:var(--ink);font-weight:800;">${L('目标线', 'Target')} ${m.targetText}</span>
+          <span>${L('超额冲高', 'Breakout')}</span>
         </div>
       </div>
     </div>
   `;
+}
+
+/**
+ * 生成实时战况喊单话术（Demo/Live 通用，Live 绝不编造缺失价格或进度）
+ */
+export function buildBattleRallyCopy(round, inviteLink, tpl = 'push') {
+  const r = round || {};
+  const roundNum = r.currentRound != null ? L(`第 ${r.currentRound} 轮`, `Round #${r.currentRound}`) : L('本轮', 'Current Round');
+  const m = computeRoundPriceMetrics(r);
+  const qual = toFiniteNum(r.qualifiedCandles);
+  const req = toFiniteNum(r.minQualifiedCandles) || 8;
+  const need = qual !== null ? Math.max(0, req - qual) : null;
+  const poolStr = r.rewardBudgetRaw != null && !r.stale && !r.detailStale
+    ? formatRoundA9(r.rewardBudgetRaw) : L('本轮奖池', 'the round pool');
+  if (tpl === 'stake') {
+    return L(
+      `A9 ${roundNum}锁仓开放，未通关时普通时段本金退回 90%，通关按份分奖金（封顶 5×）。${inviteLink}`,
+      `A9 ${roundNum} is open for locking. Standard entries receive 90% of principal back if the round misses. Rewards on pass are capped at 5×. ${inviteLink}`
+    );
+  }
+  if (!['first6h', 'free', 'push', 'charge'].includes(tpl)) {
+    const { title } = deriveRoundUiState({ detail: r, serverNowMs: serverNowMs() });
+    return `A9 ${roundNum} · ${title} ${inviteLink}`;
+  }
+
+  if (tpl === 'first6h') {
+    return L(
+      `【A9 ${roundNum} · 头矿 6H 召唤】最低 100 A9 锁仓参战，头矿 6H 未通关仅 5% 轻止损（退 95%），永不爆仓！通关全员 1:1 分 ${poolStr}（最高 5×），一起来冲：${inviteLink}`,
+      `[A9 ${roundNum} · First 6H Call] Lock from 100 A9 with 5% Stop-Loss (95% refund if missed) and no liquidation! Pass 8/12 slots to split ${poolStr} up to 5x: ${inviteLink}`
+    );
+  }
+  if (tpl === 'free') {
+    return L(
+      `【A9 新人 0 GRAM 上车】免费秒开新手青铜箱（打开得 2×T1 绑定冲关卡）。宝箱商城 0.99 GRAM 起固定 A9 直发钱包 + 保底冲关卡直入金库：${inviteLink}`,
+      `[A9 0 GRAM Free Start] Open your free Starter Bronze Chest (2×T1 bound Quest Cards). Chest Mall starts at 0.99 GRAM with fixed A9 to wallet + Quest Cards to Vault: ${inviteLink}`
+    );
+  }
+  const priceLineZh = m.deltaPct !== null
+    ? `A9 实时价 ${m.liveText}（${m.isAbove ? `已站上目标价 ${m.targetText} +${m.deltaPct.toFixed(1)}%` : `距目标价 ${m.targetText} 仅差 ${Math.abs(m.deltaPct).toFixed(1)}%`}）`
+    : (m.targetPrice !== null ? `本轮目标价 ${m.targetText}（实时价链上同步中）` : '本轮链上实时行情同步中');
+  const priceLineEn = m.deltaPct !== null
+    ? `A9 live ${m.liveText} (${m.isAbove ? `above ${m.targetText} by +${m.deltaPct.toFixed(1)}%` : `${Math.abs(m.deltaPct).toFixed(1)}% from ${m.targetText} target`})`
+    : (m.targetPrice !== null ? `Target ${m.targetText} (live price syncing)` : 'On-chain live price syncing');
+  const slotLineZh = need !== null ? (need === 0 ? `已达 ${qual}/${req} 通关门槛，守住结算！` : `目前 ${qual}/${req} 格达标，还差 ${need} 个时段解锁 ${poolStr}！`) : `冲刺 8/12 达标时段解锁 ${poolStr}！`;
+  const slotLineEn = need !== null ? (need === 0 ? `${qual}/${req} slots met — hold for settlement!` : `${qual}/${req} slots met, ${need} more to unlock ${poolStr}!`) : `Push 8/12 slots to unlock ${poolStr}!`;
+  return L(
+    `【A9 ${roundNum} 冲线喊单】${priceLineZh}，${slotLineZh} 查看本轮进展：${inviteLink}`,
+    `[A9 ${roundNum} Push Rally] ${priceLineEn} — ${slotLineEn} See round details: ${inviteLink}`
+  );
+}
+
+/**
+ * 战场直连战队动员助推卡（闯关页核心联动卡）
+ */
+export function renderRoundRallyCard(round) {
+  const m = computeRoundPriceMetrics(round);
+  const hintText = m.deltaPct === null
+    ? L('邀请好友一起冲关。好友通关或购箱可获冲关卡返佣。', 'Earn Quest Cards when invited friends pass the round or buy chests.')
+    : m.isAbove
+      ? L('已站上目标线。邀请好友参与，好友通关可获冲关卡返佣。', 'Above target. Earn Quest Cards when invited friends pass.')
+      : L('邀请好友一起冲关，好友通关可获冲关卡返佣。', 'Invite friends to join the round and earn Quest Cards when they pass.');
+  return `
+    <section class="card sw-rally-card" id="round-rally-card">
+      <div class="row-between" style="margin-bottom:6px;">
+        <span class="card-title">${icon('team', 15, 'text-red')} ${L('战队动员助推 · 一起冲线', 'Squad Rally · Push Together')}</span>
+        <span class="chip chip-green">${L('冲关卡', 'Quest Cards')}</span>
+      </div>
+      <p class="num-xs text-sec" style="margin:0 0 10px;line-height:1.5;">${hintText}</p>
+      <div class="grid-2" style="gap:8px;">
+        <a class="btn btn-primary btn-sm" href="#/team?action=rally" style="width:100%;min-height:40px;">${icon('send', 13)} ${L('去战队动员喊单', 'Rally Squad')} ›</a>
+        <button class="btn btn-secondary btn-sm" id="btn-round-copy-rally" type="button" style="width:100%;min-height:40px;">${icon('copy', 13)} ${L('一键复制战况喊单', 'Copy Battle Call')}</button>
+      </div>
+    </section>
+  `;
+}
+
+/**
+ * v17.0 心理安全垫卡片：头矿 6H (5% 止损) vs 普通 (10% 止损) + 24H 锁仓期提前解押 (退 85% / 烧 15%) + 每轮冲关卡等权空投
+ */
+export function renderSafetyCushionCard(round) {
+  const inFirst6h = Boolean(round?.inFirst6h);
+  const isLocking = deriveRoundUiState({ detail: round, user: store.state.user, serverNowMs: serverNowMs() }).stage === 'stake';
+  return `
+    <section class="card safety-cushion-card" id="a9-safety-cushion">
+      <div class="row-between" style="margin-bottom:8px;">
+        <span class="card-title">${icon('shieldCheck', 15, 'text-green')} ${L('v17.0 永不爆仓 · 三重安全垫', 'v17.0 No Liquidation · 3 Safety Cushions')}</span>
+        <span class="chip ${inFirst6h && isLocking ? 'chip-red' : 'chip-green'}">${inFirst6h && isLocking ? L('头矿 6H · 5% 止损', 'First 6H · 5% SL') : L('冲关卡等权空投', 'Equal Card Airdrop')}</span>
+      </div>
+      <div class="metric-strip cols-3" style="margin:0 0 8px;padding:8px 0;border-bottom:1px solid var(--card-border);">
+        <div class="metric-cell">
+          <span class="num-xs text-muted">${L('头矿 6H 止损', 'First 6H SL')}</span>
+          <span class="num-sm text-green mono" style="font-weight:900;white-space:nowrap;font-size:12px;">5% (${L('退95%', '95%')})</span>
+        </div>
+        <div class="metric-cell">
+          <span class="num-xs text-muted">${L('6H–24H 止损', '6H–24H SL')}</span>
+          <span class="num-sm mono" style="font-weight:900;white-space:nowrap;font-size:12px;">10% (${L('退90%', '90%')})</span>
+        </div>
+        <div class="metric-cell">
+          <span class="num-xs text-muted">${L('锁仓提前解押', '24H Early Exit')}</span>
+          <span class="num-sm text-gold mono" style="font-weight:900;white-space:nowrap;font-size:12px;">${L('退85% (-15%)', '85% (-15%)')}</span>
+        </div>
+      </div>
+      <div class="num-xs text-sec" style="line-height:1.5;">
+        ${L('最低锁仓 100 A9 即获得本轮等权冲关卡空投参与资格（按开放排期公示）；24H 锁仓期内随时可提前解押，进入 12H 冲价后封盘禁进禁出。', 'Locking 100+ A9 qualifies for the per-round equal Quest Card airdrop (published per release schedule). Early Exit is open throughout the 24H lock window and locked during the 12H push.')}
+      </div>
+    </section>
+  `;
+}
+
+/**
+ * v17.0「本轮我的仓位卡」：若用户在本轮有 StakeTicket 持仓，拆行展示头矿 6H / 普通本金与直达提前解押 / 领奖 / 3 折急提入口
+ */
+export function renderMyRoundPositionCard(round, ticket) {
+  if (!ticket) return '';
+  const totalA9 = (ticket.amountRaw !== undefined && ticket.amountRaw !== null) ? rawToA9(ticket.amountRaw) : toFiniteNum(ticket.stakeTon);
+  if (totalA9 === null || totalA9 <= 0) return '';
+  const hasExplicitSplit = (ticket.earlyAmountRaw !== undefined && ticket.earlyAmountRaw !== null) || (ticket.lateAmountRaw !== undefined && ticket.lateAmountRaw !== null);
+  const earlyA9 = hasExplicitSplit
+    ? rawToA9(ticket.earlyAmountRaw)
+    : (ticket.isFirst6h !== undefined ? (ticket.isFirst6h ? totalA9 : 0) : null);
+  const lateA9 = hasExplicitSplit
+    ? rawToA9(ticket.lateAmountRaw)
+    : (earlyA9 !== null ? Math.max(0, totalA9 - earlyA9) : null);
+  const fmtPosA9 = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)))
+    ? '—'
+    : `${formatNum(v, v % 1 === 0 ? 0 : 2)} A9`;
+  const derivedStage = deriveRoundUiState({ detail: round, user: store.state.user, serverNowMs: serverNowMs() }).stage;
+  const isLocking = derivedStage === 'stake' || Boolean(ticket.canEarlyExit);
+  const isSealedOrCharging = derivedStage === 'sealed' || derivedStage === 'charge';
+  const isSettling = derivedStage === 'settling';
+  const isSuccess = derivedStage === 'passed' || Boolean(ticket.canInstantCashout);
+  const isFail = derivedStage === 'failed';
+  const isAborted = derivedStage === 'aborted';
+
+  let statusChip = `<span class="chip chip-cyan">${L('持仓中', 'Active')}</span>`;
+  if (ticket.exited) statusChip = `<span class="chip chip-muted">${L('已提前解押 (-15%)', 'Early Exited (-15%)')}</span>`;
+  else if (isLocking) statusChip = `<span class="chip chip-gold">${L('24H 锁仓中 · 可提前解押', '24H Lock · Early Exit Open')}</span>`;
+  else if (isSealedOrCharging) statusChip = `<span class="chip chip-blue">${derivedStage === 'sealed' ? L('已封盘 · 待冲价', 'Sealed · Awaiting Push') : L('12H 冲价中 · 封盘锁定', '12H Push · Locked')}</span>`;
+  else if (isSettling) statusChip = `<span class="chip chip-gold">${L('结算中 · 待确认', 'Settling · Pending')}</span>`;
+  else if (isSuccess) statusChip = `<span class="chip chip-green">${L('已通关 · 可领 / 3 折急提', 'Passed · Claim / Cashout')}</span>`;
+  else if (isFail) statusChip = `<span class="chip chip-red">${L('未达标 · 可领止损退本', 'Auto Stop-Loss Refund')}</span>`;
+  else if (isAborted) statusChip = `<span class="chip chip-green">${L('异常中止 · 可领 100% 退本', 'Aborted · 100% Refund')}</span>`;
+
+  const roundNum = ticket.roundId ?? ticket.round ?? round?.currentRound ?? '—';
+  const claimableA9 = ticket.claimableTotalRaw !== undefined ? (rawToA9(ticket.claimableTotalRaw) ?? null) : null;
+
+  return `
+    <section class="card my-round-pos-card" id="a9-my-round-position" style="border-color:var(--green-border);">
+      <div class="row-between" style="margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+        <span class="card-title" style="white-space:nowrap;">${icon('wallet', 15, 'text-green')} ${L(`本轮我的仓位 · 第 ${escapeHtml(String(roundNum))} 轮`, `My Position · Round #${escapeHtml(String(roundNum))}`)}</span>
+        ${statusChip}
+      </div>
+      <div class="check-list" style="margin-bottom:10px;">
+        <div class="check-row">
+          <span class="text-sec">${L('本轮总锁仓本金', 'Total Locked Principal')}</span>
+          <b class="mono text-green" style="white-space:nowrap;">${fmtPosA9(totalA9)}</b>
+        </div>
+        <div class="check-row">
+          <span class="text-sec">${L('头矿 6H 本金（5% 止损）', 'First 6H Principal (5% SL)')}</span>
+          <span class="mono" style="white-space:nowrap;">${fmtPosA9(earlyA9)}</span>
+        </div>
+        <div class="check-row">
+          <span class="text-sec">${L('6H–24H 普通本金（10% 止损）', 'Standard Principal (10% SL)')}</span>
+          <span class="mono" style="white-space:nowrap;">${fmtPosA9(lateA9)}</span>
+        </div>
+        ${claimableA9 !== null ? `
+        <div class="check-row">
+          <span class="text-sec">${L('当前可领总额', 'Claimable Now')}</span>
+          <b class="mono text-gold" style="white-space:nowrap;">${formatNum(claimableA9, 2)} A9</b>
+        </div>` : ''}
+      </div>
+      ${isLocking && !ticket.exited ? `
+        <div class="grid-2" style="gap:8px;">
+          <a class="btn btn-secondary btn-sm" href="#/challenge/confirm" style="width:100%;min-height:40px;">${icon('bolt', 13)} ${L('追加锁仓', 'Add Lock')}</a>
+          <a class="btn btn-secondary btn-sm" href="#/rewards" style="width:100%;min-height:40px;border-color:var(--red-border, #F3B3B8);color:var(--red);">${icon('flame', 13)} ${L('提前解押 (退 85%)', 'Early Exit (85%)')}</a>
+        </div>
+      ` : (isSuccess || isFail || isAborted) ? `
+        <a class="btn btn-secondary btn-sm" href="${ticket.ticketAddress ? `#/proof/${encodeURIComponent(ticket.ticketAddress)}` : '#/proof'}" style="width:100%;min-height:38px;">${icon('shieldCheck', 13)} ${L('查看闯关凭证', 'View Quest Pass')} ›</a>
+      ` : `
+        <div class="${ticket.ticketAddress ? 'grid-2' : ''}" style="gap:8px;">
+          <a class="btn btn-secondary btn-sm" href="${ticket.ticketAddress ? `#/proof/${encodeURIComponent(ticket.ticketAddress)}` : '#/proof'}" style="width:100%;min-height:38px;">${icon('shieldCheck', 13)} ${L('查看闯关凭证', 'View Quest Pass')}</a>
+          ${ticket.ticketAddress ? `<a class="btn btn-secondary btn-sm" href="#/rewards" style="width:100%;min-height:38px;">${icon('wallet', 13)} ${L('我的奖励', 'My Rewards')}</a>` : ''}
+        </div>
+      `}
+    </section>
+  `;
+}
+
+/**
+ * 将 Unix 秒或毫秒时间戳统一归一化为秒
+ */
+function toUnixSec(v) {
+  const n = toFiniteNum(v);
+  if (n === null || n <= 0) return 0;
+  return n > 1e12 ? Math.floor(n / 1000) : Math.floor(n);
+}
+
+/**
+ * 第一刀 ②：头矿 6H · 5% 止损窗口倒计时条（锁仓前 6 小时，基于 stakeOpenAt / stakeCloseAt）
+ */
+export function renderEarlyBirdBanner(round) {
+  if (!round || deriveRoundUiState({ detail: round, user: store.state.user, serverNowMs: serverNowMs() }).stage !== 'stake') return '';
+  const openAt = toUnixSec(round.stakeOpenAt);
+  const closeAt = toUnixSec(round.stakeCloseAt);
+  const explicitEarlyEnd = toUnixSec(round.earlyCloseAt);
+  const nowSec = Math.floor(Date.now() / 1000);
+  let remSec = null;
+  const earlyEnd = explicitEarlyEnd > 0
+    ? explicitEarlyEnd
+    : (openAt > 0 && closeAt > openAt ? openAt + Number(round.earlyWindowSeconds || 21600) : 0);
+  if (earlyEnd > 0 && nowSec < earlyEnd) {
+    remSec = earlyEnd - nowSec;
+  }
+  if ((remSec === null || remSec <= 0) && config.isDemo && Number(round.earlyBirdSec) > 0) {
+    remSec = Math.floor(Number(round.earlyBirdSec));
+  }
+  if (remSec === null || remSec <= 0) return '';
+
+  return `
+    <section class="early-bird-banner" id="a9-early-bird-banner" data-early-rem="${remSec}">
+      <div class="row-between" style="gap:8px;">
+        <span class="row-start" style="gap:6px;font-weight:900;font-size:12.5px;">
+          <span class="chip chip-red" style="height:20px;font-size:11px;padding:0 7px;">${L('头矿 6H', 'FIRST 6H')}</span>
+          <span>${L('头矿 6H · 5% 轻止损窗口', 'First 6H · 5% Stop-Loss Window')}</span>
+        </span>
+        <span class="mono early-bird-cd" id="early-window-cd">${formatTimer(remSec)}</span>
+      </div>
+      <div class="num-xs text-sec" style="margin-top:4px;">
+        ${L('前 6 小时进池未通关仅扣 5% 止损（退 95%）；6 小时后为 10% 止损（退 90%），全员 1:1 公平分奖。', 'Lock in First 6H for 5% Stop-Loss (95% refund on fail); 10% Stop-Loss (90% refund) after 6H. 1:1 fair reward split.')}
+      </div>
+    </section>
+  `;
+}
+
+/**
+ * v17.0：通关奖励采用「20% 秒提 + 80% 分 14 天逐秒解锁（支持随时 3 折急提，7 折销毁），永久累计不倒扣」，
+ * 不再存在跨轮连坐销毁切片，此卡片默认隐藏。
+ */
+export function renderVeteranShieldCard() {
+  return '';
 }
 
 export function renderWarmupStage(round, user) {
   return `
     <div class="card card-hero">
-      <div class="row-between" style="margin-bottom:14px;">
-        ${stagePillTrigger('warmup', round.currentRound)}
+      <div class="row-between" style="margin-bottom:12px;">
+        ${stagePillTrigger(round, round.currentRound)}
         <span class="row-start num-sm text-sec">${icon('clock', 13)} <span id="early-cd" class="mono">${round.earlyBirdSec === null ? '—' : formatTimer(round.earlyBirdSec)}</span></span>
       </div>
-      <div class="num-xs text-muted">${L('本轮预热奖励池', 'Warm-Up Pool')}</div>
-      <div class="num-hero" style="margin-top:4px;">8,000,000 <span class="num-md text-green">A9</span></div>
+      <div class="num-xs text-muted">${L('单人预热宝箱上限（免本金）', 'Per-User Pre-Round Chest Cap')}</div>
+      <div class="num-hero" style="margin-top:4px;">2–5 <span class="num-md text-green">${L('张绑定 T1', 'Bound T1')}</span></div>
       <div class="metric-strip cols-3">
-        <div class="metric-cell"><span class="num-xs text-muted">${L('预热总额度', 'Total Budget')}</span><span class="num-sm">80,000,000 A9</span></div>
-        <div class="metric-cell"><span class="num-xs text-muted">${L('我的直邀', 'Invites')}</span><span class="num-sm text-gold">${user.warmupInvites}</span></div>
-        <div class="metric-cell"><span class="num-xs text-muted">${L('有效邀请门槛', 'Min Invites')}</span><span class="num-sm">20</span></div>
+        <div class="metric-cell"><span class="num-xs text-muted">${L('推广发卡限量', 'Promo Quotas')}</span><span class="num-sm">${L('按渠道按卡档', 'By Channel/Tier')}</span></div>
+        <div class="metric-cell"><span class="num-xs text-muted">${L('我的有效直邀', 'Valid Invites')}</span><span class="num-sm text-gold">${user.warmupInvites}</span></div>
+        <div class="metric-cell"><span class="num-xs text-muted">${L('开箱门槛', 'Unlock Goal')}</span><span class="num-sm">2–5</span></div>
       </div>
-      <button class="btn btn-primary" data-nav="/warmup">${icon('flame', 16)} ${user.warmupRegistered ? L('已报名 · 去预热榜', 'Joined · View Board') : L('立即预热报名 (免费)', 'Join Warm-Up Free')}</button>
+      <button class="btn btn-primary" data-nav="/warmup">${icon('flame', 16)} ${user.warmupRegistered ? L('已报名 · 预热先锋榜', 'Joined · Warm-Up Board') : L('免费报名开局预热', 'Join Pre-Round Free')}</button>
     </div>
 
     <div class="grid-4">
-      <button class="cmd-tile" data-nav="/warmup/rank"><span class="icon-badge amber">${icon('trophy', 16)}</span><span>${L('预热榜', 'Board')}</span></button>
-      <button class="cmd-tile" data-nav="/internal/market"><span class="icon-badge sky">${icon('swap', 16)}</span><span>${L('内盘', 'Market')}</span></button>
-      <button class="cmd-tile" data-nav="/rules"><span class="icon-badge">${icon('book', 16)}</span><span>${L('规则', 'Rules')}</span></button>
-      <button class="cmd-tile" data-nav="/team/invite"><span class="icon-badge orange">${icon('qr', 16)}</span><span>${L('邀请海报', 'Poster')}</span></button>
+      <button class="cmd-tile" data-nav="/warmup/rank"><span class="icon-badge amber">${icon('trophy', 16)}</span><span>${L('先锋榜', 'Board')}</span></button>
+      <button class="cmd-tile" data-nav="/internal/market"><span class="icon-badge sky">${icon('swap', 16)}</span><span>${L('宝箱商城', 'Chest Mall')}</span></button>
+      <button class="cmd-tile" data-nav="/rules"><span class="icon-badge">${icon('book', 16)}</span><span>${L('指南', 'Guide')}</span></button>
+      <button class="cmd-tile" data-nav="/team/invite"><span class="icon-badge orange">${icon('qr', 16)}</span><span>${L('海报', 'Poster')}</span></button>
     </div>
 
     ${renderViralStrip()}
   `;
 }
 
+/** 锁仓期 A9 余额不足 100 时的「去宝箱商城」次按钮片段（供首次渲染与 Live 异步组合余额回填共用）。 */
+export function renderLowBalanceChestCtaHtml() {
+  return `<a class="btn btn-secondary btn-sm" id="hero-buy-chest-cta" href="#/market" style="width:100%;">${icon('swap', 14)} ${L('A9 不足 100 · 去宝箱商城', 'Under 100 A9 · Open Chest Mall')} ›</a>`;
+}
+
 export function renderParticipation(round) {
-  const qAmt = round.quickStakeTon || 100;
-  const est = estimateRewardA9(qAmt);
-  const history = Array.isArray(round.priceHistory) && round.priceHistory.length > 1
-    ? round.priceHistory : [];
+  const minimum = PROTOCOL_SPECS.minStakeA9;
+  const qAmt = round.quickStakeA9 || minimum;
+  const uiState = deriveRoundUiState({ detail: round, user: store.state.user, serverNowMs: serverNowMs() });
+  const canStake = config.isDemo || store.fundsEnabled;
+  const inFirst6h = uiState.inFirst6h;
+  const fresh = !round.stale && !round.detailStale && !round.detailLoading;
+  const earlyCountdown = uiState.earlyCountdownMs === null ? '—' : formatTimer(Math.ceil(uiState.earlyCountdownMs / 1000));
+  const estimate = estimateRewardRaw(qAmt, round);
+  const poolText = formatRoundA9(fresh ? round.rewardBudgetRaw : null);
+  const stakeText = formatRoundA9(fresh ? round.totalStakedRaw : null);
+  const userBalRaw = store.state.user?.a9Available ?? store.state.user?.a9Balance;
+  const userBalNum = store.state.user?.connected ? toFiniteNum(userBalRaw) : null;
+  const showBuyChestFallback = userBalNum !== null && userBalNum < minimum;
 
   return `
-    <div class="card card-hero">
-      <div class="row-between" style="margin-bottom:14px;">
-        ${stagePillTrigger('participation', round.currentRound)}
-        <span class="row-start num-sm text-sec">${icon('clock', 13)} <span id="round-cd" class="mono">${round.countdownSec === null ? '—' : formatTimer(round.countdownSec)}</span></span>
+    <section class="card card-hero col-gap quest-lock-card" data-lock-phase="${inFirst6h ? 'first6h' : 'standard'}">
+      <div class="row-between quest-wrap-row">
+        ${stagePillTrigger(round, round.currentRound ?? '—')}
+        <span class="chip ${inFirst6h ? 'chip-green' : 'chip-gold'}">${inFirst6h ? L('头矿 6H · 5% 止损', 'First 6H · 5% Stop-Loss') : L('普通时段 · 10% 止损', 'Standard · 10% Stop-Loss')}</span>
       </div>
-
-      <div class="row-between" style="align-items:flex-end;">
-        <div>
-          <div class="num-xs text-muted">${L('本轮用户奖励池', 'Round Reward Pool')}</div>
-          <div class="num-hero" style="margin-top:4px;">${formatNum(round.rewardBudgetA9 ?? 700000000)} <span class="num-md text-green">A9</span></div>
-        </div>
-        ${history.length > 1 ? renderLiveSparkline(history) : ''}
+      <div class="quest-lock-window">
+        ${inFirst6h ? `
+          <div class="row-between quest-wrap-row">
+            <strong>${L('头矿 6H 剩余', 'First 6H ends in')}</strong>
+            <b class="mono" id="early-window-cd">${earlyCountdown}</b>
+          </div>
+          <div class="num-xs text-sec">${L('未通关时，前 6H 入账的本金退 95%，之后入账退 90%。', 'If the round misses, entries confirmed in the first 6H receive 95% back. Later entries receive 90%.')}</div>
+        ` : `<div class="num-xs text-sec">${L('当前入账适用普通时段规则，未通关退回 90% 本金。', 'Entries confirmed now receive 90% of principal back if the round misses.')}</div>`}
       </div>
-
-      <div class="metric-strip">
-        <div class="metric-cell">
-          <span class="num-xs text-muted">${L('目标价', 'Target')}</span>
-          <span class="num-md">${priceOrDash(round.targetPrice)}</span>
-        </div>
-        <div class="metric-cell">
-          <span class="num-xs text-muted">${L('判定均价', 'Judge TWAP')}</span>
-          <span class="num-md text-green">${priceOrDash(round.twap24h)}</span>
+      <div class="quest-pool">
+        <div class="num-xs text-sec">${L('本轮奖励预算', 'Round reward budget')}</div>
+        <strong class="mono quest-pool-amount">${poolText}</strong>
+        <div class="row-between quest-wrap-row num-xs text-sec">
+          <span>${L('全轮已锁仓', 'Total locked')} <b class="mono">${stakeText}</b></span>
+          <span>${L('奖金封顶 5×', '5× reward cap')}</span>
         </div>
       </div>
-
-      <div class="hero-amt-pills">
-        ${[100, 500, 1000].map(v => `
-          <button class="hero-amt-pill ${qAmt === v ? 'active' : ''}" data-hero-amt="${v}" type="button">${formatNum(v)} TON</button>
+      <div class="hero-amt-pills quest-amounts" role="group" aria-label="${L('选择预估锁仓金额', 'Choose an amount to estimate')}">
+        ${[minimum, 1000, 5000].map(v => `
+          <button class="hero-amt-pill ${qAmt === v ? 'active' : ''}" data-hero-amt="${v}" type="button" aria-pressed="${qAmt === v}">${formatNum(v)} A9</button>
         `).join('')}
       </div>
-
-      <button class="btn btn-primary" id="hero-stake-cta" data-nav="/challenge/confirm">${icon('bolt', 16)} ${L(`立即参与 ${formatNum(qAmt)} TON`, `Participate ${formatNum(qAmt)} TON`)}</button>
-      <div class="num-xs text-muted" style="margin-top:8px;">
-        ${est === null
-          ? L('预计奖励：等待服务端参与数据', 'Estimate: awaiting participation data')
-          : `${L('预计奖励约', 'Est.')} <b id="hero-est-a9" style="color:var(--text-primary);">~${formatNum(Math.round(est))} A9</b> · ${L('按当前参与量估算，非承诺', 'based on current participation, not guaranteed')}`}
+      <div class="row-between quest-wrap-row">
+        <span class="num-xs text-sec">${L('通关预估奖金', 'Estimated reward on pass')}</span>
+        <b class="mono" id="hero-est-a9">${estimate === null ? L('待数据同步', 'Awaiting data') : formatRoundA9(estimate)}</b>
       </div>
-    </div>
+      <div class="num-xs text-muted">${L('按当前全轮锁仓量推演，以链上结算为准。', 'Based on current total locked. On-chain settlement determines the final reward.')}</div>
+      ${canStake
+        ? `<a class="btn btn-primary" id="hero-stake-cta" href="#/challenge/confirm?amt=${qAmt}">${icon('bolt', 16)} ${L('去确认锁仓', 'Review Lock')}</a>`
+        : `<button class="btn btn-secondary" type="button" disabled>${icon('lock', 15)} ${L('真实只读 · 暂未开放锁仓', 'Live read-only · locking disabled')}</button>`}
+      <div id="hero-buy-chest-slot" ${showBuyChestFallback ? '' : 'hidden'}>${showBuyChestFallback ? renderLowBalanceChestCtaHtml() : ''}</div>
+      ${renderPriceArenaBoard(round, { mode: 'participation' })}
+    </section>
+  `;
+}
 
-    <div class="step-rail">
-      <div class="step-item current" ${config.isDemo ? 'data-step-stage="participation"' : ''}><span class="step-num">1</span><span>${L('参与', 'Enter')}</span></div>
-      <div class="step-item" ${config.isDemo ? 'data-step-stage="observation"' : ''}><span class="step-num">2</span><span>${L('观察 24H', '24H Observe')}</span></div>
-      <div class="step-item" ${config.isDemo ? 'data-step-stage="settlement_success"' : ''}><span class="step-num">3</span><span>${L('领取 A9', 'Claim A9')}</span></div>
-    </div>
+export function renderObservation(round) {
+  const uiState = deriveRoundUiState({ detail: round, user: store.state.user, serverNowMs: serverNowMs() });
+  const isSealed = uiState.stage === 'sealed';
+  const isAwaitingSettle = uiState.stage === 'settling';
+  const qualVal = toFiniteNum(round.qualifiedCandles);
+  const hasQualified = qualVal !== null && Number.isInteger(qualVal);
+  const passed = hasQualified ? qualVal : null;
+  const required = toFiniteNum(round.minQualifiedCandles) || 8;
+  const needMoreVal = toFiniteNum(round.needMore);
+  const need = !hasQualified ? null : (needMoreVal !== null ? needMoreVal : Math.max(0, required - passed));
+  const pct = hasQualified && required ? Math.round(Math.min(100, (passed / required) * 100)) : 0;
+  const m = computeRoundPriceMetrics(round);
+  const priceActionHint = isSealed
+    ? L('锁仓已封盘 · 禁进禁出，即将进入 12H 冲价', 'Staking sealed · 12H Push starts shortly')
+    : isAwaitingSettle
+      ? L('12 个时段已采集完成 · 等待链上结算', 'All 12 slots finalized · awaiting settlement')
+      : m.deltaPct === null
+        ? L('实时价格同步中 · 整点达标自动盖章', 'Live price syncing · stamps automatically on close')
+        : m.isAbove
+          ? L('当前参考价高于目标，待时段结束后按 1H 判定均价确认', 'Current reference price is above target; confirmed by 1H average at slot close')
+          : L('当前参考价低于目标，待时段结束后按 1H 判定均价确认', 'Current reference price is below target; confirmed by 1H average at slot close');
 
-    ${renderPredictionCard(round, store.state.prediction, store.state.user)}
+  return `
+    <section class="card card-hero col-gap">
+      <div class="row-between">
+        ${stagePillTrigger(round, round.currentRound ?? '—')}
+        ${isSealed
+          ? `<span class="chip chip-blue">${L('已封盘 · 待冲价', 'Sealed · Soon')}</span>`
+          : isAwaitingSettle
+            ? `<span class="chip chip-gold">${L('等待结算', 'Awaiting Settlement')}</span>`
+            : `<span class="chip ${m.deltaPct !== null && !m.isAbove ? 'chip-red' : 'chip-green'} mono">${passed ?? '—'}/${round.candles?.length || PROTOCOL_SPECS.passTotal} ${L('达标', 'Met')}</span>`}
+      </div>
 
-    <div class="grid-4">
-      <button class="cmd-tile" data-nav="/warmup"><span class="icon-badge orange">${icon('flame', 16)}</span><span>${L('预热', 'Warm-Up')}</span></button>
-      <button class="cmd-tile" data-nav="/leaderboard"><span class="icon-badge amber">${icon('trophy', 16)}</span><span>${L('榜单', 'Ranks')}</span></button>
-      <button class="cmd-tile" data-nav="/proof"><span class="icon-badge sky">${icon('shieldCheck', 16)}</span><span>${L('凭证', 'Proof')}</span></button>
-      <button class="cmd-tile" data-nav="/rules"><span class="icon-badge">${icon('book', 16)}</span><span>${L('规则', 'Rules')}</span></button>
-    </div>
+      ${renderPriceArenaBoard(round, { mode: 'observation' })}
 
-    ${renderViralStrip()}
+      <div class="col-gap" style="gap:6px;">
+        <div class="row-between">
+          <strong id="obs-need-text" style="font-size:14.5px;font-weight:900;">${isSealed
+            ? L('已封盘禁进禁出 · 即将开启 12H 冲价', 'Sealed · 12H Push Starting')
+            : isAwaitingSettle
+              ? L('已采集 12/12 · 等待链上结算', '12/12 Finalized · Awaiting Settlement')
+              : (need === null ? L('达标进度同步中', 'Syncing progress') : need === 0 ? L('已达通关门槛，等待链上结算', 'Threshold met · awaiting on-chain settlement') : L(`还差 ${need} 个达标时段`, `${need} more qualifying slots needed`))}</strong>
+          <span id="obs-passed-num" data-val="${passed ?? ''}" class="mono num-xs text-muted">${passed ?? '—'}/${round.candles?.length || PROTOCOL_SPECS.passTotal}</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" id="obs-progress-fill" style="width:${pct}%"></div></div>
+        <div class="num-xs ${m.deltaPct !== null && !isSealed ? (m.isAbove ? 'text-green' : 'text-red') : 'text-sec'}" id="round-price-action-hint" style="font-weight:800;">${priceActionHint}</div>
+      </div>
+    </section>
   `;
 }
 
 /**
- * 观察页四层首屏：
- * 1. 轮次与阶段（一行）
- * 2. 主结果进度：8 / 16 个达标时段 + 细进度轨 + 一句「还差 N 个」
- * 3. 单次等宽倒计时 + 估算状态（仅可靠时展示）
- * 4. 24H 时段记录图直接露出首屏，下方衔接 24H 生死预言局与快捷入口
+ * 5d 内嵌 12 格达标板（直接嵌入冲价阶段，替代原独立印章簿页，点击任意格即看该 1H 判定均价与达标依据）
  */
-export function renderObservation(round) {
-  const passed = round.qualifiedCandles || 0;
-  const required = round.minQualifiedCandles || 16;
-  const need = Number.isFinite(round.needMore) ? round.needMore : Math.max(0, required - passed);
-  const pct = required ? Math.round(Math.min(100, (passed / required) * 100)) : 0;
-  const est = round.myWeight > 0 ? estimateRewardA9(round.myStakeTon) : null;
+export function renderInlineStampBoard(round) {
+  const candles = round?.candles || [];
+  const totalSlots = Number(round?.protocolConfig?.candleCount ?? round?.candleCount) || 12;
+  const required = toFiniteNum(round?.minQualifiedCandles) || 8;
+  const symbols = { pass: '✓', miss: '×', active: '◉', pending: '·', unknown: '?' };
+  const states = {
+    pass: L('已确认达标', 'Confirmed · met'),
+    miss: L('已确认未达标', 'Confirmed · missed'),
+    active: L('进行中 · 确认后盖章', 'Live · seals on close'),
+    pending: L('未开始', 'Upcoming'),
+    unknown: L('数据待核验', 'Awaiting verification'),
+  };
+  const slots = Array.from({ length: totalSlots }, (_, i) => {
+    const candle = candles.find((c) => c.index === i + 1);
+    const state = candle?.confirmed || candle?.status === 'closed'
+      ? (candle.bull ? 'pass' : 'miss')
+      : ['active', 'pending'].includes(candle?.status) ? candle.status : 'unknown';
+    return { number: i + 1, state, price: candle?.p };
+  });
+  const confirmedCount = slots.filter((s) => s.state === 'pass' || s.state === 'miss').length;
+  const allUnknown = slots.every((s) => s.state === 'unknown');
+  const qualCount = toFiniteNum(round?.qualifiedCandles);
+  const seenCount = toFiniteNum(round?.candlesSeen);
+  const serverConfirmed = toFiniteNum(round?.candlesConfirmed);
+  const hasValidServerConfirmed = serverConfirmed !== null && Number.isInteger(serverConfirmed) && serverConfirmed >= 0
+    && !(serverConfirmed === 0 && ((qualCount !== null && qualCount > 0) || (seenCount !== null && seenCount > 0)));
+  const confirmedDisplay = allUnknown ? (hasValidServerConfirmed ? serverConfirmed : '—') : confirmedCount;
 
   return `
-    <section class="observatory-stage">
-      <div class="observatory-hud">${stagePillTrigger('observation', round.currentRound)}
-        <span>${L('距结束','Time left')} <b id="round-cd">${round.countdownSec == null ? '—' : formatTimer(round.countdownSec)}</b></span>
+    <section class="card col-gap" id="round-inline-stamp-board" data-round="${escapeHtml(String(round?.currentRound ?? ''))}">
+      <div class="row-between">
+        <strong class="num-sm">${L('12H 达标板（每 1H 盖章）', '12H Qualification Board')}</strong>
+        <span class="chip chip-muted mono">${L('已达标', 'Met')} ${qualCount ?? '—'}/${required} · ${confirmedDisplay}/${totalSlots}</span>
       </div>
-      <div class="observatory-status">
-        <h1>${L('星塔观测','Star Observatory')}</h1>
-        <div class="obs-hero-ratio"><span id="obs-passed-num" data-val="${passed}"><span class="ratio-cur">${passed}</span><span class="ratio-sep">/</span><span class="ratio-req">${required}</span></span> ${L('达标时段','qualified slots')}</div>
-        <div class="progress-track"><div class="progress-fill" id="obs-progress-fill" style="width:${pct}%"></div></div>
-        <span id="obs-need-text">${need === 0 ? L('已达门槛，等待结算','Awaiting settlement') : L(`还差 ${need} 个达标时段`,`${need} more qualifying slots needed`)}</span>
-        ${est !== null ? `<span> · ${L('估算','Est.')} ~${formatNum(est)} A9</span>` : ''}
+      <div class="sw-stamp-grid" role="group" aria-label="${L('选择冲价时段', 'Select 12H Push slot')}">
+        ${slots.map(({ number, state }) => {
+          const cls = state === 'pass' ? 'is-pass' : state === 'miss' ? 'is-miss' : state === 'active' ? 'is-active' : 'is-pending';
+          const inner = state === 'pass' || state === 'miss'
+            ? `<span class="sw-stamp-mark" aria-hidden="true">${symbols[state]}</span><span class="sw-stamp-num">${String(number).padStart(2, '0')}</span>`
+            : state === 'active'
+              ? `<span class="sw-stamp-dot" aria-hidden="true"></span><span class="sw-stamp-live-tag">${L('进行中', 'Live')}</span>`
+              : `<span class="sw-stamp-num">${String(number).padStart(2, '0')}</span>`;
+          return `<button type="button" class="sw-stamp-cell ${cls}" data-inline-slot="${number}" data-state="${state}" aria-label="${L('第', 'Slot')} ${number} · ${states[state]}">${inner}</button>`;
+        }).join('')}
       </div>
+      <div class="sub-tile num-xs text-sec" id="round-inline-slot-detail" aria-live="polite"></div>
     </section>
-    ${renderCorridorRadar(round.candles || [], round.targetPrice, round.activeCandleSec || 0, round.livePrice, {
-      qualified: passed,
-      minQualified: required,
-      seen: round.candlesSeen || 0,
-      stale: round.stale,
-      sprint4h: Number(round.countdownSec) > 0 && Number(round.countdownSec) <= 14400
-    })}
-
-    ${renderPredictionCard(round, store.state.prediction, store.state.user)}
-
-    <div class="grid-2 realm-actions">
-      <button class="btn btn-secondary" data-nav="/proof"><img src="./assets/wealthverse/game/scroll.webp" alt=""> ${L('质押凭证', 'Certificate')}</button>
-      <button class="btn btn-secondary" data-nav="/team/invite"><img src="./assets/wealthverse/game/letter.webp" alt=""> ${L('邀请海报', 'Poster')}</button>
-    </div>
   `;
 }
 
-/** 24H 时段记录：逐段列出已确认 / 进行中 / 未开始，直接复用服务端 candles。 */
+export function bindInlineStampBoard(root, round) {
+  const board = root?.querySelector('#round-inline-stamp-board');
+  const detailEl = root?.querySelector('#round-inline-slot-detail');
+  if (!board || !detailEl) return;
+  const candles = round?.candles || [];
+  const totalSlots = Number(round?.protocolConfig?.candleCount ?? round?.candleCount) || 12;
+  const roundKey = String(round?.currentRound ?? 'cur');
+  const fmtPrice = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return '—';
+    const digits = n >= 0.0001 ? 4 : 8;
+    return '$' + n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  };
+  const getSlot = (num) => {
+    const candle = candles.find((c) => c.index === num);
+    const state = candle?.confirmed || candle?.status === 'closed'
+      ? (candle.bull ? 'pass' : 'miss')
+      : ['active', 'pending'].includes(candle?.status) ? candle.status : 'unknown';
+    return { number: num, state, price: candle?.p };
+  };
+  const explain = (s) => {
+    if (s.state === 'pass') return L('本段 1H 均价 ≥ 目标价，已盖章计入达标。', '1H TWAP ≥ target; counted as qualified.');
+    if (s.state === 'miss') return L('本段 1H 均价低于目标价，未计入达标。', '1H TWAP below target; not qualified.');
+    if (s.state === 'active') return L('当前时段进行中，整点确认后自动盖章。', 'Slot in progress; seals automatically at hour close.');
+    if (s.state === 'pending') return L('该时段尚未开始。', 'Slot has not started yet.');
+    return L('暂无核验记录，等待同步。', 'No verified record yet.');
+  };
+  const remembered = uiMemory.selectedSlotByRound[roundKey];
+  const activeIdx = Array.from({ length: totalSlots }, (_, i) => getSlot(i + 1)).find((s) => s.state === 'active')?.number || 1;
+  let selected = Number.isInteger(remembered) && remembered >= 1 && remembered <= totalSlots ? remembered : activeIdx;
+
+  const paintSlot = (num) => {
+    selected = num;
+    uiMemory.selectedSlotByRound[roundKey] = num;
+    const slot = getSlot(num);
+    board.querySelectorAll('[data-inline-slot]').forEach((btn) => {
+      const isCur = Number(btn.dataset.inlineSlot) === num;
+      btn.classList.toggle('is-selected', isCur);
+      btn.setAttribute('aria-pressed', isCur ? 'true' : 'false');
+    });
+    detailEl.innerHTML = `
+      <div class="row-between" style="margin-bottom:4px;">
+        <strong style="color:var(--ink);">${L(`第 ${num} 时段`, `Slot #${num}`)}</strong>
+        <span class="mono">${L('1H 均价', '1H TWAP')} ${fmtPrice(slot.price)} · ${L('目标', 'Target')} ${fmtPrice(round?.targetPrice)}</span>
+      </div>
+      <div>${explain(slot)}</div>
+    `;
+  };
+  board.querySelectorAll('[data-inline-slot]').forEach((btn) => {
+    btn.onclick = () => {
+      A9Haptic.light();
+      paintSlot(Number(btn.dataset.inlineSlot));
+    };
+  });
+  paintSlot(selected);
+}
+
+/**
+ * 任天堂「12H 印章簿」（#/observation/records）
+ * 复用统一 6×2 任天堂关卡印章 + 固定高度判定依据卡 + 记忆选中时段
+ */
 export function renderObservationRecords(root) {
   const round = store.state.round;
   const candles = round.candles || [];
+  const totalSlots = Number(round.protocolConfig?.candleCount ?? round.candleCount) || 12;
   const states = {
-    pass: L('已确认达标','Confirmed · met'), miss: L('已确认未达标','Confirmed · missed'),
-    active: L('观察中，尚未确认','Observing · unconfirmed'), pending: L('尚未开始','Upcoming'),
-    unknown: L('数据暂缺','Unavailable')
+    pass: L('已确认达标', 'Confirmed · met'),
+    miss: L('已确认未达标', 'Confirmed · missed'),
+    active: L('进行中 · 确认后盖章', 'Live · seals on close'),
+    pending: L('未开始', 'Upcoming'),
+    unknown: L('数据待核验', 'Awaiting verification')
   };
-  const slots = Array.from({length:24}, (_,i) => {
-    const candle = candles.find(c=>c.index===i+1);
-    const state = candle?.confirmed ? (candle.bull?'pass':'miss') :
-      ['active','pending'].includes(candle?.status) ? candle.status : 'unknown';
-    return {number:i+1, state, price:candle?.p};
+  const symbols = { pass: '✓', miss: '×', active: '◉', pending: '·', unknown: '?' };
+  const slots = Array.from({ length: totalSlots }, (_, i) => {
+    const candle = candles.find(c => c.index === i + 1);
+    const state = candle?.confirmed || candle?.status === 'closed'
+      ? (candle.bull ? 'pass' : 'miss')
+      : ['active', 'pending'].includes(candle?.status) ? candle.status : 'unknown';
+    return { number: i + 1, state, price: candle?.p };
   });
-  const prior = root.querySelector('.star-journal')?.dataset;
-  const active = slots.find(slot=>slot.state==='active');
-  let selected = prior?.round===String(round.currentRound) ? Number(prior.slot) : active?.number || 1;
-  root.innerHTML = `<section class="star-journal wv-tower" data-round="${round.currentRound}">
-    <header><small>${L('第','Round')} ${round.currentRound} · 24H</small><h1>${L('星轨观测志','Celestial log')}</h1></header>
-    <div class="star-dial wv-windows" role="group" aria-label="${L('选择观测时段','Select observation slot')}">
-      <div class="dial-core"><i class="dial-pointer" aria-hidden="true"></i><img src="./assets/wealthverse/game/orb.webp" alt=""><b>${round.qualifiedCandles ?? '—'} / ${round.minQualifiedCandles || 16}</b><small>${L('达标时段','Qualified')}</small></div>
-      ${slots.map(({number,state},i)=>{
-        const angle=(i%12)*Math.PI/6-Math.PI/2;
-        const radius=i<12?43:28;
-        return `<button type="button" style="left:${50+radius*Math.cos(angle)}%;top:${50+radius*Math.sin(angle)}%" data-slot="${number}" data-state="${state}" aria-label="${L('第','Slot')} ${number} · ${states[state]}"><span>${String(number).padStart(2,'0')}</span></button>`;
-      }).join('')}
+
+  const confirmedCount = slots.filter(s => s.state === 'pass' || s.state === 'miss').length;
+  const required = round.minQualifiedCandles || 8;
+  const roundKey = String(round.currentRound ?? 'cur');
+  const remembered = uiMemory.selectedSlotByRound[roundKey];
+  const active = slots.find(slot => slot.state === 'active');
+  let selected = Number.isInteger(remembered) && remembered >= 1 && remembered <= totalSlots
+    ? remembered
+    : (active?.number || 1);
+
+  root.innerHTML = `
+    <div class="col-gap anim-page-enter">
+      <section class="stamp-logbook wv-tower" data-round="${round.currentRound ?? ''}">
+        <header class="row-between" style="margin-bottom:10px;">
+          <div>
+            <small>${L('第', 'Round')} ${round.currentRound ?? '—'}${L(' 轮', '')} · ${L('12H 冲价', '12H Push')}</small>
+            <h1 style="margin:2px 0 0;font-size:18px;font-weight:900;">${L('12H 冲价记录', '12H Push Log')}</h1>
+          </div>
+          <span class="chip chip-muted mono">${L('通关需', 'Goal')} ${required} ${L('格', 'slots')}</span>
+        </header>
+
+        <div class="radar-dual-counts" style="margin-top:0;">
+          <div class="radar-count-box">
+            <small>${L('已确认时段', 'Confirmed')}</small>
+            <b>${confirmedCount} / ${totalSlots}</b>
+          </div>
+          <div class="radar-count-box pass">
+            <small>${L('已达标时段', 'Qualified')}</small>
+            <b>${round.qualifiedCandles ?? '—'} / ${required}</b>
+          </div>
+        </div>
+
+        <div class="sw-stamp-grid" role="group" aria-label="${L('选择冲价时段', 'Select 12H Push slot')}">
+          ${slots.map(({ number, state }) => {
+            const cls = state === 'pass' ? 'is-pass' : state === 'miss' ? 'is-miss' : state === 'active' ? 'is-active' : 'is-pending';
+            const inner = state === 'pass' || state === 'miss'
+              ? `<span class="sw-stamp-mark" aria-hidden="true">${symbols[state]}</span><span class="sw-stamp-num">${String(number).padStart(2, '0')}</span>`
+              : state === 'active'
+                ? `<span class="sw-stamp-dot" aria-hidden="true"></span><span class="sw-stamp-live-tag">${L('进行中', 'Live')}</span>`
+                : `<span class="sw-stamp-num">${String(number).padStart(2, '0')}</span>`;
+            return `<button type="button" class="sw-stamp-cell ${cls}" data-slot="${number}" data-state="${state}" aria-label="${L('第', 'Slot')} ${number} · ${states[state]}">${inner}</button>`;
+          }).join('')}
+        </div>
+
+        ${deriveRoundUiState({ detail: round, user: store.state.user, serverNowMs: serverNowMs() }).stage === 'charge' && round.qualifiedCandles >= required
+          ? `<p class="num-xs text-green" style="margin-top:8px;font-weight:800;">${L('已满足达标时段数，等待结算确认', 'Target slots met · awaiting final settlement')}</p>`
+          : ''}
+      </section>
+
+      <section class="star-reading stamp-detail-card" aria-live="polite"></section>
+
+      <a class="btn btn-secondary" href="#/round">${icon('arrowLeft', 15)} ${L('返回冲关', 'Back to Quest')}</a>
     </div>
-    <div class="star-key">${Object.entries(states).map(([key,label])=>`<i class="key-${key}"></i>${label.split('，')[0]}`).join(' ')}</div>
-    ${round.stage==='observation' && round.qualifiedCandles >= (round.minQualifiedCandles||16) ? `<p>${L('已达门槛，等待结算','Threshold met · awaiting settlement')}</p>`:''}
-    </section><section class="star-reading" aria-live="polite"></section>
-    <a class="btn btn-secondary" href="#/round">${L('返回轮次挑战','Back to round')}</a>`;
-  const journal=root.querySelector('.star-journal');
-  function select(number) {
-    selected=number; journal.dataset.slot=String(number);
-    const slot=slots[number-1];
-    journal.style.setProperty('--slot-angle', ((number-1)%12)*30+'deg');
-    journal.querySelector('.dial-pointer').classList.toggle('inner', number>12);
-    journal.querySelectorAll('[data-slot]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.slot)===number)));
-    root.querySelector('.star-reading').innerHTML=`<header><img src="./assets/wealthverse/game/scroll.webp" alt=""><div><small>${L('时段记录','Slot record')}</small><h2>${L('第','Slot')} ${number} ${L('时段','')}</h2></div><b>${states[slot.state]}</b></header>
-      <dl>${[[L('时段均价','Slot TWAP'),slot.price],[L('目标底价','Target'),round.targetPrice],[L('轮次判定均价','Round TWAP'),round.twap24h]].map(([label,v])=>`<div><dt>${label}</dt><dd>${v>0?'$'+Number(v).toLocaleString('en-US',{maximumFractionDigits:12}):'—'}</dd></div>`).join('')}</dl>`;
+  `;
+
+  const logbook = root.querySelector('.stamp-logbook');
+  const reading = root.querySelector('.star-reading');
+  const fmtPrice = (v) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return '—';
+    const digits = n >= 0.0001 ? 4 : 8;
+    return '$' + n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  };
+
+  function explainSlot(slot) {
+    if (slot.state === 'pass') return L('本段 1H 均价 ≥ 目标价，已盖章计入达标。', 'Slot 1H TWAP met or exceeded target; counted as qualified.');
+    if (slot.state === 'miss') return L('本段 1H 均价低于目标价，未计入达标。', 'Slot 1H TWAP fell below target; not counted.');
+    if (slot.state === 'active') return L('当前时段进行中，整点确认后盖章。', 'Slot is live; sealed automatically after confirmation.');
+    if (slot.state === 'pending') return L('该时段尚未开始。', 'This slot has not started yet.');
+    return L('该时段暂无核验记录，请等待接口同步。', 'No verified data yet for this slot.');
   }
-  journal.addEventListener('click',event=>{
-    const button=event.target.closest('[data-slot]');
-    if(button)select(Number(button.dataset.slot));
+
+  function select(number) {
+    selected = number;
+    logbook.dataset.slot = String(number);
+    uiMemory.selectedSlotByRound[roundKey] = number;
+    const slot = slots[number - 1];
+    logbook.querySelectorAll('[data-slot]').forEach(b => {
+      const activeSel = Number(b.dataset.slot) === number;
+      b.setAttribute('aria-pressed', String(activeSel));
+      b.classList.toggle('is-selected', activeSel);
+    });
+    const badgeCls = slot.state === 'pass' ? 'chip-green' : slot.state === 'miss' ? 'chip-red' : slot.state === 'active' ? 'chip-gold' : 'chip-muted';
+    reading.innerHTML = `
+      <header>
+        <span style="display:inline-flex;flex-shrink:0;" aria-hidden="true">${renderNintendoGateIcon('ticket', 30)}</span>
+        <div>
+          <small>${L('单段判定依据', 'Slot Judgment Basis')}</small>
+          <h2>${L('第', 'Slot ')} ${number}${L(' 时段', '')}</h2>
+        </div>
+        <b class="chip ${badgeCls}">${states[slot.state]}</b>
+      </header>
+      <dl>
+        ${[
+          [L('本段均价', 'Slot TWAP'), slot.price],
+          [L('目标价', 'Target'), round.targetPrice],
+          [L('轮次均价', 'Round TWAP'), round.twap24h]
+        ].map(([label, v]) => `<div><dt>${label}</dt><dd>${fmtPrice(v)}</dd></div>`).join('')}
+      </dl>
+      <p class="stamp-explain">${explainSlot(slot)}</p>
+    `;
+  }
+
+  logbook.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-slot]');
+    if (!button) return;
+    A9Haptic.light();
+    const num = Number(button.dataset.slot);
+    const st = slots[num - 1]?.state;
+    if (st === 'pass') A9Audio.scaleChime(num);
+    else if (st === 'miss') A9Audio.stamp();
+    else A9Audio.pageTurn();
+    select(num);
   });
+
   select(selected);
 }
 
-export function renderSettlementSuccess(round, user) {
-  return `
-    <div class="card card-hero">
-      <div class="row-between" style="margin-bottom:12px;">
-        ${stagePillTrigger('settlement_success', round.currentRound)}
-        <span class="chip chip-green">${icon('checkCircle', 11)} ${round.qualifiedCandles}/${round.minQualifiedCandles || 16}</span>
-      </div>
-      <div class="num-xs text-muted">${L('实际可领奖励（已结算）', 'Actual claimable (settled)')}</div>
-      <div class="num-hero" style="margin-top:4px;">${formatNum(user.a9Claimable)} <span class="num-md text-green">A9</span></div>
-      <div class="metric-strip">
-        <div class="metric-cell"><span class="num-xs text-muted">${L('达标时段', 'Qualified slots')}</span><span class="num-md">${round.qualifiedCandles}/${round.minQualifiedCandles || 16}</span></div>
-        <div class="metric-cell"><span class="num-xs text-muted">${L('待解锁奖励', 'Locked')}</span><span class="num-md text-sec">${formatNum(user.a9Locked)} A9</span></div>
-      </div>
-      <button class="btn btn-primary" data-nav="/claim">${icon('bolt', 16)} ${L('立即领取奖励', 'Claim Rewards')}</button>
-    </div>
-    ${renderPredictionCard(round, store.state.prediction, user)}
-    <div class="grid-2">
-      <button class="btn btn-secondary" data-nav="/records">${icon('clock', 15)} ${L('参与记录', 'History')}</button>
-      <button class="btn btn-secondary" data-nav="/team/invite">${icon('qr', 15)} ${L('邀请海报', 'Poster')}</button>
-    </div>
-    ${renderViralStrip()}
-  `;
+function fmtSettleA9(val) {
+  if (val === null || val === undefined || !Number.isFinite(Number(val))) return '—';
+  const n = Number(val);
+  return `${formatNum(n, n % 1 === 0 ? 0 : 2)} A9`;
 }
 
-export function renderSettlementFailed(round) {
+export function renderSettlementBreakdownRows({ principalA9 = null, rewardA9 = null, lockedA9 = null, burnedPrincipalRaw = null } = {}) {
   return `
-    <div class="card card-glow-red" id="burn-monument-card">
-      <div class="row-between" style="margin-bottom:10px;">
-        ${stagePillTrigger('settlement_burn', round?.currentRound || 1)}
-        <span class="chip chip-red">${round.qualifiedCandles || 0}/${round.minQualifiedCandles || 16}</span>
+    <div class="check-list" id="round-settlement-personal">
+      <div class="check-row">
+        <span class="text-sec">${L('本人可退本金', 'Refundable Principal')}</span>
+        <b class="mono" style="white-space:nowrap;">${fmtSettleA9(principalA9)}</b>
       </div>
-      <div class="progress-track" style="margin-bottom:10px;"><div class="progress-fill red no-anim" style="width:${Math.round((round.qualifiedCandles || 0) / (round.minQualifiedCandles || 16) * 100)}%"></div></div>
-      <div class="col-gap">
-        <div class="list-row"><span class="text-sec">${L('本轮参与本金处理', 'Principal')}</span><span class="num-xs text-red">${L('按 v15 规则销毁', 'Burned per v15')}</span></div>
-        <div class="list-row"><span class="text-sec">${L('团队额度', 'Team quota')}</span><span class="num-xs text-gold">${L('120,000,000 A9 销毁 / 结转', '120,000,000 A9 burned / carried')}</span></div>
+      ${burnedPrincipalRaw == null ? '' : `<div class="check-row"><span class="text-sec">${L('本人本金销毁', 'Principal burned')}</span><b class="mono">${formatRoundA9(burnedPrincipalRaw)}</b></div>`}
+      <div class="check-row">
+        <span class="text-sec">${L('可领奖金', 'Claimable Reward')}</span>
+        <b class="mono ${Number(rewardA9) > 0 ? 'text-green' : ''}" style="white-space:nowrap;">${fmtSettleA9(rewardA9)}</b>
       </div>
-      <div class="sub-tile" style="margin-top:10px;border-color:var(--green-border);">
-        <div class="num-xs text-sec" style="line-height:1.5;">${L('见证销毁并分享，下轮内盘享优先通道与额度加成。', 'Witness and share this burn monument for next-round presale priority and quota boost.')}</div>
+      <div class="check-row">
+        <span class="text-sec">${L('待解锁金额', 'Pending Unlock')}</span>
+        <b class="mono ${Number(lockedA9) > 0 ? 'text-gold' : ''}" style="white-space:nowrap;">${fmtSettleA9(lockedA9)}</b>
       </div>
-      <button class="btn btn-secondary" data-x-share="burn" type="button" style="margin-top:10px;">${icon('xBrand', 15)} ${L('晒销毁纪念碑', 'Share Burn Monument on X')}</button>
-    </div>
-    ${renderPredictionCard(round, store.state.prediction, store.state.user)}
-    <div class="grid-2">
-      <button class="btn btn-primary" data-nav="/internal/market">${icon('swap', 15)} ${L('前往内盘', 'Presale Market')}</button>
-      <button class="btn btn-secondary" data-nav="/warmup">${icon('flame', 15)} ${L('下轮预热', 'Next Warm-Up')}</button>
     </div>
   `;
 }
 
-export function renderTechnicalHalt(round) {
+function renderNextRoundLink(round) {
+  const carry = !round.stale && !round.detailStale && /^\d+$/.test(String(round.nextRoundCarryRaw))
+    ? BigInt(round.nextRoundCarryRaw) : null;
   return `
-    <div class="card card-hero" style="border-color:var(--gold-border);">
-      <div class="row-between" style="margin-bottom:12px;">
-        ${stagePillTrigger('halted', round?.currentRound || 1)}
-        <span class="chip chip-green">${icon('shieldCheck', 11)} ${L('本金安全', 'Principal safe')}</span>
+    ${carry !== null && carry > 0n ? `<div class="row-between quest-wrap-row num-xs text-sec"><span>${L('已滚存待下轮开轮', 'Carry available for the next round')}</span><b class="mono">${formatRoundA9(carry)}</b></div>` : ''}
+    <a class="btn btn-secondary" href="#/warmup">${L('查看下轮预热', 'View Next-Round Warm-Up')} ›</a>
+  `;
+}
+
+export function renderSettlementSuccess(round, user, ticket = null) {
+  const qual = toFiniteNum(round.qualifiedCandles);
+  const req = toFiniteNum(round.minQualifiedCandles) || 8;
+  const principalA9 = ticket ? rawToA9(ticket.claimablePrincipalRaw) : (config.isDemo ? (round.myStakeTon || 5000) : null);
+  const rewardA9 = ticket ? rawToA9(ticket.claimableRewardRaw) : (config.isDemo ? user.a9Claimable : null);
+  const lockedA9 = ticket ? rawToA9(ticket.lockedRemainingRaw) : (config.isDemo ? user.a9Locked : null);
+  const passHref = ticket?.ticketAddress ? `#/rewards?ticket=${encodeURIComponent(ticket.ticketAddress)}` : '#/rewards';
+  return `
+    <section class="card card-hero col-gap">
+      <div class="row-between">
+        ${stagePillTrigger(round, round.currentRound ?? '—')}
+        <span class="chip chip-green">${icon('checkCircle', 11)} ${L('达标', 'Met')} ${qual ?? '—'}/${round.candleCount || 12} · ${L('需', 'Need')} ${req}</span>
       </div>
-      <div style="font-size:18px;font-weight:700;margin-bottom:6px;">${L('本轮触发技术中止保护', 'Technical Halt Triggered')}</div>
-      <div class="text-sec" style="font-size:12px;margin-bottom:14px;">${L('预言机或网络异常触发合约安全中止，参与本金按规则原路退回。', 'Oracle/network anomaly triggered a contract halt; principal is refunded.')}</div>
-      <button class="btn btn-primary" data-nav="/risk/audit">${icon('shieldCheck', 16)} ${L('查看链上退款存证', 'View Refund Proof')}</button>
-    </div>
+      ${renderSettlementBreakdownRows({ principalA9, rewardA9, lockedA9 })}
+      <a class="btn btn-primary" id="round-settlement-cta" href="${passHref}">${icon('bolt', 16)} ${L('前往金库', 'Go to Vault')} ›</a>
+      ${renderNextRoundLink(round)}
+    </section>
+  `;
+}
+
+export function renderSettlementFailed(round, ticket = null) {
+  const qual = toFiniteNum(round.qualifiedCandles);
+  const hasQ = qual !== null && Number.isInteger(qual);
+  const reqQ = toFiniteNum(round.minQualifiedCandles) || 8;
+  const failPct = hasQ ? Math.max(0, Math.min(100, Math.round((qual / reqQ) * 100))) : 0;
+  const principalA9 = ticket ? rawToA9(ticket.claimablePrincipalRaw) : (config.isDemo ? Math.round((round.myStakeTon || 5000) * (round.inFirst6h ? 0.95 : 0.90)) : null);
+  const passHref = ticket?.ticketAddress ? `#/rewards?ticket=${encodeURIComponent(ticket.ticketAddress)}` : '#/rewards';
+  return `
+    <section class="card card-glow-red col-gap" id="burn-monument-card">
+      <div class="row-between">
+        ${stagePillTrigger(round, round?.currentRound ?? '—')}
+        <span class="chip chip-red">${L('未达标 · 自动止损', 'Auto Stop-Loss')} ${hasQ ? qual : '—'}/${PROTOCOL_SPECS.passTotal}</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill red no-anim" style="width:${failPct}%"></div></div>
+      <div class="num-xs text-sec">${L('永不爆仓 · 自动止损（头矿 6H 退 95% / 普通退 90%），零爆仓风险。', 'No Liquidation · Auto Stop-Loss (95% First 6H / 90% Standard).')}</div>
+      ${renderSettlementBreakdownRows({ principalA9, rewardA9: config.isDemo ? 0 : (ticket ? 0 : null), lockedA9: config.isDemo ? 0 : (ticket ? 0 : null) })}
+      <a class="btn btn-primary" id="round-settlement-cta" href="${passHref}">${icon('wallet', 15)} ${L('前往金库退本', 'Claim Refund in Vault')} ›</a>
+      ${renderNextRoundLink(round)}
+    </section>
+  `;
+}
+
+/**
+ * v17.0 每轮等权空投抽奖公示卡片（Demo 展示演示数据，Live 严格展示服务端结果）
+ */
+export function renderAirdropDrawsCard({ loading = false, error = null, items = [], bucketRemainingRaw = null, hasQualifiedPosition = null } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const qualHtml = hasQualifiedPosition === true
+    ? `<div class="sub-tile row-start" style="margin-bottom:8px;padding:8px 10px;border-color:var(--green-border);gap:7px;">${icon('checkCircle', 14, 'text-green')}<span class="num-xs text-green" style="font-weight:800;">${L('本轮已锁仓 ≥ 100 A9 · 已获得本轮等权冲关卡空投参与资格', 'Locked ≥ 100 A9 this round · Qualified for equal Quest Card airdrop')}</span></div>`
+    : hasQualifiedPosition === false
+      ? `<a class="sub-tile row-between" href="#/challenge/confirm" style="margin-bottom:8px;padding:8px 10px;border-color:var(--gold-border);text-decoration:none;"><span class="num-xs" style="font-weight:800;color:var(--ink);">${L('锁仓 ≥ 100 A9 即获得本轮等权冲关卡空投参与资格', 'Lock ≥ 100 A9 to qualify for the equal Quest Card airdrop')}</span><span class="sw-menu-arrow" aria-hidden="true">›</span></a>`
+      : '';
+  const bodyHtml = loading
+    ? `<div class="num-xs text-muted" style="padding:6px 0;">${L('正在读取每轮空投公示…', 'Loading round airdrop draws…')}</div>`
+    : error
+      ? `<div class="row-between" style="gap:8px;"><span class="num-xs text-red">${escapeHtml(error)}</span><button class="btn btn-secondary btn-sm" id="btn-retry-airdrop-draws" type="button">${L('重试', 'Retry')}</button></div>`
+      : list.length === 0
+        ? `<div class="num-xs text-muted" style="padding:4px 0;">${L('暂无已开奖的每轮空投记录，开奖记录按开放排期公示中奖地址与可验证 Seed。', 'No round airdrop draws yet. Winners and verifiable seeds are published per release schedule.')}</div>`
+        : `<div class="col-gap" style="gap:6px;">${list.map((d) => {
+            const seedStr = String(d.seedHash || '');
+            const seedShort = seedStr.length > 18 ? `${seedStr.slice(0, 10)}…${seedStr.slice(-6)}` : seedStr;
+            const isCredited = String(d.status || '').toUpperCase() === 'CREDITED';
+            return `
+              <div class="list-row" style="padding:8px 10px;">
+                <div style="min-width:0;">
+                  <div class="num-sm" style="font-weight:800;">${L(`第 ${d.roundId} 轮`, `Round #${d.roundId}`)} · <span class="mono">${escapeHtml(d.winnerWallet || '—')}</span></div>
+                  <div class="num-xs text-muted mono" style="margin-top:2px;">Seed: ${escapeHtml(seedShort || '—')}</div>
+                </div>
+                <div style="text-align:right;flex-shrink:0;">
+                  <div class="num-sm text-green mono" style="font-weight:900;">${escapeHtml(formatPromoReward(d, d.prizeRaw))}</div>
+                  <span class="chip ${isCredited ? 'chip-green' : 'chip-gold'}" style="min-height:18px;font-size:11px;margin-top:2px;">${isCredited ? L('已入账', 'Credited') : L('待入账', 'Pending')}</span>
+                </div>
+              </div>
+            `;
+          }).join('')}</div>`;
+
+  return `
+    <section class="card" id="a9-airdrop-draws-card">
+      <div class="row-between" style="margin-bottom:8px;">
+        <span class="card-title">${icon('trophy', 15, 'text-gold')} ${L('每轮等权空投公示', 'Per-Round Equal Airdrop')}</span>
+        <span class="chip chip-muted mono">${L('按渠道按卡档限量', 'By Channel & Tier')}</span>
+      </div>
+      ${qualHtml}
+      ${bodyHtml}
+    </section>
+  `;
+}
+
+export function renderTechnicalHalt(round, ticket = null) {
+  const principalA9 = ticket ? rawToA9(ticket.claimablePrincipalRaw) : (config.isDemo ? (round.myStakeTon || 5000) : null);
+  const passHref = ticket?.ticketAddress ? `#/rewards?ticket=${encodeURIComponent(ticket.ticketAddress)}` : '#/rewards';
+  return `
+    <section class="card card-hero col-gap" style="border-color:var(--gold-border);">
+      <div class="row-between">
+        ${stagePillTrigger(round, round?.currentRound ?? '—')}
+        <span class="chip chip-green">${icon('shieldCheck', 11)} ${L('100% 退本', '100% Refund')}</span>
+      </div>
+      <div style="font-size:17px;font-weight:900;">${L('本轮异常中止 · 退回本金', 'Round Aborted · Principal Refunded')}</div>
+      <div class="num-xs text-sec">${L('异常中止不扣任何止损，参与本金按规则 100% 原路退回。', 'No stop-loss deducted; principal is 100% refundable.')}</div>
+      ${renderSettlementBreakdownRows({ principalA9, rewardA9: config.isDemo ? 0 : (ticket ? 0 : null), lockedA9: config.isDemo ? 0 : (ticket ? 0 : null) })}
+      <a class="btn btn-primary" id="round-settlement-cta" href="${passHref}">${icon('shieldCheck', 15)} ${L('前往金库退本', 'Claim Refund in Vault')} ›</a>
+      ${renderNextRoundLink(round)}
+    </section>
   `;
 }

@@ -1,9 +1,15 @@
 /**
- * A9 Institutional SVG Icon System (Zero-Emoji Policy)
- * Precision 1.75px stroke geometric vector icons calibrated for Obsidian Terminal.
+ * A9 任天堂圆润矢量图标系统 (Zero-Emoji Policy)
+ * 采用 2px 柔和圆头描边 + 纯任天堂双层轻填充导航图标。
  */
 
 const PATHS = {
+  navCity: '<path d="M4 20.5V11L12 4.5L20 11V20.5H4Z" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><rect x="9.8" y="13.8" width="4.4" height="6.7" rx="1.4" fill="currentColor" stroke="none"/>',
+  navRound: '<circle cx="12" cy="12" r="8.5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="2"/><path d="M12 7.8V12L15 14" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>',
+  navTeam: '<path d="M5 5.2H19V14.4L12 19.8L5 14.4V5.2Z" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9.2 12.6L10.3 9.2L12 11L13.7 9.2L14.8 12.6H9.2Z" fill="currentColor" stroke="none"/>',
+  navVault: '<rect x="4" y="7.8" width="16" height="12.4" rx="3.4" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="2"/><path d="M8.5 7.8V6.2C8.5 5 9.4 4.2 10.6 4.2H13.4C14.6 4.2 15.5 5 15.5 6.2V7.8" stroke="currentColor" stroke-width="2"/><rect x="10.2" y="12" width="3.6" height="4" rx="1.1" fill="currentColor" stroke="none"/>',
+  navMarket: '<path d="M5 10v10h14V10M9 20v-6h6v6" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="2"/><path d="M5 4h14l2 5a3 3 0 0 1-5 1.5 3 3 0 0 1-4 0 3 3 0 0 1-4 0A3 3 0 0 1 3 9l2-5Z" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="2"/>',
+
   chart: '<path d="M3 3v18h18"/><path d="M7 14v3"/><path d="M11 10v7"/><path d="M15 7v10"/><path d="M19 4v13"/>',
   candles: '<path d="M7 4v16"/><rect x="5" y="8" width="4" height="7" rx="1"/><path d="M17 4v16"/><rect x="15" y="10" width="4" height="6" rx="1"/>',
   team: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
@@ -49,10 +55,16 @@ const PATHS = {
   volumeOff: '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>',
   x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
   xBrand: '<path d="M4 4l11.73 16h4.27L8.27 4z"/><path d="M4 20l6.77-6.77m2.46-2.46L20 4"/>',
-  story: '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M9.5 6h5"/><circle cx="12" cy="18" r="1"/>'
+  story: '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M9.5 6h5"/><circle cx="12" cy="18" r="1"/>',
+  chest: '<rect x="3" y="9" width="18" height="11" rx="2.5" fill="currentColor" fill-opacity="0.14"/><path d="M4 9V7.5C4 5.6 5.6 4 7.5 4h9C18.4 4 20 5.6 20 7.5V9"/><path d="M3 13h18"/><rect x="10" y="11" width="4" height="4" rx="1" fill="currentColor" stroke="none"/>',
+  chestOpen: '<rect x="3" y="11" width="18" height="9" rx="2.2" fill="currentColor" fill-opacity="0.14"/><path d="M4 11L6.5 5.2C7 4.4 7.8 4 8.7 4h6.6c.9 0 1.7.4 2.2 1.2L20 11"/><path d="M9.5 11v2.5a2.5 2.5 0 0 0 5 0V11"/><path d="M12 7v1.5"/>',
+  stamp: '<path d="M5 19h14"/><rect x="4" y="14" width="16" height="5" rx="2" fill="currentColor" fill-opacity="0.14"/><path d="M9 14v-2.2a2 2 0 0 1 .7-1.5c.9-.8 1.3-1.8 1.3-3A2.5 2.5 0 0 1 13.5 5h-3A2.5 2.5 0 0 1 13 7.3c0 1.2.4 2.2 1.3 3a2 2 0 0 1 .7 1.5V14"/><circle cx="12" cy="6.5" r="2.5"/>',
+  squadEmblem: '<path d="M12 3L4.5 6v6.2c0 4.6 3.2 8.2 7.5 9.3 4.3-1.1 7.5-4.7 7.5-9.3V6L12 3Z" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 7.5l1.4 2.9 3.1.4-2.2 2.2.5 3.1L12 14.6l-2.8 1.5.5-3.1-2.2-2.2 3.1-.4L12 7.5Z" fill="currentColor" stroke="none"/>',
+  more: '<circle cx="6" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.7" fill="currentColor" stroke="none"/>',
+  filter: '<path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/>'
 };
 
 export function icon(name, size = 16, cls = '') {
   const body = PATHS[name] || PATHS.terminal;
-  return `<svg class="a9-icon ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  return `<svg class="a9-icon ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
 }

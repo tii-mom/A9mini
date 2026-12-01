@@ -1,0 +1,175 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+const storage=()=>({getItem:()=>null,setItem(){},removeItem(){}});
+globalThis.localStorage=storage();globalThis.sessionStorage=storage();
+globalThis.window={location:new URL('http://localhost/?mode=live&timeout=200'),__A9_CONFIG__:{network:'testnet'},matchMedia:()=>({matches:false})};
+globalThis.document={documentElement:{dataset:{}},querySelector:()=>null,getElementById:()=>null,addEventListener(){}};
+import { readFileSync } from 'node:fs';
+const {ENDPOINTS,fetchMe,fetchUserPortfolio,fetchPromoBalance,setWalletSession,requestTonProofPayload,formatEstimatedA9,formatRoundA9,mapRoundView}=await import('./data.js');
+const {fmtRawGramOrDash,fmtUsdOrDash}=await import('./quest/quest-ui.js');
+const reply=()=>({status:200,json:async()=>({ok:true,data:{valid:true}})});
+
+test('small prices and raw GRAM keep their full precision while absent values stay blank', () => {
+  assert.equal(fmtUsdOrDash(null), '—');
+  assert.equal(fmtUsdOrDash(0), '—');
+  assert.equal(fmtUsdOrDash(0.00000001), '$0.00000001');
+  assert.equal(fmtUsdOrDash(0.0042), '$0.004200');
+  assert.equal(fmtRawGramOrDash(null), '—');
+  assert.equal(fmtRawGramOrDash('0'), '0 GRAM');
+  assert.equal(fmtRawGramOrDash('1000000000000000001'), '1,000,000,000.000000001 GRAM');
+});
+
+test('round baseline uses the opening TWAP separately from the current observed price', () => {
+  const detail = {
+    roundId: 3, state: 'OBSERVING', targetPriceUsdE8: '597400', priceUsdE8: '412000',
+    live: { candleIndex: 0, twapPriceUsdE8: '485900' },
+  };
+  const snapshot = { detail, config: { protocolVersion: 'v17' } };
+  assert.equal(mapRoundView(snapshot).roundBasePrice, 0.00412);
+  assert.equal(mapRoundView(snapshot).livePrice, 0.004859);
+  assert.equal(mapRoundView({ ...snapshot, config: {} }).roundBasePrice, null);
+  assert.equal(mapRoundView({ ...snapshot, detail: { ...detail, targetLocked: false } }).roundBasePrice, null);
+  assert.equal(mapRoundView({
+    detail: { ...detail, roundId: 1, priceUsdE8: null },
+    config: { protocolVersion: 'v17', p0UsdE8: '412000' },
+  }).roundBasePrice, 0.00412);
+});
+
+test('A9 previews round to two decimals without losing raw precision or hiding small positive amounts', () => {
+  const raw = '36250647332988';
+  assert.equal(formatEstimatedA9(raw, { gain: true }), '+36,250.65 A9');
+  assert.equal(formatRoundA9(raw), '36,250.647332988 A9');
+  assert.equal(formatEstimatedA9(152_500_000_000n), '152.5 A9');
+  assert.equal(formatEstimatedA9(152_000_000_000n), '152 A9');
+  assert.equal(formatEstimatedA9(1n, { gain: true }), '<0.01 A9');
+  assert.equal(formatEstimatedA9(0n, { gain: true }), '0 A9');
+  assert.equal(formatEstimatedA9(null), '—');
+  assert.equal(formatEstimatedA9(9_999_999_999_995_000_000n), '10,000,000,000 A9');
+});
+
+test('credentialed reads deduplicate by wallet session and writes never merge', async () => {
+  const calls = [];
+  const resolvers = [];
+  globalThis.fetch = (url, options) => {
+    calls.push({ url, options });
+    return new Promise((resolve) => resolvers.push(resolve));
+  };
+  setWalletSession({ walletKey: 'wallet-a', network: '-3' });
+  const first = fetchMe();
+  const repeat = fetchMe();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.credentials, 'include');
+  assert.equal(calls[0].options.headers.authorization, undefined);
+  resolvers[0](reply());
+  assert.deepEqual(await first, await repeat);
+
+  const stale = fetchMe();
+  setWalletSession({ walletKey: 'wallet-b', network: '-3' });
+  const current = fetchMe();
+  assert.equal(calls.length, 3);
+  resolvers[1](reply());
+  resolvers[2](reply());
+  await assert.rejects(stale, { code: 'SESSION_CHANGED' });
+  await current;
+  let writes = 0;
+  globalThis.fetch = async (_url, options) => {
+    writes++;
+    assert.equal(options.credentials, 'include');
+    assert.equal(options.headers.authorization, undefined);
+    return reply();
+  };
+  await Promise.all([requestTonProofPayload(), requestTonProofPayload()]);
+  assert.equal(writes, 2);
+  setWalletSession(null);
+});
+
+test('timeout and server rejection release the real in-flight entry', async () => {
+ let calls=0;
+ globalThis.fetch=(_url,{signal})=>{calls++;return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}))};
+ await assert.rejects(fetchMe(),e=>e.code==='NETWORK'&&e.status===408);
+ globalThis.fetch=async()=>{calls++;return {status:503,json:async()=>({ok:false,error:{code:'UNAVAILABLE',message:'retry'}})}};
+ await assert.rejects(fetchMe(),{code:'UNAVAILABLE'});
+ globalThis.fetch=async()=>{calls++;return reply()};
+ await fetchMe();assert.equal(calls,3);
+});
+
+test('fetchUserPortfolio and fetchPromoBalance use 8s in-memory short cache, never touch storage, and fresh:true invalidates + forwards fresh=1', async () => {
+  const origLocalSet = globalThis.localStorage.setItem;
+  const origSessionSet = globalThis.sessionStorage.setItem;
+  globalThis.localStorage.setItem = () => { throw new Error('localStorage write forbidden'); };
+  globalThis.sessionStorage.setItem = () => { throw new Error('sessionStorage write forbidden'); };
+  try {
+    const wallet = 'EQ_CACHE_TEST_WALLET_001';
+    setWalletSession({ walletKey: 'wallet-a', network: '-3' });
+    const calls = [];
+    let pfSeq = 0;
+    let prSeq = 0;
+    globalThis.fetch = async (url, options = {}) => {
+      calls.push({ url: String(url), options });
+      if (String(url).includes('/api/user/')) {
+        pfSeq += 1;
+        return { status: 200, json: async () => ({ ok: true, data: { a9BalanceRaw: String(pfSeq * 1000) } }) };
+      }
+      if (String(url).includes('/api/promo/balance/')) {
+        prSeq += 1;
+        return { status: 200, json: async () => ({ ok: true, data: { claimableRaw: String(prSeq * 500) } }) };
+      }
+      return reply();
+    };
+
+    const pf1 = await fetchUserPortfolio(wallet);
+    const pf2 = await fetchUserPortfolio(wallet);
+    assert.equal(pf1.a9BalanceRaw, '1000');
+    assert.equal(pf2.a9BalanceRaw, '1000');
+    assert.equal(pfSeq, 1);
+
+    const pr1 = await fetchPromoBalance(wallet);
+    const pr2 = await fetchPromoBalance(wallet);
+    assert.equal(pr1.claimableRaw, '500');
+    assert.equal(pr2.claimableRaw, '500');
+    assert.equal(prSeq, 1);
+
+    const pfFresh = await fetchUserPortfolio(wallet, { fresh: true });
+    assert.equal(pfFresh.a9BalanceRaw, '2000');
+    assert.equal(pfSeq, 2);
+    assert.ok(calls[calls.length - 1].url.includes('fresh=1'));
+    assert.equal(calls[calls.length - 1].options.cache, 'no-store');
+
+    const pfAfterFresh = await fetchUserPortfolio(wallet);
+    assert.equal(pfAfterFresh.a9BalanceRaw, '3000');
+    assert.equal(pfSeq, 3);
+
+    const prFresh = await fetchPromoBalance(wallet, { fresh: true });
+    assert.equal(prFresh.claimableRaw, '1000');
+    assert.equal(prSeq, 2);
+    assert.equal(calls[calls.length - 1].options.cache, 'no-store');
+
+    const prAfterFresh = await fetchPromoBalance(wallet);
+    assert.equal(prAfterFresh.claimableRaw, '1500');
+    assert.equal(prSeq, 3);
+
+    setWalletSession({ walletKey: 'wallet-b', network: '-3' });
+    const pfOther = await fetchUserPortfolio(wallet);
+    assert.equal(pfOther.a9BalanceRaw, '4000');
+    assert.equal(pfSeq, 4);
+  } finally {
+    setWalletSession(null);
+    globalThis.localStorage.setItem = origLocalSet;
+    globalThis.sessionStorage.setItem = origSessionSet;
+  }
+});
+
+test('ENDPOINTS.userProfile builds fresh=1 query and vault-view retries/confirmations enforce fresh:true', () => {
+  assert.equal(ENDPOINTS.userProfile('EQ_W'), '/api/user/EQ_W');
+  assert.equal(
+    ENDPOINTS.userProfile('EQ_W', { fromRound: 1, toRound: 3, fresh: true }),
+    '/api/user/EQ_W?fromRound=1&toRound=3&fresh=1',
+  );
+  const vaultSrc = readFileSync(new URL('./quest/vault-view.js', import.meta.url), 'utf8');
+  assert.ok(vaultSrc.includes('const loadAll = async ({ fresh = false } = {}) =>'));
+  assert.ok(vaultSrc.includes('fetchUserPortfolio(addr, { fresh })'));
+  assert.ok(vaultSrc.includes('fetchPromoBalance(addr, { fresh })'));
+  assert.ok(vaultSrc.includes('if (retryBtn) retryBtn.onclick = () => loadAll({ fresh: true });'));
+  assert.ok(vaultSrc.includes('if (promoRetryBtn) promoRetryBtn.onclick = () => loadAll({ fresh: true });'));
+  assert.ok(vaultSrc.includes('onConfirmed: () => { if (root.isConnected) void loadAll({ fresh: true }); }'));
+});

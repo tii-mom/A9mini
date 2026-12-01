@@ -1,4 +1,5 @@
--- A9 Protocol v15 — Complete Minimalist D1 / SQLite Schema
+-- A9 Protocol v15 — Complete Minimalist D1 / SQLite Schema (fresh install).
+-- Existing databases: apply worker/migrations/*.sql in order instead.
 -- Covers: v15 round cache, 0-contract promo hot wallet, 0-contract presale hot wallet, warmup & team social.
 
 CREATE TABLE IF NOT EXISTS rounds_cache (
@@ -20,7 +21,15 @@ CREATE TABLE IF NOT EXISTS rounds_cache (
   burned_slices INTEGER NOT NULL DEFAULT 0,
   locked_total_raw TEXT NOT NULL DEFAULT '0',
   stake_count INTEGER NOT NULL DEFAULT 0,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  early_stake_raw TEXT NOT NULL DEFAULT '0',
+  early_window_seconds INTEGER NOT NULL DEFAULT 21600,
+  vesting_seconds INTEGER NOT NULL DEFAULT 1209600,
+  unlock_model TEXT NOT NULL DEFAULT 'LINEAR_14D',
+  fail_early_burn_bps INTEGER NOT NULL DEFAULT 500,
+  fail_late_burn_bps INTEGER NOT NULL DEFAULT 1000,
+  early_exit_burn_bps INTEGER NOT NULL DEFAULT 1500,
+  instant_discount_bps INTEGER NOT NULL DEFAULT 3000
 );
 
 CREATE TABLE IF NOT EXISTS round_candles (
@@ -61,12 +70,21 @@ CREATE TABLE IF NOT EXISTS presale_orders (
   ton_nano TEXT NOT NULL,
   a9_amount_raw TEXT NOT NULL,
   memo TEXT NOT NULL UNIQUE,
-  status TEXT NOT NULL, -- PENDING_TON | PAID_A9 | REFUNDED_FREE | REFUNDED_MINUS_FEE | DUST_IGNORED | EXPIRED
+  status TEXT NOT NULL, -- PENDING_PAYMENT | PAYMENT_CONFIRMED | PAYOUT_PENDING | PAYOUT_SENT | COMPLETED | PAYOUT_RETRY | NEEDS_REVIEW | REFUND_PENDING | REFUND_SENT | REFUNDED | EXPIRED | CANCELLED (legacy: PENDING_TON | PAID_A9 | REFUNDED_FREE | REFUNDED_MINUS_FEE)
   inbound_tx_hash TEXT UNIQUE,
   payout_tx_hash TEXT,
   refund_ton_nano TEXT NOT NULL DEFAULT '0',
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  wallet_key TEXT,
+  tg_user_id TEXT,
+  refund_reason TEXT,
+  last_error TEXT,
+  expires_at INTEGER NOT NULL DEFAULT 0,
+  sku_id TEXT,
+  open_mode TEXT NOT NULL DEFAULT 'INSTANT',
+  bonus_a9_raw TEXT NOT NULL DEFAULT '0',
+  bonus_rolled INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS warmup_registrations (
@@ -89,7 +107,8 @@ CREATE TABLE IF NOT EXISTS team_groups (
   bind_status TEXT NOT NULL DEFAULT 'unbound', -- unbound | verifying | bound | expired
   member_count INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  tg_member_count INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS team_members (
@@ -140,3 +159,866 @@ CREATE INDEX IF NOT EXISTS idx_warmup_rank ON warmup_registrations(round_id, val
 CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_id, bound_at DESC);
 CREATE INDEX IF NOT EXISTS idx_prediction_round ON prediction_bets(round_id, side);
 CREATE INDEX IF NOT EXISTS idx_prediction_referrer ON prediction_bets(round_id, referrer_id);
+
+CREATE INDEX IF NOT EXISTS idx_presale_orders_wallet_key ON presale_orders(wallet_key, created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- P0 (gamification v1, phase 1): server-side identity + recoverable presale state machine.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS auth_ton_proof_payloads (
+  payload TEXT PRIMARY KEY,
+  tg_user_id TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS wallet_bindings (
+  tg_user_id TEXT PRIMARY KEY,
+  wallet_address TEXT NOT NULL,
+  wallet_key TEXT NOT NULL UNIQUE, -- canonical raw "wc:hex"
+  bound_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  pending_wallet_address TEXT,
+  pending_wallet_key TEXT,
+  pending_effective_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS presale_inbound_txs (
+  tx_hash TEXT PRIMARY KEY,
+  order_id TEXT,
+  sender TEXT,
+  value_nano TEXT NOT NULL,
+  memo TEXT,
+  decision TEXT NOT NULL, -- CONFIRM | REFUND | IGNORE_DUST | OTHER_FLOW | ANOMALY | NEEDS_REVIEW
+  reason TEXT,
+  created_at INTEGER NOT NULL,
+  anomaly_status TEXT, -- OPEN | REFUND_QUEUED | CLOSED_NO_REFUND
+  refund_to TEXT,
+  fault_party TEXT, -- USER | SYSTEM | UNKNOWN (operator decision)
+  fee_nano TEXT,
+  resolved_by TEXT,
+  resolved_at INTEGER,
+  resolution_note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_presale_inbound_anomaly ON presale_inbound_txs(decision, anomaly_status, created_at);
+
+CREATE TABLE IF NOT EXISTS presale_payouts (
+  payout_id TEXT PRIMARY KEY, -- a9:<orderId> | refund:<inboundTxHash>
+  order_id TEXT,
+  inbound_tx_hash TEXT,
+  kind TEXT NOT NULL, -- A9 | REFUND
+  recipient TEXT NOT NULL,
+  amount TEXT NOT NULL, -- A9 raw or GRAM nano
+  query_id TEXT NOT NULL,
+  status TEXT NOT NULL, -- PENDING | BROADCASTING | RETRY | SENT | CONFIRMED | NEEDS_REVIEW
+  attempts INTEGER NOT NULL DEFAULT 0,
+  ambiguous INTEGER NOT NULL DEFAULT 0,
+  tx_hash TEXT UNIQUE,
+  last_error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS presale_referral_credits (
+  order_id TEXT PRIMARY KEY, -- one referral reward per completed order
+  referrer TEXT NOT NULL,
+  amount_raw TEXT NOT NULL,
+  status TEXT NOT NULL, -- PENDING | CREDITING | CREDITED | NEEDS_REVIEW
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_presale_orders_status ON presale_orders(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_presale_payouts_status ON presale_payouts(status, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_presale_payouts_a9_order
+  ON presale_payouts(order_id) WHERE kind = 'A9' AND order_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_presale_payouts_refund_inbound
+  ON presale_payouts(inbound_tx_hash) WHERE kind = 'REFUND' AND inbound_tx_hash IS NOT NULL;
+
+-- ---------------------------------------------------------------------------
+-- Phase 3: Handbook Stamp & Non-Financial Progression System
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_progression (
+  user_id TEXT PRIMARY KEY,
+  exp INTEGER NOT NULL DEFAULT 0,
+  level INTEGER NOT NULL DEFAULT 1,
+  checkin_streak INTEGER NOT NULL DEFAULT 0,
+  last_checkin_day TEXT, -- UTC 'YYYY-MM-DD'
+  total_stamps INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_task_claims (
+  user_id TEXT NOT NULL,
+  task_key TEXT NOT NULL,
+  period_key TEXT NOT NULL, -- UTC 'YYYY-MM-DD' for daily stamps, 'ONCE' for achievements
+  exp_awarded INTEGER NOT NULL,
+  claimed_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, task_key, period_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_task_claims_user_period
+  ON user_task_claims(user_id, period_key);
+
+-- ---------------------------------------------------------------------------
+-- Telegram Group Broadcast Deduplication (Cloudflare Worker stateless safety)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS tg_broadcast_events (
+  event_key TEXT PRIMARY KEY,
+  event_type TEXT NOT NULL,
+  sent_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tg_broadcast_events_created
+  ON tg_broadcast_events(created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- Batch 1: Atomic prediction activation ledger (migration 0008)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS prediction_activations (
+  activation_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  wallet_key TEXT NOT NULL,
+  wallet_address TEXT NOT NULL,
+  amount_raw TEXT NOT NULL CHECK (amount_raw != '0'),
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_prediction_activations_user
+  ON prediction_activations(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prediction_activations_wallet
+  ON prediction_activations(wallet_key, created_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- Chest Mall & Viral Social Assist System (migration 0009)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_chests (
+  chest_id TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL,
+  owner_wallet_key TEXT,
+  source TEXT NOT NULL,
+  tier TEXT NOT NULL,
+  slot_index INTEGER NOT NULL DEFAULT 1,
+  order_id TEXT UNIQUE,
+  base_a9_raw TEXT NOT NULL DEFAULT '0',
+  boost_a9_raw TEXT NOT NULL DEFAULT '0',
+  max_boost_a9_raw TEXT NOT NULL DEFAULT '0',
+  required_assists INTEGER NOT NULL DEFAULT 2,
+  current_assists INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'LOCKED',
+  expires_at INTEGER,
+  opened_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_chests_owner
+  ON user_chests(owner_user_id, source, created_at ASC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_chests_free_slot
+  ON user_chests(owner_user_id, tier, slot_index) WHERE source = 'FREE_TIER';
+
+CREATE TABLE IF NOT EXISTS chest_assists (
+  chest_id TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL,
+  helper_user_id TEXT NOT NULL,
+  helper_wallet_key TEXT NOT NULL,
+  assist_day TEXT NOT NULL,
+  boost_delta_raw TEXT NOT NULL DEFAULT '0',
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (chest_id, helper_wallet_key)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chest_assists_chest_user
+  ON chest_assists(chest_id, helper_user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_chest_assists_owner_helper_wallet
+  ON chest_assists(owner_user_id, helper_wallet_key);
+CREATE INDEX IF NOT EXISTS idx_chest_assists_helper_day
+  ON chest_assists(helper_wallet_key, assist_day);
+
+CREATE TABLE IF NOT EXISTS captain_founding_bonuses (
+  team_id TEXT PRIMARY KEY,
+  captain_user_id TEXT NOT NULL,
+  captain_wallet_key TEXT NOT NULL,
+  tg_member_count INTEGER NOT NULL,
+  amount_raw TEXT NOT NULL,
+  grant_token TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'CREDITED_PENDING',
+  created_at INTEGER NOT NULL,
+  tg_chat_id TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_captain_bonus_tg_chat
+  ON captain_founding_bonuses(tg_chat_id)
+  WHERE tg_chat_id IS NOT NULL AND tg_chat_id != '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_captain_bonus_user
+  ON captain_founding_bonuses(captain_user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_captain_bonus_wallet
+  ON captain_founding_bonuses(captain_wallet_key);
+
+CREATE TABLE IF NOT EXISTS promo_budget_ledger (
+  bucket_key TEXT PRIMARY KEY,
+  cap_raw TEXT NOT NULL,
+  spent_raw TEXT NOT NULL DEFAULT '0',
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT OR IGNORE INTO promo_budget_ledger (bucket_key, cap_raw, spent_raw, updated_at) VALUES
+  ('presale_promo', '48000000000000000', '0', 0),
+  ('free_chest_captain', '100000000000000000', '0', 0),
+  ('prediction', '100000000000000000', '0', 0),
+  ('warmup', '52000000000000000', '0', 0),
+  ('stake_referral', '200000000000000000', '0', 0),
+  ('round_airdrop', '50000000000000000', '0', 0);
+
+CREATE TABLE IF NOT EXISTS chest_open_credits (
+  chest_id TEXT PRIMARY KEY,
+  recipient_key TEXT NOT NULL,
+  destination TEXT NOT NULL,
+  amount_raw TEXT NOT NULL,
+  open_token TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
+
+-- ---------------------------------------------------------------------------
+-- W2: Persistent chain scan cursors, idempotent promo payouts & runner heartbeats (migration 0010)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS chain_scan_cursors (
+  wallet_address TEXT PRIMARY KEY,
+  last_lt TEXT NOT NULL,
+  last_hash TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS promo_payouts (
+  payout_id TEXT PRIMARY KEY,
+  claim_id TEXT NOT NULL UNIQUE,
+  wallet_address TEXT NOT NULL,
+  wallet_key TEXT NOT NULL,
+  amount_raw TEXT NOT NULL,
+  query_id TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  ambiguous INTEGER NOT NULL DEFAULT 0,
+  tx_hash TEXT UNIQUE,
+  last_error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_promo_payouts_status
+  ON promo_payouts(status, created_at);
+
+CREATE TABLE IF NOT EXISTS runner_heartbeats (
+  runner_id TEXT PRIMARY KEY,
+  role TEXT NOT NULL,
+  network TEXT NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  meta_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_runner_heartbeats_role
+  ON runner_heartbeats(role, last_seen_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- Pre-Round Warm-Up Reservations, Intent Stats & Round Chests (migration 0011)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS warmup_rounds (
+  round_id INTEGER PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'OPEN', -- OPEN | PAUSED | CLOSED
+  planned_open_at INTEGER,
+  target_users INTEGER NOT NULL DEFAULT 500,
+  chest_base_a9_raw TEXT NOT NULL DEFAULT '300000000000',
+  chest_step_a9_raw TEXT NOT NULL DEFAULT '200000000000',
+  chest_min_invites INTEGER NOT NULL DEFAULT 2,
+  chest_max_invites INTEGER NOT NULL DEFAULT 5,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS warmup_reservations (
+  round_id INTEGER NOT NULL,
+  tg_user_id TEXT NOT NULL,
+  wallet_address TEXT,
+  wallet_key TEXT,
+  wallet_active INTEGER NOT NULL DEFAULT 0,
+  referrer_tg_id TEXT,
+  intent_tier TEXT, -- 1000 | 5000 | 20000_plus | watching
+  remind_enabled INTEGER NOT NULL DEFAULT 1,
+  reminded_at INTEGER,
+  raw_invites INTEGER NOT NULL DEFAULT 0,
+  valid_invites INTEGER NOT NULL DEFAULT 0,
+  counted_for_referrer INTEGER NOT NULL DEFAULT 0,
+  valid_counted_for_referrer INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'ACTIVE', -- ACTIVE | CANCELLED
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (round_id, tg_user_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_warmup_res_round_wallet_active
+  ON warmup_reservations(round_id, wallet_key)
+  WHERE wallet_key IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_warmup_res_round_rank
+  ON warmup_reservations(round_id, status, valid_invites DESC, raw_invites DESC, created_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_warmup_res_referrer
+  ON warmup_reservations(round_id, referrer_tg_id);
+
+CREATE INDEX IF NOT EXISTS idx_warmup_res_remind
+  ON warmup_reservations(round_id, status, remind_enabled, reminded_at);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_user_chests_warmup_round
+  ON user_chests(owner_user_id, slot_index)
+  WHERE source = 'WARMUP_ROUND';
+
+-- ---------------------------------------------------------------------------
+-- Wave 3: Persistent per-user Telegram DM notification preferences (migration 0013)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS user_notification_prefs (
+  tg_user_id TEXT PRIMARY KEY,
+  settlement_push INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_notification_prefs_settlement
+  ON user_notification_prefs(settlement_push, updated_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- v17.0: 好友通关 8% 返佣账本与每轮等权空投抽奖公示 (migration 0014)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS stake_referral_credits (
+  credit_id TEXT PRIMARY KEY,
+  round_id INTEGER NOT NULL,
+  referrer_wallet TEXT NOT NULL,
+  referee_wallet TEXT NOT NULL,
+  referee_reward_raw TEXT NOT NULL,
+  commission_raw TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING', -- PENDING | CREDITED
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stake_referral_credits_referrer
+  ON stake_referral_credits(referrer_wallet, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_stake_referral_credits_round
+  ON stake_referral_credits(round_id, status);
+
+CREATE TABLE IF NOT EXISTS round_jackpot_draws (
+  round_id INTEGER PRIMARY KEY,
+  seed_hash TEXT NOT NULL,
+  winner_wallet TEXT NOT NULL,
+  prize_raw TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING', -- PENDING | CREDITED
+  created_at INTEGER NOT NULL
+);
+
+-- ---------------------------------------------------------------------------
+-- v17.0: 返佣与空投链上终局证据快照 (migration 0016)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS v17_round_finality_snapshots (
+  round_id INTEGER PRIMARY KEY,
+  network TEXT NOT NULL,
+  round_controller TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  settled_at INTEGER NOT NULL,
+  settlement_tx_hash TEXT NOT NULL,
+  candle_hash TEXT NOT NULL,
+  total_stake_raw TEXT NOT NULL,
+  reward_budget_raw TEXT NOT NULL,
+  participant_count INTEGER NOT NULL,
+  airdrop_seed_hash TEXT NOT NULL,
+  evidence_hash TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_v17_finality_snapshots_net_rc
+  ON v17_round_finality_snapshots(network, round_controller, round_id DESC);
+
+-- ---------------------------------------------------------------------------
+-- v17 Actuarial Hardening: Order-level reservations, 48H pending reward vouchers & reconciliation (migration 0017)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS presale_order_reservations (
+  order_id TEXT PRIMARY KEY,
+  sku_id TEXT,
+  base_a9_raw TEXT NOT NULL,
+  reserved_bonus_raw TEXT NOT NULL DEFAULT '0',
+  settled_bonus_raw TEXT NOT NULL DEFAULT '0',
+  released_bonus_raw TEXT NOT NULL DEFAULT '0',
+  reserved_referral_raw TEXT NOT NULL DEFAULT '0',
+  referral_bps INTEGER NOT NULL DEFAULT 6,
+  max_boost_bps INTEGER NOT NULL DEFAULT 0,
+  bonus_status TEXT NOT NULL DEFAULT 'RESERVED',
+  referral_status TEXT NOT NULL DEFAULT 'NONE',
+  status TEXT NOT NULL DEFAULT 'ACTIVE',
+  legacy_backfilled INTEGER NOT NULL DEFAULT 0,
+  snapshot_network TEXT,
+  snapshot_jetton_master TEXT,
+  snapshot_presale_wallet TEXT,
+  snapshot_promo_wallet TEXT,
+  snapshot_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  promo_card_tier TEXT,
+  promo_card_count INTEGER NOT NULL DEFAULT 0,
+  promo_card_status TEXT NOT NULL DEFAULT 'NONE'
+);
+
+CREATE INDEX IF NOT EXISTS idx_presale_res_status
+  ON presale_order_reservations(status, updated_at);
+
+CREATE INDEX IF NOT EXISTS idx_presale_res_referral_status
+  ON presale_order_reservations(referral_status, updated_at);
+
+CREATE TABLE IF NOT EXISTS pending_reward_vouchers (
+  voucher_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  source_bucket TEXT NOT NULL,
+  source_kind TEXT NOT NULL,
+  source_ref TEXT NOT NULL,
+  amount_raw TEXT NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  activation_id TEXT,
+  legacy_backfilled INTEGER NOT NULL DEFAULT 0,
+  resolved_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_vouchers_user_status
+  ON pending_reward_vouchers(user_id, status, expires_at_ms);
+
+CREATE INDEX IF NOT EXISTS idx_pending_vouchers_expire
+  ON pending_reward_vouchers(status, expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS actuarial_reconciliation_items (
+  item_id TEXT PRIMARY KEY,
+  category TEXT NOT NULL,
+  entity_key TEXT NOT NULL,
+  recorded_raw TEXT NOT NULL,
+  evidenced_raw TEXT NOT NULL DEFAULT '0',
+  unexplained_raw TEXT NOT NULL DEFAULT '0',
+  detail_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_actuarial_recon_cat_status
+  ON actuarial_reconciliation_items(category, status, created_at);
+
+-- Cache confirmed sender-side debit evidence by chain and JettonWallet.
+CREATE TABLE IF NOT EXISTS hot_wallet_payout_debits (
+  network TEXT NOT NULL,
+  jetton_master TEXT NOT NULL,
+  jetton_wallet TEXT NOT NULL,
+  tx_hash TEXT NOT NULL,
+  debit_lt TEXT NOT NULL,
+  PRIMARY KEY (network, jetton_master, jetton_wallet, tx_hash)
+);
+
+-- 0019..0024: Quest Cards, Market, Stake Signing, Paid Chest Jobs & Durable Paid Intents
+CREATE TABLE IF NOT EXISTS quest_cards (
+  card_id TEXT PRIMARY KEY,
+  serial_no INTEGER,
+  owner_user_id TEXT NOT NULL,
+  owner_wallet_key TEXT,
+  tier TEXT NOT NULL,
+  face_value_raw TEXT NOT NULL,
+  tradable INTEGER NOT NULL DEFAULT 1,
+  fusable INTEGER NOT NULL DEFAULT 1,
+  source_kind TEXT NOT NULL,
+  source_ref TEXT,
+  status TEXT NOT NULL DEFAULT 'OWNED',
+  locked_round_id INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_cards_owner_status
+  ON quest_cards(owner_user_id, status, tier);
+
+CREATE INDEX IF NOT EXISTS idx_quest_cards_wallet_status
+  ON quest_cards(owner_wallet_key, status, tier);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_quest_cards_tier_serial
+  ON quest_cards(tier, serial_no)
+  WHERE serial_no IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS quest_card_newbie_claims (
+  user_id TEXT PRIMARY KEY,
+  wallet_key TEXT,
+  card_count INTEGER NOT NULL,
+  claimed_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS quest_card_listings (
+  listing_id TEXT PRIMARY KEY,
+  card_id TEXT NOT NULL,
+  seller_user_id TEXT NOT NULL,
+  seller_wallet_key TEXT NOT NULL,
+  seller_wallet_address TEXT NOT NULL,
+  tier TEXT NOT NULL,
+  face_value_raw TEXT NOT NULL,
+  ask_a9_raw TEXT NOT NULL,
+  fee_bps INTEGER NOT NULL DEFAULT 400,
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  buyer_user_id TEXT,
+  buyer_wallet_key TEXT,
+  buyer_wallet_address TEXT,
+  order_memo TEXT,
+  lock_until INTEGER,
+  buy_tx_hash TEXT,
+  seller_net_a9_raw TEXT,
+  team_fee_a9_raw TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  applied_voucher_id TEXT,
+  locked_round_id INTEGER,
+  locked_at INTEGER,
+  fee_tx_hash TEXT,
+  payment_submitted INTEGER NOT NULL DEFAULT 0,
+  reconcile_status TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_quest_card_listings_active_card
+  ON quest_card_listings(card_id)
+  WHERE status IN ('OPEN', 'LOCKED');
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_market
+  ON quest_card_listings(status, tier, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_lock
+  ON quest_card_listings(status, lock_until);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_open_tier_price
+  ON quest_card_listings(status, tier, CAST(ask_a9_raw AS INTEGER), created_at);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_seller_status
+  ON quest_card_listings(seller_user_id, status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_buyer_status
+  ON quest_card_listings(buyer_user_id, status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_open_exact_price
+  ON quest_card_listings(LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id)
+  WHERE status = 'OPEN';
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_open_tier_exact_price
+  ON quest_card_listings(tier, LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id)
+  WHERE status = 'OPEN';
+
+CREATE TABLE IF NOT EXISTS quest_card_stake_intents (
+  intent_id TEXT PRIMARY KEY,
+  round_id INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  wallet_key TEXT NOT NULL,
+  wallet_address TEXT NOT NULL,
+  card_ids_json TEXT NOT NULL,
+  card_count INTEGER NOT NULL,
+  free_card_count INTEGER NOT NULL DEFAULT 0,
+  highest_tier TEXT NOT NULL,
+  total_face_raw TEXT NOT NULL,
+  stake_tx_hash TEXT,
+  card_verified INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  expires_at INTEGER,
+  baseline_stake_raw TEXT NOT NULL DEFAULT '0',
+  signing_prepared_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_stake_intents_user_round
+  ON quest_card_stake_intents(user_id, round_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_quest_stake_intents_wallet_round
+  ON quest_card_stake_intents(wallet_key, round_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_stake_intents_active
+  ON quest_card_stake_intents(round_id, status, user_id, wallet_key);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_stake_reconcile
+  ON quest_card_stake_intents(updated_at, intent_id)
+  WHERE status = 'PENDING' AND signing_prepared_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS quest_card_discount_vouchers (
+  voucher_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  valid_round_id INTEGER NOT NULL,
+  fee_bps INTEGER NOT NULL DEFAULT 200,
+  status TEXT NOT NULL DEFAULT 'AVAILABLE',
+  used_listing_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_quest_discount_user_round
+  ON quest_card_discount_vouchers(user_id, valid_round_id);
+
+CREATE TABLE IF NOT EXISTS round_card_supply_caps (
+  round_id INTEGER NOT NULL,
+  tier TEXT NOT NULL,
+  max_supply INTEGER NOT NULL,
+  minted_count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (round_id, tier)
+);
+
+CREATE TABLE IF NOT EXISTS quest_card_events (
+  event_id TEXT PRIMARY KEY,
+  card_id TEXT,
+  event_type TEXT NOT NULL,
+  actor_user_id TEXT,
+  detail_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_events_card
+  ON quest_card_events(card_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_events_type
+  ON quest_card_events(event_type, created_at);
+
+CREATE TABLE IF NOT EXISTS quest_card_used_tx_hashes (
+  tx_hash TEXT PRIMARY KEY,
+  purpose TEXT NOT NULL,
+  ref_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS quest_card_chest_drop_plans (
+  order_id TEXT NOT NULL,
+  slot_index INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  wallet_key TEXT,
+  sku_id TEXT NOT NULL,
+  tier TEXT NOT NULL,
+  is_bonus INTEGER NOT NULL DEFAULT 0,
+  round_id INTEGER,
+  enforce_supply_cap INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'PLANNED',
+  card_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (order_id, slot_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_drop_plans_order_status
+  ON quest_card_chest_drop_plans(order_id, status);
+
+CREATE TABLE IF NOT EXISTS quest_card_chest_jobs (
+  order_id TEXT NOT NULL PRIMARY KEY REFERENCES presale_orders(order_id),
+  completed_at INTEGER NOT NULL,
+  next_attempt_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'DONE', 'NEEDS_REVIEW')),
+  last_error TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_chest_jobs_due
+  ON quest_card_chest_jobs(status, next_attempt_at, order_id);
+
+CREATE TRIGGER IF NOT EXISTS enqueue_quest_card_chest_job
+AFTER UPDATE OF status ON presale_orders
+WHEN NEW.status = 'COMPLETED' AND OLD.status <> 'COMPLETED'
+BEGIN
+  INSERT INTO quest_card_chest_jobs(order_id, completed_at, next_attempt_at)
+  VALUES (NEW.order_id, NEW.updated_at, NEW.updated_at)
+  ON CONFLICT(order_id) DO NOTHING; END;
+
+CREATE TABLE IF NOT EXISTS quest_card_paid_intents (
+  intent_id TEXT PRIMARY KEY NOT NULL,
+  user_id TEXT NOT NULL,
+  wallet_key TEXT NOT NULL,
+  wallet_address TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('FUSE', 'OFFICIAL_CAP')),
+  tier TEXT NOT NULL,
+  memo TEXT NOT NULL UNIQUE,
+  amount_raw TEXT NOT NULL,
+  recipient TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  cancelled_at INTEGER,
+  last_check_at INTEGER,
+  card_ids_json TEXT NOT NULL,
+  output_card_id TEXT,
+  required_count INTEGER NOT NULL DEFAULT 11,
+  recipe_version TEXT NOT NULL DEFAULT 'v1'
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_paid_intents_user
+  ON quest_card_paid_intents(user_id, created_at DESC);
+
+-- 0025: Promo-to-Quest-Cards v2 quotas, persistent jobs, referral cap & admin alert sentinel
+CREATE TABLE IF NOT EXISTS quest_card_promo_quotas (
+  channel TEXT NOT NULL,
+  tier TEXT NOT NULL CHECK (tier IN ('T1', 'T2', 'T3', 'T4', 'T5')),
+  cap_count INTEGER NOT NULL CHECK (cap_count >= 0),
+  reserved_count INTEGER NOT NULL DEFAULT 0 CHECK (reserved_count >= 0),
+  minted_count INTEGER NOT NULL DEFAULT 0 CHECK (minted_count >= 0),
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (channel, tier)
+);
+
+INSERT OR IGNORE INTO quest_card_promo_quotas (channel, tier, cap_count, reserved_count, minted_count, updated_at) VALUES
+  ('CHEST_REFERRAL',   'T1', 200000, 0, 0, 0),
+  ('CHEST_REFERRAL',   'T2',  80000, 0, 0, 0),
+  ('CHEST_REFERRAL',   'T3',  10000, 0, 0, 0),
+  ('CHEST_REFERRAL',   'T4',   1000, 0, 0, 0),
+  ('FREE_CHEST',       'T1', 300000, 0, 0, 0),
+  ('FREE_CHEST',       'T2',  20000, 0, 0, 0),
+  ('FREE_CHEST',       'T3',   1000, 0, 0, 0),
+  ('CAPTAIN_FOUNDING', 'T2',  10000, 0, 0, 0),
+  ('WARMUP_CHEST',     'T1', 200000, 0, 0, 0),
+  ('STAKE_REFERRAL',   'T1', 300000, 0, 0, 0),
+  ('STAKE_REFERRAL',   'T2',  50000, 0, 0, 0),
+  ('STAKE_REFERRAL',   'T3',   5000, 0, 0, 0),
+  ('ROUND_AIRDROP',    'T2',  20000, 0, 0, 0),
+  ('ROUND_AIRDROP',    'T3',   2000, 0, 0, 0),
+  ('ROUND_AIRDROP',    'T4',    100, 0, 0, 0),
+  ('PREDICTION',       'T1', 200000, 0, 0, 0),
+  ('PREDICTION',       'T2',  10000, 0, 0, 0);
+
+CREATE TABLE IF NOT EXISTS quest_card_promo_jobs (
+  job_id TEXT PRIMARY KEY NOT NULL,
+  channel TEXT NOT NULL,
+  source_ref TEXT NOT NULL,
+  recipient_user_id TEXT NOT NULL,
+  sku_id TEXT,
+  cards_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'COMPLETED', 'NEEDS_REVIEW', 'EXHAUSTED')),
+  error_detail TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(channel, source_ref)
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_promo_jobs_status
+  ON quest_card_promo_jobs(status, updated_at, job_id);
+
+CREATE TRIGGER IF NOT EXISTS enqueue_quest_card_promo_referral_job
+AFTER UPDATE OF status ON presale_orders
+WHEN NEW.status = 'COMPLETED'
+  AND OLD.status <> 'COMPLETED'
+  AND NEW.referrer_id IS NOT NULL
+  AND TRIM(NEW.referrer_id) <> ''
+BEGIN
+  INSERT INTO quest_card_promo_jobs (
+    job_id, channel, source_ref, recipient_user_id, sku_id, cards_json, status, error_detail, created_at, updated_at
+  ) VALUES (
+    'qcpj_ref_' || NEW.order_id,
+    'CHEST_REFERRAL',
+    NEW.order_id,
+    COALESCE(
+      (SELECT wallet_key FROM wallet_bindings
+       WHERE tg_user_id = TRIM(NEW.referrer_id) AND pending_wallet_key IS NULL
+         AND length(wallet_key) = 66 AND wallet_key GLOB '0:*'
+         AND substr(wallet_key, 3) NOT GLOB '*[^0-9a-f]*'),
+      TRIM(NEW.referrer_id)
+    ),
+    COALESCE(
+      NEW.sku_id,
+      CASE CAST(NEW.ton_nano AS TEXT)
+        WHEN '990000000' THEN 'chest_bronze'
+        WHEN '4990000000' THEN 'chest_silver'
+        WHEN '9990000000' THEN 'chest_gold'
+        WHEN '19990000000' THEN 'chest_platinum'
+        WHEN '99990000000' THEN 'chest_diamond'
+        WHEN '500000000000' THEN 'chest_legendary'
+        ELSE NULL
+      END
+    ),
+    CASE COALESCE(
+      NEW.sku_id,
+      CASE CAST(NEW.ton_nano AS TEXT)
+        WHEN '990000000' THEN 'chest_bronze'
+        WHEN '4990000000' THEN 'chest_silver'
+        WHEN '9990000000' THEN 'chest_gold'
+        WHEN '19990000000' THEN 'chest_platinum'
+        WHEN '99990000000' THEN 'chest_diamond'
+        WHEN '500000000000' THEN 'chest_legendary'
+        ELSE ''
+      END
+    )
+      WHEN 'chest_bronze'    THEN '[{"tier":"T1","count":2,"tradable":true,"fusable":true}]'
+      WHEN 'chest_silver'    THEN '[{"tier":"T2","count":1,"tradable":true,"fusable":true}]'
+      WHEN 'chest_gold'      THEN '[{"tier":"T2","count":2,"tradable":true,"fusable":true}]'
+      WHEN 'chest_platinum'  THEN '[{"tier":"T2","count":4,"tradable":true,"fusable":true}]'
+      WHEN 'chest_diamond'   THEN '[{"tier":"T3","count":2,"tradable":true,"fusable":true}]'
+      WHEN 'chest_legendary' THEN '[{"tier":"T4","count":1,"tradable":true,"fusable":true}]'
+      ELSE '[]'
+    END,
+    'PENDING',
+    NULL,
+    NEW.updated_at,
+    NEW.updated_at
+  )
+  ON CONFLICT(channel, source_ref) DO NOTHING; END;
+
+CREATE TABLE IF NOT EXISTS admin_alert_state (
+  alert_key TEXT PRIMARY KEY NOT NULL,
+  status TEXT NOT NULL DEFAULT 'OK' CHECK (status IN ('OK', 'FIRING')),
+  last_sent_at INTEGER,
+  last_recovered_at INTEGER,
+  detail_json TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS v17_stake_referral_caps (
+  round_id INTEGER NOT NULL,
+  referrer_key TEXT NOT NULL,
+  used_t1_eq INTEGER NOT NULL DEFAULT 0 CHECK (used_t1_eq >= 0 AND used_t1_eq <= 300),
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (round_id, referrer_key)
+);
+
+-- Wallet proof challenges, API sessions and permanent referral codes.
+CREATE TABLE IF NOT EXISTS auth_wallet_proof_payloads (
+  payload TEXT PRIMARY KEY NOT NULL,
+  attempt_hash TEXT NOT NULL,
+  expected_domain TEXT NOT NULL,
+  network TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  used_at INTEGER,
+  created_at INTEGER NOT NULL,
+  session_hash TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_auth_wallet_payload_expiry ON auth_wallet_proof_payloads(expires_at);
+
+CREATE TABLE IF NOT EXISTS auth_wallet_sessions (
+  token_hash TEXT PRIMARY KEY NOT NULL,
+  wallet_address TEXT NOT NULL,
+  wallet_key TEXT NOT NULL,
+  network TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_auth_wallet_session_expiry ON auth_wallet_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS referral_short_codes (
+  code TEXT PRIMARY KEY NOT NULL CHECK(length(code) = 6),
+  wallet_key TEXT NOT NULL,
+  network TEXT NOT NULL,
+  wallet_address TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(network, wallet_key)
+);
+
+CREATE TABLE IF NOT EXISTS wallet_identity_migration_audit (
+  table_name TEXT NOT NULL,
+  row_key TEXT NOT NULL,
+  field_name TEXT NOT NULL,
+  legacy_user_id TEXT NOT NULL,
+  wallet_key TEXT,
+  status TEXT NOT NULL,
+  PRIMARY KEY (table_name, row_key, field_name)
+);
+
+INSERT OR IGNORE INTO quest_card_promo_quotas (channel, tier, cap_count, reserved_count, minted_count, updated_at)
+SELECT 'NEWBIE_FREE', 'T1', 300000, 0, COALESCE(SUM(card_count), 0), 0
+FROM quest_card_newbie_claims;

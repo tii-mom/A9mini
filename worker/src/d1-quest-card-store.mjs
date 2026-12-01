@@ -1,0 +1,2408 @@
+// A9 Protocol — Cloudflare D1 / SQLite Atomic Store for Quest Cards and Secondary Market.
+// Guarantees single-batch SQLite/D1 atomicity (all-or-nothing rollback via NOT NULL guard assertions),
+// PK-enforced txHash replay prevention, voucher freeze on lock, payment-submitted protection,
+// persistent chest drop plans, stake intent TTL/cancel, and SQL-indexed market pagination.
+
+import { addressAliases, addressKey, normalizeTonAddress } from './ton-address.mjs';
+import { D1V17RewardEngine } from './v17-rewards.mjs';
+import { randomHex } from './auth.mjs';
+import {
+  QUEST_CARD_TIERS,
+  TIER_ORDER,
+  DEFAULT_ROUND_SUPPLY_CAPS,
+  NEWBIE_FREE_CARD_COUNT,
+  MAX_SLOTS_PER_ROUND,
+  MAX_NEWBIE_FREE_SLOTS_PER_ROUND,
+  FUSION_INPUT_COUNT,
+  FUSION_MEMO_REGEX,
+  MARKET_DEFAULT_FEE_BPS,
+  MARKET_DISCOUNT_FEE_BPS,
+  MARKET_LOCK_TTL_SEC,
+  MARKET_FRONTEND_COUNTDOWN_SEC,
+  STAKE_INTENT_TTL_SEC,
+  MIN_LISTING_PRICE_RAW,
+  QuestCardError,
+  normalizeTier,
+  normalizeTxHashKey,
+  normalizePromoCardSpecs,
+  parsePositiveBigInt,
+  computeMarketSplit,
+  buildChestDropPlanSlots,
+  formatCardRecord,
+  formatListingRecord,
+  requireOnchainTransfers,
+} from './quest-card-engine.mjs';
+
+function mapCardRow(r) {
+  if (!r) return null;
+  return formatCardRecord({
+    cardId: r.card_id,
+    serialNo: r.serial_no,
+    ownerUserId: r.owner_user_id,
+    ownerWalletKey: r.owner_wallet_key,
+    tier: r.tier,
+    faceValueRaw: r.face_value_raw,
+    tradable: Number(r.tradable) === 1,
+    fusable: Number(r.fusable) === 1,
+    sourceKind: r.source_kind,
+    sourceRef: r.source_ref,
+    status: r.status,
+    lockedRoundId: r.locked_round_id,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  });
+}
+
+function mapListingRow(r) {
+  if (!r) return null;
+  return formatListingRecord({
+    listingId: r.listing_id,
+    cardId: r.card_id,
+    sellerUserId: r.seller_user_id,
+    sellerWalletKey: r.seller_wallet_key,
+    sellerWalletAddress: r.seller_wallet_address,
+    tier: r.tier,
+    faceValueRaw: r.face_value_raw,
+    askA9Raw: r.ask_a9_raw,
+    feeBps: r.fee_bps,
+    status: r.status,
+    buyerUserId: r.buyer_user_id,
+    buyerWalletKey: r.buyer_wallet_key,
+    buyerWalletAddress: r.buyer_wallet_address,
+    orderMemo: r.order_memo,
+    lockUntil: r.lock_until,
+    buyTxHash: r.buy_tx_hash,
+    feeTxHash: r.fee_tx_hash,
+    appliedVoucherId: r.applied_voucher_id,
+    lockedRoundId: r.locked_round_id,
+    lockedAt: r.locked_at,
+    paymentSubmitted: Number(r.payment_submitted || 0) === 1,
+    reconcileStatus: r.reconcile_status,
+    sellerNetA9Raw: r.seller_net_a9_raw,
+    teamFeeA9Raw: r.team_fee_a9_raw,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  });
+}
+
+function isUniqueConstraintError(err) {
+  return /UNIQUE constraint failed|PRIMARY KEY constraint failed/i.test(String(err?.message || err));
+}
+
+function isNotNullAbortError(err) {
+  return /NOT NULL constraint failed/i.test(String(err?.message || err));
+}
+
+export class D1QuestCardEngine {
+  constructor({ db, teamWalletAddress = null, onchainTransferVerifier = null, stakeDepositVerifier = null, requireOnchainVerification = false } = {}) {
+    if (!db) throw new Error('D1QuestCardEngine requires db');
+    this.db = db;
+    this.teamWalletAddress = teamWalletAddress ? String(teamWalletAddress).trim() : null;
+    this.teamWalletKey = this.teamWalletAddress ? addressKey(this.teamWalletAddress) : null;
+    this.onchainTransferVerifier = onchainTransferVerifier;
+    this.requireOnchainVerification = Boolean(requireOnchainVerification);
+    this.stakeDepositVerifier = stakeDepositVerifier;
+  }
+
+  _requireTeamWallet() {
+    if (!this.teamWalletAddress) {
+      throw new QuestCardError('TEAM_WALLET_NOT_CONFIGURED', '团队收款钱包未配置，拒绝执行资金操作', 503);
+    }
+    return this.teamWalletAddress;
+  }
+
+  async _requireOnchainTransfers({ senderAddress, expectedTransfers, minUtime = 0 }) {
+    return requireOnchainTransfers({
+      verifier: this.onchainTransferVerifier,
+      required: this.requireOnchainVerification,
+      senderAddress,
+      expectedTransfers,
+      minUtime,
+    });
+  }
+
+  /** 预检 txHash 是否已占用（仅用于快速拒绝；最终原子唯一性由 quest_card_used_tx_hashes 主键在 db.batch() 内强制保证）。 */
+  async _assertTxHashesUnusedD1(hashes) {
+    const clean = [...new Set((Array.isArray(hashes) ? hashes : [hashes]).map(normalizeTxHashKey).filter(Boolean))];
+    if (!clean.length) return;
+    const placeholders = clean.map(() => '?').join(',');
+    const dup = await this.db
+      .prepare(`SELECT tx_hash FROM quest_card_used_tx_hashes WHERE tx_hash IN (${placeholders}) LIMIT 1`)
+      .bind(...clean)
+      .first();
+    if (dup) throw new QuestCardError('TX_HASH_ALREADY_USED', '该链上交易哈希已被使用，拒绝重放', 409);
+  }
+
+  _claimTxHashStmts(hashes, purpose, refId, nowSec) {
+    const clean = [...new Set((Array.isArray(hashes) ? hashes : [hashes]).map(normalizeTxHashKey).filter(Boolean))];
+    return clean.map((txKey) =>
+      this.db
+        .prepare('INSERT INTO quest_card_used_tx_hashes (tx_hash, purpose, ref_id, created_at) VALUES (?, ?, ?, ?)')
+        .bind(txKey, purpose, String(refId), nowSec),
+    );
+  }
+
+  _eventStmt(eventType, cardId, actorUserId, detail, nowSec) {
+    return this.db
+      .prepare(
+        `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(`qce_${randomHex(6)}`, cardId || null, eventType, actorUserId ? String(actorUserId) : null, JSON.stringify(detail || {}), nowSec);
+  }
+
+  async _releaseExpiredLocks(nowSec) {
+    // 仅释放未提交付款且不处于对账状态的超时锁单，并同步解冻关联的折扣券
+    await this.db.batch([
+      this.db
+        .prepare(
+          `UPDATE quest_card_discount_vouchers
+           SET status = 'AVAILABLE', used_listing_id = NULL, updated_at = ?
+           WHERE status = 'LOCKED'
+             AND voucher_id IN (
+               SELECT applied_voucher_id FROM quest_card_listings
+               WHERE status = 'LOCKED' AND applied_voucher_id IS NOT NULL
+                 AND lock_until IS NOT NULL AND lock_until <= ?
+                 AND COALESCE(payment_submitted, 0) = 0 AND reconcile_status IS NULL
+             )`,
+        )
+        .bind(nowSec, nowSec),
+      this.db
+        .prepare(
+          `UPDATE quest_card_listings
+           SET status = 'OPEN', buyer_user_id = NULL, buyer_wallet_key = NULL, buyer_wallet_address = NULL,
+               order_memo = NULL, lock_until = NULL, applied_voucher_id = NULL, locked_round_id = NULL,
+               locked_at = NULL, fee_bps = ?, seller_net_a9_raw = NULL, team_fee_a9_raw = NULL, updated_at = ?
+           WHERE status = 'LOCKED' AND lock_until IS NOT NULL AND lock_until <= ?
+             AND COALESCE(payment_submitted, 0) = 0 AND reconcile_status IS NULL`,
+        )
+        .bind(MARKET_DEFAULT_FEE_BPS, nowSec, nowSec),
+    ]);
+  }
+
+  async _releaseExpiredStakeIntents(nowSec) {
+    const expRes = await this.db
+      .prepare("SELECT intent_id, card_ids_json FROM quest_card_stake_intents WHERE status = 'PENDING' AND signing_prepared_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?")
+      .bind(nowSec)
+      .all();
+    const expired = expRes?.results || [];
+    if (!expired.length) return;
+    const stmts = [];
+    for (const row of expired) {
+      stmts.push(
+        this.db
+          .prepare("UPDATE quest_card_stake_intents SET status = 'EXPIRED', updated_at = ? WHERE intent_id = ? AND status = 'PENDING' AND signing_prepared_at IS NULL")
+          .bind(nowSec, row.intent_id),
+      );
+      let cids = [];
+      try { cids = JSON.parse(row.card_ids_json || '[]'); } catch { cids = []; }
+      for (const cid of cids) {
+        stmts.push(
+          this.db
+            .prepare(
+              `UPDATE quest_cards SET status = 'OWNED', locked_round_id = NULL, updated_at = ?
+               WHERE card_id = ? AND status = 'LOCKED_IN_ROUND'
+                 AND EXISTS (SELECT 1 FROM quest_card_stake_intents WHERE intent_id = ? AND status = 'EXPIRED')`,
+            )
+            .bind(nowSec, cid, row.intent_id),
+        );
+      }
+    }
+    await this.db.batch(stmts);
+  }
+
+  async hasActiveObligations({ userId, walletAddress = null }, nowSec = Math.floor(Date.now() / 1000)) {
+    await this._releaseExpiredLocks(nowSec);
+    await this._releaseExpiredStakeIntents(nowSec);
+    const uid = String(userId || '').trim();
+    const wKey = walletAddress ? addressKey(walletAddress) : null;
+    const reasons = [];
+
+    const lRes = wKey
+      ? await this.db
+          .prepare(
+            `SELECT listing_id, status, reconcile_status FROM quest_card_listings
+             WHERE (seller_user_id = ? OR buyer_user_id = ? OR seller_wallet_key = ? OR buyer_wallet_key = ?)
+               AND (status IN ('OPEN', 'LOCKED') OR reconcile_status IS NOT NULL)
+             LIMIT 10`,
+          )
+          .bind(uid, uid, wKey, wKey)
+          .all()
+      : await this.db
+          .prepare(
+            `SELECT listing_id, status, reconcile_status FROM quest_card_listings
+             WHERE (seller_user_id = ? OR buyer_user_id = ?)
+               AND (status IN ('OPEN', 'LOCKED') OR reconcile_status IS NOT NULL)
+             LIMIT 10`,
+          )
+          .bind(uid, uid)
+          .all();
+    for (const r of (lRes?.results || [])) {
+      reasons.push(`listing:${r.listing_id}:${r.reconcile_status || r.status}`);
+    }
+
+    const sRes = wKey
+      ? await this.db
+          .prepare("SELECT intent_id FROM quest_card_stake_intents WHERE status = 'PENDING' AND (user_id = ? OR wallet_key = ?) LIMIT 10")
+          .bind(uid, wKey)
+          .all()
+      : await this.db
+          .prepare("SELECT intent_id FROM quest_card_stake_intents WHERE status = 'PENDING' AND user_id = ? LIMIT 10")
+          .bind(uid)
+          .all();
+    for (const r of (sRes?.results || [])) {
+      reasons.push(`stake_intent:${r.intent_id}:PENDING`);
+    }
+    const paid = await this.db
+      .prepare('SELECT intent_id FROM quest_card_paid_intents WHERE user_id = ? AND output_card_id IS NULL AND cancelled_at IS NULL LIMIT 10')
+      .bind(uid).all();
+    for (const row of paid?.results || []) reasons.push(`paid_card:${row.intent_id}:PENDING`);
+    return { active: reasons.length > 0, reasons };
+  }
+
+  async _nextSerial(tier) {
+    if (!QUEST_CARD_TIERS[tier]?.serialTracked) return null;
+    const row = await this.db
+      .prepare('SELECT COALESCE(MAX(serial_no), 0) AS max_sn FROM quest_cards WHERE tier = ?')
+      .bind(tier)
+      .first();
+    return Number(row?.max_sn || 0) + 1;
+  }
+
+  async getRoundSupplyStatus(roundId) {
+    const rId = Number(roundId);
+    const out = {};
+    for (const tier of ['T4', 'T5']) {
+      const row = await this.db
+        .prepare('SELECT max_supply, minted_count FROM round_card_supply_caps WHERE round_id = ? AND tier = ?')
+        .bind(rId, tier)
+        .first();
+      const maxSupply = row ? Number(row.max_supply) : DEFAULT_ROUND_SUPPLY_CAPS[tier];
+      const mintedCount = row ? Number(row.minted_count) : 0;
+      out[tier] = { roundId: rId, tier, maxSupply, mintedCount, remaining: Math.max(0, maxSupply - mintedCount) };
+    }
+    return out;
+  }
+
+  async setRoundSupplyCap({ roundId, tier, maxSupply }, nowSec = Math.floor(Date.now() / 1000)) {
+    const t = normalizeTier(tier);
+    if (t !== 'T4' && t !== 'T5') throw new QuestCardError('BAD_REQUEST', 'supply cap only applies to T4/T5', 400);
+    const rId = Number(roundId);
+    const cap = Math.max(0, Math.floor(Number(maxSupply)));
+    await this.db
+      .prepare(
+        `INSERT INTO round_card_supply_caps (round_id, tier, max_supply, minted_count, updated_at)
+         VALUES (?, ?, ?, 0, ?)
+         ON CONFLICT(round_id, tier) DO UPDATE SET max_supply = excluded.max_supply, updated_at = excluded.updated_at`,
+      )
+      .bind(rId, t, cap, nowSec)
+      .run();
+    const status = await this.getRoundSupplyStatus(rId);
+    return status[t];
+  }
+
+  async mintCard(
+    { userId, walletAddress = null, tier, tradable = true, fusable = null, sourceKind = 'EVENT', sourceRef = null, roundId = null, enforceSupplyCap = false, chestSlotIndex = null },
+    nowSec = Math.floor(Date.now() / 1000),
+  ) {
+    const uid = String(userId || '').trim();
+    if (!uid) throw new QuestCardError('BAD_REQUEST', 'userId required', 400);
+    const t = normalizeTier(tier);
+    const spec = QUEST_CARD_TIERS[t];
+    const rId = roundId ? Number(roundId) : null;
+    const useCap = Boolean(enforceSupplyCap && rId && (t === 'T4' || t === 'T5'));
+    const canFuse = (fusable !== null ? Boolean(fusable) : Boolean(tradable && spec.fusableTo !== null)) && spec.fusableTo !== null;
+    const wKey = walletAddress ? addressKey(walletAddress) : null;
+
+    // 原子配额扣减 + 唯一编号铸造（遇 serial_no 并发冲突自动重试，绝不提前扣减配额）
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const cardId = `qc_${randomHex(6)}`;
+      const serialNo = await this._nextSerial(t);
+      const stmts = [];
+      if (useCap) {
+        const defCap = DEFAULT_ROUND_SUPPLY_CAPS[t];
+        stmts.push(
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO round_card_supply_caps (round_id, tier, max_supply, minted_count, updated_at)
+               VALUES (?, ?, ?, 0, ?)`,
+            )
+            .bind(rId, t, defCap, nowSec),
+          this.db
+            .prepare(
+              `UPDATE round_card_supply_caps
+               SET minted_count = minted_count + 1, updated_at = ?
+               WHERE round_id = ? AND tier = ? AND minted_count < max_supply`,
+            )
+            .bind(nowSec, rId, t),
+          // 原子守卫：若配额已满（changes() = 0），触发 NOT NULL 回滚整批并返回 null
+          this.db
+            .prepare(
+              `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+               VALUES (?, ?, CASE WHEN (SELECT changes()) > 0 THEN 'MINT' ELSE NULL END, ?, ?, ?)`,
+            )
+            .bind(`qce_${randomHex(6)}`, cardId, uid, JSON.stringify({ tier: t, tradable: Boolean(tradable), fusable: canFuse, sourceKind, sourceRef }), nowSec),
+        );
+      } else {
+        stmts.push(this._eventStmt('MINT', cardId, uid, { tier: t, tradable: Boolean(tradable), fusable: canFuse, sourceKind, sourceRef }, nowSec));
+      }
+      stmts.push(
+        this.db
+          .prepare(
+            `INSERT INTO quest_cards (
+               card_id, serial_no, owner_user_id, owner_wallet_key, tier, face_value_raw,
+               tradable, fusable, source_kind, source_ref, status, locked_round_id, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OWNED', NULL, ?, ?)`,
+          )
+          .bind(
+            cardId,
+            serialNo,
+            uid,
+            wKey,
+            t,
+            spec.faceValueRaw,
+            tradable ? 1 : 0,
+            canFuse ? 1 : 0,
+            String(sourceKind || 'EVENT'),
+            sourceRef ? String(sourceRef) : null,
+            nowSec,
+            nowSec,
+          ),
+      );
+      if (chestSlotIndex !== null) {
+        stmts.push(
+          this.db.prepare(
+            `UPDATE quest_card_chest_drop_plans SET status = 'MINTED', card_id = ?, updated_at = ?
+             WHERE order_id = ? AND slot_index = ? AND status = 'PLANNED'`,
+          ).bind(cardId, nowSec, sourceRef, chestSlotIndex),
+          this.db.prepare(
+            `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+             VALUES (?, ?, CASE WHEN changes() = 1 THEN 'CHEST_SLOT_MINTED' ELSE NULL END, ?, '{}', ?)`,
+          ).bind(`qce_${randomHex(6)}`, cardId, uid, nowSec),
+        );
+      }
+      try {
+        await this.db.batch(stmts);
+        const row = await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(cardId).first();
+        return mapCardRow(row);
+      } catch (e) {
+        if (chestSlotIndex !== null && isNotNullAbortError(e)) {
+          const slot = await this.db.prepare(
+            'SELECT status FROM quest_card_chest_drop_plans WHERE order_id = ? AND slot_index = ?',
+          ).bind(sourceRef, chestSlotIndex).first();
+          if (slot?.status !== 'PLANNED') return null;
+        }
+        if (useCap && isNotNullAbortError(e)) return null;
+        if (isUniqueConstraintError(e) && attempt < 4) continue; // Serial collision retry
+        throw e;
+      }
+    }
+    throw new QuestCardError('SERIAL_ALLOCATION_CONFLICT', '稀缺卡编号并发冲突，请重试', 409);
+  }
+
+  async claimNewbieCards({ userId, walletAddress = null }, nowSec = Math.floor(Date.now() / 1000)) {
+    const uid = String(userId || '').trim();
+    if (!uid) throw new QuestCardError('BAD_REQUEST', 'userId required', 400);
+    const wKey = walletAddress ? addressKey(walletAddress) : null;
+
+    const existingClaim = await this.db.prepare(
+      'SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ? OR wallet_key = ? LIMIT 1',
+    ).bind(uid, wKey).first();
+    if (existingClaim) {
+      const existing = await this.db.prepare(
+        "SELECT * FROM quest_cards WHERE owner_user_id = ? AND source_kind = 'NEWBIE_FREE' ORDER BY created_at ASC",
+      ).bind(uid).all();
+      const cards = (existing?.results || []).map(mapCardRow);
+      return { claimed: false, alreadyClaimed: true, count: cards.length, cards };
+    }
+    const spec = QUEST_CARD_TIERS.T1;
+    const stmts = [
+      this.db
+        .prepare('INSERT INTO quest_card_newbie_claims (user_id, wallet_key, card_count, claimed_at) VALUES (?, ?, ?, ?)')
+        .bind(uid, wKey, NEWBIE_FREE_CARD_COUNT, nowSec),
+      this.db.prepare(
+        `UPDATE quest_card_promo_quotas SET minted_count = minted_count + ?, updated_at = ?
+         WHERE channel = 'NEWBIE_FREE' AND tier = 'T1' AND reserved_count + minted_count + ? <= cap_count`,
+      ).bind(NEWBIE_FREE_CARD_COUNT, nowSec, NEWBIE_FREE_CARD_COUNT),
+      this.db.prepare(
+        `INSERT INTO quest_card_events(event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+         VALUES (?, NULL, CASE WHEN changes() = 1 THEN 'PROMO_QUOTA_DEBIT' END, ?, ?, ?)`,
+      ).bind(`qce_${randomHex(6)}`, uid, JSON.stringify({ channel: 'NEWBIE_FREE', count: NEWBIE_FREE_CARD_COUNT }), nowSec),
+    ];
+    for (let i = 0; i < NEWBIE_FREE_CARD_COUNT; i += 1) {
+      const cid = `qc_${randomHex(6)}`;
+      stmts.push(
+        this.db
+          .prepare(
+            `INSERT INTO quest_cards (
+               card_id, serial_no, owner_user_id, owner_wallet_key, tier, face_value_raw,
+               tradable, fusable, source_kind, source_ref, status, locked_round_id, created_at, updated_at
+             ) VALUES (?, NULL, ?, ?, 'T1', ?, 0, 1, 'NEWBIE_FREE', ?, 'OWNED', NULL, ?, ?)`,
+          )
+          .bind(cid, uid, wKey, spec.faceValueRaw, `newbie:${uid}:${i + 1}`, nowSec, nowSec),
+      );
+    }
+    stmts.push(this._eventStmt('NEWBIE_CLAIM', null, uid, { count: NEWBIE_FREE_CARD_COUNT }, nowSec));
+    try {
+      await this.db.batch(stmts);
+    } catch (e) {
+      if (isUniqueConstraintError(e)) {
+        const existing = await this.db
+          .prepare("SELECT * FROM quest_cards WHERE owner_user_id = ? AND source_kind = 'NEWBIE_FREE' ORDER BY created_at ASC")
+          .bind(uid)
+          .all();
+        const cards = (existing?.results || []).map(mapCardRow);
+        return { claimed: false, alreadyClaimed: true, count: cards.length, cards };
+      }
+      if (isNotNullAbortError(e)) throw new QuestCardError('PROMO_CARD_QUOTA_EXHAUSTED', '新人冲关卡渠道额度已用完', 503);
+      throw e;
+    }
+
+    const rows = await this.db
+      .prepare("SELECT * FROM quest_cards WHERE owner_user_id = ? AND source_kind = 'NEWBIE_FREE' ORDER BY created_at ASC")
+      .bind(uid)
+      .all();
+    const cards = (rows?.results || []).map(mapCardRow);
+    return { claimed: true, alreadyClaimed: false, count: cards.length, cards };
+  }
+
+  async mintChestCards(
+    { userId, walletAddress = null, skuId, orderId, roundId = null, inFirst6h = false, randomFn = null },
+    nowSec = Math.floor(Date.now() / 1000),
+  ) {
+    const uid = String(userId || '').trim();
+    const oid = String(orderId || '').trim();
+    if (!uid || !oid) throw new QuestCardError('BAD_REQUEST', 'userId and orderId required', 400);
+    const wKey = walletAddress ? addressKey(walletAddress) : null;
+
+    // 1) 查询或持久化掉落计划（同一 orderId 永不重掷稀有掉落，半单失败可安全续发）
+    let planRes = await this.db
+      .prepare('SELECT * FROM quest_card_chest_drop_plans WHERE order_id = ? ORDER BY slot_index ASC')
+      .bind(oid)
+      .all();
+    let planRows = planRes?.results || [];
+    if (!planRows.length) {
+      const legacyCard = await this.db.prepare(
+        "SELECT card_id FROM quest_cards WHERE source_kind = 'CHEST' AND source_ref = ? LIMIT 1",
+      ).bind(oid).first();
+      if (legacyCard) {
+        throw new QuestCardError('CHEST_RECONCILIATION_REQUIRED', '历史订单已有发卡记录，请核对原始掉落后补发', 409);
+      }
+      const slots = buildChestDropPlanSlots({ skuId, inFirst6h, roundId, randomFn });
+      const insertStmts = slots.map((s) =>
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO quest_card_chest_drop_plans (
+               order_id, slot_index, user_id, wallet_key, sku_id, tier, is_bonus, round_id, enforce_supply_cap, status, card_id, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PLANNED', NULL, ?, ?)`,
+          )
+          .bind(oid, s.slotIndex, uid, wKey, String(skuId), s.tier, s.isBonus ? 1 : 0, s.roundId, s.enforceSupplyCap ? 1 : 0, nowSec, nowSec),
+      );
+      if (insertStmts.length) await this.db.batch(insertStmts);
+      planRes = await this.db
+        .prepare('SELECT * FROM quest_card_chest_drop_plans WHERE order_id = ? ORDER BY slot_index ASC')
+        .bind(oid)
+        .all();
+      planRows = planRes?.results || [];
+    }
+
+    // 2) 仅履约尚未 MINTED 的 PLANNED 槽位
+    let newlyMinted = 0;
+    for (const slot of planRows) {
+      if (slot.status !== 'PLANNED') continue;
+      const card = await this.mintCard(
+        {
+          userId: slot.user_id,
+          walletAddress,
+          tier: slot.tier,
+          tradable: true,
+          sourceKind: 'CHEST',
+          sourceRef: oid,
+          roundId: slot.round_id,
+          enforceSupplyCap: Number(slot.enforce_supply_cap) === 1,
+          chestSlotIndex: Number(slot.slot_index),
+        },
+        nowSec,
+      );
+      if (card) {
+        newlyMinted += 1;
+      } else {
+        await this.db
+          .prepare("UPDATE quest_card_chest_drop_plans SET status = 'SKIPPED_CAP', updated_at = ? WHERE order_id = ? AND slot_index = ? AND status = 'PLANNED'")
+          .bind(nowSec, oid, slot.slot_index)
+          .run();
+      }
+    }
+
+    const cardsRes = await this.db
+      .prepare("SELECT * FROM quest_cards WHERE source_kind = 'CHEST' AND source_ref = ? ORDER BY created_at ASC")
+      .bind(oid)
+      .all();
+    const cards = (cardsRes?.results || []).map(mapCardRow);
+    return {
+      minted: newlyMinted > 0,
+      newlyMintedCount: newlyMinted,
+      cards,
+      rareDropped: cards.some((c) => c.tier === 'T4' || c.tier === 'T5'),
+    };
+  }
+
+  async listUserCards(userId, { status = null, tier = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+    await this._releaseExpiredLocks(nowSec);
+    await this._releaseExpiredStakeIntents(nowSec);
+    const uid = String(userId || '').trim();
+    const res = await this.db
+      .prepare("SELECT * FROM quest_cards WHERE owner_user_id = ? AND status != 'FUSED_BURNED' ORDER BY created_at DESC")
+      .bind(uid)
+      .all();
+    let items = (res?.results || []).map(mapCardRow);
+    if (status) items = items.filter((c) => c.status === status);
+    if (tier) items = items.filter((c) => c.tier === normalizeTier(tier));
+
+    const summaryByTier = {};
+    for (const t of TIER_ORDER) {
+      const owned = items.filter((c) => c.tier === t && c.status === 'OWNED');
+      summaryByTier[t] = {
+        owned: owned.length,
+        tradableOwned: owned.filter((c) => c.tradable).length,
+        fusableOwned: owned.filter((c) => c.fusable).length,
+        listed: items.filter((c) => c.tier === t && c.status === 'LISTED').length,
+      };
+    }
+    const newbieRow = await this.db.prepare('SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ?').bind(uid).first();
+    const vRes = await this.db
+      .prepare("SELECT * FROM quest_card_discount_vouchers WHERE user_id = ? AND status = 'AVAILABLE'")
+      .bind(uid)
+      .all();
+    const discountVouchers = (vRes?.results || []).map((v) => ({
+      voucherId: v.voucher_id,
+      userId: v.user_id,
+      validRoundId: Number(v.valid_round_id),
+      feeBps: Number(v.fee_bps),
+      status: v.status,
+      usedListingId: v.used_listing_id || null,
+      createdAt: Number(v.created_at),
+      updatedAt: Number(v.updated_at),
+    }));
+    const siRes = await this.db
+      .prepare("SELECT * FROM quest_card_stake_intents WHERE user_id = ? AND status = 'PENDING' ORDER BY created_at DESC")
+      .bind(uid)
+      .all();
+    const pendingStakeIntents = (siRes?.results || []).map((it) => ({
+      intentId: it.intent_id,
+      roundId: Number(it.round_id),
+      userId: it.user_id,
+      walletKey: it.wallet_key,
+      walletAddress: it.wallet_address,
+      cardIds: JSON.parse(it.card_ids_json || '[]'),
+      cardCount: Number(it.card_count),
+      freeCardCount: Number(it.free_card_count),
+      highestTier: it.highest_tier,
+      totalFaceRaw: it.total_face_raw,
+      baselineStakeRaw: it.baseline_stake_raw || '0',
+      expiresAt: it.expires_at ? Number(it.expires_at) : null,
+      status: it.status,
+      createdAt: Number(it.created_at),
+      updatedAt: Number(it.updated_at),
+    }));
+    return { cards: items, summaryByTier, newbieClaimed: Boolean(newbieRow), discountVouchers, pendingStakeIntents };
+  }
+
+  async createPaidCardIntent({ userId, walletAddress, kind, tier, cardIds }, nowSec) {
+    const recipient = this._requireTeamWallet();
+    const expiresAt = nowSec + 300;
+    const ids = [...new Set(Array.isArray(cardIds) ? cardIds.map(String) : [])];
+    let requiredCount = 1;
+    let fuseTradableFlag = 1;
+    let fuseBoundNewbieOnly = false;
+    if (kind === 'FUSE') {
+      if (!ids.length) throw new QuestCardError('FUSION_COUNT_INVALID', '请选择同档位冲关卡参与合成', 400);
+      const marks = ids.map(() => '?').join(',');
+      const { results } = await this.db.prepare(
+        `SELECT card_id, tier, tradable, fusable, source_kind FROM quest_cards WHERE card_id IN (${marks}) AND owner_user_id = ? AND status = 'OWNED'`,
+      ).bind(...ids, userId).all();
+      if (results?.length !== ids.length) {
+        throw new QuestCardError('CARD_NOT_AVAILABLE', '部分冲关卡无法参与合成', 409);
+      }
+      tier = results[0].tier;
+      const spec = QUEST_CARD_TIERS[tier];
+      if (!spec?.fusableTo) throw new QuestCardError('FUSION_TIER_FORBIDDEN', `${tier} 为最高档位，不可再向上合成`, 400);
+      requiredCount = Number(spec.fusionInputCount);
+      if (ids.length !== requiredCount) {
+        throw new QuestCardError('FUSION_COUNT_INVALID', `${tier} → ${spec.fusableTo} 合成需要正好 ${requiredCount} 张同档位冲关卡`, 400);
+      }
+      if (results.some((row) => row.tier !== tier)) {
+        throw new QuestCardError('FUSION_TIER_MISMATCH', `合成的 ${requiredCount} 张卡必须为同一档位`, 400);
+      }
+      const hasTradable = results.some((row) => Number(row.tradable) === 1);
+      const hasBound = results.some((row) => Number(row.tradable) !== 1);
+      if (hasTradable && hasBound) {
+        throw new QuestCardError('FUSION_MIXED_TRADABILITY', '严禁混用可交易卡与绑定卡进行合成', 400);
+      }
+      for (const row of results) {
+        if (Number(row.fusable) !== 1) throw new QuestCardError('CARD_NOT_FUSABLE', '该绑定卡不可参与合成', 400);
+        if (Number(row.tradable) !== 1 && (tier !== 'T1' || row.source_kind !== 'NEWBIE_FREE')) {
+          throw new QuestCardError('CARD_NOT_FUSABLE', '仅新人免费 T1 绑定卡可合成绑定 T2，其他绑定卡不可合成', 400);
+        }
+      }
+      fuseTradableFlag = hasTradable ? 1 : 0;
+      fuseBoundNewbieOnly = !hasTradable;
+    } else if (kind !== 'OFFICIAL_CAP') {
+      throw new QuestCardError('BAD_REQUEST', '未知的冲关卡付款类型', 400);
+    }
+    const amountRaw = kind === 'FUSE' ? QUEST_CARD_TIERS[tier]?.fusionFeeA9Raw : QUEST_CARD_TIERS[tier]?.officialCapPriceRaw;
+    if (!amountRaw) throw new QuestCardError('BAD_REQUEST', '该冲关卡不可付款', 400);
+    const key = randomHex(12);
+    const intentId = `qpi_${key}`;
+    const memo = `${kind === 'FUSE' ? 'fuse' : 'cap'}:${tier}:${BigInt(`0x${key}`)}`;
+    const statements = [this.db.prepare(
+      `INSERT INTO quest_card_paid_intents
+         (intent_id, user_id, wallet_key, wallet_address, kind, tier, memo, amount_raw, recipient, created_at, expires_at, card_ids_json, required_count, recipe_version)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'v2')`,
+    ).bind(intentId, userId, addressKey(walletAddress), walletAddress, kind, tier, memo, amountRaw, recipient, nowSec, expiresAt, JSON.stringify(ids), requiredCount)];
+    if (kind === 'FUSE') {
+      const marks = ids.map(() => '?').join(',');
+      const extraClause = fuseBoundNewbieOnly ? " AND source_kind = 'NEWBIE_FREE'" : '';
+      statements.push(
+        this.db.prepare(`UPDATE quest_cards SET status = 'LOCKED_FOR_FUSION', updated_at = ?
+          WHERE card_id IN (${marks}) AND owner_user_id = ? AND tier = ? AND status = 'OWNED' AND tradable = ? AND fusable = 1${extraClause}`)
+          .bind(nowSec, ...ids, userId, tier, fuseTradableFlag),
+        this.db.prepare(`INSERT INTO quest_card_events (event_id, event_type, actor_user_id, detail_json, created_at)
+          VALUES (?, CASE WHEN changes() = ? THEN 'FUSION_PAYMENT_READY' ELSE NULL END, ?, ?, ?)`)
+          .bind(`qce_${randomHex(6)}`, ids.length, userId, JSON.stringify({ intentId, requiredCount, recipeVersion: 'v2' }), nowSec),
+      );
+    }
+    try {
+      await this.db.batch(statements);
+    } catch (error) {
+      if (isNotNullAbortError(error)) throw new QuestCardError('CARD_NOT_AVAILABLE', '部分冲关卡无法参与合成', 409);
+      throw error;
+    }
+    return { intentId, kind, tier, requiredCount, recipeVersion: 'v2', amountRaw, recipient, memo, expiresAt };
+  }
+
+  async listPaidCardIntents(userId) {
+    const { results } = await this.db.prepare(
+      `SELECT intent_id AS intentId, kind, tier, amount_raw AS amountRaw, created_at AS createdAt
+       FROM quest_card_paid_intents WHERE user_id = ? AND output_card_id IS NULL AND cancelled_at IS NULL ORDER BY created_at DESC LIMIT 50`,
+    ).bind(userId).all();
+    return { items: results || [] };
+  }
+
+  async confirmPaidCardIntent({ intentId, userId, walletAddress }, nowSec) {
+    const row = await this.db.prepare('SELECT * FROM quest_card_paid_intents WHERE intent_id = ? AND user_id = ?')
+      .bind(intentId, userId).first();
+    if (!row || row.wallet_key !== addressKey(walletAddress)) throw new QuestCardError('INTENT_NOT_FOUND', '付款单不存在', 404);
+    if (row.cancelled_at !== null) throw new QuestCardError('PAYMENT_EXPIRED', '付款单未支付，已关闭', 409);
+    const existing = async () => {
+      const linked = await this.db.prepare('SELECT output_card_id FROM quest_card_paid_intents WHERE intent_id = ?').bind(intentId).first();
+      if (!linked?.output_card_id) return null;
+      const card = mapCardRow(await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(linked.output_card_id).first());
+      return row.kind === 'FUSE' ? { outputCard: card, alreadyCompleted: true } : { card, alreadyCompleted: true };
+    };
+    const completed = await existing();
+    if (completed) return completed;
+    if (!this.requireOnchainVerification || !this.onchainTransferVerifier) {
+      throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上支付核验未配置', 503);
+    }
+    try {
+      if (row.kind === 'FUSE') {
+        return await this.fuseCards({ userId, walletAddress, cardIds: JSON.parse(row.card_ids_json), fusionFeeMemo: row.memo, minUtime: row.created_at, paymentIntent: row }, nowSec);
+      }
+      return await this.buyOfficialCapCard({ userId, walletAddress, tier: row.tier, memo: row.memo, minUtime: row.created_at, paymentIntent: row }, nowSec);
+    } catch (error) {
+      const fulfilled = await existing();
+      if (fulfilled) return fulfilled;
+      throw error;
+    }
+  }
+
+  _completePaidCardIntentStmt(paymentIntent, cardId) {
+    return [
+      this.db.prepare('UPDATE quest_card_paid_intents SET output_card_id = ? WHERE intent_id = ? AND output_card_id IS NULL AND cancelled_at IS NULL')
+        .bind(cardId, paymentIntent.intent_id),
+      this.db.prepare(`INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+        VALUES (?, ?, CASE WHEN changes() = 1 THEN 'PAID_CARD_FULFILLED' ELSE NULL END, ?, '{}', ?)`)
+        .bind(`qce_${randomHex(6)}`, cardId, paymentIntent.user_id, Math.floor(Date.now() / 1000)),
+    ];
+  }
+
+
+  async reconcileExpiredPaidCardIntents(nowSec, verifyNoPayment) {
+    const { results } = await this.db.prepare(
+      `SELECT * FROM quest_card_paid_intents
+       WHERE output_card_id IS NULL AND cancelled_at IS NULL AND expires_at <= ?
+       ORDER BY last_check_at, expires_at, intent_id LIMIT 20`,
+    ).bind(nowSec).all();
+    for (const row of results || []) {
+      try {
+        await this.confirmPaidCardIntent({
+          intentId: row.intent_id, userId: row.user_id, walletAddress: row.wallet_address,
+        }, nowSec);
+      } catch (error) {
+        if (error?.code !== 'ONCHAIN_TX_PENDING') continue;
+        const proof = await verifyNoPayment({
+          senderAddress: row.wallet_address, minUtime: row.created_at, expiresAt: row.expires_at,
+        }).catch(() => null);
+        if (proof?.state !== 'FINAL_NO_PAYMENT' || proof.coveredThrough <= row.expires_at) continue;
+        const ids = JSON.parse(row.card_ids_json);
+        const statements = [this.db.prepare(`UPDATE quest_card_paid_intents SET cancelled_at = ?
+          WHERE intent_id = ? AND output_card_id IS NULL AND cancelled_at IS NULL`).bind(nowSec, row.intent_id)];
+        if (row.kind === 'FUSE') statements.push(this.db.prepare(
+          `UPDATE quest_cards SET status = 'OWNED', updated_at = ? WHERE changes() = 1
+           AND status = 'LOCKED_FOR_FUSION' AND owner_user_id = ? AND card_id IN (${ids.map(() => '?').join(',')})`,
+        ).bind(nowSec, row.user_id, ...ids));
+        await this.db.batch(statements);
+      } finally {
+        await this.db.prepare('UPDATE quest_card_paid_intents SET last_check_at = ? WHERE intent_id = ?')
+          .bind(nowSec, row.intent_id).run();
+      }
+    }
+  }
+
+  async fuseCards(
+    { userId, walletAddress, cardIds, fusionFeeTxHash = null, fusionFeeMemo = null, minUtime = 0, paymentIntent = null },
+    nowSec = Math.floor(Date.now() / 1000),
+  ) {
+    const teamWallet = paymentIntent?.recipient || this._requireTeamWallet();
+    const inputStatus = paymentIntent ? 'LOCKED_FOR_FUSION' : 'OWNED';
+    const uid = String(userId || '').trim();
+    if (!uid || !walletAddress) throw new QuestCardError('BAD_REQUEST', 'userId and walletAddress required', 400);
+    if (this.requireOnchainVerification && (!fusionFeeMemo || (!paymentIntent && !FUSION_MEMO_REGEX.test(String(fusionFeeMemo))))) {
+      throw new QuestCardError('FUSION_MEMO_INVALID', '合成费 memo 缺失或格式错误（须为 fuse:T1..T4:<ts>）', 400);
+    }
+    const ids = [...new Set((Array.isArray(cardIds) ? cardIds : []).map((x) => String(x || '').trim()).filter(Boolean))];
+    if (!ids.length) {
+      throw new QuestCardError('FUSION_COUNT_INVALID', '请选择同档位冲关卡参与合成', 400);
+    }
+
+    const placeholders = ids.map(() => '?').join(',');
+    const rowsRes = await this.db.prepare(`SELECT * FROM quest_cards WHERE card_id IN (${placeholders})`).bind(...ids).all();
+    const rows = rowsRes?.results || [];
+    if (rows.length !== ids.length) throw new QuestCardError('CARD_NOT_FOUND', '部分冲关卡不存在', 404);
+
+    const baseTier = rows[0].tier;
+    const spec = QUEST_CARD_TIERS[baseTier];
+    if (!spec?.fusableTo) {
+      throw new QuestCardError('FUSION_TIER_FORBIDDEN', `${baseTier} 为最高档位，不可再向上合成`, 400);
+    }
+    const requiredCount = paymentIntent?.required_count != null ? Number(paymentIntent.required_count) : Number(spec.fusionInputCount);
+    if (ids.length !== requiredCount) {
+      throw new QuestCardError('FUSION_COUNT_INVALID', `${baseTier} → ${spec.fusableTo} 合成需要正好 ${requiredCount} 张同档位冲关卡`, 400);
+    }
+    const expectedFeeRaw = paymentIntent?.amount_raw || spec.fusionFeeA9Raw;
+
+    let hasTradable = false;
+    let hasBound = false;
+    for (const r of rows) {
+      if (r.owner_user_id !== uid) throw new QuestCardError('FORBIDDEN', '只能合成自己持有的冲关卡', 403);
+      if (r.tier !== baseTier) throw new QuestCardError('FUSION_TIER_MISMATCH', `合成的 ${requiredCount} 张卡必须为同一档位`, 400);
+      if (r.status !== inputStatus) throw new QuestCardError('CARD_NOT_AVAILABLE', '挂单中或已锁定的冲关卡不可合成', 409);
+      if (Number(r.tradable) === 1) hasTradable = true;
+      else hasBound = true;
+    }
+    if (hasTradable && hasBound) {
+      throw new QuestCardError('FUSION_MIXED_TRADABILITY', '严禁混用可交易卡与绑定卡进行合成', 400);
+    }
+    for (const r of rows) {
+      if (Number(r.fusable) !== 1) throw new QuestCardError('CARD_NOT_FUSABLE', '该绑定卡不可参与合成', 400);
+      if (Number(r.tradable) !== 1 && (baseTier !== 'T1' || r.source_kind !== 'NEWBIE_FREE')) {
+        throw new QuestCardError('CARD_NOT_FUSABLE', '仅新人免费 T1 绑定卡可合成绑定 T2，其他绑定卡不可合成', 400);
+      }
+    }
+
+    let txHashesToClaim = [];
+    let verifiedFusionTxHash = null;
+    if (this.requireOnchainVerification) {
+      const proof = await this._requireOnchainTransfers({
+        senderAddress: walletAddress,
+        expectedTransfers: [{ destination: teamWallet, minAmountRaw: expectedFeeRaw, memo: fusionFeeMemo }],
+        minUtime,
+      });
+      verifiedFusionTxHash = proof.txHash;
+      txHashesToClaim = proof.txHashes;
+      await this._assertTxHashesUnusedD1(txHashesToClaim);
+    } else if (fusionFeeTxHash) {
+      txHashesToClaim = [String(fusionFeeTxHash).trim()];
+      await this._assertTxHashesUnusedD1(txHashesToClaim);
+    }
+
+    const outSpec = QUEST_CARD_TIERS[spec.fusableTo];
+    const wKey = addressKey(walletAddress);
+    const outTradable = hasTradable ? 1 : 0;
+    const outFusable = (hasTradable && outSpec.fusableTo !== null) ? 1 : 0;
+    const inputTradableFlag = hasTradable ? 1 : 0;
+    const boundExtraClause = hasTradable ? '' : " AND source_kind = 'NEWBIE_FREE'";
+    const effectiveTxHash = verifiedFusionTxHash || fusionFeeTxHash || null;
+
+    // 单批原子事务（含 T4/T5 编号分配冲突重试）：占用 txHash + 烧毁输入卡 + 校验 changes() = requiredCount + 铸造新卡 + 核销付款单
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const outId = `qc_${randomHex(6)}`;
+      const serialNo = await this._nextSerial(spec.fusableTo);
+      const stmts = [
+        ...this._claimTxHashStmts(txHashesToClaim, 'FUSE', outId, nowSec),
+        this.db
+          .prepare(
+            `UPDATE quest_cards
+             SET status = 'FUSED_BURNED', updated_at = ?
+             WHERE card_id IN (${placeholders}) AND owner_user_id = ? AND tier = ? AND status = ? AND tradable = ? AND fusable = 1${boundExtraClause}`,
+          )
+          .bind(nowSec, ...ids, uid, baseTier, inputStatus, inputTradableFlag),
+        this.db
+          .prepare(
+            `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+             VALUES (?, ?, CASE WHEN (SELECT changes()) = ? THEN 'FUSE' ELSE NULL END, ?, ?, ?)`,
+          )
+          .bind(
+            `qce_${randomHex(6)}`,
+            outId,
+            requiredCount,
+            uid,
+            JSON.stringify({
+              fromTier: baseTier,
+              toTier: spec.fusableTo,
+              requiredCount,
+              recipeVersion: paymentIntent?.recipe_version || 'v2',
+              outputTradable: Boolean(outTradable),
+              burnedCardIds: ids,
+              fusionFeeA9Raw: expectedFeeRaw,
+              teamWalletAddress: teamWallet,
+              fusionFeeTxHash: effectiveTxHash,
+            }),
+            nowSec,
+          ),
+        this.db
+          .prepare(
+            `INSERT INTO quest_cards (
+               card_id, serial_no, owner_user_id, owner_wallet_key, tier, face_value_raw,
+               tradable, fusable, source_kind, source_ref, status, locked_round_id, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'FUSION', ?, 'OWNED', NULL, ?, ?)`,
+          )
+          .bind(outId, serialNo, uid, wKey, spec.fusableTo, outSpec.faceValueRaw, outTradable, outFusable, effectiveTxHash || ids[0], nowSec, nowSec),
+      ];
+
+      if (paymentIntent) stmts.push(...this._completePaidCardIntentStmt(paymentIntent, outId));
+      try {
+        await this.db.batch(stmts);
+        const outRow = await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(outId).first();
+        return {
+          outputCard: mapCardRow(outRow),
+          burnedCount: requiredCount,
+          fusionFeeA9Raw: expectedFeeRaw,
+          teamWalletAddress: teamWallet,
+        };
+      } catch (e) {
+        if (isUniqueConstraintError(e)) {
+          if (/quest_card_used_tx_hashes/i.test(String(e?.message || e))) {
+            throw new QuestCardError('TX_HASH_ALREADY_USED', '该链上交易哈希已被使用，拒绝重放', 409);
+          }
+          if (outSpec.serialTracked && attempt < 4) continue;
+          throw new QuestCardError('TX_HASH_ALREADY_USED', '该链上交易哈希已被使用，拒绝重放', 409);
+        }
+        if (isNotNullAbortError(e)) throw new QuestCardError('CARD_NOT_AVAILABLE', '并发冲突：部分冲关卡状态已变更，已完整回滚', 409);
+        throw e;
+      }
+    }
+    throw new QuestCardError('SERIAL_ALLOCATION_CONFLICT', '稀缺卡编号并发冲突，请重试', 409);
+  }
+
+  async getPromoQuota(channel, tier) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const t = normalizeTier(tier);
+    const row = await this.db
+      .prepare('SELECT channel, tier, cap_count, reserved_count, minted_count, updated_at FROM quest_card_promo_quotas WHERE channel = ? AND tier = ?')
+      .bind(ch, t)
+      .first();
+    if (!row) return null;
+    return {
+      channel: row.channel,
+      tier: row.tier,
+      capCount: Number(row.cap_count),
+      reservedCount: Number(row.reserved_count),
+      mintedCount: Number(row.minted_count),
+      remaining: Math.max(0, Number(row.cap_count) - Number(row.reserved_count) - Number(row.minted_count)),
+      updatedAt: Number(row.updated_at || 0),
+    };
+  }
+
+  async setPromoQuotaCap({ channel, tier, capCount }, nowSec = Math.floor(Date.now() / 1000)) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const t = normalizeTier(tier);
+    const cap = Math.max(0, Math.floor(Number(capCount)));
+    await this.db
+      .prepare(
+        `INSERT INTO quest_card_promo_quotas (channel, tier, cap_count, reserved_count, minted_count, updated_at)
+         VALUES (?, ?, ?, 0, 0, ?)
+         ON CONFLICT(channel, tier) DO UPDATE SET cap_count = excluded.cap_count, updated_at = excluded.updated_at`,
+      )
+      .bind(ch, t, cap, nowSec)
+      .run();
+    return this.getPromoQuota(ch, t);
+  }
+
+  async reservePromoQuota({ channel, cards }, nowSec = Math.floor(Date.now() / 1000)) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const specs = normalizePromoCardSpecs(cards);
+    if (!specs.length) return { reserved: true, specs: [] };
+    const agg = new Map();
+    for (const s of specs) agg.set(s.tier, (agg.get(s.tier) || 0) + s.count);
+    const stmts = [];
+    for (const [tier, cnt] of agg.entries()) {
+      stmts.push(
+        this.db
+          .prepare(
+            `UPDATE quest_card_promo_quotas
+             SET reserved_count = reserved_count + ?, updated_at = ?
+             WHERE channel = ? AND tier = ? AND (reserved_count + minted_count + ?) <= cap_count`,
+          )
+          .bind(cnt, nowSec, ch, tier, cnt),
+        this.db
+          .prepare(
+            `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+             VALUES (?, NULL, CASE WHEN (SELECT changes()) = 1 THEN 'PROMO_QUOTA_RESERVE' ELSE NULL END, NULL, ?, ?)`,
+          )
+          .bind(`qce_${randomHex(6)}`, JSON.stringify({ channel: ch, tier, count: cnt }), nowSec),
+      );
+    }
+    try {
+      await this.db.batch(stmts);
+      return { reserved: true, specs };
+    } catch (e) {
+      if (/no such table/i.test(String(e?.message || e))) {
+        throw new QuestCardError('PROMO_CARD_QUOTA_UNAVAILABLE', '推广发卡额度表未初始化（需执行 0025 迁移）', 503);
+      }
+      if (isNotNullAbortError(e)) {
+        throw new QuestCardError('PROMO_CARD_QUOTA_EXHAUSTED', `推广发卡渠道 ${ch} 额度不足或未配置`, 503);
+      }
+      throw e;
+    }
+  }
+
+  async releasePromoQuota({ channel, cards }, nowSec = Math.floor(Date.now() / 1000)) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const specs = normalizePromoCardSpecs(cards);
+    if (!specs.length) return { released: true };
+    const agg = new Map();
+    for (const s of specs) agg.set(s.tier, (agg.get(s.tier) || 0) + s.count);
+    const stmts = [];
+    for (const [tier, cnt] of agg.entries()) {
+      stmts.push(
+        this.db
+          .prepare(
+            `UPDATE quest_card_promo_quotas
+             SET reserved_count = MAX(0, reserved_count - ?), updated_at = ?
+             WHERE channel = ? AND tier = ?`,
+          )
+          .bind(cnt, nowSec, ch, tier),
+      );
+    }
+    try {
+      await this.db.batch(stmts);
+    } catch (e) {
+      if (!/no such table/i.test(String(e?.message || e))) throw e;
+    }
+    return { released: true };
+  }
+
+  async getPromoJob(channel, sourceRef) {
+    const row = await this.db
+      .prepare('SELECT * FROM quest_card_promo_jobs WHERE channel = ? AND source_ref = ? LIMIT 1')
+      .bind(String(channel || '').trim().toUpperCase(), String(sourceRef || '').trim())
+      .first();
+    if (!row) return null;
+    return {
+      jobId: row.job_id,
+      channel: row.channel,
+      sourceRef: row.source_ref,
+      recipientUserId: row.recipient_user_id,
+      skuId: row.sku_id || null,
+      cardsJson: row.cards_json,
+      status: row.status,
+      errorDetail: row.error_detail || null,
+      createdAt: Number(row.created_at || 0),
+      updatedAt: Number(row.updated_at || 0),
+    };
+  }
+
+  async listPromoJobs({ status = null, channel = null, limit = 50 } = {}) {
+    const conds = [];
+    const binds = [];
+    if (status) { conds.push('status = ?'); binds.push(String(status)); }
+    if (channel) { conds.push('channel = ?'); binds.push(String(channel).toUpperCase()); }
+    const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
+    const res = await this.db
+      .prepare(`SELECT * FROM quest_card_promo_jobs ${where} ORDER BY created_at DESC LIMIT ?`)
+      .bind(...binds, Math.max(1, Math.min(200, Number(limit) || 50)))
+      .all();
+    return (res?.results || []).map((row) => ({
+      jobId: row.job_id,
+      channel: row.channel,
+      sourceRef: row.source_ref,
+      recipientUserId: row.recipient_user_id,
+      skuId: row.sku_id || null,
+      cardsJson: row.cards_json,
+      status: row.status,
+      errorDetail: row.error_detail || null,
+      createdAt: Number(row.created_at || 0),
+      updatedAt: Number(row.updated_at || 0),
+    }));
+  }
+
+  async enqueuePromoJob({ channel, sourceRef, recipientUserId, skuId = null, cards = [] }, nowSec = Math.floor(Date.now() / 1000)) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const ref = String(sourceRef || '').trim();
+    const jobId = `qcpj_${randomHex(6)}`;
+    const res = await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO quest_card_promo_jobs
+           (job_id, channel, source_ref, recipient_user_id, sku_id, cards_json, status, error_detail, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'PENDING', NULL, ?, ?)`,
+      )
+      .bind(jobId, ch, ref, String(recipientUserId || '').trim(), skuId ? String(skuId) : null, JSON.stringify(Array.isArray(cards) ? cards : []), nowSec, nowSec)
+      .run();
+    const job = await this.getPromoJob(ch, ref);
+    return { enqueued: Number(res?.meta?.changes || 0) === 1, job };
+  }
+
+  async issuePromoCards(
+    {
+      channel,
+      sourceRef,
+      recipientUserId,
+      walletAddress = null,
+      skuId = null,
+      cards,
+      preReserved = false,
+      sourceKind = null,
+      markReservationOrderId = null,
+      extraPreStatements = [],
+      extraPostStatements = [],
+    },
+    nowSec = Math.floor(Date.now() / 1000),
+  ) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const ref = String(sourceRef || '').trim();
+    const uid = String(recipientUserId || '').trim();
+    const cardSourceKind = String(sourceKind || ch);
+    if (!ch || !ref || !uid) throw new QuestCardError('BAD_REQUEST', 'channel, sourceRef, recipientUserId required', 400);
+
+    let existingJob = null;
+    try {
+      existingJob = await this.getPromoJob(ch, ref);
+    } catch (e) {
+      if (/no such table/i.test(String(e?.message || e))) {
+        throw new QuestCardError('PROMO_CARD_QUOTA_UNAVAILABLE', '推广发卡任务表未初始化（需执行 0025 迁移）', 503);
+      }
+      throw e;
+    }
+    if (existingJob?.status === 'COMPLETED') {
+      const res = await this.db
+        .prepare('SELECT * FROM quest_cards WHERE source_kind = ? AND source_ref = ? ORDER BY created_at ASC')
+        .bind(cardSourceKind, ref)
+        .all();
+      return { minted: false, alreadyCompleted: true, job: existingJob, cards: (res?.results || []).map(mapCardRow) };
+    }
+
+    const specs = normalizePromoCardSpecs(cards);
+    if (!specs.length) throw new QuestCardError('BAD_REQUEST', 'at least one valid card spec required', 400);
+    const agg = new Map();
+    for (const s of specs) agg.set(s.tier, (agg.get(s.tier) || 0) + s.count);
+    const wKey = walletAddress ? addressKey(walletAddress) : null;
+    const cardsJson = JSON.stringify(specs);
+    const preStmts = Array.isArray(extraPreStatements) ? extraPreStatements : [];
+    const postStmts = Array.isArray(extraPostStatements) ? extraPostStatements : [];
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const stmts = [];
+      const jobId = existingJob?.jobId || `qcpj_${randomHex(6)}`;
+      if (existingJob) {
+        stmts.push(
+          this.db
+            .prepare(
+              `UPDATE quest_card_promo_jobs
+               SET status = 'COMPLETED', recipient_user_id = ?, cards_json = ?, error_detail = NULL, updated_at = ?
+               WHERE channel = ? AND source_ref = ? AND status IN ('PENDING', 'EXHAUSTED', 'NEEDS_REVIEW')`,
+            )
+            .bind(uid, cardsJson, nowSec, ch, ref),
+          this.db
+            .prepare(
+              `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+               VALUES (?, NULL, CASE WHEN (SELECT changes()) = 1 THEN 'PROMO_JOB_CLAIM' ELSE NULL END, ?, ?, ?)`,
+            )
+            .bind(`qce_${randomHex(6)}`, uid, JSON.stringify({ channel: ch, sourceRef: ref }), nowSec),
+        );
+      } else {
+        stmts.push(
+          this.db
+            .prepare(
+              `INSERT INTO quest_card_promo_jobs
+                 (job_id, channel, source_ref, recipient_user_id, sku_id, cards_json, status, error_detail, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'COMPLETED', NULL, ?, ?)`,
+            )
+            .bind(jobId, ch, ref, uid, skuId ? String(skuId) : null, cardsJson, nowSec, nowSec),
+        );
+      }
+
+      if (preStmts.length) stmts.push(...preStmts);
+
+      for (const [tier, cnt] of agg.entries()) {
+        if (preReserved) {
+          stmts.push(
+            this.db
+              .prepare(
+                `UPDATE quest_card_promo_quotas
+                 SET reserved_count = reserved_count - ?, minted_count = minted_count + ?, updated_at = ?
+                 WHERE channel = ? AND tier = ? AND reserved_count >= ?
+                   AND EXISTS (
+                     SELECT 1 FROM presale_order_reservations
+                     WHERE order_id = ? AND promo_card_status = 'RESERVED' AND promo_card_tier = ? AND promo_card_count = ?
+                   )`,
+              )
+              .bind(cnt, cnt, nowSec, ch, tier, cnt, markReservationOrderId, tier, cnt),
+          );
+        } else {
+          stmts.push(
+            this.db
+              .prepare(
+                `UPDATE quest_card_promo_quotas
+                 SET minted_count = minted_count + ?, updated_at = ?
+                 WHERE channel = ? AND tier = ? AND (reserved_count + minted_count + ?) <= cap_count`,
+              )
+              .bind(cnt, nowSec, ch, tier, cnt),
+          );
+        }
+        stmts.push(
+          this.db
+            .prepare(
+              `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+               VALUES (?, NULL, CASE WHEN (SELECT changes()) = 1 THEN 'PROMO_QUOTA_DEBIT' ELSE NULL END, ?, ?, ?)`,
+            )
+            .bind(`qce_${randomHex(6)}`, uid, JSON.stringify({ channel: ch, tier, count: cnt, preReserved }), nowSec),
+        );
+      }
+
+      const nextSerials = {};
+      for (const s of specs) {
+        if (QUEST_CARD_TIERS[s.tier]?.serialTracked && nextSerials[s.tier] === undefined) {
+          nextSerials[s.tier] = await this._nextSerial(s.tier);
+        }
+      }
+      const newCardIds = [];
+      for (const s of specs) {
+        const tSpec = QUEST_CARD_TIERS[s.tier];
+        for (let i = 0; i < s.count; i += 1) {
+          const cid = `qc_${randomHex(6)}`;
+          const sn = tSpec.serialTracked ? nextSerials[s.tier]++ : null;
+          newCardIds.push(cid);
+          stmts.push(
+            this.db
+              .prepare(
+                `INSERT INTO quest_cards (
+                   card_id, serial_no, owner_user_id, owner_wallet_key, tier, face_value_raw,
+                   tradable, fusable, source_kind, source_ref, status, locked_round_id, created_at, updated_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OWNED', NULL, ?, ?)`,
+              )
+              .bind(cid, sn, uid, wKey, s.tier, tSpec.faceValueRaw, s.tradable ? 1 : 0, s.fusable ? 1 : 0, cardSourceKind, ref, nowSec, nowSec),
+          );
+        }
+      }
+      if (markReservationOrderId) {
+        stmts.push(
+          this.db
+            .prepare("UPDATE presale_order_reservations SET promo_card_status = 'MINTED', updated_at = ? WHERE order_id = ? AND promo_card_status = 'RESERVED'")
+            .bind(nowSec, markReservationOrderId),
+        );
+      }
+      if (postStmts.length) stmts.push(...postStmts);
+      stmts.push(this._eventStmt('PROMO_MINT', newCardIds[0] || null, uid, { channel: ch, sourceRef: ref, cards: specs, cardIds: newCardIds }, nowSec));
+
+      try {
+        await this.db.batch(stmts);
+        const cardsRes = await this.db
+          .prepare('SELECT * FROM quest_cards WHERE source_kind = ? AND source_ref = ? ORDER BY created_at ASC')
+          .bind(cardSourceKind, ref)
+          .all();
+        const job = await this.getPromoJob(ch, ref);
+        return { minted: true, alreadyCompleted: false, job, cards: (cardsRes?.results || []).map(mapCardRow) };
+      } catch (e) {
+        const msg = String(e?.message || e);
+        if (/no such table/i.test(msg)) {
+          throw new QuestCardError('PROMO_CARD_QUOTA_UNAVAILABLE', '推广发卡额度表未初始化（需执行 0025 迁移）', 503);
+        }
+        if (/CHECK constraint failed/i.test(msg)) {
+          throw e;
+        }
+        if (isUniqueConstraintError(e)) {
+          if (/captain_founding_bonuses|v17_stake_referral_caps|stake_referral_credits|round_jackpot_draws/i.test(msg)) {
+            throw e;
+          }
+          if (/quest_card_promo_jobs/i.test(msg)) {
+            const cur = await this.getPromoJob(ch, ref);
+            if (cur?.status === 'COMPLETED') {
+              const res = await this.db
+                .prepare('SELECT * FROM quest_cards WHERE source_kind = ? AND source_ref = ? ORDER BY created_at ASC')
+                .bind(cardSourceKind, ref)
+                .all();
+              return { minted: false, alreadyCompleted: true, job: cur, cards: (res?.results || []).map(mapCardRow) };
+            }
+          }
+          if (attempt < 4) continue;
+          throw e;
+        }
+        if (isNotNullAbortError(e)) {
+          const cur = await this.getPromoJob(ch, ref);
+          if (cur?.status === 'COMPLETED') {
+            const res = await this.db
+              .prepare('SELECT * FROM quest_cards WHERE source_kind = ? AND source_ref = ? ORDER BY created_at ASC')
+              .bind(cardSourceKind, ref)
+              .all();
+            return { minted: false, alreadyCompleted: true, job: cur, cards: (res?.results || []).map(mapCardRow) };
+          }
+          if (preStmts.length > 0) {
+            let quotaOk = true;
+            for (const [tier, cnt] of agg.entries()) {
+              const q = await this.getPromoQuota(ch, tier).catch(() => null);
+              if (!q || (preReserved ? q.reservedCount < cnt : q.remaining < cnt)) {
+                quotaOk = false;
+                break;
+              }
+            }
+            if (quotaOk) {
+              throw new QuestCardError('PRE_GUARD_CONFLICT', '前置条件并发冲突，请重试', 409);
+            }
+          }
+          // Record EXHAUSTED job for auditability
+          await this.db
+            .prepare(
+              `INSERT INTO quest_card_promo_jobs
+                 (job_id, channel, source_ref, recipient_user_id, sku_id, cards_json, status, error_detail, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'EXHAUSTED', 'PROMO_CARD_QUOTA_EXHAUSTED', ?, ?)
+               ON CONFLICT(channel, source_ref) DO UPDATE SET status = 'EXHAUSTED', error_detail = 'PROMO_CARD_QUOTA_EXHAUSTED', updated_at = excluded.updated_at
+               WHERE quest_card_promo_jobs.status != 'COMPLETED'`,
+            )
+            .bind(`qcpj_${randomHex(6)}`, ch, ref, uid, skuId ? String(skuId) : null, cardsJson, nowSec, nowSec)
+            .run()
+            .catch(() => {});
+          throw new QuestCardError('PROMO_CARD_QUOTA_EXHAUSTED', `推广发卡渠道 ${ch} 额度已耗尽`, 503);
+        }
+        throw e;
+      }
+    }
+    throw new QuestCardError('SERIAL_ALLOCATION_CONFLICT', '稀缺卡编号并发冲突，请重试', 409);
+  }
+
+  async _chestReferralReservation(orderId, specs) {
+    const legacyCredit = await this.db
+      .prepare("SELECT 1 FROM presale_referral_credits WHERE order_id = ? AND status IN ('CREDITED', 'CREDITING', 'NEEDS_REVIEW')")
+      .bind(orderId)
+      .first();
+    if (legacyCredit) {
+      throw new QuestCardError('HISTORICAL_DUPLICATE_CONFLICT', '历史返佣需人工核对', 409);
+    }
+    const reservation = await this.db
+      .prepare('SELECT promo_card_status, promo_card_tier, promo_card_count FROM presale_order_reservations WHERE order_id = ?')
+      .bind(orderId)
+      .first();
+    if (!reservation || reservation.promo_card_status === 'NONE') return {};
+    if (reservation.promo_card_status === 'MINTED') {
+      // An overlapping worker may have completed the job after this caller selected it.
+      if ((await this.getPromoJob('CHEST_REFERRAL', orderId))?.status === 'COMPLETED') return {};
+    }
+    if (reservation.promo_card_status !== 'RESERVED' || specs.length !== 1 ||
+        specs[0].tier !== reservation.promo_card_tier || specs[0].count !== Number(reservation.promo_card_count)) {
+      throw new QuestCardError('HISTORICAL_DUPLICATE_CONFLICT', '商城返佣预留需人工核对', 409);
+    }
+    return { preReserved: true, markReservationOrderId: orderId };
+  }
+
+  async claimPendingWalletPromoJobs({ userId, walletAddress, broadcaster = null, nowSec = Math.floor(Date.now() / 1000) } = {}) {
+    const uid = String(userId || '').trim();
+    const wAddr = String(walletAddress || '').trim();
+    if (!uid || !wAddr) return { claimed: 0, jobs: [] };
+    const candidates = [...new Set([addressKey(wAddr), wAddr, ...addressAliases(wAddr)].filter(Boolean))];
+    const marks = candidates.map(() => '?').join(',');
+    let rows;
+    try {
+      const res = await this.db
+        .prepare(
+          `SELECT j.job_id, j.channel, j.source_ref, j.sku_id, j.cards_json, j.created_at,
+                  s.round_id, s.referrer_wallet, s.referee_wallet, s.referee_reward_raw, s.status AS credit_status,
+                  j.status = 'EXHAUSTED' AS quota_exhausted, j.updated_at
+           FROM quest_card_promo_jobs j
+           LEFT JOIN stake_referral_credits s ON j.channel = 'STAKE_REFERRAL' AND s.credit_id = j.source_ref
+           WHERE j.channel IN ('STAKE_REFERRAL', 'ROUND_AIRDROP', 'CHEST_REFERRAL')
+             AND ((j.status = 'NEEDS_REVIEW' AND j.error_detail = 'UNRESOLVABLE_RECIPIENT')
+               OR (j.status = 'EXHAUSTED' AND j.error_detail = 'PROMO_CARD_QUOTA_EXHAUSTED'))
+             AND j.recipient_user_id IN (${marks})
+           UNION ALL
+           SELECT NULL, 'STAKE_REFERRAL', s.credit_id, NULL, '[]', s.created_at,
+                  s.round_id, s.referrer_wallet, s.referee_wallet, s.referee_reward_raw, s.status, 0, s.created_at
+           FROM stake_referral_credits s
+           WHERE s.status = 'PENDING_BIND' AND s.referrer_wallet IN (${marks})
+             AND NOT EXISTS (
+               SELECT 1 FROM quest_card_promo_jobs j WHERE j.channel = 'STAKE_REFERRAL' AND j.source_ref = s.credit_id
+             )
+           ORDER BY quota_exhausted ASC, updated_at ASC, created_at ASC, source_ref ASC LIMIT 20`,
+        )
+        .bind(...candidates, ...candidates)
+        .all();
+      rows = res?.results || [];
+    } catch (e) {
+      if (/no such table/i.test(String(e?.message || e))) return { claimed: 0, jobs: [] };
+      throw e;
+    }
+    const claimedJobs = [];
+    const rewards = new D1V17RewardEngine({ db: this.db });
+    for (const row of rows) {
+      try {
+        if (row.channel === 'STAKE_REFERRAL') {
+          if (row.credit_status !== 'PENDING_BIND' || addressKey(row.referrer_wallet) !== addressKey(wAddr)) continue;
+          const out = await rewards.settleStakeReferral({
+            roundId: row.round_id,
+            referrerWallet: row.referrer_wallet,
+            refereeWallet: row.referee_wallet,
+            stakeRaw: row.referee_reward_raw,
+            questCardEngine: this,
+            recipientUserId: uid,
+          }, nowSec);
+          if (!out.duplicate && out.mintedCards?.length) {
+            claimedJobs.push({ jobId: row.job_id, channel: row.channel, sourceRef: row.source_ref, cardCount: out.mintedCards.length });
+          }
+          continue;
+        }
+        const specs = normalizePromoCardSpecs(JSON.parse(row.cards_json || '[]'));
+        if (!specs.length) continue;
+        const reservation = row.channel === 'CHEST_REFERRAL'
+          ? await this._chestReferralReservation(row.source_ref, specs)
+          : {};
+        const extraPostStatements = row.channel === 'ROUND_AIRDROP'
+          ? [this.db.prepare("UPDATE round_jackpot_draws SET status = 'CREDITED' WHERE round_id = ? AND status IN ('PENDING', 'PENDING_BIND')")
+              .bind(Number(row.source_ref.slice('airdrop:'.length)))]
+          : [];
+        const out = await this.issuePromoCards({
+          channel: row.channel,
+          sourceRef: row.source_ref,
+          recipientUserId: uid,
+          walletAddress: wAddr,
+          skuId: row.sku_id,
+          cards: specs,
+          extraPostStatements,
+          ...reservation,
+        }, nowSec);
+        if (out.minted) {
+          claimedJobs.push({ jobId: row.job_id, channel: row.channel, sourceRef: row.source_ref, cardCount: out.cards.length });
+          if (row.channel === 'CHEST_REFERRAL') {
+            await this._notifyChestReferralCards({ broadcaster, row, uid, specs, nowSec });
+          }
+        }
+      } catch {
+        // Keep unsuccessful jobs available for a later claim or reconciliation.
+      }
+    }
+    return { claimed: claimedJobs.length, jobs: claimedJobs };
+  }
+
+  async _notifyChestReferralCards({ broadcaster, row, uid, specs, nowSec, orderLookup = null }) {
+    if (typeof broadcaster?.notifyReferralCardReward !== 'function') return;
+    try {
+      const order = typeof orderLookup === 'function'
+        ? await orderLookup(row.source_ref)
+        : await this.db.prepare('SELECT order_id AS orderId, sku_id AS skuId, ton_nano AS tonNano FROM presale_orders WHERE order_id = ?')
+            .bind(row.source_ref)
+            .first();
+      await broadcaster.notifyReferralCardReward({ order, recipientUserId: uid, cards: specs, sourceRef: row.source_ref, nowSec });
+    } catch {
+      // Notification failures do not change the issuance result.
+    }
+  }
+
+  async processPendingPromoJobs({ nowSec = Math.floor(Date.now() / 1000), limit = 20, identityStore = null, broadcaster = null, orderLookup = null } = {}) {
+    const summary = { completed: 0, review: 0, exhausted: 0, skipped: 0 };
+    let pendingRes;
+    try {
+      pendingRes = await this.db
+        .prepare("SELECT * FROM quest_card_promo_jobs WHERE status = 'PENDING' ORDER BY updated_at ASC, job_id ASC LIMIT ?")
+        .bind(Math.max(1, Math.min(100, Number(limit) || 20)))
+        .all();
+    } catch (e) {
+      if (/no such table/i.test(String(e?.message || e))) return summary;
+      throw e;
+    }
+    for (const row of pendingRes?.results || []) {
+      const markReview = async (reason) => {
+        await this.db
+          .prepare("UPDATE quest_card_promo_jobs SET status = 'NEEDS_REVIEW', error_detail = ?, updated_at = ? WHERE job_id = ? AND status = 'PENDING'")
+          .bind(String(reason || 'NEEDS_REVIEW').slice(0, 200), nowSec, row.job_id)
+          .run();
+        summary.review += 1;
+      };
+      let specs = [];
+      try { specs = normalizePromoCardSpecs(JSON.parse(row.cards_json || '[]')); } catch { specs = []; }
+      if (!specs.length) {
+        await markReview('UNKNOWN_SKU_OR_EMPTY_CARDS');
+        continue;
+      }
+      let uid = String(row.recipient_user_id || '').trim();
+      let walletAddress = normalizeTonAddress(uid);
+      if (walletAddress) {
+        uid = walletAddress;
+      } else if (/^\d{1,20}$/.test(uid) && identityStore?.getBinding) {
+        const binding = await identityStore.getBinding(uid, nowSec, { promotePending: false }).catch(() => null);
+        walletAddress = binding?.pending ? null : normalizeTonAddress(binding?.walletAddress);
+        if (walletAddress) uid = walletAddress;
+      }
+      if (!walletAddress) {
+        await markReview('UNRESOLVABLE_RECIPIENT');
+        continue;
+      }
+      const dupCard = await this.db
+        .prepare('SELECT card_id FROM quest_cards WHERE source_kind = ? AND source_ref = ? LIMIT 1')
+        .bind(row.channel, row.source_ref)
+        .first();
+      if (dupCard) {
+        await markReview('HISTORICAL_DUPLICATE_CONFLICT');
+        continue;
+      }
+      try {
+        const reservation = row.channel === 'CHEST_REFERRAL'
+          ? await this._chestReferralReservation(row.source_ref, specs)
+          : {};
+        const issued = await this.issuePromoCards({
+          channel: row.channel,
+          sourceRef: row.source_ref,
+          recipientUserId: uid,
+          walletAddress,
+          skuId: row.sku_id,
+          cards: specs,
+          ...reservation,
+        }, nowSec);
+        summary.completed += 1;
+        if (issued.minted && row.channel === 'CHEST_REFERRAL') {
+          await this._notifyChestReferralCards({ broadcaster, row, uid, specs, nowSec, orderLookup });
+        }
+      } catch (e) {
+        if (e?.code === 'PROMO_CARD_QUOTA_EXHAUSTED') {
+          summary.exhausted += 1;
+        } else if (e?.code === 'BAD_REQUEST' || e?.code === 'UNKNOWN_SKU' || e?.code === 'UNRESOLVABLE_RECIPIENT' || e?.code === 'HISTORICAL_DUPLICATE_CONFLICT') {
+          await markReview(e?.code || e?.message || 'JOB_ERROR');
+        } else {
+          summary.retry = (summary.retry || 0) + 1;
+        }
+      }
+    }
+    return summary;
+  }
+
+  async createStakeIntent(
+    { userId, walletAddress, roundId, cardIds, baselineStakeRaw = '0' },
+    nowSec = Math.floor(Date.now() / 1000),
+  ) {
+    await this._releaseExpiredStakeIntents(nowSec);
+    const uid = String(userId || '').trim();
+    const rId = Number(roundId);
+    if (!uid || !walletAddress || !Number.isInteger(rId) || rId < 1) {
+      throw new QuestCardError('BAD_REQUEST', 'userId, walletAddress and valid roundId required', 400);
+    }
+    const wKey = addressKey(walletAddress);
+    const ids = [...new Set((Array.isArray(cardIds) ? cardIds : []).map((x) => String(x || '').trim()).filter(Boolean))];
+    if (ids.length < 1 || ids.length > MAX_SLOTS_PER_ROUND) {
+      throw new QuestCardError('SLOT_LIMIT_EXCEEDED', `单轮最多插入 ${MAX_SLOTS_PER_ROUND} 张冲关卡`, 400);
+    }
+
+    const usedRow = await this.db
+      .prepare(
+        `SELECT COALESCE(SUM(card_count), 0) AS used_slots, COALESCE(SUM(free_card_count), 0) AS used_free
+         FROM quest_card_stake_intents
+         WHERE round_id = ? AND status IN ('PENDING', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)`,
+      )
+      .bind(rId, uid, wKey)
+      .first();
+    const usedSlots = Number(usedRow?.used_slots || 0);
+    const usedFreeSlots = Number(usedRow?.used_free || 0);
+    if (usedSlots + ids.length > MAX_SLOTS_PER_ROUND) {
+      throw new QuestCardError('SLOT_LIMIT_EXCEEDED', `本轮已占用 ${usedSlots} 个卡槽，最多插入 ${MAX_SLOTS_PER_ROUND} 张冲关卡`, 400);
+    }
+
+    const placeholders = ids.map(() => '?').join(',');
+    const rowsRes = await this.db.prepare(`SELECT * FROM quest_cards WHERE card_id IN (${placeholders})`).bind(...ids).all();
+    const rows = rowsRes?.results || [];
+    if (rows.length !== ids.length) throw new QuestCardError('CARD_NOT_FOUND', '部分冲关卡不存在', 404);
+
+    let freeCount = 0;
+    let totalFace = 0n;
+    let highestRank = 0;
+    let highestTier = 'T1';
+    for (const r of rows) {
+      if (r.owner_user_id !== uid) throw new QuestCardError('FORBIDDEN', '只能使用自己持有的冲关卡', 403);
+      if (r.status !== 'OWNED') throw new QuestCardError('CARD_NOT_AVAILABLE', '卡片处于挂单或已使用状态', 409);
+      if (r.source_kind === 'NEWBIE_FREE') freeCount += 1;
+      totalFace += BigInt(r.face_value_raw);
+      const rank = QUEST_CARD_TIERS[r.tier].rank;
+      if (rank > highestRank) {
+        highestRank = rank;
+        highestTier = r.tier;
+      }
+    }
+    if (usedFreeSlots + freeCount > MAX_NEWBIE_FREE_SLOTS_PER_ROUND) {
+      throw new QuestCardError('NEWBIE_SLOT_LIMIT', `新人免费白卡单轮最多插入 ${MAX_NEWBIE_FREE_SLOTS_PER_ROUND} 张，其他符合条件的卡（含绑定 T2）可占普通槽`, 400);
+    }
+
+    const intentId = `qsi_${randomHex(6)}`;
+    const expiresAt = nowSec + STAKE_INTENT_TTL_SEC;
+    const safeBaseline = /^\d+$/.test(String(baselineStakeRaw || '0')) ? String(baselineStakeRaw) : '0';
+
+    // 单批原子事务：锁卡 + 写预登记 + 事务内二次核验卡槽上限与免费卡上限，违约立即整批回滚
+    const stmts = [
+      this.db
+        .prepare(
+          `UPDATE quest_cards SET status = 'LOCKED_IN_ROUND', locked_round_id = ?, updated_at = ?
+           WHERE card_id IN (${placeholders}) AND owner_user_id = ? AND status = 'OWNED'`,
+        )
+        .bind(rId, nowSec, ...ids, uid),
+      this.db
+        .prepare(
+          `INSERT INTO quest_card_stake_intents (
+             intent_id, round_id, user_id, wallet_key, wallet_address, card_ids_json, card_count,
+             free_card_count, highest_tier, total_face_raw, baseline_stake_raw, expires_at,
+             stake_tx_hash, card_verified, status, created_at, updated_at
+           ) VALUES (
+             ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0,
+             CASE WHEN (SELECT changes()) = ? THEN 'PENDING' ELSE NULL END, ?, ?
+           )`,
+        )
+        .bind(intentId, rId, uid, wKey, walletAddress, JSON.stringify(ids), ids.length, freeCount, highestTier, totalFace.toString(), safeBaseline, expiresAt, ids.length, nowSec, nowSec),
+      this.db
+        .prepare(
+          `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+           VALUES (
+             ?, ?,
+             CASE WHEN (
+               (SELECT COALESCE(SUM(card_count), 0) FROM quest_card_stake_intents WHERE round_id = ? AND status IN ('PENDING', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)) <= ?
+               AND (SELECT COALESCE(SUM(free_card_count), 0) FROM quest_card_stake_intents WHERE round_id = ? AND status IN ('PENDING', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)) <= ?
+             ) THEN 'STAKE_INTENT' ELSE NULL END,
+             ?, ?, ?
+           )`,
+        )
+        .bind(
+          `qce_${randomHex(6)}`,
+          ids[0],
+          rId, uid, wKey, MAX_SLOTS_PER_ROUND,
+          rId, uid, wKey, MAX_NEWBIE_FREE_SLOTS_PER_ROUND,
+          uid,
+          JSON.stringify({ intentId, roundId: rId, cardIds: ids, totalFaceRaw: totalFace.toString(), expiresAt }),
+          nowSec,
+        ),
+    ];
+
+    try {
+      await this.db.batch(stmts);
+    } catch (e) {
+      if (isNotNullAbortError(e)) throw new QuestCardError('SLOT_LIMIT_EXCEEDED', '并发冲突：卡槽超限或卡片状态已变更，已完整回滚', 409);
+      throw e;
+    }
+
+    return {
+      intentId,
+      roundId: rId,
+      userId: uid,
+      walletKey: wKey,
+      walletAddress,
+      cardIds: ids,
+      cardCount: ids.length,
+      freeCardCount: freeCount,
+      highestTier,
+      totalFaceRaw: totalFace.toString(),
+      baselineStakeRaw: safeBaseline,
+      expiresAt,
+      requiredStakeA9Raw: totalFace.toString(),
+      stakeQueryId: BigInt(`0x${intentId.slice(4)}`).toString(),
+      totalSlotsUsedInRound: usedSlots + ids.length,
+      cardVerified: false,
+      status: 'PENDING',
+      createdAt: nowSec,
+      updatedAt: nowSec,
+    };
+  }
+
+  async cancelStakeIntent({ intentId, userId }, nowSec = Math.floor(Date.now() / 1000)) {
+    await this._releaseExpiredStakeIntents(nowSec);
+    const row = await this.db.prepare('SELECT * FROM quest_card_stake_intents WHERE intent_id = ?').bind(String(intentId || '').trim()).first();
+    if (!row) throw new QuestCardError('INTENT_NOT_FOUND', '未找到对应插卡预登记记录', 404);
+    if (userId && row.user_id !== String(userId)) throw new QuestCardError('FORBIDDEN', '无权取消他人的插卡预登记', 403);
+    const cardIds = JSON.parse(row.card_ids_json || '[]');
+    if (row.status === 'CANCELLED' || row.status === 'EXPIRED') {
+      return { intentId: row.intent_id, status: row.status, cardIds, alreadyCancelled: true };
+    }
+    if (row.status !== 'PENDING') throw new QuestCardError('INVALID_STATE', `intent is ${row.status}`, 409);
+
+    const placeholders = cardIds.map(() => '?').join(',');
+    const stmts = [
+      this.db
+        .prepare("UPDATE quest_card_stake_intents SET status = 'CANCELLED', updated_at = ? WHERE intent_id = ? AND status = 'PENDING' AND signing_prepared_at IS NULL")
+        .bind(nowSec, row.intent_id),
+      this.db
+        .prepare(
+          `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+           VALUES (?, ?, CASE WHEN (SELECT changes()) > 0 THEN 'STAKE_INTENT_CANCEL' ELSE NULL END, ?, ?, ?)`,
+        )
+        .bind(`qce_${randomHex(6)}`, cardIds[0] || null, row.user_id, JSON.stringify({ intentId: row.intent_id }), nowSec),
+      ...(cardIds.length
+        ? [this.db
+            .prepare(`UPDATE quest_cards SET status = 'OWNED', locked_round_id = NULL, updated_at = ? WHERE card_id IN (${placeholders}) AND status = 'LOCKED_IN_ROUND'`)
+            .bind(nowSec, ...cardIds)]
+        : []),
+    ];
+    try {
+      await this.db.batch(stmts);
+    } catch (e) {
+      if (isNotNullAbortError(e)) throw new QuestCardError('INVALID_STATE', '插卡预登记状态已变更，无法取消', 409);
+      throw e;
+    }
+    return { intentId: row.intent_id, status: 'CANCELLED', cardIds, alreadyCancelled: false };
+  }
+
+  async prepareStakeSigning({ intentId, userId, walletAddress }, nowSec) {
+    const result = await this.db.prepare(
+      `UPDATE quest_card_stake_intents SET signing_prepared_at = ?, updated_at = ?
+       WHERE intent_id = ? AND user_id = ? AND wallet_key = ? AND status = 'PENDING'
+         AND signing_prepared_at IS NULL AND expires_at > ? RETURNING expires_at`,
+    ).bind(nowSec, nowSec, intentId, userId, addressKey(walletAddress), nowSec + 30).first();
+    if (!result) {
+      throw new QuestCardError('STAKE_NOT_PREPARABLE', '冲关卡锁仓签名已准备或预登记已失效，请查询原单', 409);
+    }
+    return { intentId, prepared: true, expiresAt: Number(result.expires_at) };
+  }
+
+  async reconcilePreparedStakes(nowSec, { verifyNoPayment } = {}) {
+    if (!this.requireOnchainVerification || !this.stakeDepositVerifier) return;
+    const result = await this.db.prepare(
+      `SELECT intent_id, user_id, wallet_address, round_id, card_ids_json, expires_at, signing_prepared_at, created_at FROM quest_card_stake_intents
+       WHERE status = 'PENDING' AND signing_prepared_at IS NOT NULL AND updated_at <= ?
+       ORDER BY updated_at, intent_id LIMIT 10`,
+    ).bind(nowSec - 30).all();
+    for (const intent of result?.results || []) {
+      try {
+        await this.verifyStakeIntent({ intentId: intent.intent_id }, nowSec);
+      } catch (error) {
+        // Legacy wallet calls had a 300-second signing window.
+        const proofDeadline = Math.max(Number(intent.expires_at), Number(intent.signing_prepared_at) + 300);
+        if (error?.code === 'ONCHAIN_TX_PENDING' && intent.expires_at && nowSec > proofDeadline && verifyNoPayment) {
+          const proof = await verifyNoPayment({
+            senderAddress: intent.wallet_address,
+            minUtime: Number(intent.created_at),
+            expiresAt: proofDeadline,
+          }).catch(() => null);
+          if (proof?.state === 'FINAL_NO_PAYMENT' && Number(proof.coveredThrough) > proofDeadline) {
+            await this._expireUnpaidPreparedStake(intent, nowSec);
+            continue;
+          }
+        }
+
+        await this.db.prepare(
+          "UPDATE quest_card_stake_intents SET updated_at = ? WHERE intent_id = ? AND status = 'PENDING'",
+        ).bind(nowSec, intent.intent_id).run();
+        if (error?.code !== 'ONCHAIN_TX_PENDING') throw error;
+      }
+    }
+  }
+
+  async _expireUnpaidPreparedStake(intent, nowSec) {
+    const ids = JSON.parse(intent.card_ids_json);
+    const placeholders = ids.map(() => '?').join(',');
+    try {
+      await this.db.batch([
+        this.db.prepare(
+          `UPDATE quest_card_stake_intents SET status = 'EXPIRED', updated_at = ?
+           WHERE intent_id = ? AND status = 'PENDING' AND signing_prepared_at = ? AND expires_at <= ?`,
+        ).bind(nowSec, intent.intent_id, intent.signing_prepared_at, nowSec),
+        this.db.prepare(
+          `UPDATE quest_cards SET status = 'OWNED', locked_round_id = NULL, updated_at = ?
+           WHERE changes() = 1 AND card_id IN (${placeholders})
+             AND owner_user_id = ? AND locked_round_id = ? AND status = 'LOCKED_IN_ROUND'`,
+        ).bind(nowSec, ...ids, intent.user_id, intent.round_id),
+        this.db.prepare(
+          `INSERT INTO quest_card_events(event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+           VALUES (?, ?, CASE WHEN changes() = ? THEN 'STAKE_EXPIRED' ELSE NULL END, ?, ?, ?)`,
+        ).bind(`qce_${randomHex(6)}`, ids[0], ids.length, intent.user_id, JSON.stringify({ intentId: intent.intent_id }), nowSec),
+      ]);
+    } catch (error) {
+      if (!isNotNullAbortError(error)) throw error;
+    }
+  }
+
+  async verifyStakeIntent(
+    { intentId, userId, stakeTxHash, onchainStakeRaw },
+    nowSec = Math.floor(Date.now() / 1000),
+  ) {
+    await this._releaseExpiredStakeIntents(nowSec);
+    const row = await this.db.prepare('SELECT * FROM quest_card_stake_intents WHERE intent_id = ?').bind(String(intentId || '').trim()).first();
+    if (!row) throw new QuestCardError('INTENT_NOT_FOUND', '未找到对应插卡预登记记录', 404);
+    if (userId && row.user_id !== String(userId)) throw new QuestCardError('FORBIDDEN', '无权核销他人的插卡记录', 403);
+    const cardIds = JSON.parse(row.card_ids_json);
+    if (row.status === 'VERIFIED') {
+      return {
+        intentId: row.intent_id,
+        roundId: Number(row.round_id),
+        userId: row.user_id,
+        walletKey: row.wallet_key,
+        walletAddress: row.wallet_address,
+        cardIds,
+        cardCount: Number(row.card_count),
+        highestTier: row.highest_tier,
+        totalFaceRaw: row.total_face_raw,
+        stakeTxHash: row.stake_tx_hash,
+        cardVerified: true,
+        status: 'VERIFIED',
+        alreadyVerified: true,
+        grantedDiscountVoucher: null,
+      };
+    }
+    if (row.status !== 'PENDING') throw new QuestCardError('INVALID_STATE', `intent is ${row.status}`, 409);
+
+    let txHashClean = String(stakeTxHash || '').trim();
+    if (this.requireOnchainVerification) {
+      if (typeof this.stakeDepositVerifier !== 'function') {
+        throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '本次锁仓入账核验未配置', 503);
+      }
+      if (row.signing_prepared_at == null) {
+        throw new QuestCardError('STAKE_NOT_PREPARED', '锁仓意图尚未登记签名尝试', 409);
+      }
+      const proof = await this.stakeDepositVerifier({
+        intentId: row.intent_id,
+        walletAddress: row.wallet_address,
+        roundId: Number(row.round_id),
+        amountRaw: row.total_face_raw,
+        createdAt: Number(row.signing_prepared_at),
+        txHashHint: txHashClean || null,
+      });
+      if (!proof?.verified || !proof.txHash) {
+        throw new QuestCardError('ONCHAIN_TX_PENDING', '本次锁仓入账尚未确认', 409);
+      }
+      txHashClean = proof.txHash;
+    } else {
+      if (!txHashClean) throw new QuestCardError('TX_HASH_REQUIRED', 'stakeTxHash required', 400);
+      const paid = parsePositiveBigInt(onchainStakeRaw, 'onchainStakeRaw');
+      if (paid < BigInt(row.total_face_raw)) {
+        throw new QuestCardError('STAKE_AMOUNT_MISMATCH', '链上锁仓金额小于所选冲关卡总额度', 400);
+      }
+    }
+
+    await this._assertTxHashesUnusedD1([txHashClean]);
+
+    const placeholders = cardIds.map(() => '?').join(',');
+    const stmts = [
+      ...this._claimTxHashStmts([txHashClean], 'STAKE_VERIFY', row.intent_id, nowSec),
+      this.db
+        .prepare("UPDATE quest_card_stake_intents SET status = 'VERIFIED', card_verified = 1, stake_tx_hash = ?, updated_at = ? WHERE intent_id = ? AND status = 'PENDING'")
+        .bind(txHashClean, nowSec, row.intent_id),
+      this.db
+        .prepare(
+          `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+           VALUES (?, ?, CASE WHEN (SELECT changes()) > 0 THEN 'STAKE_VERIFIED' ELSE NULL END, ?, ?, ?)`,
+        )
+        .bind(`qce_${randomHex(6)}`, cardIds[0], row.user_id, JSON.stringify({ intentId: row.intent_id, stakeTxHash: txHashClean }), nowSec),
+      this.db
+        .prepare(`UPDATE quest_cards SET status = 'CONSUMED', updated_at = ? WHERE card_id IN (${placeholders}) AND status = 'LOCKED_IN_ROUND'`)
+        .bind(nowSec, ...cardIds),
+    ];
+    try {
+      await this.db.batch(stmts);
+    } catch (e) {
+      if (isUniqueConstraintError(e)) throw new QuestCardError('TX_HASH_ALREADY_USED', '该链上交易哈希已被使用，拒绝重放', 409);
+      if (isNotNullAbortError(e)) throw new QuestCardError('INVALID_STATE', '插卡预登记状态已变更，无法核销', 409);
+      throw e;
+    }
+
+    const slotSum = await this.db
+      .prepare("SELECT COALESCE(SUM(card_count), 0) AS total_slots FROM quest_card_stake_intents WHERE round_id = ? AND user_id = ? AND status = 'VERIFIED'")
+      .bind(Number(row.round_id), row.user_id)
+      .first();
+    let grantedDiscountVoucher = null;
+    if (Number(slotSum?.total_slots || 0) >= MAX_SLOTS_PER_ROUND) {
+      const nextRoundId = Number(row.round_id) + 1;
+      const vid = `qdv_${randomHex(6)}`;
+      const ins = await this.db
+        .prepare(
+          `INSERT OR IGNORE INTO quest_card_discount_vouchers (voucher_id, user_id, valid_round_id, fee_bps, status, used_listing_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'AVAILABLE', NULL, ?, ?)`,
+        )
+        .bind(vid, row.user_id, nextRoundId, MARKET_DISCOUNT_FEE_BPS, nowSec, nowSec)
+        .run();
+      if (ins?.meta?.changes) {
+        grantedDiscountVoucher = {
+          voucherId: vid,
+          userId: row.user_id,
+          validRoundId: nextRoundId,
+          feeBps: MARKET_DISCOUNT_FEE_BPS,
+          status: 'AVAILABLE',
+          usedListingId: null,
+          createdAt: nowSec,
+          updatedAt: nowSec,
+        };
+      }
+    }
+
+    return {
+      intentId: row.intent_id,
+      roundId: Number(row.round_id),
+      userId: row.user_id,
+      walletKey: row.wallet_key,
+      walletAddress: row.wallet_address,
+      cardIds,
+      cardCount: Number(row.card_count),
+      highestTier: row.highest_tier,
+      totalFaceRaw: row.total_face_raw,
+      stakeTxHash: txHashClean,
+      cardVerified: true,
+      status: 'VERIFIED',
+      alreadyVerified: false,
+      eligibleForHighTierDrops: QUEST_CARD_TIERS[row.highest_tier].rank >= 3,
+      grantedDiscountVoucher,
+    };
+  }
+
+  async isWalletCardVerifiedForRound(walletAddress, roundId) {
+    const wKey = addressKey(walletAddress);
+    const res = await this.db
+      .prepare('SELECT highest_tier FROM quest_card_stake_intents WHERE wallet_key = ? AND round_id = ? AND card_verified = 1')
+      .bind(wKey, Number(roundId))
+      .all();
+    const rows = res?.results || [];
+    if (!rows.length) return { verified: false, highestTier: null, eligibleForHighTierDrops: false };
+    let bestTier = rows[0].highest_tier;
+    for (const r of rows) {
+      if (QUEST_CARD_TIERS[r.highest_tier].rank > QUEST_CARD_TIERS[bestTier].rank) bestTier = r.highest_tier;
+    }
+    return { verified: true, highestTier: bestTier, eligibleForHighTierDrops: QUEST_CARD_TIERS[bestTier].rank >= 3 };
+  }
+
+  async createListing(
+    { userId, walletAddress, cardId, askA9Raw },
+    nowSec = Math.floor(Date.now() / 1000),
+  ) {
+    await this._releaseExpiredLocks(nowSec);
+    const uid = String(userId || '').trim();
+    if (!uid || !walletAddress) throw new QuestCardError('BAD_REQUEST', 'userId and walletAddress required', 400);
+    const ask = parsePositiveBigInt(askA9Raw, 'askA9Raw');
+    if (ask < MIN_LISTING_PRICE_RAW) throw new QuestCardError('PRICE_TOO_LOW', '挂单价格不得低于 1 A9', 400);
+
+    const card = await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(String(cardId || '').trim()).first();
+    if (!card) throw new QuestCardError('CARD_NOT_FOUND', '未找到对应冲关卡', 404);
+    if (card.owner_user_id !== uid) throw new QuestCardError('FORBIDDEN', '只能挂售自己持有的冲关卡', 403);
+    if (Number(card.tradable) !== 1) throw new QuestCardError('CARD_NOT_TRADABLE', '新人免费白卡或官方兜底绑定卡不可挂售', 400);
+    if (card.status !== 'OWNED') throw new QuestCardError('CARD_NOT_AVAILABLE', '该冲关卡当前不可挂售', 409);
+
+    const listingId = `qcl_${randomHex(6)}`;
+    const wKey = addressKey(walletAddress);
+    try {
+      await this.db.batch([
+        this.db
+          .prepare("UPDATE quest_cards SET status = 'LISTED', updated_at = ? WHERE card_id = ? AND owner_user_id = ? AND status = 'OWNED' AND tradable = 1")
+          .bind(nowSec, card.card_id, uid),
+        this.db
+          .prepare(
+            `INSERT INTO quest_card_listings (
+               listing_id, card_id, seller_user_id, seller_wallet_key, seller_wallet_address,
+               tier, face_value_raw, ask_a9_raw, fee_bps, status, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN (SELECT changes()) = 1 THEN 'OPEN' ELSE NULL END, ?, ?)`,
+          )
+          .bind(listingId, card.card_id, uid, wKey, walletAddress, card.tier, card.face_value_raw, ask.toString(), MARKET_DEFAULT_FEE_BPS, nowSec, nowSec),
+        this._eventStmt('LIST', card.card_id, uid, { listingId, askA9Raw: ask.toString() }, nowSec),
+      ]);
+    } catch (e) {
+      if (isNotNullAbortError(e)) throw new QuestCardError('CARD_NOT_AVAILABLE', '并发冲突：卡片状态已变更，已完整回滚', 409);
+      throw e;
+    }
+    const row = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(listingId).first();
+    return mapListingRow(row);
+  }
+
+  async cancelListing({ userId, listingId }, nowSec = Math.floor(Date.now() / 1000)) {
+    await this._releaseExpiredLocks(nowSec);
+    const row = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(String(listingId || '').trim()).first();
+    if (!row) throw new QuestCardError('LISTING_NOT_FOUND', '未找到对应挂单', 404);
+    if (row.seller_user_id !== String(userId || '').trim()) throw new QuestCardError('FORBIDDEN', '只能撤销自己的挂单', 403);
+    if (row.status === 'LOCKED') throw new QuestCardError('LISTING_LOCKED', '该挂单已被买家锁定支付中，锁定期内禁止撤单', 409);
+    if (row.status !== 'OPEN') throw new QuestCardError('INVALID_STATE', `listing is ${row.status}`, 409);
+
+    try {
+      await this.db.batch([
+        this.db
+          .prepare("UPDATE quest_card_listings SET status = 'CANCELLED', updated_at = ? WHERE listing_id = ? AND status = 'OPEN'")
+          .bind(nowSec, row.listing_id),
+        this.db
+          .prepare(
+            `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+             VALUES (?, ?, CASE WHEN (SELECT changes()) > 0 THEN 'CANCEL' ELSE NULL END, ?, ?, ?)`,
+          )
+          .bind(`qce_${randomHex(6)}`, row.card_id, row.seller_user_id, JSON.stringify({ listingId: row.listing_id }), nowSec),
+        this.db.prepare("UPDATE quest_cards SET status = 'OWNED', updated_at = ? WHERE card_id = ? AND status = 'LISTED'").bind(nowSec, row.card_id),
+      ]);
+    } catch (e) {
+      if (isNotNullAbortError(e)) throw new QuestCardError('LISTING_LOCKED', '挂单已被锁定或成交，无法撤单', 409);
+      throw e;
+    }
+    const updated = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(row.listing_id).first();
+    return mapListingRow(updated);
+  }
+
+  async updateListingPrice({ userId, listingId, askA9Raw }, nowSec = Math.floor(Date.now() / 1000)) {
+    await this._releaseExpiredLocks(nowSec);
+    const uid = String(userId || '').trim();
+    const row = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(String(listingId || '').trim()).first();
+    if (!row) throw new QuestCardError('LISTING_NOT_FOUND', '未找到对应挂单', 404);
+    if (row.seller_user_id !== uid) throw new QuestCardError('FORBIDDEN', '只能修改自己的挂单价格', 403);
+    if (row.status === 'LOCKED') throw new QuestCardError('LISTING_LOCKED', '该挂单已被买家锁定支付中，锁定期内禁止改价', 409);
+    if (row.status !== 'OPEN') throw new QuestCardError('INVALID_STATE', `listing is ${row.status}`, 409);
+
+    const ask = parsePositiveBigInt(askA9Raw, 'askA9Raw');
+    if (ask < MIN_LISTING_PRICE_RAW) throw new QuestCardError('PRICE_TOO_LOW', '挂单价格不得低于 1 A9', 400);
+    const split = computeMarketSplit(ask, row.fee_bps);
+    const upd = await this.db
+      .prepare(
+        `UPDATE quest_card_listings
+         SET ask_a9_raw = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?, updated_at = ?
+         WHERE listing_id = ? AND seller_user_id = ? AND status = 'OPEN'`,
+      )
+      .bind(ask.toString(), split.sellerNetA9Raw, split.teamFeeA9Raw, nowSec, row.listing_id, uid)
+      .run();
+    if (!upd?.meta?.changes) throw new QuestCardError('LISTING_LOCKED', '挂单已被锁定或成交，无法改价', 409);
+    await this._eventStmt('REPRICE', row.card_id, uid, { listingId: row.listing_id, askA9Raw: ask.toString(), feeBps: split.feeBps }, nowSec).run();
+    const updated = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(row.listing_id).first();
+    return mapListingRow(updated);
+  }
+
+  async listUserMarketOrders({ userId, status = null, limit = 50, offset = 0 } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+    await this._releaseExpiredLocks(nowSec);
+    const uid = String(userId || '').trim();
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
+    const safeOffset = Math.max(0, Math.min(Number.MAX_SAFE_INTEGER - 101, Math.floor(Number(offset) || 0)));
+    const sql = status
+      ? 'SELECT * FROM quest_card_listings WHERE (seller_user_id = ? OR buyer_user_id = ?) AND status = ? ORDER BY created_at DESC, listing_id DESC LIMIT ? OFFSET ?'
+      : 'SELECT * FROM quest_card_listings WHERE seller_user_id = ? OR buyer_user_id = ? ORDER BY created_at DESC, listing_id DESC LIMIT ? OFFSET ?';
+    const binds = status ? [uid, uid, status, safeLimit + 1, safeOffset] : [uid, uid, safeLimit + 1, safeOffset];
+    const res = await this.db.prepare(sql).bind(...binds).all();
+    const items = (res?.results || []).map((r) => ({
+      ...mapListingRow(r),
+      role: r.seller_user_id === uid ? 'seller' : 'buyer',
+    }));
+    return { items: items.slice(0, safeLimit), nextOffset: items.length > safeLimit ? safeOffset + safeLimit : null };
+  }
+
+  /** Batch 5 优化：使用 SQL 索引分页 + SQL GROUP BY 地板价聚合，彻底消除全表拉取进 Worker 内存。 */
+  async listMarketListings({ tier = null, limit = 50, offset = 0, roundId = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+    await this._releaseExpiredLocks(nowSec);
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
+    const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    const filterTier = tier ? normalizeTier(tier) : null;
+
+    const listSql = filterTier
+      ? "SELECT * FROM quest_card_listings WHERE status = 'OPEN' AND tier = ? ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT ? OFFSET ?"
+      : "SELECT * FROM quest_card_listings WHERE status = 'OPEN' ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT ? OFFSET ?";
+    const listBinds = filterTier ? [filterTier, safeLimit, safeOffset] : [safeLimit, safeOffset];
+    const [pageRes, aggRes, tradesRes] = await Promise.all([
+      this.db.prepare(listSql).bind(...listBinds).all(),
+      this.db
+        .prepare("SELECT counts.tier, counts.open_count, (SELECT ask_a9_raw FROM quest_card_listings WHERE status = 'OPEN' AND tier = counts.tier ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT 1) AS floor_raw FROM (SELECT tier, COUNT(*) AS open_count FROM quest_card_listings WHERE status = 'OPEN' GROUP BY tier) counts")
+        .all(),
+      this.db
+        .prepare("SELECT listing_id, tier, ask_a9_raw, updated_at FROM quest_card_listings WHERE status = 'FILLED' ORDER BY updated_at DESC, listing_id DESC LIMIT 120")
+        .all(),
+    ]);
+
+    const filtered = (pageRes?.results || []).map(mapListingRow);
+    const aggMap = new Map();
+    let totalAllOpen = 0;
+    for (const r of (aggRes?.results || [])) {
+      const cnt = Number(r.open_count || 0);
+      totalAllOpen += cnt;
+      aggMap.set(r.tier, { openCount: cnt, floorA9Raw: r.floor_raw ?? null });
+    }
+
+    const floorByTier = {};
+    for (const t of TIER_ORDER) {
+      const stat = aggMap.get(t) || { openCount: 0, floorA9Raw: null };
+      floorByTier[t] = {
+        openCount: stat.openCount,
+        floorA9Raw: stat.floorA9Raw,
+        lowStockPulse: (t === 'T4' || t === 'T5') && stat.openCount > 0 && stat.openCount < 5,
+        officialCapPriceRaw: QUEST_CARD_TIERS[t].officialCapPriceRaw,
+      };
+    }
+
+    const totalOpen = filterTier ? (floorByTier[filterTier]?.openCount || 0) : totalAllOpen;
+    const recentTrades = (tradesRes?.results || []).map((t) => ({
+      listingId: t.listing_id,
+      tier: t.tier,
+      askA9Raw: t.ask_a9_raw,
+      filledAt: Number(t.updated_at),
+    }));
+    const supplyCaps = roundId ? await this.getRoundSupplyStatus(roundId) : null;
+    return {
+      items: filtered,
+      totalOpen,
+      limit: safeLimit,
+      offset: safeOffset,
+      floorByTier,
+      recentTrades: recentTrades.slice(0, 10),
+      tradeHistory: recentTrades,
+      supplyCaps,
+      teamWalletAddress: this.teamWalletAddress,
+    };
+  }
+
+  async lockListingForBuy(
+    { listingId, buyerUserId, buyerWalletAddress, currentRoundId = null },
+    nowSec = Math.floor(Date.now() / 1000),
+  ) {
+    const teamWallet = this._requireTeamWallet();
+    await this._releaseExpiredLocks(nowSec);
+    const uid = String(buyerUserId || '').trim();
+    if (!uid || !buyerWalletAddress) throw new QuestCardError('BAD_REQUEST', 'buyerUserId and buyerWalletAddress required', 400);
+    const row = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(String(listingId || '').trim()).first();
+    if (!row) throw new QuestCardError('LISTING_NOT_FOUND', '未找到对应挂单', 404);
+    if (row.status !== 'OPEN') throw new QuestCardError('LISTING_UNAVAILABLE', '该挂单已被抢先锁定或成交', 409);
+
+    const bKey = addressKey(buyerWalletAddress);
+    if (row.seller_user_id === uid || row.seller_wallet_key === bKey) {
+      throw new QuestCardError('SELF_TRADE_FORBIDDEN', '严禁自买自卖', 400);
+    }
+
+    let feeBps = MARKET_DEFAULT_FEE_BPS;
+    let appliedVoucherId = null;
+    if (currentRoundId) {
+      const vRow = await this.db
+        .prepare("SELECT * FROM quest_card_discount_vouchers WHERE user_id = ? AND valid_round_id = ? AND status = 'AVAILABLE'")
+        .bind(uid, Number(currentRoundId))
+        .first();
+      if (vRow) {
+        feeBps = Number(vRow.fee_bps);
+        appliedVoucherId = vRow.voucher_id;
+      }
+    }
+
+    const split = computeMarketSplit(row.ask_a9_raw, feeBps);
+    const memo = `A9MKT:${row.listing_id}:${randomHex(4)}`;
+    const lockUntil = nowSec + MARKET_LOCK_TTL_SEC;
+
+    // 原子锁单 + 冻结专属折扣券（若券已被并发占用或挂单已被抢锁，整批回滚）
+    const stmts = [];
+    if (appliedVoucherId) {
+      stmts.push(
+        this.db
+          .prepare("UPDATE quest_card_discount_vouchers SET status = 'LOCKED', used_listing_id = ?, updated_at = ? WHERE voucher_id = ? AND status = 'AVAILABLE'")
+          .bind(row.listing_id, nowSec, appliedVoucherId),
+        this.db
+          .prepare(
+            `UPDATE quest_card_listings
+             SET status = CASE WHEN (SELECT changes()) > 0 THEN 'LOCKED' ELSE NULL END,
+                 buyer_user_id = ?, buyer_wallet_key = ?, buyer_wallet_address = ?,
+                 order_memo = ?, fee_bps = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?,
+                 applied_voucher_id = ?, locked_round_id = ?, locked_at = ?, payment_submitted = 0, reconcile_status = NULL,
+                 lock_until = ?, updated_at = ?
+             WHERE listing_id = ? AND status = 'OPEN'`,
+          )
+          .bind(uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, appliedVoucherId, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id),
+      );
+    } else {
+      stmts.push(
+        this.db
+          .prepare(
+            `UPDATE quest_card_listings
+             SET status = 'LOCKED', buyer_user_id = ?, buyer_wallet_key = ?, buyer_wallet_address = ?,
+                 order_memo = ?, fee_bps = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?,
+                 applied_voucher_id = NULL, locked_round_id = ?, locked_at = ?, payment_submitted = 0, reconcile_status = NULL,
+                 lock_until = ?, updated_at = ?
+             WHERE listing_id = ? AND status = 'OPEN'`,
+          )
+          .bind(uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id),
+      );
+    }
+    stmts.push(
+      this.db
+        .prepare(
+          `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+           VALUES (?, ?, CASE WHEN (SELECT changes()) > 0 THEN 'LOCK' ELSE NULL END, ?, ?, ?)`,
+        )
+        .bind(`qce_${randomHex(6)}`, row.card_id, uid, JSON.stringify({ listingId: row.listing_id, memo, lockUntil, feeBps: split.feeBps, appliedVoucherId }), nowSec),
+    );
+
+    try {
+      await this.db.batch(stmts);
+    } catch (e) {
+      if (isNotNullAbortError(e)) throw new QuestCardError('LISTING_UNAVAILABLE', '该挂单已被其他买家抢先锁定或折扣券状态已变更', 409);
+      throw e;
+    }
+
+    const lockedRow = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(row.listing_id).first();
+    return {
+      listing: mapListingRow(lockedRow),
+      appliedVoucherId,
+      frontendCountdownSec: MARKET_FRONTEND_COUNTDOWN_SEC,
+      backendLockSec: MARKET_LOCK_TTL_SEC,
+      dualTransferPlan: {
+        memo,
+        sellerTransfer: { to: row.seller_wallet_address, a9AmountRaw: split.sellerNetA9Raw, memo },
+        teamFeeTransfer: { to: teamWallet, a9AmountRaw: split.teamFeeA9Raw, memo },
+      },
+    };
+  }
+
+  async reconcileExpiredMarketPayments(nowSec, { limit = 10, verifyNoPayment = null } = {}) {
+    if (!this.requireOnchainVerification || !this.onchainTransferVerifier || !this.teamWalletAddress) return [];
+    const result = await this.db.prepare(
+      `SELECT listing_id, buyer_user_id, buyer_wallet_address, seller_wallet_address, seller_net_a9_raw, team_fee_a9_raw, order_memo, locked_at, lock_until, reconcile_status FROM quest_card_listings
+       WHERE status = 'LOCKED' AND lock_until <= ?
+         AND (payment_submitted = 1 OR reconcile_status IN ('PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT'))
+       ORDER BY updated_at, listing_id LIMIT ?`,
+    ).bind(nowSec, Math.min(50, Math.max(1, Number(limit) || 10))).all();
+    const outcomes = [];
+    for (const order of result?.results || []) {
+      try {
+        await this.confirmListingTrade({
+          listingId: order.listing_id,
+          buyerUserId: order.buyer_user_id,
+          memo: order.order_memo,
+        }, nowSec);
+        outcomes.push({ listingId: order.listing_id, status: 'FILLED' });
+      } catch (error) {
+        if (error?.code === 'ONCHAIN_TX_PENDING' && order.reconcile_status === 'PAYMENT_PREPARED_BOUNDED' && typeof verifyNoPayment === 'function') {
+          const proof = await verifyNoPayment({
+            senderAddress: order.buyer_wallet_address,
+            minUtime: Number(order.locked_at),
+            expiresAt: Number(order.lock_until),
+            expectedTransfers: [
+              { destination: order.seller_wallet_address, amountRaw: order.seller_net_a9_raw, memo: order.order_memo },
+              { destination: this.teamWalletAddress, amountRaw: order.team_fee_a9_raw, memo: order.order_memo },
+            ],
+          }).catch(() => null);
+          if (proof?.state === 'FINAL_NO_PAYMENT' && Number(proof.coveredThrough) >= Number(order.lock_until)) {
+            const result = await this.db.prepare(
+              `UPDATE quest_card_listings SET payment_submitted = 0, reconcile_status = NULL, updated_at = ?
+               WHERE listing_id = ? AND status = 'LOCKED' AND order_memo = ?
+                 AND reconcile_status = 'PAYMENT_PREPARED_BOUNDED'`,
+            ).bind(nowSec, order.listing_id, order.order_memo).run();
+            if (result?.meta?.changes === 1) {
+              await this._releaseExpiredLocks(nowSec);
+              outcomes.push({ listingId: order.listing_id, status: 'RELEASED' });
+              continue;
+            }
+          }
+        }
+        // Only authoritative coverage through the payment deadline permits release.
+        await this.db.prepare(
+          "UPDATE quest_card_listings SET updated_at = ? WHERE listing_id = ? AND status = 'LOCKED' AND order_memo = ?",
+        ).bind(nowSec, order.listing_id, order.order_memo).run();
+        outcomes.push({ listingId: order.listing_id, status: error?.code || 'RECONCILIATION_ERROR' });
+      }
+    }
+    return outcomes;
+  }
+
+  async prepareListingPayment({ listingId, buyerUserId, walletAddress, memo }, nowSec) {
+    const result = await this.db.prepare(
+      `UPDATE quest_card_listings
+       SET reconcile_status = 'PAYMENT_PREPARED_BOUNDED', updated_at = ?
+       WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?
+         AND buyer_wallet_key = ? AND order_memo = ? AND lock_until > ?
+         AND payment_submitted = 0 AND reconcile_status IS NULL
+       RETURNING lock_until`,
+    ).bind(nowSec, listingId, buyerUserId, addressKey(walletAddress), memo, nowSec + 30).first();
+    if (!result) {
+      throw new QuestCardError('PAYMENT_NOT_PREPARABLE', '该订单无法发起付款，请查询原单', 409);
+    }
+    return { listingId, prepared: true, expiresAt: Number(result.lock_until) };
+  }
+
+  async confirmListingTrade(
+    { listingId, buyerUserId, txHash, sellerPaidA9Raw, teamFeePaidA9Raw, memo, paymentSubmitted = false },
+    nowSec = Math.floor(Date.now() / 1000),
+  ) {
+    const teamWallet = this._requireTeamWallet();
+    const row = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(String(listingId || '').trim()).first();
+    if (!row) throw new QuestCardError('LISTING_NOT_FOUND', '未找到对应挂单', 404);
+    if (row.status === 'FILLED') return { listing: mapListingRow(row), alreadyFilled: true };
+
+    const uid = String(buyerUserId || '').trim();
+    const alreadySubmitted = Number(row.payment_submitted || 0) === 1;
+    const paymentPrepared = ['PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED'].includes(row.reconcile_status);
+    if (row.status !== 'LOCKED' || row.buyer_user_id !== uid || (row.lock_until && nowSec > Number(row.lock_until) && !alreadySubmitted && !paymentPrepared)) {
+      await this._releaseExpiredLocks(nowSec);
+      await this._eventStmt('REFUND_QUEUE', row.card_id, uid, { listingId: row.listing_id, txHash, reason: 'LOCK_EXPIRED_OR_NOT_OWNER', sellerPaidA9Raw, teamFeePaidA9Raw }, nowSec).run();
+      throw new QuestCardError('LOCK_EXPIRED', '锁单已超时失效，该笔支付已记入异常核对队列', 409);
+    }
+    if (String(memo || '').trim() !== row.order_memo) {
+      throw new QuestCardError('PAYMENT_MEMO_MISMATCH', '支付备注不匹配', 400);
+    }
+
+    if (paymentSubmitted && !alreadySubmitted) {
+      await this.db
+        .prepare("UPDATE quest_card_listings SET payment_submitted = 1, updated_at = ? WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?")
+        .bind(nowSec, row.listing_id, uid)
+        .run();
+    }
+
+    let realTxHash = null;
+    let feeTxHash = null;
+    let txHashesToClaim = [];
+    if (this.requireOnchainVerification) {
+      if (txHash) await this._assertTxHashesUnusedD1([txHash]);
+      let proof;
+      try {
+        proof = await this._requireOnchainTransfers({
+          senderAddress: row.buyer_wallet_address,
+          expectedTransfers: [
+            { destination: row.seller_wallet_address, minAmountRaw: row.seller_net_a9_raw, memo: row.order_memo },
+            { destination: teamWallet, minAmountRaw: row.team_fee_a9_raw, memo: row.order_memo },
+          ],
+          minUtime: Number(row.locked_at || row.created_at),
+        });
+      } catch (e) {
+        if (e?.code === 'PARTIAL_PAYMENT_DETECTED') {
+          await this.db.batch([
+            this.db
+              .prepare("UPDATE quest_card_listings SET payment_submitted = 1, reconcile_status = 'PARTIAL_PAYMENT', updated_at = ? WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?")
+              .bind(nowSec, row.listing_id, uid),
+            this._eventStmt('PARTIAL_PAYMENT_RECONCILE', row.card_id, uid, {
+              listingId: row.listing_id,
+              matchedTransfers: e.matchedTransfers || [],
+              txHashes: e.txHashes || [],
+            }, nowSec),
+          ]);
+        }
+        throw e;
+      }
+      realTxHash = proof.txHash;
+      feeTxHash = proof.feeTxHash || proof.txHash;
+      txHashesToClaim = proof.txHashes;
+      await this._assertTxHashesUnusedD1(txHashesToClaim);
+    } else {
+      if (!String(txHash || '').trim()) throw new QuestCardError('TX_HASH_REQUIRED', 'txHash required', 400);
+      const sPaid = parsePositiveBigInt(sellerPaidA9Raw, 'sellerPaidA9Raw');
+      const tPaid = BigInt(String(teamFeePaidA9Raw ?? '0'));
+      if (sPaid < BigInt(row.seller_net_a9_raw) || tPaid < BigInt(row.team_fee_a9_raw)) {
+        await this._eventStmt('REFUND_QUEUE', row.card_id, uid, { listingId: row.listing_id, txHash, reason: 'UNDERPAID', sellerPaidA9Raw, teamFeePaidA9Raw }, nowSec).run();
+        throw new QuestCardError('PAYMENT_UNDERPAID', '实付 A9 金额不足，已记入异常核对队列', 400);
+      }
+      realTxHash = String(txHash).trim();
+      feeTxHash = realTxHash;
+      txHashesToClaim = [realTxHash];
+      await this._assertTxHashesUnusedD1(txHashesToClaim);
+    }
+
+    // 单批真原子事务：占用全部 txHash + 条件更新挂单 FILLED + 校验 changes() > 0（否则整批回滚） + 过户卡片 + 核销绑定折扣券
+    const stmts = [
+      ...this._claimTxHashStmts(txHashesToClaim, 'MARKET_FILL', row.listing_id, nowSec),
+      this.db
+        .prepare(`UPDATE quest_card_listings SET status = 'FILLED', buy_tx_hash = ?, fee_tx_hash = ?, reconcile_status = NULL, updated_at = ? WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?
+          AND EXISTS (SELECT 1 FROM quest_cards WHERE card_id = quest_card_listings.card_id AND status = 'LISTED' AND owner_user_id = quest_card_listings.seller_user_id)
+          AND (applied_voucher_id IS NULL OR EXISTS (
+            SELECT 1 FROM quest_card_discount_vouchers WHERE voucher_id = quest_card_listings.applied_voucher_id
+              AND status = 'LOCKED' AND used_listing_id = quest_card_listings.listing_id
+          ))`)
+        .bind(realTxHash, feeTxHash, nowSec, row.listing_id, uid),
+      this.db
+        .prepare(
+          `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+           VALUES (?, ?, CASE WHEN (SELECT changes()) > 0 THEN 'FILL' ELSE NULL END, ?, ?, ?)`,
+        )
+        .bind(`qce_${randomHex(6)}`, row.card_id, uid, JSON.stringify({ listingId: row.listing_id, txHash: realTxHash, feeTxHash, askA9Raw: row.ask_a9_raw, teamFeeA9Raw: row.team_fee_a9_raw }), nowSec),
+      this.db
+        .prepare("UPDATE quest_cards SET owner_user_id = ?, owner_wallet_key = ?, status = 'OWNED', updated_at = ? WHERE card_id = ? AND status = 'LISTED'")
+        .bind(row.buyer_user_id, row.buyer_wallet_key, nowSec, row.card_id),
+    ];
+    if (row.applied_voucher_id) {
+      stmts.push(
+        this.db
+          .prepare("UPDATE quest_card_discount_vouchers SET status = 'USED', used_listing_id = ?, updated_at = ? WHERE voucher_id = ? AND status = 'LOCKED' AND used_listing_id = ?")
+          .bind(row.listing_id, nowSec, row.applied_voucher_id, row.listing_id),
+      );
+    }
+
+    try {
+      await this.db.batch(stmts);
+    } catch (e) {
+      if (isUniqueConstraintError(e)) throw new QuestCardError('TX_HASH_ALREADY_USED', '该链上交易哈希已被使用，拒绝重放', 409);
+      if (isNotNullAbortError(e)) throw new QuestCardError('LOCK_EXPIRED', '并发冲突：挂单状态已变更，已完整回滚', 409);
+      throw e;
+    }
+
+    const updatedListing = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(row.listing_id).first();
+    const updatedCard = await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(row.card_id).first();
+    return { listing: mapListingRow(updatedListing), card: mapCardRow(updatedCard), alreadyFilled: false };
+  }
+
+  async buyOfficialCapCard(
+    { userId, walletAddress, tier, txHash, paidA9Raw, memo = null, minUtime = 0, paymentIntent = null },
+    nowSec = Math.floor(Date.now() / 1000),
+  ) {
+    const teamWallet = paymentIntent?.recipient || this._requireTeamWallet();
+    const t = normalizeTier(tier);
+    const spec = QUEST_CARD_TIERS[t];
+    if (!spec.officialCapPriceRaw) {
+      throw new QuestCardError('CAP_VALVE_UNAVAILABLE', `${t} 无官方封顶价兜底通道，请直接在集市购买`, 400);
+    }
+
+    let realTxHash = null;
+    let txHashesToClaim = [];
+    let paidStr = paymentIntent?.amount_raw || spec.officialCapPriceRaw;
+    if (this.requireOnchainVerification) {
+      if (!memo || !new RegExp(`^cap:${t}:\\d+$`).test(String(memo).trim())) {
+        throw new QuestCardError('CAP_MEMO_INVALID', `官方封顶购卡 memo 缺失或格式错误（须为 cap:${t}:<ts>）`, 400);
+      }
+      if (txHash) await this._assertTxHashesUnusedD1([txHash]);
+      const proof = await this._requireOnchainTransfers({
+        senderAddress: walletAddress,
+        expectedTransfers: [{ destination: teamWallet, minAmountRaw: paidStr, memo: String(memo).trim() }],
+        minUtime,
+      });
+      realTxHash = proof.txHash;
+      txHashesToClaim = proof.txHashes;
+      await this._assertTxHashesUnusedD1(txHashesToClaim);
+    } else {
+      const paid = parsePositiveBigInt(paidA9Raw, 'paidA9Raw');
+      if (paid < BigInt(spec.officialCapPriceRaw)) {
+        throw new QuestCardError('PAYMENT_UNDERPAID', `官方封顶价需支付 ${spec.officialCapPriceRaw} raw A9`, 400);
+      }
+      if (!String(txHash || '').trim()) throw new QuestCardError('TX_HASH_REQUIRED', 'txHash required', 400);
+      realTxHash = String(txHash).trim();
+      txHashesToClaim = [realTxHash];
+      paidStr = paid.toString();
+      await this._assertTxHashesUnusedD1(txHashesToClaim);
+    }
+
+    const uid = String(userId || '').trim();
+    const wKey = walletAddress ? addressKey(walletAddress) : null;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const cardId = `qc_${randomHex(6)}`;
+      const serialNo = await this._nextSerial(t);
+      const stmts = [
+        ...this._claimTxHashStmts(txHashesToClaim, 'OFFICIAL_CAP', cardId, nowSec),
+        this.db
+          .prepare(
+            `INSERT INTO quest_cards (
+               card_id, serial_no, owner_user_id, owner_wallet_key, tier, face_value_raw,
+               tradable, fusable, source_kind, source_ref, status, locked_round_id, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 'OFFICIAL_CAP', ?, 'OWNED', NULL, ?, ?)`,
+          )
+          .bind(cardId, serialNo, uid, wKey, t, spec.faceValueRaw, realTxHash, nowSec, nowSec),
+        this._eventStmt('OFFICIAL_CAP', cardId, uid, { tier: t, txHash: realTxHash, paidA9Raw: paidStr, teamWalletAddress: teamWallet }, nowSec),
+      ];
+      if (paymentIntent) stmts.push(...this._completePaidCardIntentStmt(paymentIntent, cardId));
+      try {
+        await this.db.batch(stmts);
+        const row = await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(cardId).first();
+        return { card: mapCardRow(row), paidA9Raw: paidStr, teamWalletAddress: teamWallet };
+      } catch (e) {
+        if (isUniqueConstraintError(e)) {
+          if (/quest_card_used_tx_hashes/i.test(String(e?.message || e))) {
+            throw new QuestCardError('TX_HASH_ALREADY_USED', '该链上交易哈希已被使用，拒绝重放', 409);
+          }
+          if (attempt < 4) continue; // serial collision retry
+        }
+        throw e;
+      }
+    }
+    throw new QuestCardError('SERIAL_ALLOCATION_CONFLICT', '稀缺卡编号并发冲突，请重试', 409);
+  }
+}
