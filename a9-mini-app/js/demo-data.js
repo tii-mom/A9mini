@@ -642,7 +642,7 @@ export function applyDemoInitialState(state) {
     },
     {
       id: 'LD-8814',
-      type: '历史推广返佣（A9）',
+      type: '历史推广账目（只读）',
       source: '好友 UQ...8892 参与',
       amount: '+18,400 A9',
       status: '已到账',

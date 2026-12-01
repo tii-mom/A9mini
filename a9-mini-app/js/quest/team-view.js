@@ -21,6 +21,7 @@ import {
   getBotHandle,
   isBotHandleConfigured,
   getShareRef,
+  openViralPosterSheet,
   normalizeTeamId,
   isValidTeamId,
   LEGACY_TEAM_ID_PATTERN,
@@ -248,6 +249,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
         ? L('战队读取失败', 'Squad unavailable')
         : role === 'none' ? L('尚未加入战队', 'No squad yet') : L('A9 冲关小队', 'A9 Quest Squad'));
     const refCode = getShareRef();
+    const posterReady = Boolean(activeTeamId && /^[A-Z0-9]{6}$/i.test(String(refCode || '')));
     const inviteLink = config.isDemo ? buildStartAppLink('invite', activeTeamId, refCode) : buildWebInviteLink(refCode);
     const shareCopy = activeTeamId
       ? L(
@@ -324,6 +326,8 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <button class="q-btn q-btn-white is-blue q-btn-sm q-grow" id="q-share-invite" type="button" ${inviteLink ? '' : 'disabled'}>${qIcon('share', 15)} ${L('分享邀请', 'Share invite')}</button>
             <button class="q-btn q-btn-glass q-btn-sm q-grow" id="q-copy-invite" type="button" ${inviteLink ? '' : 'disabled'}>${qIcon('copy', 15)} ${L('复制链接', 'Copy link')}</button>
           </div>
+          <button class="q-btn q-btn-red q-btn-sm q-btn-block" id="q-generate-squad-poster" type="button" ${posterReady ? '' : 'disabled'}>${qIcon('share', 15)} ${L('生成招募海报', 'Create Recruitment Poster')}</button>
+          ${activeTeamId && !posterReady ? `<p class="q-team-invite-note">${L('获取服务端 6 位邀请短码后即可生成招募海报。', 'A server-issued 6-character invite code is required to create a poster.')}</p>` : ''}
           ${!inviteLink ? `<p class="q-team-invite-note">${L('验证钱包后即可复制专属邀请链接。', 'Verify your wallet to get your invite link.')}</p>` : ''}
         </section>
 
@@ -347,20 +351,21 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
 
         <section class="q-card" id="team-commission-summary">
           <div class="q-card-h">
-            <h3>${qIcon('gift', 18)} ${L('推广返佣', 'Referral earnings')}</h3>
+            <h3>${qIcon('gift', 18)} ${L('冲关卡返佣', 'Quest Card referrals')}</h3>
             <a class="q-chip q-chip-green" href="#/rewards" style="text-decoration:none;">${L('查看金库', 'View in Vault')} ›</a>
           </div>
           <div class="q-grid2">
             <div class="q-stat">
-              <small>${L('历史推广 A9 余额', 'Historical promo A9 balance')}</small>
+              <small>${L('历史账目（只读）', 'Historical records (read-only)')}</small>
               <b class="q-num">${escapeHtml(promoDisplay)}</b>
             </div>
             <div class="q-stat">
-              <small>${L('通关返佣记录', 'Pass referral records')}</small>
+              <small>${L('冲关卡返佣记录', 'Quest Card referral records')}</small>
               <b class="q-num">${refCount === null ? '—' : fmtIntOrDash(refCount)}</b>
-              <a class="q-small" href="#/team/invite">${L('查看明细', 'View details')}</a>
+              <a class="q-small" href="#/rewards">${L('查看记录', 'View records')}</a>
             </div>
           </div>
+          <p class="q-small q-muted">${L('当前购箱、助力与通关奖励均以冲关卡发放，直接进入金库。', 'Current chest, assist, and pass rewards are issued as Quest Cards directly to your Vault.')}</p>
         </section>
 
         <section class="q-card" id="q-captain-tg-card">
@@ -430,6 +435,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             const rewardText = formatQuestCardReward(ch.rewardCards) || L('冲关卡奖励待同步', 'Card reward awaiting sync');
             const curA = finiteOrNull(ch.currentAssists);
             const reqA = finiteOrNull(ch.requiredAssists);
+            const remainingAssists = curA !== null && reqA !== null ? Math.max(0, reqA - curA) : null;
             const minVolGram = rawToA9(ch.minVolumeNano) ?? finiteOrNull(ch.minVolumeGram);
             const curVolGram = rawToA9(ch.currentVolumeNano) ?? finiteOrNull(ch.currentVolumeGram);
             const minTg = finiteOrNull(ch.minTgMembers);
@@ -465,6 +471,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
                         : `<span class="q-chip">${chestId && status !== 'LOCKED' ? L('进行中', 'In progress') : L('未解锁', 'Locked')}</span>`}
                   </div>
                   ${requirements ? `<div class="q-team-requirements">${requirements}</div>` : reqA === 0 ? `<p class="q-team-rung-note q-small q-muted">${L('免助力', 'No assists required')}</p>` : ''}
+                  ${chestId && !isDone && remainingAssists !== null && remainingAssists > 0 ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm q-btn-block" data-q-assist-poster="${escapeHtml(chestId)}" data-q-assist-remaining="${remainingAssists}" data-q-assist-progress="${reqA > 0 ? Math.max(0, Math.min(100, (curA / reqA) * 100)) : ''}">${L('生成好友助力海报', 'Create Friend Assist Poster')}</button>` : ''}
                 </div>
               </div>
             `;
@@ -638,6 +645,23 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
         else copyText(inviteLink, L('邀请链接已复制', 'Invite link copied'));
       };
     }
+
+    const squadPosterBtn = root.querySelector('#q-generate-squad-poster');
+    if (squadPosterBtn) squadPosterBtn.onclick = () => void openViralPosterSheet({
+      type: 'squad',
+      context: { teamId: activeTeamId, teamName, memberCount: finiteOrNull(squadMemberCount) },
+    });
+
+    root.querySelectorAll('[data-q-assist-poster]').forEach((btn) => {
+      btn.onclick = () => void openViralPosterSheet({
+        type: 'assist',
+        context: {
+          chestId: btn.dataset.qAssistPoster,
+          remainingFriends: Number(btn.dataset.qAssistRemaining),
+          progressPct: btn.dataset.qAssistProgress === '' ? null : Number(btn.dataset.qAssistProgress),
+        },
+      });
+    });
 
     const tierTabs = [...root.querySelectorAll('[data-q-tier-tab]')];
     tierTabs.forEach((btn, i) => {

@@ -595,6 +595,231 @@ export function renderScenarioPoster(canvas, scenario = 'push', extra = {}) {
   });
 }
 
+export const VIRAL_POSTER_SCENES = Object.freeze(['chest', 'round', 'assist', 'squad']);
+export const VIRAL_POSTER_SIZE = Object.freeze({ width: 1080, height: 1920 });
+
+function safePosterValue(value, max = 120) {
+  return String(value ?? '').replace(/\p{Extended_Pictographic}/gu, '').replace(/[\u0000-\u001f\u007f\u200d\ufe0e\ufe0f]/g, '').trim().slice(0, max);
+}
+
+export function buildViralPosterUrl(type, { ref, chestId, roundId, teamId } = {}) {
+  if (!VIRAL_POSTER_SCENES.includes(type) || !/^[A-Z0-9]{6}$/i.test(String(ref || ''))) return '';
+  if (type === 'assist' && !chestId) return '';
+  if (type === 'round' && (roundId === null || roundId === undefined || roundId === '')) return '';
+  if (type === 'squad' && !teamId) return '';
+  const url = new URL('https://app.a9.lat/');
+  url.searchParams.set('ref', String(ref).toUpperCase());
+  url.searchParams.set('from', type);
+  if (type === 'assist' && chestId) url.searchParams.set('chest', safePosterValue(chestId, 80));
+  if (type === 'round' && roundId !== null && roundId !== undefined) url.searchParams.set('round', safePosterValue(roundId, 24));
+  if (type === 'squad' && teamId) url.searchParams.set('team', safePosterValue(teamId, 48));
+  return url.href;
+}
+
+function posterA9Value({ raw, value } = {}) {
+  if (/^\d+$/.test(String(raw ?? ''))) {
+    const amount = BigInt(raw);
+    const whole = amount / 1_000_000_000n;
+    const fraction = (amount % 1_000_000_000n).toString().padStart(9, '0').replace(/0+$/, '');
+    return `${whole.toLocaleString('en-US')}${fraction ? `.${fraction}` : ''} A9`;
+  }
+  if (Number.isFinite(Number(value)) && value !== null && value !== undefined && value !== '') {
+    return `${Number(value).toLocaleString('en-US', { maximumFractionDigits: 9 })} A9`;
+  }
+  return L('待核验', 'Pending verification');
+}
+
+function posterRoundedRect(ctx, x, y, w, h, radius, fill, stroke = null, lineWidth = 1) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, radius);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = lineWidth;
+    ctx.stroke();
+  }
+}
+
+function posterText(ctx, text, x, y, maxWidth, size, color, weight = 800, family = 'system-ui, sans-serif') {
+  const value = safePosterValue(text, 200);
+  let fontSize = size;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = color;
+  ctx.font = `${weight} ${fontSize}px ${family}`;
+  while (fontSize > 26 && ctx.measureText(value).width > maxWidth) {
+    fontSize -= 2;
+    ctx.font = `${weight} ${fontSize}px ${family}`;
+  }
+  ctx.fillText(value, x, y, maxWidth);
+}
+
+function posterWrappedText(ctx, text, x, y, maxWidth, lineHeight, maxLines, size, color, weight = 700) {
+  const chars = Array.from(safePosterValue(text, 240));
+  const lines = [];
+  let line = '';
+  ctx.font = `${weight} ${size}px system-ui, sans-serif`;
+  for (const char of chars) {
+    const candidate = line + char;
+    if (line && ctx.measureText(candidate).width > maxWidth) {
+      lines.push(line.trim());
+      line = char.trimStart();
+    } else {
+      line = candidate;
+    }
+  }
+  if (line) lines.push(line.trim());
+  lines.slice(0, maxLines).forEach((row, index) => {
+    posterText(ctx, row, x, y + index * lineHeight, maxWidth, size, color, weight);
+  });
+  return Math.min(lines.length, maxLines);
+}
+
+function drawWebQrMatrix(ctx, x, y, size, url) {
+  const code = qrcode(0, 'M');
+  code.addData(url);
+  code.make();
+  const count = code.getModuleCount();
+  const pad = 18;
+  const step = (size - pad * 2) / count;
+  posterRoundedRect(ctx, x, y, size, size, 18, '#FFFFFF', '#D8DCE5', 2);
+  ctx.fillStyle = '#15161A';
+  for (let row = 0; row < count; row += 1) {
+    for (let col = 0; col < count; col += 1) {
+      if (code.isDark(row, col)) {
+        ctx.fillRect(x + pad + col * step, y + pad + row * step, Math.ceil(step), Math.ceil(step));
+      }
+    }
+  }
+}
+
+function drawViralPosterFooter(ctx, type, context, ref, url) {
+  const y = 1436;
+  ctx.save();
+  ctx.strokeStyle = '#C9CED8';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([12, 11]);
+  ctx.beginPath();
+  ctx.moveTo(88, y);
+  ctx.lineTo(992, y);
+  ctx.stroke();
+  ctx.restore();
+  posterRoundedRect(ctx, 64, 1454, 952, 396, 26, '#FFFFFF', '#D4D8E0', 2);
+  ctx.fillStyle = '#F4F5F8';
+  ctx.beginPath();
+  ctx.arc(64, y, 20, -Math.PI / 2, Math.PI / 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(1016, y, 20, Math.PI / 2, Math.PI * 1.5);
+  ctx.fill();
+
+  posterText(ctx, ref, 108, 1555, 550, 76, '#15161A', 900, 'ui-monospace, SFMono-Regular, monospace');
+  posterText(ctx, L('邀请短码', 'Invite code'), 112, 1602, 500, 28, '#6A707B', 700);
+  const actions = {
+    chest: L('微信扫码 → 右上角浏览器打开 · 领新人体验箱', 'Scan in WeChat, open in browser, and get a starter chest'),
+    round: L('扫码围观本轮链上战报 · 加入下一轮头矿 6H', 'Scan to view this round report and join the next First 6H'),
+    assist: L('扫码帮忙拆箱 · 也可领取自己的新人起始箱', 'Scan to help open the chest and get your own starter chest'),
+    squad: L('扫码一键入队 · 邀请码：', 'Scan to join the squad · Invite code:') + ref,
+  };
+  posterWrappedText(ctx, actions[type], 110, 1680, 560, 44, 3, 30, '#15161A', 800);
+  if (url) drawWebQrMatrix(ctx, 730, 1518, 248, url);
+  ctx.fillStyle = '#69707B';
+  ctx.font = '600 20px ui-monospace, SFMono-Regular, monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(type.toUpperCase(), 854, 1798);
+  ctx.textAlign = 'left';
+}
+
+export function renderViralPoster(canvas, type, context = {}) {
+  if (!canvas || !VIRAL_POSTER_SCENES.includes(type)) return null;
+  const ref = String(context.ref || getShareRef()).trim().toUpperCase();
+  if (!/^[A-Z0-9]{6}$/.test(ref)) return null;
+  const url = buildViralPosterUrl(type, { ...context, ref });
+  if (!url) return null;
+  const width = VIRAL_POSTER_SIZE.width;
+  const height = VIRAL_POSTER_SIZE.height;
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.textBaseline = 'alphabetic';
+
+  const isDemo = Boolean(config.isDemo);
+  const ink = '#15161A';
+  const red = '#E60012';
+  const green = '#00A859';
+  const white = '#FFFFFF';
+  ctx.fillStyle = type === 'round' ? ink : type === 'assist' ? '#F4F5F8' : red;
+  ctx.fillRect(0, 0, width, height);
+  posterRoundedRect(ctx, 42, 42, 996, 1836, 48, type === 'round' ? ink : (type === 'assist' ? '#F4F5F8' : red), type === 'round' ? '#303239' : (type === 'assist' ? '#D9DDE5' : '#A9000D'), 10);
+
+  if (type === 'chest') {
+    posterRoundedRect(ctx, 82, 84, 916, 1290, 36, white, '#C9CED8', 3);
+    posterRoundedRect(ctx, 82, 84, 916, 176, [36, 36, 0, 0], red);
+    posterText(ctx, isDemo ? L('本地演示 · 非链上资产', 'LOCAL DEMO · NOT ON-CHAIN') : L('A9 宝箱直发 · 链上可验', 'A9 CHEST DIRECT · ON-CHAIN'), 124, 162, 820, 38, white, 900);
+    posterText(ctx, L('本次实际到账', 'ACTUALLY RECEIVED'), 128, 410, 820, 36, '#626873', 800);
+    posterText(ctx, posterA9Value({ raw: context.totalA9Raw, value: context.totalA9 }), 124, 548, 836, 96, red, 900, 'ui-monospace, SFMono-Regular, monospace');
+    posterRoundedRect(ctx, 124, 662, 832, 332, 24, '#F4F5F8', '#E1E4EA', 2);
+    posterText(ctx, L('获赠冲关卡', 'QUEST CARDS'), 160, 742, 740, 30, '#6A707B', 800);
+    posterWrappedText(ctx, context.cardReward || L('奖励待核验', 'Reward pending verification'), 160, 826, 740, 62, 3, 48, ink, 900);
+    posterText(ctx, safePosterValue(context.tierLabel || L('新人体验箱', 'Starter Chest'), 80), 160, 956, 740, 28, '#6A707B', 700);
+    posterText(ctx, L('微信扫码 → 右上角浏览器打开 · 领你的新人体验箱', 'Scan in WeChat, open in browser, and get a starter chest'), 112, 1250, 848, 34, ink, 800);
+  } else if (type === 'round') {
+    posterRoundedRect(ctx, 82, 84, 916, 1290, 36, white, '#42444B', 3);
+    posterRoundedRect(ctx, 116, 124, 848, 164, 26, green);
+    const roundId = safePosterValue(context.roundId || '—', 24);
+    posterText(ctx, L(`第 ${roundId} 轮 · 通关 PASS`, `ROUND ${roundId} · PASS`), 154, 226, 772, 58, white, 900);
+    posterText(ctx, posterA9Value({ raw: context.rewardA9Raw, value: context.rewardA9 }), 124, 528, 836, 94, ink, 900, 'ui-monospace, SFMono-Regular, monospace');
+    posterText(ctx, L('本轮实得 A9', 'ACTUAL REWARD THIS ROUND'), 128, 404, 830, 34, '#626873', 800);
+    posterRoundedRect(ctx, 124, 676, 832, 206, 24, '#F4F5F8', '#DFE3E8', 2);
+    const segments = context.qualifiedSegments !== null && context.qualifiedSegments !== undefined && Number.isSafeInteger(Number(context.qualifiedSegments))
+      ? `${Number(context.qualifiedSegments)}/12`
+      : L('待核验', 'Pending verification');
+    posterText(ctx, L(`实际达标段数 ${segments}`, `QUALIFIED PERIODS ${segments}`), 160, 758, 750, 38, green, 900);
+    posterWrappedText(ctx, L('100% 本金已退 · 20% 奖金秒提 + 14 天逐秒解锁', '100% principal returned · 20% reward instant + 14-day per-second unlock'), 128, 998, 816, 52, 3, 34, ink, 800);
+    if (isDemo) posterText(ctx, L('本地演示 · 非链上结算', 'LOCAL DEMO · NOT ON-CHAIN'), 128, 1230, 820, 30, red, 800);
+  } else if (type === 'assist') {
+    posterRoundedRect(ctx, 82, 84, 916, 1290, 36, white, '#D9DDE5', 3);
+    posterRoundedRect(ctx, 118, 122, 844, 112, 26, '#F5A623');
+    const remaining = context.remainingFriends !== null && context.remainingFriends !== undefined && Number.isSafeInteger(Number(context.remainingFriends)) && Number(context.remainingFriends) >= 0
+      ? Number(context.remainingFriends).toLocaleString('en-US')
+      : L('待同步', 'Syncing');
+    posterText(ctx, L(`免费宝箱 · 还差 ${remaining} 位好友`, `FREE CHEST · ${remaining} FRIENDS TO GO`), 154, 194, 772, 40, ink, 900);
+    posterWrappedText(ctx, L('帮我点一下，一起领冲关卡', 'Help me open this chest and get Quest Cards'), 126, 424, 828, 84, 3, 68, ink, 900);
+    posterWrappedText(ctx, L('无需买币，连上活跃 TON 钱包 10 秒帮拆，你也能领自己的新人起始箱', 'No purchase needed. Connect an active TON wallet for 10 seconds to help; you can get your own starter chest too.'), 132, 684, 810, 52, 5, 34, '#555C67', 700);
+    posterRoundedRect(ctx, 132, 1024, 804, 54, 27, '#F6E7C8');
+    posterRoundedRect(ctx, 132, 1024, Math.min(804, Math.max(0, 804 * (Number(context.progressPct) || 0) / 100)), 54, 27, '#F5A623');
+    posterText(ctx, isDemo ? L('本地演示助力进度', 'LOCAL DEMO ASSIST PROGRESS') : L('好友助力进度', 'FRIEND ASSIST PROGRESS'), 132, 1160, 804, 34, '#8A5B0A', 800);
+  } else {
+    ctx.fillStyle = red;
+    ctx.fillRect(42, 42, 496, 1836);
+    ctx.fillStyle = white;
+    ctx.fillRect(538, 42, 500, 1836);
+    posterRoundedRect(ctx, 82, 84, 916, 1290, 36, white, '#C9CED8', 3);
+    posterRoundedRect(ctx, 112, 122, 856, 112, 24, red);
+    posterText(ctx, L('A9 冲关战队 · 招募同行', 'A9 QUEST SQUAD · RECRUITING'), 148, 194, 786, 40, white, 900);
+    const name = safePosterValue(context.teamName || L('A9 冲关战队', 'A9 Quest Squad'), 48);
+    posterWrappedText(ctx, L(`加入 ${name}，一起冲关分奖池`, `Join ${name} and share the Quest prize pool`), 126, 414, 828, 80, 3, 64, ink, 900);
+    const memberCount = context.memberCount !== null && context.memberCount !== undefined && Number.isSafeInteger(Number(context.memberCount)) && Number(context.memberCount) >= 0
+      ? Number(context.memberCount).toLocaleString('en-US')
+      : '—';
+    posterText(ctx, isDemo ? L(`演示人数 ${memberCount}`, `DEMO MEMBERS ${memberCount}`) : L(`当前人数 ${memberCount}`, `CURRENT MEMBERS ${memberCount}`), 132, 620, 804, 34, '#626873', 800);
+    const benefits = [
+      L('无 VPN 网页直连', 'Web access without VPN'),
+      L('纯钱包零注册', 'Wallet only, no registration'),
+      L('好友通关与购箱同享冲关卡返佣', 'Quest Card referrals for friend passes and chest orders'),
+    ];
+    benefits.forEach((benefit, index) => {
+      const y = 760 + index * 154;
+      posterRoundedRect(ctx, 132, y - 54, 804, 108, 20, index === 0 ? '#F4F5F8' : '#FFF2F3', '#E3E5EA', 2);
+      posterText(ctx, benefit, 164, y + 12, 742, 32, index === 0 ? ink : red, 800);
+    });
+  }
+
+  drawViralPosterFooter(ctx, type, context, ref, url);
+  return { type, width, height, ref, url };
+}
+
 export function downloadPosterPng(canvas, filename = 'A9-Poster.png') {
   if (!canvas) return;
   const link = document.createElement('a');

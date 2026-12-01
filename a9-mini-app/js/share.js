@@ -400,6 +400,44 @@ export function triggerStoryShare({ canvas, type = 'round', id = '1', text = '',
   }
 }
 
+export async function openViralPosterSheet({ type = 'chest', context = {} } = {}) {
+  const { buildViralPosterUrl, downloadPosterPng, renderViralPoster } = await import('./poster.js');
+  const ref = String(context.ref || getShareRef()).toUpperCase();
+  if (!/^[A-Z0-9]{6}$/.test(ref)) {
+    showToast(L('验证钱包后才能生成 6 位邀请短码', 'Verify your wallet to generate a 6-character invite code'), 'amber');
+    return { available: false, reason: 'MISSING_REF' };
+  }
+  const url = buildViralPosterUrl(type, { ...context, ref });
+  if (!url) {
+    showToast(L('海报链接参数待核验', 'Poster link parameters need verification'), 'amber');
+    return { available: false, reason: 'INVALID_SCENE' };
+  }
+
+  openModal(`
+    <div class="sheet-handle"></div>
+    <div class="row-between">
+      <div class="card-title">${icon('share', 15, 'text-red')} ${L('生成裂变海报', 'Create Share Poster')}</div>
+      <button class="icon-btn" id="q-viral-poster-close" type="button" aria-label="${L('关闭', 'Close')}">${icon('x', 15)}</button>
+    </div>
+    <canvas class="poster-canvas q-viral-poster-canvas" id="q-viral-poster-canvas" width="1080" height="1920" aria-label="${L('1080 × 1920 裂变海报预览', '1080 × 1920 share poster preview')}"></canvas>
+    <div class="q-small mono q-viral-poster-url" id="q-viral-poster-url">${escapeHtml(url)}</div>
+    <div class="q-btn-row">
+      <button class="q-btn q-btn-red q-grow" id="q-viral-poster-download" type="button">${icon('download', 15)} ${L('下载 PNG', 'Download PNG')}</button>
+      <button class="q-btn q-btn-ghost q-grow" id="q-viral-poster-copy" type="button">${icon('copy', 15)} ${L('复制短链', 'Copy link')}</button>
+    </div>
+  `);
+
+  const canvas = document.getElementById('q-viral-poster-canvas');
+  const output = renderViralPoster(canvas, type, { ...context, ref });
+  const closeBtn = document.getElementById('q-viral-poster-close');
+  if (closeBtn) closeBtn.onclick = closeModal;
+  const downloadBtn = document.getElementById('q-viral-poster-download');
+  if (downloadBtn && output) downloadBtn.onclick = () => downloadPosterPng(canvas, `A9-${type}-${ref}.png`);
+  const copyBtn = document.getElementById('q-viral-poster-copy');
+  if (copyBtn) copyBtn.onclick = () => copyText(url, L('海报短链已复制', 'Poster link copied'));
+  return output ? { available: true, output } : { available: false, reason: 'RENDER_FAILED' };
+}
+
 /** 将时间戳格式化为公开分享卡可读的截止时刻（缺失返回 null，UI 显示“待确认”）。 */
 export function formatShareSnapshotTime(ts) {
   const n = Number(ts);

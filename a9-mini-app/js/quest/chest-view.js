@@ -18,6 +18,7 @@ import { L } from '../i18n.js';
 import { tonConnect, canonicalWalletKey, LIVE_READONLY_REASON } from '../tonconnect.js';
 import { pendingTxManager } from '../tx-ux.js';
 import { deriveRoundUiState } from '../round-state.js';
+import { openViralPosterSheet } from '../share.js';
 import {
   PROTOCOL_SPECS,
   serverNowMs,
@@ -52,6 +53,19 @@ const confirmedUnsentOrders = new Map();
 
 export function isExplicitWalletRejection(err) {
   return err?.code === 'USER_REJECTED';
+}
+
+export function isFixedA9ChestSku(sku) {
+  const baseA9 = finiteOrNull(sku?.baseA9);
+  const maxBoostA9 = finiteOrNull(sku?.maxBoostA9);
+  const maxA9Provided = sku?.maxA9 !== null && sku?.maxA9 !== undefined && sku?.maxA9 !== '';
+  const maxA9 = maxA9Provided ? finiteOrNull(sku.maxA9) : null;
+  return baseA9 !== null && baseA9 > 0 && maxBoostA9 === 0 && (!maxA9Provided || maxA9 === baseA9);
+}
+
+export function validateFixedA9ChestCatalog(skus) {
+  if (!Array.isArray(skus) || skus.some((sku) => !isFixedA9ChestSku(sku))) return [];
+  return skus;
 }
 
 export function evaluatePresaleOrderResume({
@@ -327,7 +341,7 @@ function fmtOrdersSyncClock(tsMs) {
 let activeTheaterDismiss = null;
 
 /** 打开全屏开箱剧场（仅在 Demo 模拟完成或 Live 服务端 COMPLETED 拿到真实结算后调用）。 */
-export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, bonusA9 = 0, settlement = null, cardReward = '', showWalletPayout = false, label = '', note = '', remainingCount = 0, secondaryAction = null, onClose = null, onDismissAll = null } = {}) {
+export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, bonusA9 = 0, settlement = null, cardReward = '', showWalletPayout = false, label = '', note = '', remainingCount = 0, primaryAction = null, secondaryAction = null, onClose = null, onDismissAll = null } = {}) {
   if (typeof document === 'undefined') return;
   if (typeof activeTheaterDismiss === 'function') {
     activeTheaterDismiss({ silent: true });
@@ -363,10 +377,10 @@ export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, b
       <div class="q-th-amount">${escapeHtml(showWalletPayout ? amountText : cardReward || amountText)}</div>
       ${cardReward && showWalletPayout ? `<div class="q-th-split">${L('冲关卡入金库', 'Quest Cards to Vault')} · ${escapeHtml(cardReward)}</div>` : ''}
       ${cardReward ? '' : `<div class="q-th-split">${hasBonus
-        ? L(`保底 ${baseText} + 随机加赠 ${bonusText}`, `Base ${baseText} + Bonus ${bonusText}`)
+        ? L(`基础额度 ${baseText} + 额外到账 ${bonusText}`, `Base amount ${baseText} + additional payout ${bonusText}`)
         : L('固定奖励', 'Fixed reward')}</div>`}
-      <div class="q-th-note">${escapeHtml(note || L('保底与随机加赠已合并为一笔直发你的钱包。', 'Base + bonus settled straight to your wallet.'))}</div>
-      <button class="q-btn q-btn-white q-btn-block" id="q-theater-close" type="button">${qIcon('check', 18, 3)} ${rem > 0 ? L(`收下 · 还有 ${rem} 个`, `Collect · ${rem} more`) : L('收下', 'Collect')}</button>
+      <div class="q-th-note">${escapeHtml(note || L('A9 已直发你的钱包，冲关卡已发进金库。', 'A9 was sent to your wallet and Quest Cards were sent to your Vault.'))}</div>
+      <button class="q-btn q-btn-white q-btn-block" id="q-theater-close" type="button">${qIcon('check', 18, 3)} ${rem > 0 ? L(`收下 · 还有 ${rem} 个`, `Collect · ${rem} more`) : escapeHtml(primaryAction?.label || L('收下', 'Collect'))}</button>
       ${secondaryAction?.label ? `<button class="q-btn q-btn-glass q-btn-block" id="q-theater-secondary" type="button" style="margin-top:8px;">${escapeHtml(secondaryAction.label)}</button>` : ''}
     </div>
   `;
@@ -425,7 +439,10 @@ export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, b
   if (reduced) reveal();
   else revealTimer = setTimeout(reveal, 700);
   const closeBtn = el.querySelector('#q-theater-close');
-  if (closeBtn) closeBtn.onclick = () => closeTheater();
+  if (closeBtn) closeBtn.onclick = () => {
+    closeTheater();
+    if (rem === 0 && typeof primaryAction?.onClick === 'function') primaryAction.onClick();
+  };
   const secBtn = el.querySelector('#q-theater-secondary');
   if (secBtn && typeof secondaryAction?.onClick === 'function') {
     secBtn.onclick = () => {
@@ -440,6 +457,11 @@ export function showFreeChestReward(receipt) {
   const cards = receipt?.issuedCards ?? receipt?.cards;
   if (dest === 'QUEST_CARDS' || (Array.isArray(cards) && cards.length > 0)) {
     const cardReward = formatQuestCardReward(cards);
+    const rewardRaw = /^\d+$/.test(String(receipt?.totalA9Raw ?? receipt?.rewardA9Raw ?? ''))
+      ? String(receipt.totalA9Raw ?? receipt.rewardA9Raw)
+      : null;
+    const parsedRewardA9 = rewardRaw === null ? null : rawToA9(rewardRaw);
+    const rewardA9 = parsedRewardA9 !== null && parsedRewardA9 > 0 ? parsedRewardA9 : null;
     if (!cardReward) {
       showToast(L('开箱结果待同步，请刷新宝箱记录', 'Reward pending. Refresh chest history.'), 'amber');
       return;
@@ -447,11 +469,21 @@ export function showFreeChestReward(receipt) {
     openQuestChestTheater({
       tier: receipt.chest?.tier || 'bronze',
       title: L('任务宝箱', 'Task Chest'),
+      baseA9: rewardA9 ?? 0,
       cardReward,
+      showWalletPayout: rewardA9 !== null,
       label: L('冲关卡直入金库', 'Quest Cards to Vault'),
       note: cards.some((card) => card.tradable === true)
         ? L('可用于冲关锁仓。可交易卡也可去市场卖出。', 'Use the cards for staking. Tradable cards can also be sold on the Market.')
         : L('绑定卡可用于冲关锁仓。', 'Bound cards can be used for staking.'),
+      primaryAction: {
+        label: L('马上用刚领的卡去冲关', 'Use the cards I just received'),
+        onClick: () => { if (typeof window !== 'undefined') window.location.hash = '#/round?action=stake'; },
+      },
+      secondaryAction: {
+        label: L('晒出开箱海报（赚好友返佣）', 'Share the chest poster (earn card referrals)'),
+        onClick: () => void openViralPosterSheet({ type: 'chest', context: { totalA9Raw: rewardRaw, cardReward, tierLabel: receipt.chest?.name || receipt.chest?.tier } }),
+      },
     });
     return;
   }
@@ -468,13 +500,13 @@ export function showFreeChestReward(receipt) {
     label: directWallet
       ? L('已直发钱包', 'Sent to wallet')
       : pending
-        ? L('历史待激活 A9（只读）', 'Historical pending A9 (read-only)')
-        : L('历史推广奖励', 'Historical promo reward'),
+        ? L('历史待核验奖励（只读）', 'Historical reward pending verification (read-only)')
+        : L('历史奖励（只读）', 'Historical reward (read-only)'),
     note: directWallet
       ? L('奖励已直发至你的钱包。', 'Reward sent directly to your wallet.')
       : pending
         ? L('这笔旧奖励保留在历史记录中。', 'This legacy reward is retained in history.')
-        : L('可在历史推广 A9 记录中核对本次奖励。', 'Find this reward in your historical promo A9 records.'),
+        : L('这笔历史账目仅供核对，当前奖励以冲关卡发放并进入金库。', 'This historical record is for reference. Current rewards issue Quest Cards to your Vault.'),
   });
 }
 
@@ -499,6 +531,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
   const isLive = !config.isDemo;
   const fromStake = String(query?.from || '').trim().toLowerCase() === 'stake';
   const rawTab = String(query?.tab || '').trim().toLowerCase();
+  const initialSkuId = String(query?.sku || query?.skuId || '').trim();
   let activeSubTab = rawTab === 'cards' ? 'cards' : rawTab === 'fuse' ? 'fuse' : 'mall';
   let marketInitialTier = /^T[1-5]$/.test(String(query?.tier || '').toUpperCase())
     ? String(query.tier).toUpperCase()
@@ -513,11 +546,8 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     else if (typeof window !== 'undefined') window.location.hash = '#/round?action=stake';
   };
   const buildReturnToStakeAction = () => {
-    const stageUi = deriveRoundUiState({ detail: store.state.round, user: store.state.user, serverNowMs: serverNowMs() });
-    if (!fromStake && stageUi.stage !== 'stake') return null;
-    const rid = finiteOrNull(store.state.round?.currentRound);
     return {
-      label: rid !== null ? L(`去第 ${rid} 关锁仓参赛 ›`, `Lock for Stage ${rid} ›`) : L('去冲关锁仓参赛 ›', 'Lock for Stage ›'),
+      label: L('马上用刚领的卡去冲关', 'Use the cards I just received'),
       onClick: () => {
         revealQueue.length = 0;
         theaterOpen = false;
@@ -525,6 +555,13 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
       },
     };
   };
+  const buildChestPosterAction = (settlement, title, cardReward = '', totalA9 = null) => ({
+    label: L('晒出开箱海报（赚好友返佣）', 'Share the chest poster (earn card referrals)'),
+    onClick: () => void openViralPosterSheet({
+      type: 'chest',
+      context: { totalA9Raw: settlement?.totalA9Raw, totalA9, cardReward, tierLabel: title },
+    }),
+  });
 
   const getWalletSnapshot = () => {
     const connected = Boolean(store.state.user.connected && (!isLive || store.state.user.address));
@@ -541,6 +578,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
   const initialWallet = getWalletSnapshot();
   const activePendingPresale = pendingTxManager.getActive();
   let auxSeq = 0;
+  let autoSkuOpened = false;
   let ordersReqSeq = 0;
   let latestAppliedOrdersSeq = 0;
   let activeWalletKey = initialWallet.key;
@@ -634,9 +672,12 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         tier,
         title: `${title.toUpperCase()} · #${oid.slice(-6)}`,
         settlement,
-        label: BigInt(settlement.bonusA9Raw) > 0n ? L('已到账 · 随机加赠生效', 'Settled · Bonus Credited') : L('已到账 · 保底直发', 'Settled · Base Payout'),
+        showWalletPayout: true,
+        label: L('已到账 · 结算明细可验', 'Settled · Receipt available'),
         note: L(`订单 ${oid} 的 A9 已到钱包。`, `A9 for order ${oid} reached your wallet.`) + (order.skuId ? ` ${L('冲关卡', 'Quest Cards')} · ${cardDeliveryLabel(order)}` : ''),
-        secondaryAction: buildReturnToStakeAction(),
+        cardReward: order.skuId ? cardDeliveryLabel(order) : '',
+        primaryAction: order.skuId ? buildReturnToStakeAction() : null,
+        secondaryAction: buildChestPosterAction(settlement, title, order.skuId ? cardDeliveryLabel(order) : ''),
       },
     });
     if (!deferFlush) flushRevealQueue();
@@ -815,16 +856,20 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
   const resolveCatalog = async () => {
     if (isLive) {
       const mall = store.state.round?.chestMall || store.state.round?.protocolConfig?.chestMall || null;
-      state.skus = Array.isArray(mall?.skus) ? mall.skus : [];
+      state.skus = validateFixedA9ChestCatalog(mall?.skus);
       state.critTiers = Array.isArray(mall?.critTiers) ? mall.critTiers : [];
     } else {
       const demo = await loadDemoModule();
-      state.skus = Array.isArray(demo?.DEMO_CHEST_SKUS) ? demo.DEMO_CHEST_SKUS : [];
+      state.skus = validateFixedA9ChestCatalog(demo?.DEMO_CHEST_SKUS);
       state.critTiers = demo.DEMO_PAID_CHEST_CRIT_TIERS;
     }
   };
 
   const openBuySheet = (sku) => {
+    if (!isFixedA9ChestSku(sku)) {
+      showToast(L('宝箱配置待核验，请稍后重试。', 'Chest configuration needs verification. Please retry later.'), 'amber');
+      return;
+    }
     const needsWallet = !store.state.user.connected;
     const gates = resolveChestMallGates(store.state.round, store.fundsEnabled);
     const tier = String(sku.tier || 'gold').toLowerCase();
@@ -917,15 +962,17 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             if (receipt.error) throw new Error(receipt.error);
             store.notify();
             closeModal();
+            const cardReward = formatQuestCardReward(receipt.issuedCards);
             openQuestChestTheater({
               tier,
               title: title.toUpperCase(),
               baseA9: receipt.baseA9,
-              cardReward: formatQuestCardReward(receipt.issuedCards),
+              cardReward,
               showWalletPayout: true,
               label: L('演示开箱', 'Demo Chest'),
               note: L('固定 A9 已模拟到账，冲关卡已加入演示金库。', 'Fixed A9 was credited in Demo. Quest Cards are in your Demo Vault.'),
-              secondaryAction: buildReturnToStakeAction(),
+              primaryAction: cardReward ? buildReturnToStakeAction() : null,
+              secondaryAction: buildChestPosterAction(null, title, cardReward, receipt.baseA9),
             });
             return;
           }
@@ -1738,6 +1785,12 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     await resolveCatalog();
     if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
     paint();
+    if (!autoSkuOpened && initialSkuId) {
+      autoSkuOpened = true;
+      const sku = state.skus.find((item) => item.skuId === initialSkuId)
+        || state.skus.find((item) => String(item.tier || '').toLowerCase() === 'bronze' && Number(item.priceGram) === 0.99);
+      if (sku) openBuySheet(sku);
+    }
 
     const snap = getWalletSnapshot();
     const tasks = [

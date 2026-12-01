@@ -8,7 +8,7 @@ import { peekDemoModule } from './demo-loader.js';
 
 import { store } from './store.js';
 import { config } from './config.js';
-import { loadSnapshot, mapRoundView, sanitizeUserErrorMessage, submitStartAppAttribution, fetchChestById, assistChestById, rawToA9, getWalletSession, serverNowMs } from './data.js';
+import { loadSnapshot, mapRoundView, sanitizeUserErrorMessage, submitStartAppAttribution, fetchChestById, assistChestById, fetchChestCritFeed, rawToA9, getWalletSession, serverNowMs } from './data.js';
 import { A9TMA, A9Haptic, isReducedMotion } from './tma.js';
 import { A9Audio, bindKineticSurfaces, cleanupKineticSurfaces } from './audio.js';
 import { matchRoute, resolveRouteAlias, getCachedRouteHandler, loadRouteHandler } from './router.js';
@@ -19,6 +19,7 @@ import { t, L, LANGUAGES, initAutoLanguage, syncDocumentLang } from './i18n.js';
 import { tonConnect } from './tonconnect.js';
 import { shouldDeferRouteRender, pendingTxManager, renderPendingTxBannerHtml } from './tx-ux.js';
 import { deriveRoundUiState } from './round-state.js';
+import { buildTickerMessages } from './quest/home-guidance.js';
 
 const headerEl = document.getElementById('app-header');
 const tickerEl = document.getElementById('ticker-bar');
@@ -40,6 +41,14 @@ let syncSeq = 0;
 let lastDataKey = '';
 let pendingDeferredRender = false;
 let activeViewTransition = null;
+let tickerFeed = [];
+let tickerFeedFetchedAt = 0;
+let tickerFeedLoading = false;
+let tickerFeedSeq = 0;
+let tickerMessages = [];
+let tickerIndex = 0;
+let tickerTimer = null;
+let tickerRouteVisible = false;
 const scrollMemory = new Map();
 const navStack = [];
 
@@ -344,17 +353,66 @@ function openMoreQuickSheet() {
 }
 
 function renderTicker(show) {
-  const r = store.state.round;
-  const livePrice = fmtUsdOrDash(r.livePrice);
-  if (!show || r.source !== 'api' || !canShowProvisionalPrice(r) || livePrice === '—') {
+  tickerRouteVisible = Boolean(show);
+  if (!tickerRouteVisible) {
     tickerEl.classList.add('hidden');
+    if (tickerTimer) {
+      clearInterval(tickerTimer);
+      tickerTimer = null;
+    }
     return;
   }
-  tickerEl.classList.remove('hidden');
-  tickerEl.innerHTML = `
-    <div><b>A9</b> <span class="text-green q-num">${livePrice}</span></div>
-    <div><span class="text-muted">TWAP</span> <span class="text-cyan q-num">${fmtUsdOrDash(r.twap24h)}</span></div>
-  `;
+
+  const renderCurrentMessage = () => {
+    if (!tickerRouteVisible) return;
+    const messages = buildTickerMessages({ feed: tickerFeed, round: store.state.round, isDemo: config.isDemo });
+    if (!messages.length) {
+      tickerEl.classList.add('hidden');
+      tickerMessages = [];
+      return;
+    }
+    const signature = messages.join('|');
+    if (signature !== tickerMessages.join('|')) {
+      tickerMessages = messages;
+      tickerIndex = 0;
+    }
+    const message = tickerMessages[tickerIndex % tickerMessages.length];
+    const currentSignature = `${signature}|${tickerIndex}`;
+    if (tickerEl.dataset.tickerSignature !== currentSignature) {
+      tickerEl.dataset.tickerSignature = currentSignature;
+      tickerEl.setAttribute('aria-label', message);
+      tickerEl.innerHTML = `<b class="ticker-live-label">${config.isDemo ? L('演示', 'DEMO') : L('动态', 'LIVE')}</b><span class="ticker-live-copy" aria-live="polite">${escapeHtml(message)}</span>`;
+    }
+    tickerEl.classList.remove('hidden');
+    if (tickerMessages.length > 1 && !tickerTimer) {
+      tickerTimer = setInterval(() => {
+        tickerIndex = (tickerIndex + 1) % tickerMessages.length;
+        renderCurrentMessage();
+      }, 4800);
+    } else if (tickerMessages.length < 2 && tickerTimer) {
+      clearInterval(tickerTimer);
+      tickerTimer = null;
+    }
+  };
+
+  renderCurrentMessage();
+  if (!tickerFeedLoading && Date.now() - tickerFeedFetchedAt > 45_000) {
+    tickerFeedLoading = true;
+    const seq = ++tickerFeedSeq;
+    fetchChestCritFeed(8).then((items) => {
+      if (seq !== tickerFeedSeq) return;
+      tickerFeed = Array.isArray(items) ? items : [];
+      tickerFeedFetchedAt = Date.now();
+    }).catch(() => {
+      if (seq !== tickerFeedSeq) return;
+      tickerFeed = [];
+      tickerFeedFetchedAt = Date.now();
+    }).finally(() => {
+      if (seq !== tickerFeedSeq) return;
+      tickerFeedLoading = false;
+      renderTicker(tickerRouteVisible);
+    });
+  }
 }
 
 function renderTabBar(route) {

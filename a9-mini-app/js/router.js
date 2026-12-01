@@ -44,7 +44,7 @@ export const ROUTES = [
   { path: '/records',           title: () => L('记录', 'Records'),                      shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./pages/profile.js').then(m => m.renderRecordsPage) },
   { path: '/rules',             title: () => L('规则与透明', 'Rules & Transparency'),    shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./pages/user-guide.js').then(m => m.renderUserGuide) },
   { path: '/settings',          title: () => L('设置', 'Settings'),                     shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./pages/system.js').then(m => m.renderSettingsPage) },
-  { path: '/team/invite',       title: () => t('rt_invite'),                            shell: 'stack', tab: 'team',      ticker: false, styles: CSS_FULL, load: () => import('./pages/team.js').then(m => m.renderInviteShare) },
+  { path: '/team/invite',       title: () => L('战队', 'Squad'),                        shell: 'stack', tab: 'team',      ticker: false, styles: CSS_FULL, load: () => import('./quest/team-view.js').then(m => m.renderTeamView) },
   { path: '/team/bind-tg',      title: () => t('rt_bind_tg'),                           shell: 'stack', tab: 'team',      ticker: false, styles: CSS_FULL, load: () => import('./pages/team.js').then(m => m.renderBindTgGroup) },
   { path: '/challenge/confirm', title: () => t('rt_confirm'),                           shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./pages/round_hub.js').then(m => m.renderParticipateConfirm) },
 

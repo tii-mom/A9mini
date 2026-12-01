@@ -19,6 +19,7 @@ import { L } from '../i18n.js';
 import { tonConnect, canonicalWalletKey, LIVE_READONLY_REASON } from '../tonconnect.js';
 import { pendingTxManager } from '../tx-ux.js';
 import { deriveRoundUiState } from '../round-state.js';
+import { openViralPosterSheet } from '../share.js';
 import {
   PROTOCOL_SPECS,
   serverNowMs,
@@ -869,7 +870,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
               <button class="q-btn q-btn-white is-blue q-btn-block" id="q-vault-connect" type="button">${qIcon('wallet', 18)} ${L('连接钱包查看金库', 'Connect Wallet')}</button>
             ` : `
               <button class="q-btn q-btn-white is-blue q-btn-block" id="q-vault-claim-hero" type="button" ${isReadOnlyLive || isBusyAny || claimableTickets.length === 0 ? 'disabled' : ''}>
-                ${qIcon('unlock', 18)} ${isReadOnlyLive ? L('只读 · 暂不可领', 'Read-Only') : isBusyAny ? L('核验中…', 'Verifying…') : L('立即领取', 'Claim Now')}
+                ${qIcon('unlock', 18)} ${isReadOnlyLive ? L('只读 · 暂不可领', 'Read-Only') : isBusyAny ? L('核验中…', 'Verifying…') : L('领取已解锁（本金 + 实时解锁奖金）', 'Claim Unlocked (Principal + Vested Rewards)')}
               </button>
             `}
           </div>
@@ -960,6 +961,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
             return `${filterHtml}${visible.map(({ t, st, acc, canClaim, canInstant, isCleared }) => {
               const isBusy = state.busyTicket === t.ticketAddress;
               const isSelected = curveTicket?.ticketAddress === t.ticketAddress;
+              const cashoutQuote = canInstant ? buildInstantCashoutQuote(t) : null;
               const statusChip = isCleared
                 ? `<span class="q-chip">${L('已结清', 'Cleared')}</span>`
                 : st === 'passed'
@@ -973,7 +975,9 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                 ? L('可领取止损退本', 'Claim Stop-Loss')
                 : st === 'aborted'
                   ? L('可领取 100% 本金', 'Refund 100%')
-                  : L('领取', 'Claim');
+                  : st === 'passed'
+                    ? L('领取已解锁（本金 + 实时解锁奖金）', 'Claim Unlocked (Principal + Vested Rewards)')
+                    : L('领取已解锁本金', 'Claim Unlocked Principal');
               const ledgerItems = acc.forfeited
                 ? [
                     { label: L('已结清额度', 'Settled Quota'), value: formatRoundA9(acc.settledQuotaTotalRaw), cls: 'is-wide' },
@@ -1016,12 +1020,20 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                     <button type="button" class="q-btn q-btn-red q-btn-sm q-grow" data-q-tk-claim="${escapeHtml(t.ticketAddress)}" ${isReadOnlyLive || !canClaim || isBusy ? 'disabled' : ''}>
                       ${isBusy ? L('签名中…', 'Signing…') : isCleared ? L('已结清', 'Cleared') : claimLabel}
                     </button>
-                    ${canInstant ? `
-                      <button type="button" class="q-btn q-btn-ghost q-btn-sm" data-q-tk-instant="${escapeHtml(t.ticketAddress)}" ${isReadOnlyLive || isBusy ? 'disabled' : ''}>
-                        ${L('3 折急提', 'Instant 30%')}
-                      </button>
-                    ` : ''}
+                    ${st === 'passed' ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" data-q-tk-poster="${escapeHtml(t.ticketAddress)}">${L('生成通关战绩卡', 'Create Pass Poster')}</button>` : ''}
                   </div>
+                  ${canInstant ? `
+                    <details class="q-details q-vault-cashout-compare">
+                      <summary>${L('急提对比（次级操作）', 'Cashout comparison (secondary)')}</summary>
+                      ${cashoutQuote?.valid ? `
+                        <div class="q-vault-cashout-lines">
+                          <div><span>${L('现在急提', 'Cash out now')}</span><b>${L(`现在急提实拿 ${formatRoundA9(cashoutQuote.instantTotalRaw)}（销毁 ${formatRoundA9(cashoutQuote.instantBurnRaw)}）`, `Receive ${formatRoundA9(cashoutQuote.instantTotalRaw)} now (burn ${formatRoundA9(cashoutQuote.instantBurnRaw)})`)}</b></div>
+                          <div><span>${L('等满 14 天', 'Wait 14 days')}</span><b>${L(`等满 14 天多拿 ${formatRoundA9(cashoutQuote.waitExtraRaw)}`, `Receive ${formatRoundA9(cashoutQuote.waitExtraRaw)} more after 14 days`)}</b></div>
+                        </div>
+                        <button type="button" class="q-btn q-btn-ghost q-btn-sm" data-q-tk-instant="${escapeHtml(t.ticketAddress)}" ${isReadOnlyLive || isBusy ? 'disabled' : ''}>${L('3 折急提', 'Instant 30%')}</button>
+                      ` : `<div class="q-small q-muted">${L('急提数据待核验，暂不可操作。', 'Cashout values are unavailable; action disabled.')}</div>`}
+                    </details>
+                  ` : ''}
                 </div>
               `;
             }).join('')}${historyFooterHtml}`;
@@ -1261,6 +1273,21 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       btn.onclick = () => {
         const hit = d.tickets.find((t) => t.ticketAddress === btn.dataset.qTkInstant);
         if (hit) void openInstantCashoutSheet(hit);
+      };
+    });
+
+    root.querySelectorAll('[data-q-tk-poster]').forEach((btn) => {
+      btn.onclick = () => {
+        const hit = d.tickets.find((t) => t.ticketAddress === btn.dataset.qTkPoster);
+        if (!hit) return;
+        void openViralPosterSheet({
+          type: 'round',
+          context: {
+            roundId: hit.roundId,
+            qualifiedSegments: finiteOrNull(hit.qualifiedCandles),
+            rewardA9Raw: /^\d+$/.test(String(hit.totalRewardRaw ?? '')) ? String(hit.totalRewardRaw) : null,
+          },
+        });
       };
     });
 

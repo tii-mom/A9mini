@@ -18,6 +18,7 @@ import { tonConnect, LIVE_READONLY_REASON } from '../tonconnect.js';
 import { pendingTxManager } from '../tx-ux.js';
 import { deriveRoundUiState, deriveTicketClaimEligibility } from '../round-state.js';
 import { hasSeenOnboarding, markOnboardingSeen, renderOnboardingBanner, renderOnboardingCard } from './onboarding.js';
+import { deriveQuestHomeAction, formatRoundBudgetPresentation, getUsableQuestCards, shouldShowStarterChestGuide } from './home-guidance.js';
 import {
   PROTOCOL_SPECS,
   serverNowMs,
@@ -376,6 +377,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     claimedPackWallet: null,
     onboardStep: 0,
     onboardDismissed: hasSeenOnboarding(),
+    starterGuideDismissed: false,
     autoAction: String(query?.action || '').trim().toLowerCase(),
     autoCardId: String(query?.cardId || '').trim() || null,
     autoStakeOpened: false,
@@ -425,7 +427,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     return tickets.find((t) => finiteOrNull(t.roundId) === rid && !t.exited) || null;
   };
 
-  const openStakePreviewSheet = (ui, restoredAmount = null, { previewOnly = false, calculator = false, preselectCardId = null, restoreCardIds = [] } = {}) => {
+  const openStakePreviewSheet = (ui, restoredAmount = null, { previewOnly = false, calculator = false, preselectCardId = null, restoreCardIds = [], autoSelectCards = false } = {}) => {
     const r = store.state.round;
     const u = store.state.user;
     if (!u.connected && !previewOnly) {
@@ -539,6 +541,11 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
 
         <div id="q-stake-submitted-box"></div>
         ${calculator ? '' : '<div id="qc-stake-slots-host"></div>'}
+
+        ${calculator ? '' : `<div class="q-qchips q-stake-card-presets" role="group" aria-label="${L('锁仓快捷金额', 'Quick lock amounts')}">
+          ${[100, 1000, 10000].map((v) => `<button type="button" data-card-preset="${v}" disabled>${formatNum(v, 0)} A9</button>`).join('')}
+          <button type="button" data-card-preset="all" disabled>${L('全部可用', 'All available')}</button>
+        </div>`}
 
         <div class="q-amt-box">
           <input id="q-stake-input" ${calculator ? '' : 'readonly'} placeholder="${L('请选择冲关卡', 'Select cards')}" inputmode="decimal" autocomplete="off" value="${!calculator ? '' : escapeHtml(readAmount(defaultVal) === null ? String(defaultVal) : formatAmount(readAmount(defaultVal)))}" aria-label="${L('锁仓数量 A9', 'Lock amount A9')}" />
@@ -866,6 +873,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         roundId: sheetRoundId,
         preselectCardId,
         restoreCardIds,
+        autoSelect: autoSelectCards,
+        balanceRaw: availRaw?.toString() ?? null,
         navigate,
         onSlotsChanged: (res) => {
           selectionValid = res?.valid === true;
@@ -875,10 +884,19 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         onStateChanged: (st) => {
           cardsReady = st?.loaded === true;
           cardsLoadError = st?.loadError || null;
+          document.querySelectorAll('[data-card-preset]').forEach((button) => { button.disabled = !cardsReady || Boolean(cardsLoadError); });
           syncPreview();
         },
       });
     }
+    document.querySelectorAll('[data-card-preset]').forEach((button) => {
+      button.onclick = () => {
+        if (!slotsCtrl || !cardsReady || cardsLoadError) return;
+        A9Haptic.light();
+        if (button.dataset.cardPreset === 'all') slotsCtrl.selectAll();
+        else slotsCtrl.selectAmount(Number(button.dataset.cardPreset));
+      };
+    });
     paintSteps();
 
     // 切换钱包或轮次时自动重新核验卡槽与余额
@@ -1658,6 +1676,24 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const track = calcTrackSegments(r, nowMs);
     const myTicket = getCurrentRoundTicket();
     const myStakeA9 = myTicket ? rawToA9(myTicket.amountRaw) : null;
+    const ctaSlotUsage = computeRoundSlotUsage(local.cardsMine, roundId);
+    const usableCards = getUsableQuestCards(local.cardsMine, {
+      remainingSlots: ctaSlotUsage.remainingSlots,
+      newbieUsedInRound: ctaSlotUsage.newbieUsedInRound,
+    });
+    const cardsKnown = !local.cardsLoading && !local.cardsError;
+    const currentAvailRaw = (() => {
+      if (!u.connected) return null;
+      if (isLive) {
+        const raw = String(local.portfolio?.a9BalanceRaw ?? '');
+        return /^\d+$/.test(raw) ? BigInt(raw) : null;
+      }
+      const demoMod = peekDemoModule();
+      if (demoMod?.demoGetAvailableRaw) return demoMod.demoGetAvailableRaw(u);
+      if (typeof u.a9AvailableRaw === 'string' && /^\d+$/.test(u.a9AvailableRaw)) return BigInt(u.a9AvailableRaw);
+      const available = finiteOrNull(u.a9Available);
+      return available !== null && available >= 0 ? (parseA9InputToRaw(available.toFixed(9)) ?? null) : null;
+    })();
     const stakeCloseMs = toMs(r.stakeCloseAt);
     const canEarlyExitNow = Boolean(
       ui.stage === 'stake' &&
@@ -1702,37 +1738,25 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         </div>
       `;
     } else if (ui.stage === 'stake') {
-      const isLiveReadOnly = isLive && !store.fundsEnabled;
-      if (!u.connected) {
-        heroCtaHtml = isLiveReadOnly
-          ? `
-            <div class="q-hero-ctas">
-              <button class="q-btn q-btn-white q-grow" id="q-open-bill-example" type="button">${qIcon('chart', 17)} ${L('查看规则与账单示例', 'Rules & Bill Example')}</button>
-              <button class="q-btn q-btn-glass" id="q-stage-connect" type="button">${qIcon('wallet', 16)} ${L('查钱包记录', 'Wallet')}</button>
-            </div>
-          `
-          : `<div class="q-hero-ctas"><button class="q-btn q-btn-white q-btn-block" id="q-stage-connect" type="button">${qIcon('wallet', 18)} ${L('连接钱包参赛', 'Connect Wallet to Join')}</button></div>`;
-      } else if (isLiveReadOnly) {
-        heroCtaHtml = `
-          <div class="q-hero-ctas">
-            <button class="q-btn q-btn-white q-grow" id="q-open-stake" type="button">
-              ${L('查看账单示例', 'Preview Bill')}
-              <span class="q-sub">${L('只读', 'Read-Only')}</span>
-            </button>
-            <a class="q-btn q-btn-glass" href="#/rules">${L('看规则', 'Rules')}</a>
-          </div>
-        `;
-      } else {
-        const subTag = ui.inFirst6h ? L('5% 止损', '5% Stop-Loss') : L('10% 止损', '10% Stop-Loss');
-        heroCtaHtml = `
-          <div class="q-hero-ctas">
-            <button class="q-btn q-btn-white q-btn-block" id="q-open-stake" type="button">
-              ${myStakeA9 !== null && myStakeA9 > 0 ? L('追加锁仓', 'Add Lock') : L('锁仓参赛', 'Lock A9')}
-              <span class="q-sub">${subTag}</span>
-            </button>
-          </div>
-        `;
-      }
+      const action = deriveQuestHomeAction({
+        stage: ui.stage,
+        connected: Boolean(u.connected),
+        balanceRaw: currentAvailRaw?.toString() ?? null,
+        cardsReady: cardsKnown,
+        usableCardCount: cardsKnown ? usableCards.length : null,
+        fundsEnabled: store.fundsEnabled,
+      });
+      const actionHtml = action.kind === 'connect'
+        ? `<button class="q-btn q-btn-white q-btn-block" id="q-stage-connect" type="button">${qIcon('wallet', 18)} ${escapeHtml(action.label)}</button>`
+        : action.kind === 'starter_chest'
+          ? `<button class="q-btn q-btn-white q-btn-block" id="q-stage-starter-box" type="button">${qIcon('chest', 18)} ${escapeHtml(action.label)}</button>`
+          : action.kind === 'loading'
+            ? `<button class="q-btn q-btn-white q-btn-block" id="q-stage-data-pending" type="button" disabled>${qIcon('clock', 18)} ${escapeHtml(action.label)}</button>`
+            : `<button class="q-btn q-btn-white q-btn-block" id="q-open-stake" type="button">
+                ${qIcon('lock', 18)} ${escapeHtml(action.label)}
+                ${action.note ? `<span class="q-sub">${escapeHtml(action.note)}</span>` : ''}
+              </button>`;
+      heroCtaHtml = `<div class="q-hero-ctas">${actionHtml}</div>`;
     } else if (ui.stage === 'sealed') {
       heroCtaHtml = `<div class="q-hero-note">${qIcon('lock', 17)}<span>${L('锁仓与解押已关闭', 'Entries and exits closed')}</span></div>`;
     } else if (ui.stage === 'charge') {
@@ -1769,7 +1793,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       heroCtaHtml = ticketQueryState === 'disconnected'
         ? `<div class="q-hero-note" data-ticket-query-state="disconnected">${qIcon('wallet', 17)}<span>${L('连接钱包查看本轮结算结果', 'Connect wallet to view this round result')}</span></div>`
         : ticketQueryState === 'found'
-          ? `<div class="q-hero-ctas" data-ticket-query-state="found"><a class="q-btn q-btn-white ${isClaimCta ? 'is-green' : ''} q-btn-block" href="${elig.href || ticketVaultHref}">${qIcon(iconName, 18)} ${escapeHtml(L(elig.label, elig.labelEn))}</a></div>`
+          ? `<div class="q-hero-ctas" data-ticket-query-state="found"><a class="q-btn q-btn-white ${isClaimCta ? 'is-green' : ''} q-btn-block" href="${elig.href || ticketVaultHref}">${qIcon(iconName, 18)} ${escapeHtml(myTicket?.canClaim === true && /^\d+$/.test(String(myTicket?.claimableTotalRaw || '')) && BigInt(myTicket.claimableTotalRaw) > 0n ? L('一键领取已解锁收益', 'Claim unlocked rewards') : L(elig.label, elig.labelEn))}${elig.kind === 'readonly' ? `<span class="q-sub">${L('当前只读 · 前往金库查看金额', 'Read-only · View amount in Vault')}</span>` : ''}</a></div>`
           : `<div class="q-hero-note" data-ticket-query-state="${escapeHtml(ticketQueryState)}">${qIcon(ticketQueryState === 'loading' ? 'clock' : 'info', 17)}<span>${escapeHtml(statusNoteByState[ticketQueryState] || statusNoteByState.error)}</span></div>`;
     }
 
@@ -2120,21 +2144,17 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     }
 
     const minStakeRaw = BigInt(PROTOCOL_SPECS.minStakeA9) * 1_000_000_000n;
-    const currentAvailRaw = (() => {
-      if (!u.connected) return null;
-      if (isLive) {
-        const s = String(local.portfolio?.a9BalanceRaw ?? '');
-        return /^\d+$/.test(s) ? BigInt(s) : null;
-      }
-      const demoMod = peekDemoModule();
-      if (demoMod?.demoGetAvailableRaw) return demoMod.demoGetAvailableRaw(u);
-      if (typeof u.a9AvailableRaw === 'string' && /^\d+$/.test(u.a9AvailableRaw)) return BigInt(u.a9AvailableRaw);
-      const n = finiteOrNull(u.a9Available);
-      return n !== null && n >= 0 ? (parseA9InputToRaw(n.toFixed(9)) ?? 0n) : null;
-    })();
+    const showStarterGuide = Boolean(!local.starterGuideDismissed && shouldShowStarterChestGuide({
+      connected: u.connected,
+      balanceRaw: currentAvailRaw === null ? null : currentAvailRaw.toString(),
+      cardsKnown,
+      usableCardCount: usableCards.length,
+    }));
+    const roundBudget = formatRoundBudgetPresentation(r, { isDemo: config.isDemo });
     const showZeroA9StageStrip = Boolean(
       ui.stage === 'stake' &&
       u.connected &&
+      !showStarterGuide &&
       !hasExistingPos &&
       !(isLive && !store.fundsEnabled) &&
       currentAvailRaw !== null &&
@@ -2197,6 +2217,20 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     root.innerHTML = `
       <div class="q-view" id="quest-stage-view" data-stage="${escapeHtml(ui.stage)}" data-deeplink-type="${escapeHtml(local.dlType)}">
         ${deepLinkBannerHtml}
+        ${showStarterGuide ? `
+          <section class="q-starter-guide" id="q-starter-guide" aria-labelledby="q-starter-guide-title">
+            <button class="q-starter-guide-close" id="q-starter-guide-dismiss" type="button" aria-label="${L('关闭新人引导', 'Close starter guide')}">${qIcon('x', 14)}</button>
+            <div class="q-starter-guide-copy">
+              <b id="q-starter-guide-title">${L('新手最快起步：0.99 GRAM 体验宝箱', 'Start here: 0.99 GRAM Starter Chest')}</b>
+              <span>${L('固定 A9 直发到你钱包，冲关卡发进金库，一步凑齐冲关资格。', 'Fixed A9 goes to your wallet and Quest Cards go to your Vault, helping you get entry-ready.')}</span>
+              <small>${L('青铜箱 0.99 GRAM + 0.06 GRAM 配送费', 'Bronze Chest 0.99 GRAM + 0.06 GRAM delivery')}</small>
+            </div>
+            <div class="q-starter-guide-actions">
+              <button class="q-btn q-btn-red q-btn-sm" id="q-starter-guide-buy" type="button">${L('去确认青铜箱', 'Review Bronze Chest')}</button>
+              <button class="q-btn q-btn-ghost q-btn-sm" id="q-starter-guide-cards" type="button">${L('市场买卡', 'Buy Cards')}</button>
+            </div>
+          </section>
+        ` : ''}
         <section class="q-hero ${heroCls}" data-lock-phase="${ui.stage === 'stake' ? (ui.inFirst6h ? 'first6h' : 'standard') : ''}">
           ${r.confirmedUnopened ? `
             <div class="q-hero-label">${L('尚未开轮', 'Not open yet')}</div>
@@ -2208,10 +2242,19 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             <span class="q-cart-tag">${L(`第 ${pad2(roundId)} 关`, `STAGE ${pad2(roundId)}`)}</span>
             <span class="q-phase-pill">${isLivePulse ? '<i class="q-live-dot"></i>' : ''}${escapeHtml(ui.badgeLabel)}</span>
           </div>
-          <div class="q-hero-label">${escapeHtml(heroLabelText)}</div>
+          <div class="q-hero-label q-hero-slogan">${L('涨价分钱 · 没涨退本 · 永不爆仓', 'Rise to share · Otherwise refund · No liquidation')}</div>
+          <div class="q-hero-phase-copy">${escapeHtml(heroLabelText)}</div>
           <div class="q-hero-count q-num" id="${ui.inFirst6h ? 'early-window-cd' : 'round-cd'}">${ui.inFirst6h ? fmtStageCountdown(ui.earlyCountdownMs) : escapeHtml(cdText)}</div>
           ${ui.inFirst6h ? `<div class="q-hero-sub">${L('距封盘', 'Lock closes in')} <span id="round-cd">${escapeHtml(cdText)}</span></div>` : ''}
           ${['stake', 'charge'].includes(ui.stage) ? '' : `<div class="q-hero-sub">${escapeHtml(ui.subtitle)}</div>`}
+          <div class="q-simple-flow" aria-label="${L('三步了解玩法', 'Three steps')}">
+            <span>${L('1. 锁仓 24 小时', '1. Lock for 24 hours')}</span>
+            <span>${L('2. 12 小时涨够 8 段平分本轮奖池', '2. Meet 8 periods in 12 hours to split this round')}</span>
+            <span>${L(`3. 没涨够自动退回 ${ui.inFirst6h ? '95%' : '90%'} 本金`, `3. If missed, ${ui.inFirst6h ? '95%' : '90%'} of principal is refunded automatically`)}</span>
+          </div>
+          <div class="q-risk-line">${L('封顶风险一眼看清：前 6 小时入场最多亏 5%，之后最多亏 10%，绝不爆仓。', 'Risk at a glance: miss in the first 6 hours and lose up to 5%; later, up to 10%. No liquidation.')}</div>
+          <a class="q-hero-rules-link" href="#/rules">${L('规则详情', 'Rule details')} ›</a>
+          ${roundBudget ? `<div class="q-hero-budget"><span>${roundBudget.label}</span><b class="q-num">${escapeHtml(roundBudget.amount)}</b></div>` : ''}
           ${(ui.stage === 'stake' || ui.stage === 'sealed' || ui.stage === 'charge') ? `
             <div class="q-track">
               <div class="q-seg" style="flex:6"><i style="width:${track.s1.toFixed(1)}%"></i></div>
@@ -2288,6 +2331,12 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         void loadAuxData();
       },
     });
+    const starterDismiss = root.querySelector('#q-starter-guide-dismiss');
+    if (starterDismiss) starterDismiss.onclick = () => { local.starterGuideDismissed = true; paint(); };
+    const starterBoxBtn = root.querySelector('#q-starter-guide-buy');
+    if (starterBoxBtn) starterBoxBtn.onclick = () => navigate('/market?tab=chests&sku=chest_bronze');
+    const starterCardsBtn = root.querySelector('#q-starter-guide-cards');
+    if (starterCardsBtn) starterCardsBtn.onclick = () => navigate('/market?tab=cards');
     const stageCardsRetry = root.querySelector('#qc-stage-cards-retry');
     if (stageCardsRetry) stageCardsRetry.onclick = () => void loadAuxData();
     const stageGotoRecords = root.querySelector('#qc-stage-goto-records');
@@ -2358,7 +2407,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       renderStageView(root, navigate, _param, query);
       if (store.state.user.connected && ui.stage === 'stake' && store.fundsEnabled) {
         const freshUi = deriveRoundUiState({ detail: store.state.round, user: store.state.user, serverNowMs: serverNowMs() });
-        if (freshUi.stage === 'stake') openStakePreviewSheet(freshUi);
+        if (freshUi.stage === 'stake') openStakePreviewSheet(freshUi, null, { autoSelectCards: true });
       }
     });
 
@@ -2369,7 +2418,10 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     if (stageTopupBtn) stageTopupBtn.onclick = () => { A9Haptic.light(); navigate('/market?from=stake'); };
 
     const stakeBtn = root.querySelector('#q-open-stake');
-    if (stakeBtn) stakeBtn.onclick = () => openStakePreviewSheet(ui);
+    if (stakeBtn) stakeBtn.onclick = () => openStakePreviewSheet(ui, null, { previewOnly: isLive && !store.fundsEnabled, autoSelectCards: true });
+
+    const stageStarterBoxBtn = root.querySelector('#q-stage-starter-box');
+    if (stageStarterBoxBtn) stageStarterBoxBtn.onclick = () => navigate('/market?tab=chests&sku=chest_bronze');
 
     const exitBtn = root.querySelector('#q-open-early-exit');
     if (exitBtn && myTicket) exitBtn.onclick = () => openEarlyExitSheet(myTicket);
@@ -2386,7 +2438,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             window.history.replaceState(null, '', '#/round');
           }
         } catch (_) {}
-        openStakePreviewSheet(ui, null, { previewOnly: isLive && !store.fundsEnabled, preselectCardId });
+        openStakePreviewSheet(ui, null, { previewOnly: isLive && !store.fundsEnabled, preselectCardId, autoSelectCards: !preselectCardId });
       }
     }
 

@@ -317,6 +317,27 @@ img {
   font-weight: 700;
 }
 
+.ticker-live-label {
+  flex: none;
+  color: var(--nt-red-ink, var(--nt-red));
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 900;
+}
+
+.ticker-live-copy {
+  display: block;
+  min-width: 0;
+  flex: 1;
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: nowrap;
+  text-overflow: clip;
+  overscroll-behavior-inline: contain;
+}
+
+.ticker-live-copy::-webkit-scrollbar { display: none; }
+
 .app-main {
   flex: 1;
   width: 100%;
@@ -1480,6 +1501,49 @@ img {
 .poster-canvas.story-aspect {
   max-width: 240px;
   margin: 0 auto;
+}
+
+.q-viral-poster-canvas {
+  max-height: min(54vh, 620px);
+  object-fit: contain;
+  background: var(--paper-tray);
+}
+
+.q-viral-poster-url {
+  display: block;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+  color: var(--ink-soft);
+}
+
+.tc-wallet-guide {
+  border-top: 1px solid var(--card-border);
+  padding-top: 8px;
+}
+
+.tc-wallet-guide summary {
+  color: var(--red);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.tc-wallet-guide-steps {
+  display: grid;
+  gap: 10px;
+  margin: 10px 0 0;
+  padding-left: 20px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.tc-wallet-guide-steps li > * {
+  display: block;
+}
+
+.tc-wallet-guide-steps strong {
+  color: var(--red);
 }
 
 .share-copy-box {

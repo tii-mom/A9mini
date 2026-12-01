@@ -433,7 +433,7 @@ test('quest-ui: team-view distinguishes captain, member, and none roles with pro
   }
 });
 
-test('quest-ui: prototype parity checks (target gap, chest EV, team volume/TG thresholds) and 20x rapid tab-switch stability with zero timer leaks', async () => {
+test('quest-ui: prototype parity checks (target gap, fixed chest payout, team volume/TG thresholds) and 20x rapid tab-switch stability with zero timer leaks', async () => {
   setupBrowserStubs('live', false);
   const { store } = await import('./store.js');
   const { racePriceChart } = await import('./quest/price-chart.js');
@@ -456,11 +456,11 @@ test('quest-ui: prototype parity checks (target gap, chest EV, team volume/TG th
   }, false);
   assert.match(chartAbove, /已高于目标 \+10\.0%/);
 
-  // 2. Chest EV chip when critTiers sum to 100%
+  // 2. Fixed A9 catalog remains visible and hides retired random-bonus copy.
   store.update((s) => {
     s.round.chestMall = {
       openEnabled: false,
-      skus: [{ skuId: 'gold', tier: 'gold', zh: '黄金宝箱', en: 'Gold Chest', priceGram: 29.99, deliveryFeeGram: 0.06, baseA9: 10000, maxBoostA9: 10000 }],
+      skus: [{ skuId: 'gold', tier: 'gold', zh: '黄金宝箱', en: 'Gold Chest', priceGram: 29.99, deliveryFeeGram: 0.06, baseA9: 10000, maxA9: 10000, maxBoostA9: 0 }],
       critTiers: [
         { key: 'base', weight: 75, minRatio: 0.05, maxRatio: 0.12, labelZh: '常规加赠', labelEn: 'Standard' },
         { key: 'high', weight: 20, minRatio: 0.12, maxRatio: 0.30, labelZh: '高额加赠', labelEn: 'High' },
@@ -474,7 +474,9 @@ test('quest-ui: prototype parity checks (target gap, chest EV, team volume/TG th
   const chestRoot = makeRoot();
   renderInternalMarket(chestRoot, () => {});
   await new Promise((r) => setTimeout(r, 15));
-  assert.match(chestRoot.innerHTML, /最大加赠额的.*13\.83%/);
+  assert.match(chestRoot.innerHTML, /黄金宝箱/);
+  assert.match(chestRoot.innerHTML, /固定 10,000 A9/);
+  assert.doesNotMatch(chestRoot.innerHTML, /最大加赠额|随机加赠|平均加赠/);
 
   // 3. Team 5-tier ladder renders volume & TG member thresholds
   const teamRoot = makeRoot();
@@ -611,7 +613,7 @@ test('docs/16 #1 & #2: unified BigInt calculation matches Worker on 200/101/100 
 test('docs/16 #3 & #6: chest-view covers full Worker PRESALE_STATUS enums, recovers PAYOUT_SENT->COMPLETED once, and shows fixed A9 payout across all 6 SKUs', async () => {
   setupBrowserStubs('live', false);
   const { store } = await import('./store.js');
-  const { describePresaleOrderStatus, computeSkuExpectedStats, computeChestOddsSummary, renderInternalMarket } = await import('./quest/chest-view.js');
+  const { describePresaleOrderStatus, computeSkuExpectedStats, computeChestOddsSummary, validateFixedA9ChestCatalog, renderInternalMarket } = await import('./quest/chest-view.js');
   const { CHEST_MALL_CATALOG, PAID_CHEST_CRIT_TIERS } = await import('../../worker/src/chest-engine.mjs');
 
   const statuses = ['PENDING_PAYMENT', 'PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_SENT', 'PAYOUT_RETRY', 'COMPLETED', 'PAYMENT_EXCEPTION', 'NEEDS_REVIEW', 'REFUND_PENDING', 'REFUND_SENT', 'REFUNDED', 'EXPIRED', 'CANCELLED'];
@@ -629,6 +631,10 @@ test('docs/16 #3 & #6: chest-view covers full Worker PRESALE_STATUS enums, recov
     assert.equal(ev.valid, false, `SKU ${sku.skuId} must be fixed A9`);
     assert.equal(ev.approxBonusA9, null);
   }
+  assert.equal(validateFixedA9ChestCatalog(Object.values(CHEST_MALL_CATALOG)).length, 6);
+  assert.deepEqual(validateFixedA9ChestCatalog([
+    { skuId: 'legacy-range', baseA9: 1000, maxA9: 1500, maxBoostA9: 500 },
+  ]), [], 'a legacy variable-A9 catalog must fail closed');
   const badOdds = computeChestOddsSummary([{ weight: 50, minRatio: 0, maxRatio: 0.2 }]);
   assert.equal(badOdds.valid, false);
   assert.equal(badOdds.invalidWeight, true);

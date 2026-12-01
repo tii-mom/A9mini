@@ -39,6 +39,28 @@ export function markOnboardingSeen() {
 
 const STEP_ICONS = ['lock', 'clock', 'chest'];
 
+export function renderWalletGuideSteps() {
+  return `
+    <ol class="tc-wallet-guide-steps">
+      <li>
+        <b>${L('第 1 步：安装 TON 钱包', 'Step 1: Install a TON wallet')}</b>
+        <span>${L('可选 OKX Web3 钱包、Bitget Wallet 或 TokenPocket。', 'Choose OKX Web3 Wallet, Bitget Wallet, or TokenPocket.')}</span>
+        <strong>${L('手抄助记词并离线保存；官方永远不会索要助记词。', 'Write down your recovery phrase and store it offline. Official support will never ask for it.')}</strong>
+      </li>
+      <li>
+        <b>${L('第 2 步：准备 GRAM', 'Step 2: Get GRAM')}</b>
+        <span>${L('从你使用的主流交易所购买 GRAM，并经 TON 网络提币到个人钱包。', 'Buy GRAM on a mainstream exchange and withdraw it to your personal wallet over the TON network.')}</span>
+        <span>${L('建议至少准备 1.5 GRAM，覆盖 0.99 GRAM 体验箱和链上 Gas；合约余量自动退回。', 'Prepare at least 1.5 GRAM for the 0.99 GRAM starter chest and network gas. Contract excess is returned automatically.')}</span>
+      </li>
+      <li>
+        <b>${L('第 3 步：打开 A9', 'Step 3: Open A9')}</b>
+        <span>${L('微信内点击右上角「···」，选择在默认浏览器打开 app.a9.lat。', 'In WeChat, tap the top-right menu and open app.a9.lat in your default browser.')}</span>
+        <span>${L('连接钱包并免费签名即可开始。', 'Connect your wallet and sign a free message to begin.')}</span>
+      </li>
+    </ol>
+  `;
+}
+
 function stepMeta(idx, { isLive = false, fundsEnabled = false } = {}) {
   const isReadOnly = Boolean(isLive && !fundsEnabled);
   if (idx === 0) {

@@ -64,60 +64,26 @@ function runWarmupScenario({ lang = 'zh', mode = 'live', liveFundsEnabled = fals
   return JSON.parse(out.trim().split('\n').at(-1));
 }
 
-test('P4: buildWarmupLadder 动态生成候选第 7 轮（1–5 人 = 300–700 A9）及默认配置，并拒绝非单调或缺失配置', () => {
+test('P4: buildWarmupLadder uses server-issued Quest Card tiers and rejects legacy A9 reward values', () => {
   const res = runWarmupScenario({ lang: 'zh' }, `
     const { buildWarmupLadder } = await import(JS_URL + '/pages/warmup_market.js');
-    const r7 = buildWarmupLadder({
-      chestMinInvites: 1,
-      chestMaxInvites: 5,
-      chestBaseA9Raw: '300000000000',
-      chestStepA9Raw: '100000000000',
-    });
-    const def = buildWarmupLadder({
-      chestMinInvites: 2,
-      chestMaxInvites: 5,
-      chestBaseA9Raw: '300000000000',
-      chestStepA9Raw: '200000000000',
-    });
-    const zeroStep = buildWarmupLadder({
-      chestMinInvites: 1,
-      chestMaxInvites: 5,
-      chestBaseA9Raw: '300000000000',
-      chestStepA9Raw: '0',
-    });
-    const nonMonotonicTiers = buildWarmupLadder({
-      tiers: [
-        { invites: 1, amountRaw: '300000000000' },
-        { invites: 2, amountRaw: '500000000000' },
-        { invites: 3, amountRaw: '400000000000' },
-      ],
-    });
-    const reversedRange = buildWarmupLadder({
-      chestMinInvites: 5,
-      chestMaxInvites: 2,
-      chestBaseA9Raw: '300000000000',
-      chestStepA9Raw: '100000000000',
-    });
+    const r7 = buildWarmupLadder({ questCardTiers: [1, 2, 3, 4, 5].map((invites) => ({ invites, cards: [{ tier: 'T1', count: invites, tradable: false }] })) });
+    const nonMonotonicTiers = buildWarmupLadder({ questCardTiers: [1, 3, 2].map((invites) => ({ invites, cards: [{ tier: 'T1', count: invites, tradable: false }] })) });
+    const legacyA9 = buildWarmupLadder({ chestMinInvites: 1, chestMaxInvites: 5, chestBaseA9Raw: '300000000000', chestStepA9Raw: '100000000000' });
     const missing = buildWarmupLadder(null);
     console.log(JSON.stringify({
       r7Valid: r7.valid,
-      r7Tiers: r7.tiers.map((t) => [t.invites, t.amountA9]),
-      defValid: def.valid,
-      defTiers: def.tiers.map((t) => [t.invites, t.amountA9]),
-      zeroStepValid: zeroStep.valid,
+      r7Tiers: r7.tiers.map((t) => [t.invites, t.rewardLabel]),
       nonMonotonicValid: nonMonotonicTiers.valid,
-      reversedValid: reversedRange.valid,
+      legacyA9Valid: legacyA9.valid,
       missingValid: missing.valid,
     }));
   `);
 
   assert.equal(res.r7Valid, true);
-  assert.deepEqual(res.r7Tiers, [[1, 300], [2, 400], [3, 500], [4, 600], [5, 700]]);
-  assert.equal(res.defValid, true);
-  assert.deepEqual(res.defTiers, [[2, 300], [3, 500], [4, 700], [5, 900]]);
-  assert.equal(res.zeroStepValid, false);
+  assert.deepEqual(res.r7Tiers, [[1, '1×T1'], [2, '2×T1'], [3, '3×T1'], [4, '4×T1'], [5, '5×T1']]);
   assert.equal(res.nonMonotonicValid, false);
-  assert.equal(res.reversedValid, false);
+  assert.equal(res.legacyA9Valid, false);
   assert.equal(res.missingValid, false);
 });
 
@@ -133,7 +99,7 @@ test('P4: mountWarmupSection 不与 renderWarmupStage 撞名；候选第 7 轮�
       r7Unreserved: {
         roundId: 7,
         open: true,
-        config: { roundId: 7, plannedOpenAt: null, targetUsers: 100, chestMinInvites: 1, chestMaxInvites: 5, chestBaseA9Raw: '300000000000', chestStepA9Raw: '100000000000' },
+        config: { roundId: 7, plannedOpenAt: null, targetUsers: 100, chestMinInvites: 1, chestMaxInvites: 5, chestBaseA9Raw: '300000000000', chestStepA9Raw: '100000000000', questCardTiers: [1, 2, 3, 4, 5].map((invites) => ({ invites, cards: [{ tier: 'T1', count: invites, tradable: false }] })) },
         stats: { totalRegistered: 3, walletBoundCount: 3 },
         myReservation: null,
         myWarmupChest: null,
@@ -141,7 +107,7 @@ test('P4: mountWarmupSection 不与 renderWarmupStage 撞名；候选第 7 轮�
       r7ReadyReadonly: {
         roundId: 7,
         open: true,
-        config: { roundId: 7, plannedOpenAt: null, targetUsers: 100, chestMinInvites: 1, chestMaxInvites: 5, chestBaseA9Raw: '300000000000', chestStepA9Raw: '100000000000' },
+        config: { roundId: 7, plannedOpenAt: null, targetUsers: 100, chestMinInvites: 1, chestMaxInvites: 5, chestBaseA9Raw: '300000000000', chestStepA9Raw: '100000000000', questCardTiers: [1, 2, 3, 4, 5].map((invites) => ({ invites, cards: [{ tier: 'T1', count: invites, tradable: false }] })) },
         stats: { totalRegistered: 12, walletBoundCount: 10 },
         myReservation: { status: 'ACTIVE', validInvites: 3, remindEnabled: true },
         myWarmupChest: { chestId: 'ch_1', status: 'READY', currentAssists: 3, requiredAssists: 1, totalA9Raw: '500000000000' },
@@ -149,7 +115,7 @@ test('P4: mountWarmupSection 不与 renderWarmupStage 撞名；候选第 7 轮�
       badConfig: {
         roundId: 7,
         open: true,
-        config: { roundId: 7, plannedOpenAt: null, targetUsers: 100, chestMinInvites: 1, chestMaxInvites: 5, chestBaseA9Raw: '300000000000', chestStepA9Raw: '0' },
+        config: { roundId: 7, plannedOpenAt: null, targetUsers: 100, chestMinInvites: 1, chestMaxInvites: 5, chestBaseA9Raw: '300000000000', chestStepA9Raw: '0', questCardTiers: [{ invites: 1, cards: [{ tier: 'T1', count: 1, tradable: false }] }, { invites: 1, cards: [{ tier: 'T1', count: 2, tradable: false }] }] },
         stats: { totalRegistered: 3 },
         myReservation: { status: 'ACTIVE', validInvites: 0, remindEnabled: false },
         myWarmupChest: { chestId: 'ch_2', status: 'LOCKED', currentAssists: 0, requiredAssists: 1 },
@@ -173,11 +139,12 @@ test('P4: mountWarmupSection 不与 renderWarmupStage 撞名；候选第 7 轮�
     console.log(JSON.stringify({ htmlUnreserved, htmlReadyRo, htmlBad }));
   `);
 
-  // 1) 第 7 轮 1–5 人 = 300 / 400 / 500 / 600 / 700 A9
-  for (const [inv, amt] of [[1, '300'], [2, '400'], [3, '500'], [4, '600'], [5, '700']]) {
+  // 1) 第 7 轮阶梯只展示服务端发放的冲关卡。
+  for (const [inv, reward] of [[1, '1×T1'], [2, '2×T1'], [3, '3×T1'], [4, '4×T1'], [5, '5×T1']]) {
     assert.ok(res.htmlUnreserved.includes(`${inv} 人`), `missing tier ${inv}`);
-    assert.ok(res.htmlUnreserved.includes(`${amt} A9`), `missing tier reward ${amt} A9`);
+    assert.ok(res.htmlUnreserved.includes(reward), `missing tier reward ${reward}`);
   }
+  assert.doesNotMatch(res.htmlUnreserved, /(?:300|400|500|600|700) A9/, 'assist rewards must not fall back to A9 payouts');
   assert.ok(res.htmlUnreserved.includes('有效好友 0 / 5'));
   assert.ok(!res.htmlUnreserved.includes('0/0'), 'must not render duplicate 0/0 counter');
   assert.ok(res.htmlUnreserved.includes('待公布 · 开启提醒'));
@@ -249,7 +216,7 @@ test('P4: 端到端走 fetchWarmupCurrent 验证防假零、防 2-5 静默回落
         data: {
           roundId: 7,
           open: true,
-          config: { roundId: 7, plannedOpenAt: null, targetUsers: 100, chestMinInvites: 1, chestMaxInvites: 5, chestBaseA9Raw: '300000000000', chestStepA9Raw: '100000000000' },
+            config: { roundId: 7, plannedOpenAt: null, targetUsers: 100, chestMinInvites: 1, chestMaxInvites: 5, chestBaseA9Raw: '300000000000', chestStepA9Raw: '100000000000', questCardTiers: [1, 2, 3, 4, 5].map((invites) => ({ invites, cards: [{ tier: 'T1', count: invites, tradable: false }] })) },
           stats: { totalRegistered: 12 },
           myReservation: { status: 'ACTIVE', validInvites: 2, remindEnabled: true },
           myWarmupChest: { chestId: 'ch_ok', status: 'READY', currentAssists: 2, requiredAssists: 1, baseA9Raw: '300000000000', boostA9Raw: '100000000000' },

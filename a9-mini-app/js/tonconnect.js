@@ -13,6 +13,7 @@ import { A9Haptic, isTelegramEnvironment } from './tma.js';
 import { escapeHtml, showToast, copyText, openModal, closeModal } from './components.js';
 import { icon } from './icons.js';
 import { L } from './i18n.js';
+import { renderWalletGuideSteps } from './quest/onboarding.js';
 import {
   buildV15StakeTx,
   buildV15ClaimTx,
@@ -518,7 +519,10 @@ class A9TonConnect {
             <button class="btn btn-secondary" id="tc-close" type="button">${L('关闭', 'Close')}</button>
           </div>
 
-          <a class="q-small" href="https://a9.lat/#wallet-guide" target="_blank" rel="noopener">${L('没有钱包？1 分钟入门指南', 'New to wallets? 1-minute guide')}</a>
+          <details class="tc-wallet-guide">
+            <summary>${L('没有钱包？1 分钟入门指南', 'New to wallets? 1-minute guide')}</summary>
+            ${renderWalletGuideSteps()}
+          </details>
           <p class="tc-readonly-note">${escapeHtml(footerNote)}</p>
         </div>
       `;
@@ -922,7 +926,7 @@ class A9TonConnect {
 
   /** 旧推广 A9 热钱包领币已下线：签名层彻底退役，禁止唤起钱包签名。 */
   async sendV15PromoFee() {
-    const err = new Error(L('旧推广 A9 领币已下线，推广奖励已升级为冲关卡直入金库', 'Legacy promo A9 claim is retired; promo rewards now issue Quest Cards straight to Vault'));
+    const err = new Error(L('推广奖励已统一为冲关卡，发放后直接进入金库', 'Promo rewards now issue Quest Cards directly to your Vault'));
     err.code = 'PROMO_A9_RETIRED';
     throw err;
   }

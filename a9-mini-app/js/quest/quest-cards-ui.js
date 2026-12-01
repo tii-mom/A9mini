@@ -36,6 +36,7 @@ import {
 } from '../data.js';
 import { qIcon, openQuestSheet } from './quest-ui.js';
 import { renderOnboardingBanner } from './onboarding.js';
+import { chooseQuestCardsForStake, chooseQuestCardForPreset } from './home-guidance.js';
 import { renderTradeHistory, getTierMarketSummary, formatTradeUtc } from './trade-history.js';
 
 export const QUEST_CARD_TIER_META = Object.freeze({
@@ -602,6 +603,8 @@ export function mountStakeCardSlots(container, {
   roundId = null,
   preselectCardId = null,
   restoreCardIds = [],
+  autoSelect = false,
+  balanceRaw = null,
   onSlotsChanged = null,
   onStateChanged = null,
   onReverifyIntent = null,
@@ -790,7 +793,7 @@ export function mountStakeCardSlots(container, {
         ${pickerHtml}
         <div class="qc-console-foot">
           <span class="q-small q-muted">${inserted.length > 0
-            ? L(`本次选卡 ${inserted.length}/${roundUsage.remainingSlots} 槽 · 额度 ${formatRoundA9(evalRes.totalFaceRaw)}`, `${inserted.length}/${roundUsage.remainingSlots} selected · Quota ${formatRoundA9(evalRes.totalFaceRaw)}`)
+            ? L(`本次选卡 ${inserted.length}/${roundUsage.remainingSlots} 槽 · 额度 ${formatRoundA9(evalRes.totalFaceRaw)} · 当前可用冲关卡 ${ownedCards.length} 张`, `${inserted.length}/${roundUsage.remainingSlots} selected · Quota ${formatRoundA9(evalRes.totalFaceRaw)} · ${ownedCards.length} available cards`)
             : loadError
               ? L('冲关卡读取失败，请先重试读取', 'Card load failed; tap Retry above')
               : loaded
@@ -912,11 +915,20 @@ export function mountStakeCardSlots(container, {
       if (!preselectApplied) {
         preselectApplied = true;
         const requested = preselectCardId ? [preselectCardId] : restoreCardIds;
-        for (const id of requested) {
-          const idx = slots.indexOf(null);
-          if (idx < 0 || idx >= roundUsage.remainingSlots) break;
-          const card = getPickableForSlot().find((c) => c.cardId === id);
-          if (card) slots[idx] = card;
+        if (autoSelect && requested.length === 0) {
+          const chosen = chooseQuestCardsForStake(ownedCards, {
+            remainingSlots: roundUsage.remainingSlots,
+            newbieUsedInRound: roundUsage.newbieUsedInRound,
+            balanceRaw,
+          });
+          chosen.forEach((card, idx) => { slots[idx] = card; });
+        } else {
+          for (const id of requested) {
+            const idx = slots.indexOf(null);
+            if (idx < 0 || idx >= roundUsage.remainingSlots) break;
+            const card = getPickableForSlot().find((c) => c.cardId === id);
+            if (card) slots[idx] = card;
+          }
         }
       }
       paint();
@@ -932,7 +944,36 @@ export function mountStakeCardSlots(container, {
   };
 
   void reload({ roundId: activeRoundId, resetSelection: false });
-  return { reload };
+  const selectAmount = (amountA9) => {
+    const card = chooseQuestCardForPreset(ownedCards, amountA9, {
+      newbieUsedInRound: roundUsage.newbieUsedInRound,
+      balanceRaw,
+    });
+    if (!card || roundUsage.remainingSlots < 1) {
+      showToast(L(`当前没有可用的 ${amountA9} A9 档冲关卡`, `No available ${amountA9} A9 Quest Card`), 'amber');
+      return false;
+    }
+    slots[0] = card;
+    slots[1] = null;
+    slots[2] = null;
+    paint();
+    notifySync();
+    return true;
+  };
+  const selectAll = () => {
+    const chosen = chooseQuestCardsForStake(ownedCards, {
+      remainingSlots: roundUsage.remainingSlots,
+      newbieUsedInRound: roundUsage.newbieUsedInRound,
+      balanceRaw,
+    });
+    slots[0] = chosen[0] || null;
+    slots[1] = chosen[1] || null;
+    slots[2] = chosen[2] || null;
+    paint();
+    notifySync();
+    return chosen;
+  };
+  return { reload, selectAmount, selectAll };
 }
 
 /** 3. 市场 Tab 第二子页：冲关卡交易（先看卡，再看价 · 买卡 / 卖卡 / 订单） */

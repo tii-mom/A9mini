@@ -64,91 +64,22 @@ const WARMUP_INTENT_OPTIONS = [
   { key: 'watching',   zh: '先观望',     en: 'Watching' },
 ];
 
-function parsePositiveRawBigInt(val) {
-  if (val === null || val === undefined) return null;
-  const s = String(val).trim();
-  if (!/^\d+$/.test(s)) return null;
-  try {
-    const bi = BigInt(s);
-    return bi > 0n ? bi : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * 根据服务端 /api/warmup/current 的 config 动态生成预热奖励阶梯，并严格校验单调递增。
- * 任意配置缺失、非正整数、min > max、或相邻档位非严格递增均返回 { valid: false, tiers: [] }，
- * 界面统一呈现「配置待确认」，绝不回落至写死阶梯。
+ * 只接受服务端确认的冲关卡奖励阶梯；缺失或无效时显示「配置待确认」。
  */
 export function buildWarmupLadder(cfg) {
-  if (!cfg || typeof cfg !== 'object') {
-    return { valid: false, tiers: [], minInvites: null, maxInvites: null, baseA9: null, maxA9: null };
+  if (!cfg || !Array.isArray(cfg.questCardTiers)) return { valid: false, tiers: [], minInvites: null, maxInvites: null };
+  const tiers = cfg.questCardTiers.map((tier) => ({
+    invites: Number(tier?.invites),
+    rewardLabel: formatQuestCardReward(tier?.cards),
+  }));
+  if (tiers.length === 0 || tiers.some((tier, index) =>
+    !Number.isInteger(tier.invites) || tier.invites < 1 || !tier.rewardLabel ||
+    (index > 0 && tier.invites <= tiers[index - 1].invites))) {
+    return { valid: false, tiers: [], minInvites: null, maxInvites: null };
   }
-
-  if (Array.isArray(cfg.questCardTiers)) {
-    const tiers = cfg.questCardTiers.map((tier) => ({
-      invites: Number(tier.invites),
-      rewardLabel: formatQuestCardReward(tier.cards),
-    }));
-    if (tiers.length === 0 || tiers.some((tier, index) =>
-      !Number.isInteger(tier.invites) || tier.invites < 1 || !tier.rewardLabel ||
-      (index > 0 && tier.invites <= tiers[index - 1].invites))) {
-      return { valid: false, tiers: [], minInvites: null, maxInvites: null };
-    }
-    const last = tiers.at(-1);
-    return { valid: true, tiers, minInvites: tiers[0].invites, maxInvites: last.invites, maxRewardLabel: last.rewardLabel };
-  }
-
-  let rawTiers = [];
-  if (Array.isArray(cfg.tiers) && cfg.tiers.length > 0) {
-    for (const item of cfg.tiers) {
-      const inv = Number(item?.invites);
-      const amtRaw = parsePositiveRawBigInt(item?.amountRaw ?? item?.a9Raw);
-      const amtA9 = amtRaw !== null ? rawToA9(amtRaw.toString()) : (Number.isFinite(Number(item?.a9)) && Number(item.a9) > 0 ? Number(item.a9) : null);
-      if (!Number.isInteger(inv) || inv < 1 || amtA9 === null || amtA9 <= 0) {
-        return { valid: false, tiers: [], minInvites: null, maxInvites: null, baseA9: null, maxA9: null };
-      }
-      rawTiers.push({ invites: inv, amountRaw: amtRaw ?? BigInt(Math.round(amtA9 * 1e9)), amountA9: amtA9 });
-    }
-  } else {
-    const minInv = Number(cfg.chestMinInvites);
-    const maxInv = Number(cfg.chestMaxInvites);
-    const baseRaw = parsePositiveRawBigInt(cfg.chestBaseA9Raw);
-    const stepRaw = parsePositiveRawBigInt(cfg.chestStepA9Raw);
-    if (!Number.isInteger(minInv) || !Number.isInteger(maxInv) || minInv < 1 || maxInv < minInv || maxInv > 20 || baseRaw === null) {
-      return { valid: false, tiers: [], minInvites: null, maxInvites: null, baseA9: null, maxA9: null };
-    }
-    if (maxInv > minInv && stepRaw === null) {
-      return { valid: false, tiers: [], minInvites: null, maxInvites: null, baseA9: null, maxA9: null };
-    }
-    for (let inv = minInv; inv <= maxInv; inv += 1) {
-      const amountRaw = baseRaw + BigInt(inv - minInv) * (stepRaw ?? 0n);
-      const amountA9 = rawToA9(amountRaw.toString());
-      if (amountA9 === null || amountA9 <= 0) {
-        return { valid: false, tiers: [], minInvites: null, maxInvites: null, baseA9: null, maxA9: null };
-      }
-      rawTiers.push({ invites: inv, amountRaw, amountA9 });
-    }
-  }
-
-  // 严格校验人数与奖励金额双重单调递增
-  for (let i = 1; i < rawTiers.length; i += 1) {
-    if (rawTiers[i].invites <= rawTiers[i - 1].invites || rawTiers[i].amountRaw <= rawTiers[i - 1].amountRaw) {
-      return { valid: false, tiers: [], minInvites: null, maxInvites: null, baseA9: null, maxA9: null };
-    }
-  }
-
-  const first = rawTiers[0];
-  const last = rawTiers[rawTiers.length - 1];
-  return {
-    valid: true,
-    tiers: rawTiers,
-    minInvites: first.invites,
-    maxInvites: last.invites,
-    baseA9: first.amountA9,
-    maxA9: last.amountA9,
-  };
+  const last = tiers.at(-1);
+  return { valid: true, tiers, minInvites: tiers[0].invites, maxInvites: last.invites, maxRewardLabel: last.rewardLabel };
 }
 
 /**
@@ -256,7 +187,7 @@ export function mountWarmupSection(root, ctx = {}) {
     const inviteUrl = d?.inviteDeepLink || fallbackDeepLink;
 
     const ladder = buildWarmupLadder(d?.config);
-    const maxRewardLabel = ladder.valid ? (ladder.maxRewardLabel || `${formatNum(ladder.maxA9)} A9`) : null;
+    const maxRewardLabel = ladder.valid ? ladder.maxRewardLabel : null;
     const validInvites = d ? Number(myRes?.validInvites ?? chest?.currentAssists ?? 0) : null;
     const minInvites = ladder.valid ? ladder.minInvites : null;
     const maxFriends = ladder.valid ? ladder.maxInvites : null;
@@ -327,7 +258,7 @@ export function mountWarmupSection(root, ctx = {}) {
                 return `
                   <div class="warmup-ladder-pill ${reached ? 'is-reached' : ''}">
                     <span class="num-xs text-muted">${tier.invites} ${L('人', 'inv')}</span>
-                    <strong class="mono num-xs" style="white-space:nowrap;">${tier.rewardLabel || `${formatNum(tier.amountA9)} A9`}</strong>
+                    <strong class="mono num-xs" style="white-space:nowrap;">${tier.rewardLabel}</strong>
                   </div>
                 `;
               }).join('')}
@@ -388,8 +319,8 @@ export function mountWarmupSection(root, ctx = {}) {
           <div class="rewards-activation-note">
             <div class="num-xs text-sec" style="line-height:1.5;">
               <strong>${L('奖励说明：', 'Reward Note: ')}</strong>${L(
-                '预热开箱奖励已升级为绑定 T1 冲关卡（默认 2–5 位有效好友对应 2–5 张，不可挂售、不可合成，直接入账冲关卡金库）。',
-                'Warm-up chest rewards grant bound T1 Quest Cards (default 2–5 cards for 2–5 valid invites, non-tradable and non-fusable, credited directly to your Vault).'
+                '预热助力奖励以本轮服务端确认的冲关卡档位为准，发放后直接进入金库。',
+                'Warm-up assist rewards follow the Quest Card tiers confirmed by the server for this round and go directly to your Vault.'
               )}
             </div>
           </div>

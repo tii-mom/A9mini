@@ -441,11 +441,10 @@ test('Live DOM · selected cards use the server query ID and no-card or closed g
     });
     await page.locator('#q-open-stake').click();
     assert.equal(await page.locator('#q-stake-submit').isDisabled(), true);
-    assert.equal(await page.locator('#q-stake-input').inputValue(), '');
+    assert.equal(await page.locator('#q-stake-input').inputValue(), '100');
     assert.equal(await page.locator('#q-stake-input').isEditable(), false);
     assert.equal(await page.locator('#q-stake-slider, [data-q-chip]').count(), 0);
     assert.deepEqual(await page.evaluate(() => fixture.calls), []);
-    await page.locator('[data-qc-step-plus="T1|CHEST|T|OWNED"]').click();
     await page.locator('#q-stake-next').click();
     await page.evaluate(() => { fixture.store.state.round.protocolConfig.questCards.stakeEnabled = false; });
     await page.locator('#q-stake-submit').click();
@@ -476,8 +475,8 @@ test('Live DOM · T1 + T2 with 900 A9 shows the shortfall and removing both card
     });
     await page.locator('#q-open-stake').click();
     const amount = page.locator('#q-stake-input');
+    assert.equal(await amount.inputValue(), '100');
     await page.locator('[data-qc-step-plus="T2|CHEST|T|OWNED"]').click();
-    await page.locator('[data-qc-step-plus="T1|CHEST|T|OWNED"]').click();
     assert.equal(await amount.inputValue(), '1,100');
     assert.match(await page.locator('#q-stake-err').innerText(), /200 A9/);
     await page.locator('#q-stake-next').click();
@@ -504,7 +503,7 @@ test('Live DOM · interrupted wallet response keeps the original stake order ava
       renderStageView(document.querySelector('#app'), () => {});
     });
     await page.locator('#q-open-stake').click();
-    await page.locator('[data-qc-step-plus="T1|CHEST|T|OWNED"]').click();
+    assert.equal(await page.locator('#q-stake-input').inputValue(), '100');
     await page.locator('#q-stake-next').click();
     await page.locator('#q-stake-submit').click();
     await page.locator('#q-stake-reverify-btn').click();

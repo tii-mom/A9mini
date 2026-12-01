@@ -602,6 +602,105 @@ body.quest-shell-active {
   opacity: 0.94;
 }
 
+.q-hero-slogan {
+  max-width: 100%;
+  margin-top: 9px;
+  font-size: 18px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.q-hero-phase-copy {
+  margin-top: 5px;
+  font-size: 12px;
+  font-weight: 750;
+  line-height: 1.35;
+  opacity: 0.92;
+  overflow-wrap: anywhere;
+}
+
+.q-simple-flow {
+  display: grid;
+  gap: 5px;
+  margin-top: 12px;
+  padding: 10px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.48);
+  border-radius: 10px;
+  background: rgba(20, 23, 32, 0.22);
+  font-size: 12px;
+  font-weight: 750;
+  line-height: 1.4;
+}
+
+.q-simple-flow span,
+.q-risk-line { overflow-wrap: anywhere; }
+
+.q-risk-line {
+  margin-top: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  opacity: 0.94;
+}
+
+.q-hero-rules-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  margin-top: 3px;
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.q-hero-budget {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.38);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.q-hero-budget span { min-width: 0; }
+.q-hero-budget b { text-align: right; overflow-wrap: anywhere; }
+
+.q-starter-guide {
+  position: relative;
+  display: grid;
+  gap: 10px;
+  padding: 13px 40px 13px 13px;
+  border: 2px solid var(--toy-stroke);
+  border-radius: var(--radius-md);
+  background: var(--card-bg);
+  box-shadow: 0 3px 0 var(--toy-stroke);
+}
+
+.q-starter-guide-copy { display: grid; gap: 4px; min-width: 0; }
+.q-starter-guide-copy b { color: var(--nt-red-ink); font-size: 14px; line-height: 1.35; }
+.q-starter-guide-copy span { font-size: 12px; line-height: 1.45; }
+.q-starter-guide-copy small { color: var(--ink-muted); font-size: 11px; font-weight: 800; }
+.q-starter-guide-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.q-starter-guide-actions .q-btn { min-height: 38px; white-space: normal; text-align: center; }
+.q-starter-guide-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1.5px solid var(--toy-stroke);
+  border-radius: 8px;
+  color: var(--ink);
+  background: var(--card-soft);
+}
+
 .q-hero-count {
   font: 900 clamp(36px, 11.4vw, 44px)/1.05 var(--font-sans);
   letter-spacing: -0.02em;
@@ -1256,6 +1355,19 @@ body.quest-shell-active {
   font-weight: 800;
   color: var(--q-blue-ink);
 }
+
+.q-vault-cashout-compare {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--q-line);
+  border-radius: var(--q-r-sm);
+  background: var(--q-surface-2);
+}
+.q-vault-cashout-compare > summary { color: var(--q-ink-2); font-size: 11px; font-weight: 800; }
+.q-vault-cashout-lines { display: grid; gap: 7px; margin: 8px 0; }
+.q-vault-cashout-lines > div { display: grid; gap: 2px; font-size: 11px; line-height: 1.4; }
+.q-vault-cashout-lines span { color: var(--q-ink-2); }
+.q-vault-cashout-lines b { color: var(--q-ink); overflow-wrap: anywhere; }
 
 /* ---------------- 宝箱 Chest Mall（高彩度金币黄主卡 + 玩具货架） ---------------- */
 .q-mall-hero {
@@ -2892,6 +3004,8 @@ html[data-kb-open="true"] .app-tabbar {
   .q-hero-ctas { margin-top: 11px; gap: 8px; }
   .q-hero-dcell small { white-space: normal; line-height: 1.25; }
   .q-hero-dcell b { font-size: 14.5px; }
+  .q-hero-slogan { font-size: 16px; }
+  .q-simple-flow { padding: 9px; font-size: 11px; }
   .q-stat { padding-inline: 9px; }
   .q-hero-ctas .q-btn,
   .q-tk-actions .q-btn {
@@ -2903,6 +3017,9 @@ html[data-kb-open="true"] .app-tabbar {
   }
   .q-price-row b { font-size: 17px; }
 }
+
+.q-stake-card-presets { margin: 9px 0 2px; }
+.q-stake-card-presets button { min-height: 38px; padding-inline: 9px; white-space: normal; }
 @media (max-width: 339px) {
   .q-hero { padding: 12px 12px 13px; }
   .q-hero .q-corner-badge { top: 12px; right: 12px; }
