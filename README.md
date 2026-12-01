@@ -6,6 +6,8 @@
 
 推广热钱包出账与旧推广领币签名入口已退役。原绑定钱包可查询历史推广余额与旧单，新发推广奖励直入金库。商城出账、退款和发卡重试由 Worker 与 `payout-daemon.mjs` 负责。奖励明细和页面入口见 [Worker 说明](worker/README.md)、[小程序说明](a9-mini-app/README.md) 和 [现役文档索引](docs/00-文档索引与冻结清单.md)。
 
+官网 Web 与 Telegram 小程序共用纯钱包身份会话：钱包通过 `ton_proof` 验证后，由 Worker 以 `__Host-a9_session` Secure、HttpOnly Cookie 维持会话；每个钱包对应一个 6 位邀请码，用于短链归因。Telegram SDK 按需加载，微信与 QQ 内打开时提供跳转默认浏览器引导。开箱、通关、助力和战队招募分享提供 4 套 `1080×1920` Canvas 海报，二维码由本地前端绘制，不依赖第三方二维码服务。
+
 ## 目录结构
 
 | 路径 | 用途 |
@@ -13,13 +15,13 @@
 | `v17/` | A9 v17.0 唯一主网 4 合约套件（标准 TEP-74 `JettonMaster` / `JettonWallet` + `RoundController` + `StakeTicket`）、Acton 单测与锁定哈希 `ci/artifacts.sha256` |
 | `v16/` | v16.2 只读归档合约套件（已冻结不改，`ci/artifacts.sha256` 仅作完整性校验） |
 | `ops/` | v17 主网部署包与控制台（`deploy-console/bundle-mainnet-v17.0.json`）、部署与轮次运维脚本（`deploy-v15.mjs --protocol v17` / `round-ops.mjs --protocol v17`）、Bot Webhook 注册（`setup-tg-bot.mjs`）及分波次主网上线手册（`MAINNET_LAUNCH_RUNBOOK.md`） |
-| `worker/` | Cloudflare Worker + D1 后端（`0001..0025` 增量迁移与 `schema.sql`、轮次状态、Telegram `initData` + `ton_proof`、商城出账、冲关卡及私人告警） |
+| `worker/` | Cloudflare Worker + D1 后端（`0001..0026` 增量迁移与 `schema.sql`、钱包 Cookie 会话、6 位邀请码、轮次状态、商城出账、冲关卡及私人告警） |
 | `a9-mini-app/` | Telegram Mini App（原生 ES Modules，零构建）、合规条款页（`terms.html` / `privacy.html`）、TEP-64 代币元数据（`a9.json`）及本地开发辅助 Bot（`bot/a9_bot.py`） |
 | `a9-official-web/` | 项目官网（独立 worktree 维护，含 Cloudflare Worker 静态托管配置与红皮书） |
 | `stitch_a9_telegram_mini_app/` | 设计参考，只读 |
 | `docs/` | 现役索引、[冲关卡产品方案](docs/25-A9冲关卡产品方案与实施任务.md)与[用户指南](docs/a9-user-guide.html)。历史过程资料保存在 Git 记录中 |
 
-D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、精算预留和出账保护，`0019..0024` 增加冲关卡及支付核验，`0025_promo_to_quest_cards_v2.sql` 增加推广发卡配额、任务、配方快照、告警及旧单回填。已有环境按实际记录顺序追加，空库以迁移和 `worker/schema.sql` 的一致性测试为准。
+D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、精算预留和出账保护，`0019..0024` 增加冲关卡及支付核验，`0025_promo_to_quest_cards_v2.sql` 增加推广发卡配额、任务、配方快照、告警及旧单回填，`0026_wallet_sessions.sql` 增加钱包证明挑战、服务端钱包会话、6 位邀请码和旧身份映射审计。各环境是否已应用以各自 D1 迁移记录为准；空库以迁移和 `worker/schema.sql` 的一致性测试为准。
 
 ## Telegram Bot 入口与 Token 边界
 
@@ -28,7 +30,7 @@ D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、�
 
 ## 分波次发布与生产总闸矩阵
 
-主网上线按 `ops/MAINNET_LAUNCH_RUNBOOK.md` 分波次独立书面授权。波次 1A 建只读基础设施（`0001..0015` 基础库，按环境记录与功能依赖续补 `0016..0025`），波次 1B 部署 4 个合约并完成铸币、弃权和注资，波次 1C 回填主网地址与只读 Worker，波次 2 验收宝箱商城与链下推广发卡，波次 3 验收冲关开轮与终局核验。
+主网上线按 `ops/MAINNET_LAUNCH_RUNBOOK.md` 分波次独立书面授权。波次 1A 建只读基础设施（`0001..0015` 基础库，按环境记录与功能依赖续补 `0016..0026`），波次 1B 部署 4 个合约并完成铸币、弃权和注资，波次 1C 回填主网地址与只读 Worker，波次 2 验收宝箱商城与链下推广发卡，波次 3 验收冲关开轮与终局核验。
 
 未获对应波次单独书面授权前，1 项前端总闸与 7 项 Worker 开关保持关闭。
 
