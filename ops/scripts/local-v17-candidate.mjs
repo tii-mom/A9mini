@@ -24,9 +24,9 @@ export function resolveLocalDataDir(path) {
   if (out === root || out.startsWith(root + sep) || !out.includes('a9-v17-candidate')) throw new Error('Use a dedicated a9-v17-candidate directory outside the repository');
   return out;
 }
-function runtimePackage(name, override) {
-  if (override) return require(override);
-  try { return require(name); } catch {}
+function runtimePackageInfo(name, override) {
+  if (override) return { mod: require(override), path: require.resolve(override) };
+  try { return { mod: require(name), path: require.resolve(name) }; } catch {}
   const cache = resolve(homedir(), '.npm/_npx');
   const found = [];
   if (existsSync(cache)) for (const folder of require('node:fs').readdirSync(cache)) {
@@ -37,7 +37,17 @@ function runtimePackage(name, override) {
   }
   found.sort((a,b)=>b.version.localeCompare(a.version, undefined, { numeric: true }));
   if (!found.length) throw new Error(`Install ${name} or supply its module path; no automatic installation is performed`);
-  return require(found[0].path);
+  return { mod: require(found[0].path), path: require.resolve(found[0].path) };
+}
+function resolveCompatibilityDate(miniflarePath, targetDate = '2026-11-01') {
+  try {
+    const mfRequire = createRequire(miniflarePath);
+    const maxSupported = mfRequire('workerd')?.compatibilityDate;
+    if (typeof maxSupported === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(maxSupported) && maxSupported < targetDate) {
+      return maxSupported;
+    }
+  } catch {}
+  return targetDate;
 }
 const MIME = { '.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json; charset=utf-8','.png':'image/png','.svg':'image/svg+xml','.ico':'image/x-icon','.woff2':'font/woff2' };
 export async function startLocalCandidate({ port = 8097, dataDir = resolve(homedir(), '.local/share/a9-v17-candidate'), miniflareModule, esbuildModule } = {}) {
@@ -50,15 +60,15 @@ export async function startLocalCandidate({ port = 8097, dataDir = resolve(homed
   let mf, server;
   const stop = async()=>{try{if(server?.listening)await new Promise(r=>server.close(r));if(mf)await mf.dispose();}finally{await lock.close().catch(()=>{});await unlink(lockPath).catch(()=>{});}};
   try {
-    const mfRuntime = runtimePackage('miniflare', miniflareModule);
+    const { mod: mfRuntime, path: mfPath } = runtimePackageInfo('miniflare', miniflareModule);
     const { Miniflare } = mfRuntime;
-    const { build } = runtimePackage('esbuild', esbuildModule);
+    const { build } = runtimePackageInfo('esbuild', esbuildModule).mod;
     const buildResult = await build({
       stdin: { contents: 'export { default } from "./worker/src/cf-worker.mjs";', resolveDir: root, sourcefile: 'local-candidate-entry.mjs' },
       bundle:true,format:'esm',platform:'browser',target:'es2022',external:['node:*'],write:false,logLevel:'silent',
     });
     const origin = `http://127.0.0.1:${port}`;
-    const mfOptions = { modules:true,script:buildResult.outputFiles[0].text,compatibilityDate:'2026-11-01',compatibilityFlags:['nodejs_compat'],
+    const mfOptions = { modules:true,script:buildResult.outputFiles[0].text,compatibilityDate:resolveCompatibilityDate(mfPath),compatibilityFlags:['nodejs_compat'],
       d1Databases:{DB:'a9-v17-local-only'},d1Persist:resolve(dataDir,'d1'),
       outboundService:{network:{deny:['0.0.0.0/0','::/0']}},
       bindings:{ A9_ENVIRONMENT:'candidate',A9_NETWORK:'testnet',A9_PROTOCOL_VERSION:'v17',
