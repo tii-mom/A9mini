@@ -10,26 +10,10 @@ if (window.__A9_CONFIG__?.fixture === true) {
   notice.textContent = '本地测试数据 / Local fixtures';
   document.body.prepend(notice);
 }
-if (document.documentElement.dataset.surface === 'browser') {
-  const tabbar = document.getElementById('app-tabbar');
-  const header = document.getElementById('app-header');
-  if (tabbar && header) {
-    // Keep one navigation node and its history/active state at both breakpoints.
-    const mobileAnchor = document.createComment('mobile navigation');
-    tabbar.before(mobileAnchor);
-    const desktop = window.matchMedia('(min-width: 960px)');
-    const placeNavigation = () => {
-      if (desktop.matches) header.insertBefore(tabbar, header.querySelector('.header-right'));
-      else mobileAnchor.after(tabbar);
-    };
-    placeNavigation();
-    desktop.addEventListener('change', placeNavigation);
-  }
-}
-
+let documentLinks = null;
 if (document.documentElement.dataset.entry === 'official') {
-  const links = document.createElement('nav');
-  links.className = 'web-document-links';
+  documentLinks = document.createElement('nav');
+  documentLinks.className = 'web-document-links';
   let linksSignature = '';
   const paintLinks = () => {
     const ref = new URLSearchParams(window.location.search).get('ref') || '';
@@ -37,12 +21,38 @@ if (document.documentElement.dataset.entry === 'official') {
     const signature = `${L('规则与帮助', 'Rules and help')}|${query}`;
     if (signature === linksSignature) return;
     linksSignature = signature;
-    links.setAttribute('aria-label', L('规则与帮助', 'Rules and help'));
-    links.innerHTML = `<a class="web-redpaper-link" href="/redpaper/${query}">${icon('book', 18)}<span>${L('红皮书', 'Redpaper')}</span></a><a href="#/rules">${L('规则与帮助', 'Rules and help')}</a>`;
+    documentLinks.setAttribute('aria-label', L('规则与帮助', 'Rules and help'));
+    documentLinks.innerHTML = `<a class="web-redpaper-link" href="/redpaper/${query}">${icon('book', 18)}<span>${L('红皮书', 'Redpaper')}</span></a><a class="web-rules-link" href="#/rules">${icon('info', 16)}<span>${L('规则与帮助', 'Rules and help')}</span></a>`;
   };
   paintLinks();
   store.subscribe(paintLinks);
-  document.getElementById('app-main')?.after(links);
+  document.getElementById('app-main')?.after(documentLinks);
+}
+
+if (document.documentElement.dataset.surface === 'browser') {
+  const tabbar = document.getElementById('app-tabbar');
+  const main = document.getElementById('app-main');
+  if (tabbar && main) {
+    // Keep one navigation node and its history/active state at both breakpoints.
+    const mobileAnchor = document.createComment('mobile navigation');
+    tabbar.before(mobileAnchor);
+    const navColumn = document.createElement('aside');
+    navColumn.className = 'web-nav-column';
+    navColumn.id = 'web-nav-column';
+    main.before(navColumn);
+    const desktop = window.matchMedia('(min-width: 960px)');
+    const placeNavigation = () => {
+      if (desktop.matches) {
+        navColumn.append(tabbar);
+        if (documentLinks) navColumn.append(documentLinks);
+      } else {
+        mobileAnchor.after(tabbar);
+        if (documentLinks) main.after(documentLinks);
+      }
+    };
+    placeNavigation();
+    desktop.addEventListener('change', placeNavigation);
+  }
 }
 
 const userAgent = navigator.userAgent || '';

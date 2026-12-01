@@ -2268,7 +2268,7 @@ export function mountQuestCardFusionPanel(container, {
 
         <section class="qc-forge-workbench" data-qc-recipe="${r.from}" data-qc-target-tier="${r.to}">
           ${r.from === 'T1' ? `
-            <div class="q-btn-row" role="group" aria-label="${L('选择白卡材料类型', 'Choose white card material')}">
+            <div class="q-btn-row qc-forge-material-toggle" role="group" aria-label="${L('选择白卡材料类型', 'Choose white card material')}">
               <button type="button" class="q-btn ${bound ? 'q-btn-ghost' : 'q-btn-red'} q-btn-sm q-grow" data-qc-fusion-material="tradable" aria-pressed="${!bound}" ${busyTier ? 'disabled' : ''}>${L('可交易白卡', 'Tradable T1')}</button>
               <button type="button" class="q-btn ${bound ? 'q-btn-red' : 'q-btn-ghost'} q-btn-sm q-grow" data-qc-fusion-material="bound" aria-pressed="${bound}" ${busyTier ? 'disabled' : ''}>${L('新人绑定白卡', 'Bound newbie T1')}</button>
             </div>

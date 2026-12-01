@@ -2283,8 +2283,21 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         <div class="q-stage-workspace">
           <aside class="q-stage-side">
             <section class="q-card q-stage-action-card" id="q-stage-action-card" aria-label="${L('我的参赛', 'My participation')}">
-              <h3>${L('我的参赛', 'My participation')}</h3>
+              <div class="q-card-h">
+                <h3>${L('我的参赛', 'My participation')}</h3>
+                ${(!isLive || store.state.user.walletVerified) && !local.cardsError && (local.cardsMine || !local.cardsLoading)
+                  ? `<a href="#/records" class="qc-market-link" id="qc-stage-goto-records">${L('参赛记录', 'Stage records')} ›</a>`
+                  : ''}
+              </div>
               <p class="q-small q-muted">${L('冲关卡提供入场额度，参赛需自备等额 A9 和 GRAM。', 'Quest Cards provide entry quota. Bring matching A9 and GRAM.')}</p>
+              ${(() => {
+                if (isLive && !store.state.user.walletVerified) return '';
+                if (local.cardsError || (!local.cardsMine && local.cardsLoading)) return '';
+                const slotUsage = computeRoundSlotUsage(local.cardsMine, roundId);
+                return ui.stage === 'stake' && slotUsage.usedSlots > 0
+                  ? `<div class="qc-stage-slot-links q-small q-muted" id="qc-stage-slot-summary"><span>${L(`本轮剩余 ${slotUsage.remainingSlots} 个卡槽`, `${slotUsage.remainingSlots} slots left`)}</span></div>`
+                  : '';
+              })()}
               ${heroCtaHtml}
             </section>
             ${poolCardHtml}
@@ -2315,14 +2328,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
               </div>
             `;
           }
-          if (!local.cardsMine && local.cardsLoading) return '';
-          const slotUsage = computeRoundSlotUsage(local.cardsMine, roundId);
-          return `
-            <div class="qc-stage-slot-links" id="qc-stage-slot-summary">
-              ${ui.stage === 'stake' && slotUsage.usedSlots > 0 ? `<span>${L(`本轮剩余 ${slotUsage.remainingSlots} 个卡槽`, `${slotUsage.remainingSlots} slots left`)}</span>` : ''}
-              <a href="#/records" class="qc-market-link" id="qc-stage-goto-records">${L('参赛记录', 'Stage records')} ›</a>
-            </div>
-          `;
+          return '';
         })()}
 
 

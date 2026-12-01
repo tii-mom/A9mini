@@ -248,11 +248,14 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     const squadMemberCount = isLive ? t.memberCount : t.membersActive;
     const squadTgMemberCount = isLive ? t.tgMemberCount : t.tgGroupMembers;
     const activeTeamId = isLive ? String(t.teamId || '').trim() : (role !== 'none' ? String(t.id || '').trim() : '');
-    const teamName = (role !== 'none' && (t.name || activeTeamId)) || (state.loading
-      ? L('战队同步中…', 'Syncing squad…')
-      : state.teamError
-        ? L('战队读取失败', 'Squad unavailable')
-        : role === 'none' ? L('尚未加入战队', 'No squad yet') : L('A9 冲关小队', 'A9 Quest Squad'));
+    const rawTeamName = role !== 'none' ? (t.name || activeTeamId) : '';
+    const teamName = rawTeamName
+      ? (!isLive && rawTeamName === 'A9 冒险战队' ? L('A9 冒险战队', 'A9 Squad') : rawTeamName)
+      : (state.loading
+          ? L('战队同步中…', 'Syncing squad…')
+          : state.teamError
+            ? L('战队读取失败', 'Squad unavailable')
+            : role === 'none' ? L('尚未加入战队', 'No squad yet') : L('A9 冲关小队', 'A9 Squad'));
     const refCode = getShareRef();
     const posterReady = Boolean(activeTeamId && /^[A-Z0-9]{6}$/i.test(String(refCode || '')));
     const inviteLink = config.isDemo ? buildStartAppLink('invite', activeTeamId, refCode) : buildWebInviteLink(refCode);

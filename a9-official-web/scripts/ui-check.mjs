@@ -15,13 +15,28 @@ const results = [];
 await mkdir(out, { recursive: true });
 const server = spawn(process.execPath, [path.join(site, 'scripts/dev-server.mjs'), '--port', String(port)]);
 server.stderr.on('data', data => process.stderr.write(data));
+const launchArgs = (process.env.A9_CHROMIUM_ARGS || '').split(/\s+/).filter(Boolean);
+const singleProcessMode = launchArgs.includes('--single-process');
+async function launchBrowser() {
+  if (process.env.A9_CHROMIUM_EXECUTABLE) {
+    return chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE, args: launchArgs });
+  }
+  try { return await chromium.launch({ channel: 'chrome', args: launchArgs }); }
+  catch { return chromium.launch({ args: launchArgs }); }
+}
 let browser;
 async function check(name, fn) {
   try { await fn(); results.push({ name, passed: true }); console.log(`PASS ${name}`); }
   catch (error) { results.push({ name, passed: false, error: String(error) }); console.error(`FAIL ${name}: ${error}`); }
 }
 async function contextFor({ session = false, demo = false, language = 'zh-CN', theme = 'light', width = 1280, height = 800 } = {}) {
-  const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' });
+  const ownedBrowser = singleProcessMode ? await launchBrowser() : null;
+  const hostBrowser = ownedBrowser || browser;
+  const context = await hostBrowser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' });
+  if (ownedBrowser) {
+    const origClose = context.close.bind(context);
+    context.close = async () => { await origClose().catch(() => {}); await ownedBrowser.close().catch(() => {}); };
+  }
   context.setDefaultTimeout(8000);
   await context.addInitScript(({ language, theme }) => {
     localStorage.setItem('a9_ui_prefs_v1', JSON.stringify({ settings: { language, themeMode: theme, reducedMotion: true } }));
@@ -67,7 +82,7 @@ try {
     try { if ((await fetch(base + '/api/config')).ok) break; } catch {}
     await new Promise(resolve => setTimeout(resolve, 150));
   }
-  try { browser = await chromium.launch({ channel: 'chrome' }); } catch { browser = await chromium.launch(); }
+  if (!singleProcessMode) browser = await launchBrowser();
   const routes = ['round', 'rewards', 'market', 'market?tab=cards', 'market?tab=cards&sub=sell', 'market?tab=cards&sub=orders', 'market?tab=fuse', 'team', 'team/invite'];
   const viewports = [[1024, 768], [1280, 800], [1440, 900], [1920, 1080], [390, 844], [360, 640], [320, 568]];
   for (const [width, height] of viewports) {
@@ -84,41 +99,73 @@ try {
             assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'horizontal overflow');
             const shell = await page.locator('#tma-shell').boundingBox();
-            assert.ok(width < 960 ? shell.width <= 800 : shell.width >= width - 450);
+            assert.ok(width < 960 ? shell.width <= 800 : Math.abs(shell.width - width) <= 2);
             if (width >= 960) {
-              const nav = await page.locator('#app-header > #app-tabbar').boundingBox();
+              const header = await page.locator('#app-header').boundingBox();
+              assert.ok(Math.abs(header.width - width) <= 2, 'desktop header must span full viewport width');
+              assert.ok(header.height >= 54 && header.height <= 68, `desktop header height ${header.height}`);
+              const sidebar = await page.locator('#web-nav-column').boundingBox();
+              const expectedSidebar = width >= 1200 ? 208 : 176;
+              assert.ok(Math.abs(sidebar.width - expectedSidebar) <= 2, `desktop sidebar width ${sidebar.width} !== ${expectedSidebar}`);
+              const nav = await page.locator('#web-nav-column > #app-tabbar').boundingBox();
               const main = await page.locator('#app-main').boundingBox();
-              assert.ok(nav.y + nav.height <= main.y, 'desktop navigation belongs above the content');
-              assert.ok(Math.abs(main.width - shell.width) <= 1, 'desktop content uses the released sidebar width');
+              assert.ok(nav.x + nav.width < main.x, 'desktop sidebar navigation sits to the left of main content');
               assert.equal(await page.locator('#app-tabbar').getAttribute('aria-hidden'), null);
+              assert.equal(await page.locator('#web-nav-column > .web-document-links').count(), 1, 'sidebar owns document links on desktop (no duplicate bottom footer)');
               const rowPositions = await page.locator('#app-tabbar .tab-item').evaluateAll(elements => elements.map(e => Math.round(e.getBoundingClientRect().top)));
-              assert.ok(Math.max(...rowPositions) - Math.min(...rowPositions) <= 3, 'four desktop destinations share one row, allowing the 2px active lift');
+              for (let i = 1; i < rowPositions.length; i += 1) {
+                assert.ok(rowPositions[i] > rowPositions[i - 1], 'four desktop sidebar destinations stack vertically');
+              }
               const paper = page.locator('.web-redpaper-header');
               assert.equal(await paper.isVisible(), true);
               assert.equal((await paper.innerText()).trim(), language === 'zh-CN' ? '红皮书' : 'Redpaper');
               assert.equal(await paper.getAttribute('href'), '/redpaper/');
               const paperBox = await paper.boundingBox();
               const walletBox = await page.locator('#btn-wallet-pill').boundingBox();
-              assert.ok(nav.x + nav.width <= paperBox.x, 'navigation and document tools do not overlap');
+              const moreBox = await page.locator('#btn-header-more').boundingBox();
               assert.ok(paperBox.x + paperBox.width <= walletBox.x, 'Redpaper sits beside the wallet');
-            } else if (route !== 'team/invite') {
-              const nav = await page.locator('#app-tabbar').boundingBox();
-              assert.ok(nav.y >= height - 130);
+              assert.ok(paperBox.height >= 35.5 && paperBox.height <= 38.5, `header redpaper height ${paperBox.height}`);
+              assert.ok(walletBox.height >= 35.5 && walletBox.height <= 38.5, `header wallet height ${walletBox.height}`);
+              assert.ok(moreBox.height >= 35.5 && moreBox.height <= 38.5, `header settings height ${moreBox.height}`);
+            } else {
+              if (route !== 'team/invite') {
+                const nav = await page.locator('#app-tabbar').boundingBox();
+                assert.ok(nav.y >= height - 130);
+              }
+              assert.equal(await page.locator('#web-nav-column > .web-document-links').count(), 0, 'mobile keeps document links in footer');
             }
             const footerPaper = page.locator('.web-document-links .web-redpaper-link');
             assert.equal((await footerPaper.innerText()).trim(), language === 'zh-CN' ? '红皮书' : 'Redpaper');
             assert.equal(await footerPaper.getAttribute('href'), '/redpaper/');
-            assert.ok(await footerPaper.evaluate(e => parseFloat(getComputedStyle(e).borderTopWidth) >= 2));
+            if (width < 960) {
+              assert.ok(await footerPaper.evaluate(e => parseFloat(getComputedStyle(e).borderTopWidth) >= 2));
+            }
             if (route.startsWith('market')) {
               const main = await page.locator('#quest-chest-view').boundingBox();
               const panel = await page.locator(route.includes('cards') ? '#qc-market-panel' : route.includes('fuse') ? '#qc-fusion-panel' : '#q-chest-mall-body').boundingBox();
               assert.ok(panel.width >= main.width - 4, 'market panel must use its content region');
             }
-            const controls = await page.locator('.app-header button, .app-header a, .q-view button, .q-view a, .q-view summary').evaluateAll(elements => elements.filter(e => {
+            if (route === 'market') {
+              const auditBox = await page.locator('#q-mall-head-card a[href="#/rules#audit"]').boundingBox();
+              const artBox = await page.locator('#q-mall-head-card .q-art').boundingBox();
+              assert.ok(auditBox && artBox, 'chest hero audit pill and chest art must be visible');
+              const separated = (auditBox.x + auditBox.width <= artBox.x + 1)
+                || (artBox.x + artBox.width <= auditBox.x + 1)
+                || (auditBox.y + auditBox.height <= artBox.y + 1)
+                || (artBox.y + artBox.height <= auditBox.y + 1);
+              assert.ok(separated, `chest hero audit pill overlaps chest art: audit=${JSON.stringify(auditBox)} art=${JSON.stringify(artBox)}`);
+            }
+            const headerControls = await page.locator('.app-header button, .app-header a').evaluateAll(elements => elements.filter(e => {
               const r = e.getBoundingClientRect();
               return r.width && r.height && !e.disabled && e.checkVisibility();
             }).map(e => ({ tag: e.tagName, class: e.className, text: (e.innerText || e.getAttribute('aria-label') || '').trim(), width: e.getBoundingClientRect().width, height: e.getBoundingClientRect().height })));
-            for (const control of controls) assert.ok(control.width >= 43.9 && control.height >= 43.9, `small target ${JSON.stringify(control)}`);
+            const minHeaderSize = width >= 960 ? 35.5 : 43.9;
+            for (const control of headerControls) assert.ok(control.width >= minHeaderSize && control.height >= minHeaderSize, `small header target ${JSON.stringify(control)}`);
+            const viewControls = await page.locator('.q-view button, .q-view a, .q-view summary').evaluateAll(elements => elements.filter(e => {
+              const r = e.getBoundingClientRect();
+              return r.width && r.height && !e.disabled && e.checkVisibility();
+            }).map(e => ({ tag: e.tagName, class: e.className, text: (e.innerText || e.getAttribute('aria-label') || '').trim(), width: e.getBoundingClientRect().width, height: e.getBoundingClientRect().height })));
+            for (const control of viewControls) assert.ok(control.width >= 43.9 && control.height >= 43.9, `small target ${JSON.stringify(control)}`);
             const clipped = await page.locator('.q-btn, .qc-subtab, .qc-tier-tab, .qc-sum-pill').evaluateAll(elements => elements.filter(e => e.checkVisibility() && e.getClientRects().length && e.scrollWidth > e.clientWidth + 1).map(e => e.innerText));
             assert.deepEqual(clipped, [], 'clipped control labels');
             if (route === 'round') {
@@ -137,6 +184,11 @@ try {
             if (route === 'rewards') {
               const claim = page.locator('#q-tickets-card [data-q-tk-claim]').first();
               assert.ok(await claim.evaluate(e => e.scrollWidth <= e.clientWidth + 1), 'clipped claim label');
+              if (width >= 960) {
+                const viewBox = await page.locator('#quest-vault-view').boundingBox();
+                const curveBox = await page.locator('#q-instant-curve-card').boundingBox();
+                assert.ok(curveBox.width >= viewBox.width - 6, `vault bottom instant-curve card half-column void: card=${curveBox.width} view=${viewBox.width}`);
+              }
               const contrasts = await page.locator('.qc-sum-pill').evaluateAll(elements => elements.map(e => {
                 const parse = css => {
                   const values = css.match(/[0-9.]+/g).map(Number);
@@ -162,6 +214,18 @@ try {
                 return { text: e.innerText, ratio: (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05) };
               }));
               for (const item of contrasts) assert.ok(item.ratio >= 4.5, `filter contrast ${JSON.stringify(item)}`);
+            }
+            if (route === 'team') {
+              if (width >= 960) {
+                const viewBox = await page.locator('#quest-team-view').boundingBox();
+                const promoBox = await page.locator('#q-promo-cap-card').boundingBox();
+                assert.ok(promoBox.width >= viewBox.width - 6, `team bottom promo-cap card half-column void: card=${promoBox.width} view=${viewBox.width}`);
+              }
+              if (language === 'en-US') {
+                const teamTitle = (await page.locator('#quest-team-view .q-team-hero .q-hero-count').innerText()).trim();
+                assert.ok(!/[一-鿿]/.test(teamTitle), `team en-US title contains Chinese: ${teamTitle}`);
+                assert.equal(teamTitle, 'A9 Squad');
+              }
             }
             if (route === 'team/invite') {
               await page.locator('.q-invite-details').waitFor({ state: 'visible' });
@@ -273,24 +337,27 @@ try {
       await page.evaluate(async () => (await import('/app/js/store.js')).store.update(s => { s.user.a9Available += 1; }));
       assert.equal(await page.evaluate(() => document.activeElement.dataset.tabKey), 'market');
       await page.locator('.quest-brand').focus();
-      for (const tab of ['round', 'rewards', 'market', 'team']) {
-        await page.keyboard.press('Tab');
-        assert.equal(await page.evaluate(() => document.activeElement.dataset.tabKey), tab);
-      }
       await page.keyboard.press('Tab');
       assert.equal(await page.evaluate(() => document.activeElement.classList.contains('web-redpaper-header')), true);
       await page.keyboard.press('Tab');
       assert.equal(await page.evaluate(() => document.activeElement.id), 'btn-wallet-pill');
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'btn-header-more');
+      for (const tab of ['round', 'rewards', 'market', 'team']) {
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => document.activeElement.dataset.tabKey), tab);
+      }
     });
     await check('stack pages keep desktop navigation and restore mobile visibility on resize', async () => {
       await ready(page, '#/rules');
-      await page.locator('#app-header > #app-tabbar').waitFor();
+      await page.locator('#web-nav-column > #app-tabbar').waitFor();
+      assert.equal(await page.locator('#web-nav-column > .web-document-links').count(), 1);
       await page.setViewportSize({ width: 390, height: 844 });
       await page.locator('#app-tabbar.hidden').waitFor({ state: 'attached' });
       assert.equal(await page.locator('#app-tabbar').getAttribute('aria-hidden'), 'true');
       assert.equal(await page.locator('.web-redpaper-header').isVisible(), false);
       await page.setViewportSize({ width: 1024, height: 768 });
-      await page.locator('#app-header > #app-tabbar:not(.hidden)').waitFor();
+      await page.locator('#web-nav-column > #app-tabbar:not(.hidden)').waitFor();
       assert.equal(await page.locator('#app-tabbar').getAttribute('aria-hidden'), null);
       await page.locator('#app-tabbar [data-tab-key="market"]').click();
       await page.locator('#quest-chest-view').waitFor();
