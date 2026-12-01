@@ -177,6 +177,7 @@ export function navigate(path, { replace = false } = {}) {
   if (window.location.hash !== targetHash) {
     if (replace && window.history?.replaceState) {
       window.history.replaceState(null, '', targetHash);
+      renderedLocation = window.location.href;
       renderCurrentRoute();
     } else {
       window.location.hash = targetHash;
@@ -250,7 +251,7 @@ function renderHeader(route) {
       ${isStack ? `<button class="icon-btn" id="hdr-back" type="button" aria-label="${L('返回', 'Back')}">${icon('arrowLeft', 16)}</button>` : ''}
       ${!isStack
         ? `<a class="quest-brand" href="#/profile" aria-label="${L('我的', 'My profile')}"><img class="quest-brand-mark" src="./assets/brand/apple-touch-icon.png" width="34" height="34" alt="" /><span class="quest-brand-copy"><b>A9</b>${stageLabel ? `<small>${escapeHtml(stageLabel)}</small>` : ''}</span></a>`
-        : `<div class="header-title"><span class="header-title-text">${titleText}</span></div>`
+        : `<div class="header-title"><span class="header-title-text">${escapeHtml(titleText)}</span></div>`
       }
     </div>
     <div class="header-right">
@@ -713,6 +714,7 @@ export async function renderCurrentRoute() {
     try {
       if (window.history?.replaceState) {
         window.history.replaceState(null, '', resolvedAlias.to);
+        renderedLocation = window.location.href;
       }
     } catch (_) {}
   }
@@ -1585,6 +1587,9 @@ function renderOnHistoryChange(event) {
 }
 window.addEventListener('popstate', renderOnHistoryChange);
 window.addEventListener('hashchange', renderOnHistoryChange);
+window.addEventListener('a9:location-synced', () => {
+  renderedLocation = window.location.href;
+});
 window.addEventListener('a9:force-sync', () => syncData({ forceRender: true }));
 store.subscribe(() => renderHeader(matchRoute(window.location.hash).route));
 pendingTxManager.subscribe(() => syncPendingTxBanner());

@@ -1507,7 +1507,7 @@ export function renderInternalRecords(root) {
               <a class="sw-menu-row" href="#/challenge/confirm?amt=${Math.floor(totalA9)}">
                 <div class="sw-menu-left">
                   <span class="sw-menu-title">${L('带着已入账 A9 进战场锁仓', 'Lock Credited A9 in Current Round')}</span>
-                  <span class="sw-menu-sub">${L('100 A9 起参战 · 头矿 6H 仅 5% 止损，通关分 700,000,000 A9 奖池', 'From 100 A9 · First 6H 5% SL · split 700,000,000 A9 pool')}</span>
+                  <span class="sw-menu-sub">${L('100 A9 起锁仓 · 前往查看本轮奖池', 'Lock from 100 A9 · View this round’s reward pool')}</span>
                 </div>
                 <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
               </a>
@@ -1664,7 +1664,7 @@ export function renderInternalRecords(root) {
             <a class="sw-menu-row" href="#/challenge/confirm?amt=${Math.floor(totalA9)}">
               <div class="sw-menu-left">
                 <span class="sw-menu-title">${L('带着已入账 A9 进战场锁仓', 'Lock Credited A9 in Current Round')}</span>
-                <span class="sw-menu-sub">${L('100 A9 起参战 · 头矿 6H 仅 5% 止损，通关分 700,000,000 A9 奖池', 'From 100 A9 · First 6H 5% SL · split 700,000,000 A9 pool')}</span>
+                <span class="sw-menu-sub">${L('100 A9 起锁仓 · 前往查看本轮奖池', 'Lock from 100 A9 · View this round’s reward pool')}</span>
               </div>
               <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
             </a>

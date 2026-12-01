@@ -1240,7 +1240,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
       const resumeBtn = document.getElementById('q-order-resume-pay-btn');
       if (resumeBtn && isLive) {
         resumeBtn.onclick = async () => {
-          if (resuming || refreshing || !wallet) return;
+          if (resuming || refreshing || !wallet || pendingTxManager.isLocked('presale')) return;
           resuming = true;
           renderDetail();
           const refreshPayableOrder = async (expected) => {
@@ -1293,7 +1293,53 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             trackedOrderIds.add(targetId);
             state.waitingOrderId = targetId;
             paint();
+            const tx = pendingTxManager.start({
+              kind: 'presale',
+              title: `${title} 继续支付确认`,
+              titleEn: `${title} Payout Confirming`,
+              amountText: fmtRawGramOrDash(latest.payTonNano),
+              explorerAddress: latest.payTo,
+              refId: targetId,
+              targetRoute: '/market',
+              maxAttempts: 18,
+            });
             showToast(L('已重新发起支付，正在等待链上确认…', 'Payment sent; awaiting on-chain confirmation…'));
+            pendingTxManager.pollUntilConfirmed({
+              txId: tx?.id,
+              intervalMs: Number(typeof window !== 'undefined' && window.__A9_TEST_POLL_MS__) || 4000,
+              maxAttempts: 18,
+              checkFn: async () => {
+                if (cleanupIfInactive() || !isCurrentWallet(wallet)) return { terminal: true };
+                const res = await syncOrdersForWallet(wallet, { fresh: true, reason: 'resume_poll', skipScheduleRecovery: true });
+                if (!res?.ok || !Array.isArray(res.orders)) return false;
+                const matched = res.orders.find((o) => orderKey(o) === targetId);
+                const settlement = settledChestAmounts(matched);
+                if (settlement) {
+                  return {
+                    confirmed: true,
+                    order: matched || latest,
+                    ordersList: res.orders,
+                    settlement,
+                    detail: '热钱包已完成直发，正在开启宝箱。',
+                    detailEn: 'Hot-wallet payout settled; opening chest.',
+                  };
+                }
+                if (matched) {
+                  const mDesc = describePresaleOrderStatus(matched);
+                  if (!mDesc.inFlight && mDesc.group !== 'unpaid' && mDesc.group !== 'completed') {
+                    processOrdersUpdate(wallet, res.orders);
+                    return { terminal: true };
+                  }
+                }
+                return false;
+              },
+              onConfirmed: (res) => {
+                if (cleanupIfInactive() || !isCurrentWallet(wallet)) return;
+                const fullList = Array.isArray(res?.ordersList) ? res.ordersList : state.orders;
+                processOrdersUpdate(wallet, fullList);
+                revealCompletedOrderOnce(wallet, res?.order || latest, res.settlement);
+              },
+            });
             scheduleOrderRecovery(wallet);
           } catch (e) {
             showToast(e?.message || L('续付失败，请刷新查单确认状态', 'Resume payment failed; refresh order status'), 'error');
@@ -1625,6 +1671,9 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
       const nextHash = buildMarketHash(activeSubTab, { tier, target });
       if (currentHash !== nextHash) {
         window.history.replaceState({ a9MarketTab: activeSubTab, tier: activeSubTab === 'cards' ? tier : null, target: activeSubTab === 'fuse' ? target : null }, '', nextHash);
+        if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('a9:location-synced'));
+        }
       }
     };
     const switchSubTab = (nextTab, { tier = null, target = null } = {}) => {

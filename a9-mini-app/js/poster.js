@@ -365,7 +365,7 @@ function paintQuestCardPoster(canvas, {
   ctx.fillText(L('扫码进入广场', 'Scan to Enter Plaza'), textX, stubY + 84, stageW - qrSize - 86);
   ctx.fillStyle = '#7B8396';
   ctx.font = '700 17px Rubik, monospace';
-  ctx.fillText('A9 PROTOCOL v17.0 · TON', textX, stubY + 116, stageW - qrSize - 86);
+  ctx.fillText('A9 PROTOCOL v17.3 · TON', textX, stubY + 116, stageW - qrSize - 86);
 
   // 右侧装饰防伪竖条码
   drawVerticalBarcode(ctx, stageX + stageW - 34, stubY + 22, 18, stubH - 44, serialCode || param);
@@ -387,7 +387,7 @@ export function renderReferralPoster(canvas) {
   const teamPrefix = team.id && /^(?:G|T|TM|TEAM)-/i.test(team.id) ? `${team.id}_` : '';
   paintQuestCardPoster(canvas, {
     headerTone: 'green',
-    serialTag: 'A9 SQUAD PASS · v17.0',
+    serialTag: 'A9 SQUAD PASS · v17.3',
     title: L('战队邀请函 · 涨价解锁', 'Squad Invite · Price-Unlock'),
     subtitle: L('24H 锁仓 → 12H 冲价 · 永不爆仓 · 头矿 6H 5% 止损', '24H Lock → 12H Push · No Liquidation · First 6H 5% SL'),
     badgeText: L('通关返佣冲关卡', 'PASS REFERRAL CARDS'),
@@ -418,7 +418,7 @@ export function renderProofFlexPoster(canvas, certInput) {
     subtitle: cert
       ? L(`第 ${cert.round} 轮 · ${isSettled ? '已通关结算' : '12H 冲价进行中'}`, `Round #${cert.round} · ${isSettled ? 'Settled' : '12H Pushing'}`)
       : L('暂无已核验凭证', 'No verified ticket'),
-    badgeText: 'A9 v17.0 · 5% SL',
+    badgeText: 'A9 v17.3 · 5% SL',
     metrics: cert
       ? [
           { label: L('锁仓本金', 'Locked'), value: `${fmtPosterNum(cert.stakeTon)} A9`, tone: 'ink' },
@@ -524,12 +524,12 @@ export function renderScenarioPoster(canvas, scenario = 'push', extra = {}) {
     paintQuestCardPoster(canvas, {
       headerTone: 'green',
       serialTag: 'A9 CHEST · DIRECT PAYOUT',
-      title: L('开箱喜报 · 合并直发钱包', 'Unboxing · Direct to Wallet'),
-      subtitle: L('6 档纯随机开箱 · 0.99 GRAM 起 · 买完直通头矿 6H', '6-Tier Random Chest · From 0.99 GRAM · Straight to First 6H'),
+      title: L('开箱喜报 · 固定直发钱包', 'Unboxing · Fixed Direct to Wallet'),
+      subtitle: L('6 档宝箱商城 · 固定 A9 到钱包 · 冲关卡入金库', '6-Tier Chest Mall · Fixed A9 to Wallet · Quest Cards to Vault'),
       badgeText: L('直推返佣冲关卡', 'REFERRAL CARDS'),
       metrics: [
-        { label: L('本箱到账', 'Total Got'), value: totalA9 !== null ? `${fmtPosterNum(totalA9)} A9` : L('1,500–1,300,000 A9', '1,500–1,300,000 A9'), tone: 'green' },
-        { label: L('保底 / 加赠', 'Base / Bonus'), value: (baseA9 !== null && bonusA9 !== null) ? `${fmtPosterNum(baseA9)}+${fmtPosterNum(bonusA9)}` : L('最高 +66.7%', 'Up to +66.7%'), tone: 'gold' },
+        { label: L('固定直发', 'Fixed A9'), value: totalA9 !== null ? `${fmtPosterNum(totalA9)} A9` : L('6 档固定额度', '6 Fixed Tiers'), tone: 'green' },
+        { label: L('金库奖励', 'Vault Drops'), value: L('保底 + 掉卡', 'Quest Cards'), tone: 'gold' },
         { label: L('起投门槛', 'Entry'), value: '0.99 GRAM', tone: 'ink' },
       ],
       serialCode: team?.name ? String(team.name) : 'A9 CHEST MALL',

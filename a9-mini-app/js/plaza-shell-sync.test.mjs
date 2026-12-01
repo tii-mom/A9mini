@@ -71,7 +71,7 @@ test('5c: index.html 静态首屏入口集合与 plaza.js 渲染入口集合 100
       s.round.currentRound = 6;
       s.round.rawState = 'OBSERVING';
       s.round.observationEndAt = Math.floor(Date.now() / 1000) + 3600;
-      s.round.rewardBudgetA9 = 700000000;
+      s.round.rewardBudgetRaw = '1130000000000000001';
       s.round.detailLoading = false;
     });
     const { renderCity } = await import(${JSON.stringify(JS_URL)} + '/pages/plaza.js');
@@ -102,7 +102,7 @@ test('5c: index.html 静态首屏入口集合与 plaza.js 渲染入口集合 100
   assert.ok(indexHtml.includes('href="#/rewards"') && indexHtml.includes('金库'), 'index.html dock must expose 金库');
   assert.ok(indexHtml.includes('href="#/market"') && indexHtml.includes('市场'), 'index.html dock must expose 市场');
   assert.ok(indexHtml.includes('href="#/team"') && indexHtml.includes('战队'), 'index.html dock must expose 战队');
-  assert.ok(out.renderedHtml.includes('style="white-space:nowrap;">700,000,000 A9</span>'), 'pool amount and A9 unit must stay nowrap');
+  assert.ok(out.renderedHtml.includes('style="white-space:nowrap;">1,130,000,000.000000001 A9</span>'), 'pool amount must retain nano-A9 precision and stay nowrap');
 
   // 确认删除了免费宝箱、12H 预言、下轮预热、战队喊单、判定均价灰盒与 12 格印章
   for (const forbidden of ['tab=free', 'panel=prediction', '#/warmup', 'action=rally', 'sw-stamp-row', 'plaza-confirmed-row', '最近确认 1H 判定均价']) {
@@ -204,7 +204,11 @@ test('5c: Live 状态条在 curRoundId 为 null 或 amountRaw 缺失时严格显
     await new Promise((r) => setTimeout(r, 40));
 
     mode = 'missingAmountRaw';
-    store.update((s) => { s.round.currentRound = 6; s.round.rawState = 'OBSERVING'; });
+    store.update((s) => {
+      s.user.address = '0:' + '22'.repeat(32);
+      s.round.currentRound = 6;
+      s.round.rawState = 'OBSERVING';
+    });
     const r2 = makeEl();
     renderCity(r2, () => {});
     await new Promise((r) => setTimeout(r, 40));

@@ -66,6 +66,27 @@ class TestA9BotRoundStates(unittest.TestCase):
                 self.assertEqual(summary["status"], "unopened")
                 self.assertEqual(summary["state"], self.mod.STATE_LABELS["UNOPENED"])
                 self.assertIn("蓄水筹备中", start_text)
+                self.assertIn("固定 A9 直发买家钱包，保底冲关卡与额外掉卡直入金库", start_text)
+                self.assertNotIn("纯区间随机开箱", start_text)
+
+    def test_log_token_redaction_and_noisy_logger_levels(self):
+        import io
+        import logging
+
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.addFilter(self.mod.TokenRedactFilter())
+        test_logger = logging.getLogger("a9_bot_redact_probe")
+        test_logger.handlers = [handler]
+        test_logger.setLevel(logging.INFO)
+        test_logger.propagate = False
+        secret = "123456:ABC-SecretToken_99xyz"
+        test_logger.info("HTTP Request: POST https://api.telegram.org/bot%s/getMe", secret)
+        output = stream.getvalue()
+        self.assertIn("bot<REDACTED>", output)
+        self.assertNotIn(secret, output)
+        for noisy in ("httpx", "httpcore", "urllib3", "telegram"):
+            self.assertEqual(logging.getLogger(noisy).level, logging.WARNING)
 
     def test_active_payloads(self):
         for round_id in (1, "2"):

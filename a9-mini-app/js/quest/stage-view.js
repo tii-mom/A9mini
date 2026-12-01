@@ -2437,6 +2437,9 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         try {
           if (typeof window !== 'undefined' && window.history?.replaceState && String(window.location.hash || '').includes('action=stake')) {
             window.history.replaceState(null, '', '#/round');
+            if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+              window.dispatchEvent(new CustomEvent('a9:location-synced'));
+            }
           }
         } catch (_) {}
         openStakePreviewSheet(ui, null, { previewOnly: isLive && !store.fundsEnabled, preselectCardId, autoSelectCards: !preselectCardId });

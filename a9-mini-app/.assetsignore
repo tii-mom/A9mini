@@ -3,4 +3,6 @@ assets/paper-craft
 assets/wealthverse
 assets/nintendo-3d
 tests
+js/*.test.mjs
+bot
 output

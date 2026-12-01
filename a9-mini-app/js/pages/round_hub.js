@@ -14,7 +14,7 @@ import {
 
 import { A9Haptic, A9TMA, isReducedMotion } from '../tma.js';
 import { A9Audio } from '../audio.js';
-import { escapeHtml, formatNum, showToast, copyText, openChoiceSheet, openModal, closeModal } from '../components.js';
+import { escapeHtml, escapeCssAttr, formatNum, showToast, copyText, openChoiceSheet, openModal, closeModal } from '../components.js';
 import { mountSlider, burstParticles } from '../components-heavy.js';
 import { icon } from '../icons.js';
 import { L } from '../i18n.js';
@@ -694,9 +694,10 @@ function updateStakeSummaryCardDom(cardEl, { amountA9, round, minStakeA9 = 100 }
   if (detailsEl) detailsEl.hidden = !hasEst;
 
   m.curve.forEach((step) => {
-    const bar = cardEl.querySelector(`[data-curve-bar="${step.key}"]`);
+    const k = escapeCssAttr(step.key);
+    const bar = cardEl.querySelector(`[data-curve-bar="${k}"]`);
     if (bar) bar.style.width = `${step.pct}%`;
-    setText(`[data-curve-val="${step.key}"]`, step.amt === null ? `${step.pct}%` : `${formatNum(step.amt)} A9`);
+    setText(`[data-curve-val="${k}"]`, step.amt === null ? `${step.pct}%` : `${formatNum(step.amt)} A9`);
   });
 }
 

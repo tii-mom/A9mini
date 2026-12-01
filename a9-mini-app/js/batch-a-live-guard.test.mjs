@@ -1415,7 +1415,7 @@ test('Batch C: lockMode blocks ?mode=demo, TON Connect enforces mainnet chain an
   assert.ok(rhSrc.includes('14 天逐秒解锁进度'), 'round_hub must describe 14-day unlock curve');
   assert.ok(!rhSrc.includes('4×20%'), 'round_hub must not retain legacy 3-tier vesting');
   const termsHtml = readFileSync(join(appRoot, 'terms.html'), 'utf8');
-  assert.ok(termsHtml.includes('v17.0') && termsHtml.includes('14 天'), 'terms.html must match v17.0 14-day unlock');
+  assert.ok(termsHtml.includes('v17.3') && termsHtml.includes('14 天'), 'terms.html must match v17.3 14-day unlock');
 
   // v17.1 guardrails: zero 暴击 copy, zero #cert-renew-switch, Live null-value guard in Plaza & 3 scenario posters, confirm ?amt= validation
   const wmSrc = readFileSync(join(JS_DIR, 'pages/warmup_market.js'), 'utf8');
