@@ -1,6 +1,7 @@
 import { isTelegramEnvironment } from './tma.js';
 import { store } from './store.js';
 import { L } from './i18n.js';
+import { icon } from './icons.js';
 
 document.documentElement.dataset.surface = isTelegramEnvironment() ? 'telegram' : 'browser';
 if (window.__A9_CONFIG__?.fixture === true) {
@@ -9,14 +10,20 @@ if (window.__A9_CONFIG__?.fixture === true) {
   notice.textContent = '本地测试数据 / Local fixtures';
   document.body.prepend(notice);
 }
-let browserNavigation = null;
 if (document.documentElement.dataset.surface === 'browser') {
   const tabbar = document.getElementById('app-tabbar');
-  if (tabbar) {
-    browserNavigation = document.createElement('aside');
-    browserNavigation.className = 'web-nav-column';
-    tabbar.before(browserNavigation);
-    browserNavigation.append(tabbar);
+  const header = document.getElementById('app-header');
+  if (tabbar && header) {
+    // Keep one navigation node and its history/active state at both breakpoints.
+    const mobileAnchor = document.createComment('mobile navigation');
+    tabbar.before(mobileAnchor);
+    const desktop = window.matchMedia('(min-width: 960px)');
+    const placeNavigation = () => {
+      if (desktop.matches) header.insertBefore(tabbar, header.querySelector('.header-right'));
+      else mobileAnchor.after(tabbar);
+    };
+    placeNavigation();
+    desktop.addEventListener('change', placeNavigation);
   }
 }
 
@@ -31,12 +38,11 @@ if (document.documentElement.dataset.entry === 'official') {
     if (signature === linksSignature) return;
     linksSignature = signature;
     links.setAttribute('aria-label', L('规则与帮助', 'Rules and help'));
-    links.innerHTML = `<a href="#/rules">${L('规则与帮助', 'Rules and help')}</a><a href="/redpaper/${query}">${L('了解 A9', 'About A9')}</a>`;
+    links.innerHTML = `<a class="web-redpaper-link" href="/redpaper/${query}">${icon('book', 18)}<span>${L('红皮书', 'Redpaper')}</span></a><a href="#/rules">${L('规则与帮助', 'Rules and help')}</a>`;
   };
   paintLinks();
   store.subscribe(paintLinks);
-  if (browserNavigation) browserNavigation.append(links);
-  else document.getElementById('app-main')?.after(links);
+  document.getElementById('app-main')?.after(links);
 }
 
 const userAgent = navigator.userAgent || '';

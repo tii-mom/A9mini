@@ -85,10 +85,30 @@ try {
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'horizontal overflow');
             const shell = await page.locator('#tma-shell').boundingBox();
             assert.ok(width < 960 ? shell.width <= 800 : shell.width >= width - 450);
-            if (route !== 'team/invite') {
+            if (width >= 960) {
+              const nav = await page.locator('#app-header > #app-tabbar').boundingBox();
+              const main = await page.locator('#app-main').boundingBox();
+              assert.ok(nav.y + nav.height <= main.y, 'desktop navigation belongs above the content');
+              assert.ok(Math.abs(main.width - shell.width) <= 1, 'desktop content uses the released sidebar width');
+              assert.equal(await page.locator('#app-tabbar').getAttribute('aria-hidden'), null);
+              const rowPositions = await page.locator('#app-tabbar .tab-item').evaluateAll(elements => elements.map(e => Math.round(e.getBoundingClientRect().top)));
+              assert.ok(Math.max(...rowPositions) - Math.min(...rowPositions) <= 3, 'four desktop destinations share one row, allowing the 2px active lift');
+              const paper = page.locator('.web-redpaper-header');
+              assert.equal(await paper.isVisible(), true);
+              assert.equal((await paper.innerText()).trim(), language === 'zh-CN' ? '红皮书' : 'Redpaper');
+              assert.equal(await paper.getAttribute('href'), '/redpaper/');
+              const paperBox = await paper.boundingBox();
+              const walletBox = await page.locator('#btn-wallet-pill').boundingBox();
+              assert.ok(nav.x + nav.width <= paperBox.x, 'navigation and document tools do not overlap');
+              assert.ok(paperBox.x + paperBox.width <= walletBox.x, 'Redpaper sits beside the wallet');
+            } else if (route !== 'team/invite') {
               const nav = await page.locator('#app-tabbar').boundingBox();
-              assert.ok(width < 960 ? nav.y >= height - 130 : nav.width <= 200);
+              assert.ok(nav.y >= height - 130);
             }
+            const footerPaper = page.locator('.web-document-links .web-redpaper-link');
+            assert.equal((await footerPaper.innerText()).trim(), language === 'zh-CN' ? '红皮书' : 'Redpaper');
+            assert.equal(await footerPaper.getAttribute('href'), '/redpaper/');
+            assert.ok(await footerPaper.evaluate(e => parseFloat(getComputedStyle(e).borderTopWidth) >= 2));
             if (route.startsWith('market')) {
               const main = await page.locator('#quest-chest-view').boundingBox();
               const panel = await page.locator(route.includes('cards') ? '#qc-market-panel' : route.includes('fuse') ? '#qc-fusion-panel' : '#q-chest-mall-body').boundingBox();
@@ -247,6 +267,46 @@ try {
       await page.locator('.web-document-links a').first().focus();
       await page.evaluate(async () => (await import('/app/js/store.js')).store.update(() => {}));
       assert.equal(await page.evaluate(() => document.activeElement.closest('.web-document-links') !== null), true);
+    });
+    await check('desktop navigation survives header updates and follows visual Tab order', async () => {
+      await page.locator('#app-tabbar [data-tab-key="market"]').focus();
+      await page.evaluate(async () => (await import('/app/js/store.js')).store.update(s => { s.user.a9Available += 1; }));
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.tabKey), 'market');
+      await page.locator('.quest-brand').focus();
+      for (const tab of ['round', 'rewards', 'market', 'team']) {
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => document.activeElement.dataset.tabKey), tab);
+      }
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement.classList.contains('web-redpaper-header')), true);
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'btn-wallet-pill');
+    });
+    await check('stack pages keep desktop navigation and restore mobile visibility on resize', async () => {
+      await ready(page, '#/rules');
+      await page.locator('#app-header > #app-tabbar').waitFor();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('#app-tabbar.hidden').waitFor({ state: 'attached' });
+      assert.equal(await page.locator('#app-tabbar').getAttribute('aria-hidden'), 'true');
+      assert.equal(await page.locator('.web-redpaper-header').isVisible(), false);
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await page.locator('#app-header > #app-tabbar:not(.hidden)').waitFor();
+      assert.equal(await page.locator('#app-tabbar').getAttribute('aria-hidden'), null);
+      await page.locator('#app-tabbar [data-tab-key="market"]').click();
+      await page.locator('#quest-chest-view').waitFor();
+      await page.goBack();
+      assert.match(page.url(), /#\/rules$/);
+    });
+    await check('Redpaper preserves validated referral codes and opens the document', async () => {
+      await page.goto(base + '/?ref=ab12cd#/round', { waitUntil: 'networkidle' });
+      for (const selector of ['.web-redpaper-header', '.web-document-links .web-redpaper-link']) {
+        assert.equal(await page.locator(selector).getAttribute('href'), '/redpaper/?ref=AB12CD');
+      }
+      await page.locator('.web-redpaper-header').click();
+      await page.waitForURL('**/redpaper/?ref=AB12CD');
+      assert.match(await page.locator('h1').innerText(), /红皮书|Redpaper/);
+      await page.goto(base + '/?ref=%22%3E%3Csvg%3E#/round', { waitUntil: 'networkidle' });
+      assert.equal(await page.locator('.web-redpaper-header').getAttribute('href'), '/redpaper/');
     });
     await context.close();
   }

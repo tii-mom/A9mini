@@ -9,7 +9,7 @@ import { peekDemoModule } from './demo-loader.js';
 import { store } from './store.js';
 import { config } from './config.js';
 import { loadSnapshot, mapRoundView, sanitizeUserErrorMessage, submitStartAppAttribution, fetchChestById, assistChestById, fetchChestCritFeed, rawToA9, getWalletSession, serverNowMs } from './data.js';
-import { A9TMA, A9Haptic, isReducedMotion } from './tma.js';
+import { A9TMA, A9Haptic, isReducedMotion, isTelegramEnvironment } from './tma.js';
 import { A9Audio, bindKineticSurfaces, cleanupKineticSurfaces } from './audio.js';
 import { matchRoute, resolveRouteAlias, getCachedRouteHandler, loadRouteHandler } from './router.js';
 import { areStylesheetsLoaded, ensureStylesheets } from './css-loader.js';
@@ -26,6 +26,7 @@ const tickerEl = document.getElementById('ticker-bar');
 const mainEl = document.getElementById('app-main');
 const tabbarEl = document.getElementById('app-tabbar');
 const simDrawerEl = document.getElementById('sim-drawer');
+const desktopNavigation = window.matchMedia?.('(min-width: 960px)');
 
 const TABS = [
   { key: 'round',     path: '/round',           ic: 'navRound', labelKey: 'tab_round' },
@@ -246,15 +247,17 @@ function renderHeader(route) {
   headerEl.removeAttribute?.('data-static-shell');
   lastHeaderSig = nextSig;
 
-  headerEl.innerHTML = `
-    <div class="header-left">
+  const leftHtml = `
       ${isStack ? `<button class="icon-btn" id="hdr-back" type="button" aria-label="${L('返回', 'Back')}">${icon('arrowLeft', 16)}</button>` : ''}
       ${!isStack
         ? `<a class="quest-brand" href="#/profile" aria-label="${L('我的', 'My profile')}"><img class="quest-brand-mark" src="./assets/brand/apple-touch-icon.png" width="34" height="34" alt="" /><span class="quest-brand-copy"><b>A9</b>${stageLabel ? `<small>${escapeHtml(stageLabel)}</small>` : ''}</span></a>`
         : `<div class="header-title"><span class="header-title-text">${escapeHtml(titleText)}</span></div>`
       }
-    </div>
-    <div class="header-right">
+  `;
+  const ref = new URLSearchParams(window.location.search).get('ref') || '';
+  const redpaperQuery = /^[A-Za-z0-9]{6}$/.test(ref) ? `?ref=${ref.toUpperCase()}` : '';
+  const rightHtml = `
+      ${document.documentElement.dataset.entry === 'official' ? `<a class="web-redpaper-link web-redpaper-header" href="/redpaper/${escapeHtml(redpaperQuery)}">${icon('book', 18)}<span>${L('红皮书', 'Redpaper')}</span></a>` : ''}
       <button class="wallet-pill${user.connected ? '' : ' disconnected'}${demoBalance === null ? '' : ' wallet-pill-balance'}" id="btn-wallet-pill" type="button" aria-label="${escapeHtml(walletActionLabel)}">
         ${modeBadge ? `<span class="header-demo-dot">${escapeHtml(modeBadge)}</span>` : ''}
         ${demoBalance === null ? icon('wallet', 16) : ''}
@@ -263,8 +266,17 @@ function renderHeader(route) {
           : `<span class="wallet-balance-text"><span class="wallet-balance-amount">${escapeHtml(balanceLabel).replaceAll(',', ',<wbr>')}</span> <span class="wallet-balance-unit">A9</span></span>`}
       </button>
       <button class="icon-btn" id="btn-header-more" type="button" aria-label="${L('设置', 'Settings')}">${icon('sliders', 16)}</button>
-    </div>
   `;
+  const left = headerEl.querySelector('.header-left');
+  const right = headerEl.querySelector('.header-right');
+  // The desktop navigation lives between these stable containers. Updating the
+  // wallet or language must never replace its node, handlers or keyboard focus.
+  if (left && right) {
+    left.innerHTML = leftHtml;
+    right.innerHTML = rightHtml;
+  } else {
+    headerEl.innerHTML = `<div class="header-left">${leftHtml}</div><div class="header-right">${rightHtml}</div>`;
+  }
 
   const backBtn = headerEl.querySelector('#hdr-back');
   if (backBtn) backBtn.onclick = goBack;
@@ -417,7 +429,8 @@ function renderTicker(show) {
 }
 
 function renderTabBar(route) {
-  if (route.shell === 'stack') {
+  const isDesktopBrowser = desktopNavigation?.matches && !isTelegramEnvironment();
+  if (route.shell === 'stack' && !isDesktopBrowser) {
     tabbarEl.classList.add('hidden');
     tabbarEl.setAttribute?.('aria-hidden', 'true');
     mainEl.classList.add('no-tabbar');
@@ -1588,6 +1601,7 @@ function renderOnHistoryChange(event) {
 }
 window.addEventListener('popstate', renderOnHistoryChange);
 window.addEventListener('hashchange', renderOnHistoryChange);
+desktopNavigation?.addEventListener?.('change', () => renderTabBar(matchRoute(window.location.hash).route));
 window.addEventListener('a9:location-synced', () => {
   renderedLocation = window.location.href;
 });

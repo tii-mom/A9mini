@@ -181,7 +181,7 @@ test('r2 浏览器 · 英文市场两层导航文字与读屏名称同步', asyn
   assert.deepEqual(errors, []);
 });
 
-test('Web entry leaves Telegram unloaded, expands desktop with a sidebar, and guides WeChat visitors', async (t) => {
+test('Web entry leaves Telegram unloaded, uses desktop top navigation, and guides WeChat visitors', async (t) => {
   const { browser, ctx, page } = await openApp('zh-CN');
   t.after(async () => { await ctx.close(); await browser.close(); });
   const telegramRequests = [];
@@ -196,7 +196,27 @@ test('Web entry leaves Telegram unloaded, expands desktop with a sidebar, and gu
   const desktop = await shell.boundingBox();
   assert.equal(desktop.width, 1152);
   assert.equal(desktop.x, 24);
-  assert.equal((await page.locator('#app-tabbar').boundingBox()).width, 184);
+  const nav = page.locator('#app-header > #app-tabbar');
+  await nav.waitFor();
+  const navBox = await nav.boundingBox();
+  const mainBox = await page.locator('#app-main').boundingBox();
+  assert.ok(navBox.width > 300 && navBox.width < 500);
+  assert.ok(navBox.y + navBox.height <= mainBox.y);
+  assert.equal(mainBox.width, desktop.width);
+  const navRows = await nav.locator('.tab-item').evaluateAll(links => links.map(link => Math.round(link.getBoundingClientRect().top)));
+  assert.ok(Math.max(...navRows) - Math.min(...navRows) <= 3, 'one row with the active tab raised by 2px');
+
+  await page.locator('[data-tab-key="market"]').focus();
+  await page.evaluate(async () => (await import('/js/store.js')).store.update(s => { s.user.a9Available += 1; }));
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.tabKey), 'market');
+  await page.goto(ORIGIN + '/#/rules');
+  await nav.waitFor();
+  assert.equal(await nav.getAttribute('aria-hidden'), null);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#app-tabbar.hidden').waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#app-header > #app-tabbar').count(), 0);
+  await page.goto(ORIGIN + '/#/round');
+  assert.ok((await page.locator('#app-tabbar').boundingBox()).y >= 714);
   assert.equal(await page.locator('link[rel="manifest"]').getAttribute('href'), './manifest.webmanifest');
   assert.equal(telegramRequests.length, 0);
 
