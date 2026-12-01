@@ -13,10 +13,11 @@ import { L, LANGUAGES } from '../i18n.js';
 import { openChoiceSheet } from '../components.js';
 import { tonConnect } from '../tonconnect.js';
 import { renderCurrentRoute, getTheme, toggleTheme, applyHapticsPref, applyMotionPref } from '../app.js';
-import { PROTOCOL_SPECS, formatRoundA9, fetchNotificationPrefs, updateNotificationPrefs } from '../data.js';
+import { PROTOCOL_SPECS, formatRoundA9, fetchNotificationPrefs, updateNotificationPrefs, getWalletSession } from '../data.js';
 import { buildTonviewerUrl, shortAddress } from '../tx-ux.js';
 
 let liveNotifCache = { fetched: false, settlementPush: null, error: null, saving: false };
+let notificationWallet = null;
 let settingsRenderSeq = 0;
 
 /** 测试辅助：重置设置页通知偏好内存缓存，绝不接触持久化存储 */
@@ -37,7 +38,7 @@ const RISK_STATES = [
   { id: '09', code: 'ERR_0x2209_ORACLE_CIRCUIT_BREAK', cat: 'quota', titleZh: '多源 1H TWAP 行情暂停与轮次中止保护', titleEn: '1H TWAP Feed Pause & Round Abort Guard', descZh: '多源加权均价（1H TWAP）覆盖率不足或报价偏差超阈值时自动暂停当前时段判定，绝不误判达标；仅当轮次触发 7 天异常中止保护时，才开放 100% 无损退还本金。', descEn: 'If multi-source 1H TWAP coverage drops or feed deviation exceeds threshold, slot judgment pauses without mis-scoring; 100% principal refund opens only if the round triggers the 7-day abort safeguard.', actionZh: '查看链上验真看板', actionEn: 'View Audit Board' },
   { id: '10', code: 'ERR_0x2210_NO_CLAIMABLE_BAL', cat: 'quota', titleZh: '待领取奖金为空', titleEn: 'No Claimable Rewards', descZh: '当前可提取额度为 0，其余奖金正按 14 天（每日 5.71%）逐秒解锁中，亦可走 3 折急提。', descEn: 'Claimable balance is 0; remaining rewards unlock per second over 14 days (5.71%/day), or use 30% Instant Cashout.', actionZh: '查看解锁节奏', actionEn: 'View Unlock Schedule' },
   { id: '11', code: 'ERR_0x2211_GAS_ESTIMATE_FAIL', cat: 'quota', titleZh: '智能合约领取 Gas 估算失败', titleEn: 'Claim Gas Estimation Failed', descZh: '普通领奖需附带 0.22 GRAM，提前解押/3 折急提需附带 0.34 GRAM，扣除链上费用和必要留存后退回可退余量。', descEn: 'Attach 0.22 GRAM for normal claim or 0.34 GRAM for Early Exit / Instant Cashout (excess refunded).', actionZh: '核对附带 Gas 重试', actionEn: 'Retry with Gas' },
-  { id: '12', code: 'ERR_0x3312_TG_AUTH_REQUIRED', cat: 'market', titleZh: '未绑定 TG 账号阻断宝箱商城操作', titleEn: 'Telegram Binding Required for Chest Mall', descZh: '独立外部钱包缺少 Telegram InitData 签名校验。', descEn: 'External wallet session lacks Telegram InitData verification.', actionZh: '绑定 Telegram 账号', actionEn: 'Bind Telegram Account' },
+  { id: '12', code: 'AUTH_REQUIRED', cat: 'market', titleZh: '钱包会话已失效', titleEn: 'Wallet Session Required', descZh: '连接钱包并完成归属验签后可继续。', descEn: 'Connect and verify your wallet to continue.', actionZh: '验证钱包', actionEn: 'Verify Wallet' },
   { id: '13', code: 'ERR_0x3313_PRESALE_SOLD_OUT', cat: 'market', titleZh: '宝箱商城当期额度已售罄 (Sold Out)', titleEn: 'Chest Mall Round Quota Sold Out', descZh: '当期宝箱库存已抢空，后发交易扣除 0.03 GRAM 链上退款 Gas 后原路退还。', descEn: 'Current chest allocation is sold out; late txs are refunded minus 0.03 GRAM gas.', actionZh: '查询自动退款流水', actionEn: 'Check Refund Log' },
   { id: '14', code: 'ERR_0x3314_USER_CANCELLATION', cat: 'market', titleZh: '宝箱订单逾期失效与退款', titleEn: 'Chest Order Expiry & Refund', descZh: '未支付订单到期自动失效；若超时或异常到账，扣除 0.03 GRAM 网络费后原路退回。', descEn: 'Unpaid orders expire automatically; late or invalid transfers refund minus 0.03 GRAM gas.', actionZh: '查看订单与退款规则', actionEn: 'Check Order & Refund Rules' },
   { id: '15', code: 'ERR_0x3315_DUST_NON_REFUNDABLE', cat: 'market', titleZh: '粉尘金额转账 (≤0.1 GRAM 拦截)', titleEn: 'Dust Transfer Blocked (≤ 0.1 GRAM)', descZh: '微小数额低于链上拆单成本，协议直接拦截。', descEn: 'Amount is below minimum on-chain processing threshold.', actionZh: '调整至有效档位', actionEn: 'Select Valid Tier' },
@@ -58,11 +59,16 @@ export function renderSettingsPage(root) {
   const hapticsOn = settings.hapticsEnabled !== false;
   const reducedMotionOn = Boolean(settings.reducedMotion);
   const isDemo = config.isDemo;
-  const hasInitData = !isDemo && Boolean(A9TMA.getRawInitData());
+  const walletKey = getWalletSession()?.walletKey || null;
+  const hasSession = !isDemo && Boolean(walletKey);
+  if (walletKey !== notificationWallet) {
+    notificationWallet = walletKey;
+    liveNotifCache = { fetched: false, settlementPush: null, error: null, saving: false };
+  }
   const seq = ++settingsRenderSeq;
 
-  const tgRealUser = !isDemo && hasInitData ? (A9TMA.getUser?.() || null) : null;
-  const tgVerifiedLive = !isDemo && hasInitData && user.tgBound;
+  const tgRealUser = !isDemo && hasSession ? (A9TMA.getUser?.() || null) : null;
+  const tgVerifiedLive = !isDemo && hasSession && Boolean(liveNotifCache.telegramLinked);
   const tgStatusText = isDemo
     ? (user.tgBound ? L('已绑定', 'Bound') : L('去绑定', 'Bind'))
     : (tgVerifiedLive ? L('已核验', 'Verified') : L('待核验', 'Unverified'));
@@ -71,16 +77,16 @@ export function renderSettingsPage(root) {
     ? (user.tgBound ? (user.username || '@demo') : L('宝箱商城与战队功能需绑定', 'Required for Chest Mall & Squad'))
     : (tgVerifiedLive
         ? (tgRealUser?.username || user.username || L('已通过 Telegram 安全身份核验', 'Verified via Telegram Mini App'))
-        : L('请在 Telegram 小程序内打开自动核验', 'Open in Telegram Mini App to verify automatically'));
+        : L('Telegram 仅用于可选的私聊提醒', 'Telegram is optional for direct alerts'));
 
-  const liveSettleActive = Boolean(hasInitData && liveNotifCache.fetched && liveNotifCache.settlementPush === true);
+  const liveSettleActive = Boolean(hasSession && liveNotifCache.fetched && liveNotifCache.settlementPush === true);
   const hourlySubText = isDemo
     ? L('每小时达标结果', 'Hourly price-check results')
     : L('个人整点推送暂未开放', 'Personal hourly push is unavailable');
   const settleSubText = isDemo
     ? L('轮次结算与奖励解锁', 'Round results and reward unlocks')
-    : (!hasInitData
-        ? L('请在 Telegram 小程序内打开以管理结算私聊提醒', 'Open in Telegram Mini App to manage settlement DM alerts')
+    : (!hasSession
+        ? L('连接并验证钱包后可查看提醒设置', 'Verify your wallet to view alert settings')
         : (liveNotifCache.saving
             ? L('正在保存设置…', 'Saving preference…')
             : (liveNotifCache.error
@@ -129,7 +135,7 @@ export function renderSettingsPage(root) {
             <div class="sw-menu-right">
               ${isDemo
                 ? `<div class="a9-switch ${settings.settlementPush ? 'on' : ''}" id="set-settlement-push-switch" aria-label="${L('结算与领取', 'Settlement and claims')}" data-pref="settlementPush" role="switch" aria-checked="${Boolean(settings.settlementPush)}" tabindex="0"></div>`
-                : (!hasInitData
+                : (!hasSession
                     ? `<div class="a9-switch disabled" id="set-settlement-push-switch" aria-label="${L('结算与领取', 'Settlement and claims')}" role="switch" aria-checked="false" aria-disabled="true"></div>`
                     : `<div class="a9-switch ${liveSettleActive ? 'on' : ''}${liveNotifCache.saving ? ' disabled' : ''}" id="set-settlement-push-switch" aria-label="${L('结算与领取', 'Settlement and claims')}" role="switch" aria-checked="${liveSettleActive}" aria-disabled="${liveNotifCache.saving ? 'true' : 'false'}" tabindex="0"></div>`)}
             </div>
@@ -412,7 +418,7 @@ export function renderSettingsPage(root) {
       el.onclick = togglePref;
       el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); togglePref(); } };
     });
-  } else if (hasInitData) {
+  } else if (hasSession) {
     const settleSw = root.querySelector('#set-settlement-push-switch');
     const settleSub = root.querySelector('#set-settlement-push-sub');
     const applyLiveUi = () => {
@@ -423,10 +429,12 @@ export function renderSettingsPage(root) {
         settleSw.classList.toggle('disabled', Boolean(liveNotifCache.saving));
       }
       settleSw.setAttribute?.('aria-checked', String(curOn));
-      settleSw.setAttribute?.('aria-disabled', String(Boolean(liveNotifCache.saving)));
+      settleSw.setAttribute?.('aria-disabled', String(Boolean(liveNotifCache.saving || liveNotifCache.telegramLinked === false)));
       if (settleSub) {
         if (liveNotifCache.saving) {
           settleSub.textContent = L('正在保存设置…', 'Saving preference…');
+        } else if (liveNotifCache.telegramLinked === false) {
+          settleSub.textContent = L('该钱包尚无已关联的 Telegram 私聊', 'This wallet has no linked Telegram chat');
         } else if (liveNotifCache.error && liveNotifCache.settlementPush === null) {
           settleSub.textContent = L('提醒状态同步失败，请稍后重试', 'Failed to sync alert preference');
         } else if (!liveNotifCache.fetched) {
@@ -442,12 +450,14 @@ export function renderSettingsPage(root) {
     const syncLivePrefs = () => {
       fetchNotificationPrefs()
         .then((res) => {
-          const on = Boolean(res?.settlementPush);
-          liveNotifCache = { fetched: true, settlementPush: on, error: null, saving: false };
-          store.update(s => { s.settings.settlementPush = on; });
+          if (walletKey !== getWalletSession()?.walletKey) return;
+          const telegramLinked = Boolean(res?.tgUserId);
+          const on = telegramLinked && res.settlementPush === true;
+          liveNotifCache = { fetched: true, settlementPush: on, telegramLinked, error: null, saving: false };
           applyLiveUi();
         })
         .catch(() => {
+          if (walletKey !== getWalletSession()?.walletKey) return;
           liveNotifCache = { fetched: true, settlementPush: null, error: 'SYNC_FAILED', saving: false };
           applyLiveUi();
         });
@@ -459,7 +469,7 @@ export function renderSettingsPage(root) {
 
     if (settleSw) {
       const toggleLiveSettle = async () => {
-        if (liveNotifCache.saving) return;
+        if (liveNotifCache.saving || liveNotifCache.telegramLinked === false || walletKey !== getWalletSession()?.walletKey) return;
         if (!liveNotifCache.fetched || (liveNotifCache.error && liveNotifCache.settlementPush === null)) {
           liveNotifCache = { fetched: false, settlementPush: null, error: null, saving: false };
           applyLiveUi();
@@ -473,14 +483,16 @@ export function renderSettingsPage(root) {
         applyLiveUi();
         try {
           const res = await updateNotificationPrefs({ settlementPush: next });
+          if (walletKey !== getWalletSession()?.walletKey) return;
           const saved = Boolean(res?.settlementPush);
           liveNotifCache = { fetched: true, settlementPush: saved, error: null, saving: false };
-          store.update(s => { s.settings.settlementPush = saved; });
+
           applyLiveUi();
           showToast(saved
             ? L('已开启轮次结算私聊提醒', 'Settlement DM alerts enabled')
             : L('已关闭轮次结算私聊提醒', 'Settlement DM alerts disabled'));
         } catch (e) {
+          if (walletKey !== getWalletSession()?.walletKey) return;
           liveNotifCache = { fetched: true, settlementPush: prev, error: 'SAVE_FAILED', saving: false };
           applyLiveUi();
           showToast(e?.message || L('提醒设置保存失败，请重试', 'Failed to save alert preference'));

@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 const storage=()=>({getItem:()=>null,setItem(){},removeItem(){}});
 globalThis.localStorage=storage();globalThis.sessionStorage=storage();
-globalThis.window={location:new URL('http://localhost/?mode=live&timeout=200'),__A9_CONFIG__:{network:'testnet'},Telegram:{WebApp:{initData:'x'.repeat(40)+'A'}},matchMedia:()=>({matches:false})};
+globalThis.window={location:new URL('http://localhost/?mode=live&timeout=200'),__A9_CONFIG__:{network:'testnet'},matchMedia:()=>({matches:false})};
 globalThis.document={documentElement:{dataset:{}},querySelector:()=>null,getElementById:()=>null,addEventListener(){}};
 import { readFileSync } from 'node:fs';
-const {ENDPOINTS,fetchMe,fetchUserPortfolio,fetchPromoBalance,requestTonProofPayload,formatEstimatedA9,formatRoundA9,mapRoundView}=await import('./data.js');
+const {ENDPOINTS,fetchMe,fetchUserPortfolio,fetchPromoBalance,setWalletSession,requestTonProofPayload,formatEstimatedA9,formatRoundA9,mapRoundView}=await import('./data.js');
 const {fmtRawGramOrDash,fmtUsdOrDash}=await import('./quest/quest-ui.js');
 const reply=()=>({status:200,json:async()=>({ok:true,data:{valid:true}})});
 
@@ -47,22 +47,43 @@ test('A9 previews round to two decimals without losing raw precision or hiding s
   assert.equal(formatEstimatedA9(9_999_999_999_995_000_000n), '10,000,000,000 A9');
 });
 
-test('real request layer deduplicates reads, isolates complete identity, retries failures, and never merges writes',async()=>{
- let calls=[];let release;const resolvers=[];
- globalThis.fetch=(url,options)=>{calls.push({url,options});return new Promise(r=>{release=r;resolvers.push(r)})};
- const a=fetchMe(),b=fetchMe();assert.equal(calls.length,1);release(reply());assert.deepEqual(await a,await b);
- const c=fetchMe();assert.equal(calls.length,2);
- window.Telegram.WebApp.initData='x'.repeat(40)+'B';const d=fetchMe();assert.equal(calls.length,3,'identities sharing a prefix must remain separate');
- resolvers[1](reply());resolvers[2](reply());await Promise.all([c,d]);
- window.Telegram.WebApp.initData='retry-user';let tries=0;
- globalThis.fetch=async()=>{tries++;if(tries===1)throw Error('offline');return reply()};
- await assert.rejects(fetchMe(),{code:'NETWORK'});assert.deepEqual(await fetchMe(),{valid:true});assert.equal(tries,2);
- let writes=0;globalThis.fetch=async()=>{writes++;return reply()};await Promise.all([requestTonProofPayload(),requestTonProofPayload()]);assert.equal(writes,2);
+test('credentialed reads deduplicate by wallet session and writes never merge', async () => {
+  const calls = [];
+  const resolvers = [];
+  globalThis.fetch = (url, options) => {
+    calls.push({ url, options });
+    return new Promise((resolve) => resolvers.push(resolve));
+  };
+  setWalletSession({ walletKey: 'wallet-a', network: '-3' });
+  const first = fetchMe();
+  const repeat = fetchMe();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.credentials, 'include');
+  assert.equal(calls[0].options.headers.authorization, undefined);
+  resolvers[0](reply());
+  assert.deepEqual(await first, await repeat);
+
+  const stale = fetchMe();
+  setWalletSession({ walletKey: 'wallet-b', network: '-3' });
+  const current = fetchMe();
+  assert.equal(calls.length, 3);
+  resolvers[1](reply());
+  resolvers[2](reply());
+  await assert.rejects(stale, { code: 'SESSION_CHANGED' });
+  await current;
+  let writes = 0;
+  globalThis.fetch = async (_url, options) => {
+    writes++;
+    assert.equal(options.credentials, 'include');
+    assert.equal(options.headers.authorization, undefined);
+    return reply();
+  };
+  await Promise.all([requestTonProofPayload(), requestTonProofPayload()]);
+  assert.equal(writes, 2);
+  setWalletSession(null);
 });
 
-
 test('timeout and server rejection release the real in-flight entry', async () => {
- window.Telegram.WebApp.initData='timeout-user';
  let calls=0;
  globalThis.fetch=(_url,{signal})=>{calls++;return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}))};
  await assert.rejects(fetchMe(),e=>e.code==='NETWORK'&&e.status===408);
@@ -79,7 +100,7 @@ test('fetchUserPortfolio and fetchPromoBalance use 8s in-memory short cache, nev
   globalThis.sessionStorage.setItem = () => { throw new Error('sessionStorage write forbidden'); };
   try {
     const wallet = 'EQ_CACHE_TEST_WALLET_001';
-    window.Telegram.WebApp.initData = 'cache-user-A';
+    setWalletSession({ walletKey: 'wallet-a', network: '-3' });
     const calls = [];
     let pfSeq = 0;
     let prSeq = 0;
@@ -127,11 +148,12 @@ test('fetchUserPortfolio and fetchPromoBalance use 8s in-memory short cache, nev
     assert.equal(prAfterFresh.claimableRaw, '1500');
     assert.equal(prSeq, 3);
 
-    window.Telegram.WebApp.initData = 'cache-user-B';
+    setWalletSession({ walletKey: 'wallet-b', network: '-3' });
     const pfOther = await fetchUserPortfolio(wallet);
     assert.equal(pfOther.a9BalanceRaw, '4000');
     assert.equal(pfSeq, 4);
   } finally {
+    setWalletSession(null);
     globalThis.localStorage.setItem = origLocalSet;
     globalThis.sessionStorage.setItem = origSessionSet;
   }

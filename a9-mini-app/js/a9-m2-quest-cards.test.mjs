@@ -315,7 +315,7 @@ async function createBrowserPage(t) {
   }
   const browser = await playwright.chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
   t.after(() => browser.close());
-  return browser.newPage({ viewport: { width: 390, height: 844 } });
+  return browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'zh-CN' });
 }
 
 async function withLiveBrowser(t, run) {
@@ -335,10 +335,10 @@ async function withLiveBrowser(t, run) {
     window.__A9_CONFIG__ = { mode: 'live', network: 'testnet', apiBase: location.origin, liveFundsEnabled: true };
     const { store } = await import('/js/store.js');
     const { tonConnect } = await import('/js/tonconnect.js');
-    const { A9TMA } = await import('/js/tma.js');
-    A9TMA.getRawInitData = () => 'fixture';
     const now = Math.floor(Date.now() / 1000);
     const wallet = '0:' + '1'.repeat(64);
+    const { setWalletSession } = await import('/js/data.js');
+    setWalletSession({ walletKey: wallet, walletAddress: wallet, network: '-3' });
     const jettonWallet = '0:' + '2'.repeat(64);
     const recipient = '0:' + '3'.repeat(64);
     const raw = '100000000000';

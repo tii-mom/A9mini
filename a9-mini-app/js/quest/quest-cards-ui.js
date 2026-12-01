@@ -182,10 +182,10 @@ export function describeCardBlockReason(featureKey = 'stakeEnabled', opts = {}) 
 export function describeCardLoadError(error) {
   const code = String(error?.code || '').toUpperCase();
   const msg = String(error?.message || '').trim();
-  if (code === 'AUTH_REQUIRED' || code === 'UNAUTHORIZED' || /initData|401/i.test(msg)) {
+  if (code === 'AUTH_REQUIRED' || code === 'UNAUTHORIZED' || /401/i.test(msg)) {
     return {
-      reason: L('未完成 Telegram 身份校验，无法读取名下冲关卡。', 'Telegram authentication is required to load your Quest Cards.'),
-      nextStep: L('请从 Telegram 机器人重新打开小程序，或点击重试。', 'Re-open the Mini App from the Telegram bot, or tap Retry.'),
+      reason: L('验证钱包后可查看名下冲关卡。', 'Verify your wallet to load your Quest Cards.'),
+      nextStep: L('请重新验证钱包后重试。', 'Verify your wallet again and retry.'),
     };
   }
   return {

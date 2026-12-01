@@ -16,7 +16,7 @@ import { openXShareSheet, triggerStoryShare } from '../share.js';
 import { icon } from '../icons.js';
 import { L, LANGUAGES } from '../i18n.js';
 import { tonConnect } from '../tonconnect.js';
-import { fetchUserPortfolio, fetchPromoBalance, fetchPredictionUser, fetchPresaleOrders, fetchMyStakeReferrals, getEffectiveUserId, formatRoundA9, formatPromoReward, parseA9InputToRaw, rawToA9, serverNowMs } from '../data.js';
+import { hasWalletSession, fetchUserPortfolio, fetchPromoBalance, fetchPredictionUser, fetchPresaleOrders, fetchMyStakeReferrals, getEffectiveUserId, formatRoundA9, formatPromoReward, parseA9InputToRaw, rawToA9, serverNowMs } from '../data.js';
 import { deriveRoundUiState, deriveTicketRoundStatusLabel } from '../round-state.js';
 import { renderMyRewardsPage } from './rewards.js';
 import { buildTonviewerUrl } from '../tx-ux.js';
@@ -724,7 +724,7 @@ export function renderLedgerPage(root) {
   if (!config.isDemo) {
     const seq = ++ledgerRenderSeq;
     const addr = store.state.user.address || null;
-    const hasTg = Boolean(A9TMA.getRawInitData());
+    const hasWallet = hasWalletSession();
     const activeNet = store.state.round?.protocolConfig?.network || config.network || 'mainnet';
     const tonviewerHref = addr ? buildTonviewerUrl(addr, activeNet) : null;
 
@@ -752,9 +752,9 @@ export function renderLedgerPage(root) {
               <div class="check-row">
                 <div style="min-width:0;">
                   <div class="num-xs" style="font-weight:700;">${L('好友通关返佣', 'Pass Referral Rewards')}</div>
-                  <div class="num-xs text-muted">${hasTg ? (refsErr ? L('读取失败', 'Read failed') : L(`共 ${refItems.length} 笔返佣`, `${refItems.length} credit(s)`)) : L('在 Telegram 内打开查看', 'Open in Telegram to view')}</div>
+                  <div class="num-xs text-muted">${hasWallet ? (refsErr ? L('读取失败', 'Read failed') : L(`共 ${refItems.length} 笔返佣`, `${refItems.length} credit(s)`)) : L('在 Telegram 内打开查看', 'Open in Telegram to view')}</div>
                 </div>
-                <b class="mono ${Number(refTotalA9) > 0 ? 'text-green' : 'text-muted'}" style="white-space:nowrap;">${hasTg ? (loading ? '…' : formatA9Amount(refTotalA9)) : '—'}</b>
+                <b class="mono ${Number(refTotalA9) > 0 ? 'text-green' : 'text-muted'}" style="white-space:nowrap;">${hasWallet ? (loading ? '…' : formatA9Amount(refTotalA9)) : '—'}</b>
               </div>
             </div>
             ${!addr ? `<button class="btn btn-primary btn-sm" id="btn-ledger-connect" type="button">${icon('wallet', 14)} ${L('连接钱包同步账本', 'Connect Wallet to Sync')}</button>` : ''}
@@ -799,7 +799,7 @@ export function renderLedgerPage(root) {
               <a class="text-link-btn" href="#/team/invite">${L('推广明细', 'Referral')} ›</a>
             </div>
             <div class="sw-menu-group">
-              ${!hasTg ? `
+              ${!hasWallet ? `
                 <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('请在 Telegram 内打开查看返佣记录', 'Open in Telegram to view referral credits')}</span></div></div>
               ` : loading ? `
                 <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('正在读取返佣记录…', 'Loading referral rewards…')}</span></div></div>
@@ -845,14 +845,14 @@ export function renderLedgerPage(root) {
       root.querySelectorAll('[data-ledger-retry]').forEach((b) => { b.onclick = () => renderLedgerPage(root); });
     };
 
-    if (!addr && !hasTg) {
+    if (!addr && !hasWallet) {
       paintLive({ loading: false });
       return;
     }
     paintLive({ loading: true });
     Promise.allSettled([
       addr ? fetchPresaleOrders(addr) : Promise.resolve([]),
-      hasTg ? fetchMyStakeReferrals(20) : Promise.resolve(null),
+      hasWallet ? fetchMyStakeReferrals(20) : Promise.resolve(null),
     ]).then(([ordRes, refRes]) => {
       if (seq !== ledgerRenderSeq || !root.isConnected || store.state.user.address !== addr) return;
       paintLive({
@@ -860,7 +860,7 @@ export function renderLedgerPage(root) {
         orders: ordRes.status === 'fulfilled' && Array.isArray(ordRes.value) ? ordRes.value : [],
         ordersErr: Boolean(addr && ordRes.status === 'rejected'),
         refs: refRes.status === 'fulfilled' ? refRes.value : null,
-        refsErr: Boolean(hasTg && refRes.status === 'rejected'),
+        refsErr: Boolean(hasWallet && refRes.status === 'rejected'),
       });
     });
     return;

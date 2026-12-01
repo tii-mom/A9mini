@@ -1025,8 +1025,11 @@ for (const [id, amount] of [
 bindEvents();
 
 const miniAppHref = 'https://app.a9.lat/';
+const miniAppEntry = new URL(miniAppHref);
+const referralCode = new URLSearchParams(window.location.search).get('ref') || '';
+if (/^[A-Za-z0-9]{6}$/.test(referralCode)) miniAppEntry.searchParams.set('ref', referralCode.toUpperCase());
 document.querySelectorAll('[data-miniapp-cta]').forEach((el) => {
-  el.setAttribute('href', miniAppHref);
+  el.setAttribute('href', miniAppEntry.href);
   el.setAttribute('target', '_blank');
   el.setAttribute('rel', 'noopener noreferrer');
 });

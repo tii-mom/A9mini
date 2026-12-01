@@ -1,5 +1,5 @@
 import { peekDemoModule } from '../demo-loader.js';
-import {
+import { hasWalletSession,
   fetchWarmupCurrent,
   fetchWarmupRank,
   fetchMyChests,
@@ -39,7 +39,7 @@ import { icon } from '../icons.js';
 import { L } from '../i18n.js';
 import { renderChestSvg, resolveChestTier, CHEST_TIER_META } from '../chest-art.js';
 import { openChestUnboxingTheater } from '../chest-theater.js';
-import { buildShareAngles, openXShareSheet, buildOgShareUrl, buildTmaDeepLink, getShareRef } from '../share.js';
+import { buildShareAngles, openXShareSheet, buildOgShareUrl, buildStartAppLink, getShareRef } from '../share.js';
 // A4: 旧小票统一复用主商城订单状态 / 结算金额 / 回执口径（Single Source of Truth）。
 import {
   describePresaleOrderStatus,
@@ -247,12 +247,12 @@ export function mountWarmupSection(root, ctx = {}) {
     const myRes = d?.myReservation && d.myReservation.status === 'ACTIVE' ? d.myReservation : null;
     const chest = d?.myWarmupChest || null;
     const isReserved = Boolean(myRes);
-    const hasTgAuth = config.isDemo || Boolean(A9TMA.getRawInitData());
+    const hasWalletAuth = config.isDemo || hasWalletSession();
 
     const linkRoundTag = targetRoundId ?? 'next';
     const fallbackDeepLink = config.isDemo
       ? `${window.location.origin}${window.location.pathname}?startapp=warmup_${linkRoundTag}_demo01`
-      : buildTmaDeepLink(`warmup_${linkRoundTag}_${getShareRef()}`);
+      : buildStartAppLink('warmup', linkRoundTag, getShareRef());
     const inviteUrl = d?.inviteDeepLink || fallbackDeepLink;
 
     const ladder = buildWarmupLadder(d?.config);
@@ -446,7 +446,7 @@ export function mountWarmupSection(root, ctx = {}) {
           </details>
         </section>
 
-        ${!hasTgAuth ? `<div class="num-xs text-muted" style="text-align:center;">${L('请在 Telegram 小程序内打开以完成预约与接收开轮提醒。', 'Open inside Telegram Mini App to reserve and receive opening alerts.')}</div>` : ''}
+        ${!hasWalletAuth ? `<div class="num-xs text-muted" style="text-align:center;">${L('连接并验证钱包后即可预约。', 'Connect and verify your wallet to reserve.')}</div>` : ''}
       </div>
     `;
 
@@ -454,8 +454,8 @@ export function mountWarmupSection(root, ctx = {}) {
     if (retryBtn) retryBtn.onclick = () => load();
 
     const submitReserve = async (overrides = {}) => {
-      if (!config.isDemo && !A9TMA.getRawInitData()) {
-        showToast(L('请在 Telegram 小程序内打开后再预约', 'Open inside Telegram Mini App to reserve'), 'amber');
+      if (!config.isDemo && !hasWalletSession()) {
+        showToast(L('请连接并验证钱包后再预约', 'Connect and verify your wallet to reserve'), 'amber');
         return false;
       }
       state.busy = true;
@@ -738,7 +738,7 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
   let selectedSkuId = 'chest_bronze';
   const openMode = 'INSTANT';
   let chestData = { freeChests: [], shopChests: [], loaded: false, error: false };
-  const hasChestIdentity = config.isDemo || Boolean(A9TMA.getRawInitData());
+  const hasChestIdentity = config.isDemo || hasWalletSession();
   let liveQuota = null;
   let liveOrdersCount = null;
   let buyBusy = false;
@@ -1005,7 +1005,7 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
           <details class="card rewards-secondary-fold" id="free-chests-section" ${showFreeChests ? 'open' : ''}>
             <summary>${L('免费宝箱', 'Free Chests')}</summary>
             <div class="col-gap">
-              ${!hasChestIdentity ? `<p class="num-xs text-sec">${L('请在 Telegram 小程序内查看免费宝箱。', 'Open the Telegram Mini App to view your free chests.')}</p>`
+              ${!hasChestIdentity ? `<p class="num-xs text-sec">${L('连接并验证钱包后可查看免费宝箱。', 'Connect and verify your wallet to view free chests.')}</p>`
                 : !chestData.loaded ? `<p class="num-xs text-sec">${L('读取免费宝箱中…', 'Loading free chests…')}</p>`
                 : chestData.error ? `<button type="button" class="btn btn-secondary" id="btn-retry-free-chests">${L('读取失败 · 重试', 'Could not load · Retry')}</button>`
                 : chestData.freeChests.length === 0 ? `<button type="button" class="btn btn-secondary" id="btn-claim-starter" ${canOpenChestNow() ? '' : 'disabled'}>${canOpenChestNow() ? L('领取新手青铜箱', 'Get Starter Bronze Chest') : L('免费宝箱发放暂未开放', 'Free chest distribution is closed')}</button>`
@@ -1112,7 +1112,7 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
           return;
         }
         try {
-          tonConnect.assertWalletReadyForLiveTx();
+          await tonConnect.assertWalletReadyForLiveTx();
         } catch (guardErr) {
           showToast(guardErr?.message || L('请检查钱包连接与网络状态', 'Check wallet connection and network'), 'error');
           return;

@@ -9,7 +9,7 @@
 import { store } from './store.js';
 import { config } from './config.js';
 import { loadDemoModule } from './demo-loader.js';
-import { A9Haptic } from './tma.js';
+import { A9Haptic, isTelegramEnvironment } from './tma.js';
 import { escapeHtml, showToast, copyText, openModal, closeModal } from './components.js';
 import { icon } from './icons.js';
 import { L } from './i18n.js';
@@ -23,14 +23,18 @@ import {
   parseTonAddress,
   formatTonAddress,
 } from './v15-tx.js';
-import { A9TMA as TMA } from './tma.js';
-import { fetchPresaleOrders, fetchMe, requestTonProofPayload, submitTonProof } from './data.js';
+import { fetchPresaleOrders, fetchMe, requestTonProofPayload, submitTonProof, logoutWalletSession, setWalletSession, getWalletSession } from './data.js';
 import { openTxRiskConfirmModal } from './tx-ux.js';
 
-/** 真实模式且在 Telegram 内：钱包归属需通过 ton_proof 由服务端验证。 */
-const proofFlowEnabled = () => !config.isDemo && Boolean(TMA.getRawInitData());
+const proofFlowEnabled = () => !config.isDemo;
 /** 真实模式且生产配置已显式开启实盘资金总闸。 */
 const liveFundsReady = () => !config.isDemo && config.liveFundsEnabled === true;
+
+const bridgeStorage = {
+  async getItem(key) { return sessionStorage.getItem(key); },
+  async setItem(key, value) { sessionStorage.setItem(key, value); },
+  async removeItem(key) { sessionStorage.removeItem(key); },
+};
 
 const presalePayment = Symbol('presale');
 
@@ -102,10 +106,12 @@ function resolveReturnBotHandle() {
  * - 返回 null 表示当前网络没有可信入口（测试网缺句柄 / 句柄非法），调用方必须显式失败，
  *   绝不静默回落到正式 Bot。
  */
-function resolveReturnEntry() {
+export function resolveReturnEntry() {
+  if (!isTelegramEnvironment()) return { actions: { returnStrategy: 'back' } };
   const handle = resolveReturnBotHandle();
   if (!handle) return null;
-  return { handle, url: `https://t.me/${handle}?startapp=tonconnect` };
+  const url = `https://t.me/${handle}?startapp=tonconnect`;
+  return { handle, url, actions: { twaReturnUrl: url } };
 }
 
 /** 钱包 App 回跳时 Telegram 透传的 start_param：保留旧有裸 tonconnect，兼容 tonconnect-… / tonconnect_… / tc_ret。 */
@@ -130,13 +136,15 @@ class A9TonConnect {
     this.sdkLoading = false;
     this.lastError = null;
     this._onChanged = null;
+    this._onSessionChanged = null;
     this._proofPayload = null;
     this._proofExpiresAtSec = 0;
-    this._proofPurpose = 'bind';
     this._proofRequest = null;
     this.returnEntry = null;
     this.returnEntryError = null;
     this._modalSeq = 0;
+    this._walletRevision = 0;
+    this._walletStatusTask = Promise.resolve();
   }
 
   syncTheme(mode) {
@@ -164,16 +172,16 @@ class A9TonConnect {
    * 避免确认后落在 Bot 聊天页或误入正式 Bot。
    */
   assertReturnEntryReady() {
-    if (config.isDemo || this.returnEntry) return true;
+    if (config.isDemo || this.returnEntry || !isTelegramEnvironment()) return true;
     const err = new Error(L('测试网钱包回跳入口未配置：请为测试 Bot 配置 Main Mini App 或注入有效 botHandle 后重试', 'Testnet wallet return entry is not configured; configure the test bot Main Mini App or inject a valid botHandle and retry'));
     err.code = 'WALLET_RETURN_ENTRY_MISSING';
     throw err;
   }
 
   /**
-   * 实盘签名前前置守卫：校验实盘总闸、连接态、钱包网络（防错链签名）以及 Telegram 内归属验签与绑定一致性。
+   * 实盘签名前前置守卫：校验实盘总闸、连接态、钱包网络（防错链签名）以及服务端钱包会话。
    */
-  assertWalletReadyForLiveTx() {
+  async assertWalletReadyForLiveTx() {
     if (config.isDemo) return true;
     if (!liveFundsReady()) {
       throw createFundsDisabledError();
@@ -202,14 +210,23 @@ class A9TonConnect {
       err.code = 'WRONG_WALLET_NETWORK';
       throw err;
     }
-    const tonProofStatus = u.walletVerificationState;
-    if (!TMA.getRawInitData() || (tonProofStatus !== 'fresh_proof' && tonProofStatus !== 'restored_binding')) {
-      const err = new Error(L('当前钱包尚未在 Telegram 小程序内完成归属签名校验，请断开后重连钱包完成验签', 'Wallet ownership proof not verified inside Telegram Mini App; disconnect and reconnect to sign'));
+    const wallet = this.ui.wallet?.account;
+    const revision = this._walletRevision;
+    if (!getWalletSession()) {
+      const err = new Error(L('请重新验证钱包归属', 'Verify your wallet again'));
       err.code = 'WALLET_NOT_VERIFIED';
       throw err;
     }
-    if (u.serverBoundWallet && canonicalWalletKey(u.address) !== canonicalWalletKey(u.serverBoundWallet)) {
-      const err = new Error(L('当前连接的钱包与账号已绑定钱包不一致，已拦截签名以防资金错付', 'Connected wallet differs from your bound account wallet; signing blocked for safety'));
+    const me = await fetchMe({ fresh: true });
+    if (!me) {
+      this._applyVerifiedSession(null);
+      const err = new Error(L('钱包登录已失效，请重新验证', 'Wallet session expired. Verify again.'));
+      err.code = 'WALLET_NOT_VERIFIED';
+      throw err;
+    }
+    const currentAccount = this.ui?.wallet?.account || { address: store.state.user.address, chain: store.state.user.walletChain };
+    if (revision !== this._walletRevision || !this._sessionMatches(me, wallet || { address: u.address, chain: walletChain }) || !this._sessionMatches(me, currentAccount)) {
+      const err = new Error(L('当前钱包和登录会话不一致，请重新验证', 'Connected wallet differs from the verified session'));
       err.code = 'WALLET_MISMATCH';
       throw err;
     }
@@ -240,12 +257,13 @@ class A9TonConnect {
     }
   }
 
-  restoreOnStartup(onChanged) {
+  restoreOnStartup(onChanged, onSessionChanged) {
     this._onChanged = onChanged || null;
+    this._onSessionChanged = onSessionChanged || null;
     if (config.isDemo) return;
     if (window.TON_CONNECT_UI?.TonConnectUI) { this.init(); return; }
     let session = false;
-    try { session = Boolean(localStorage.getItem('ton-connect-storage_bridge-connection')); } catch {}
+    try { session = Boolean(sessionStorage.getItem('ton-connect-storage_bridge-connection')); } catch {}
     const startParam = window.Telegram?.WebApp?.initDataUnsafe?.start_param || new URLSearchParams(window.location.search).get('startapp');
     if (
       session ||
@@ -265,54 +283,29 @@ class A9TonConnect {
         const returnEntry = resolveReturnEntry();
         this.returnEntry = returnEntry;
         this.returnEntryError = returnEntry ? null : 'WALLET_RETURN_ENTRY_MISSING';
+        const transport = typeof globalSDK.TonConnect === 'function'
+          ? { connector: new globalSDK.TonConnect({ manifestUrl, storage: bridgeStorage }) }
+          : { manifestUrl };
         this.ui = new globalSDK.TonConnectUI({
-          manifestUrl,
+          ...transport,
           uiPreferences: { theme: isDark ? 'DARK' : 'LIGHT' },
-          // 无有效入口时显式 returnStrategy=none（确认后留在钱包、由用户手动返回），
-          // 绝不回落到正式 Bot 或裸 Bot 聊天页。
-          actionsConfiguration: returnEntry
-            ? { twaReturnUrl: returnEntry.url }
-            : { returnStrategy: 'none' },
+          actionsConfiguration: returnEntry?.actions || { returnStrategy: 'none' },
         });
         this.sdkReady = true;
 
-        this.ui.onStatusChange(async (wallet) => {
-          if (wallet?.account?.address) {
-            const addr = wallet.account.address;
-            const chain = wallet.account.chain ? String(wallet.account.chain) : null;
-            const displayAddress = walletDisplayAddress(addr, chain);
-            const short = `${displayAddress.slice(0, 6)}...${displayAddress.slice(-6)}`;
-            store.update(s => {
-              s.user.connected = true;
-              s.user.address = addr;
-              s.user.shortAddress = short;
-              s.user.walletChain = chain;
-              s.user.walletVerified = false;
-              s.user.walletVerificationState = 'unverified';
-            });
-            const expectedChain = this.getExpectedChainId();
-            if (!config.isDemo && expectedChain && chain && chain !== expectedChain) {
-              const wantLabel = expectedChain === '-239' ? L('TON 主网 (-239)', 'TON Mainnet (-239)') : L('TON 测试网 (-3)', 'TON Testnet (-3)');
-              showToast(L(`检测到错链钱包 (${chain})，请切换至 ${wantLabel}`, `Wrong wallet network (${chain}); please switch to ${wantLabel}`), 'error');
-            } else if (!proofFlowEnabled()) {
-              showToast(L(`钱包已连接：${short}`, `Wallet connected: ${short}`));
-            }
-            await this._verifyOwnership(wallet);
-          } else {
-            // 仅断开本地连接；服务端的长期钱包绑定保持不变（解除绑定需当前钱包签名）。
-            store.update(s => {
-              s.user.connected = false;
-              s.user.address = null;
-              s.user.shortAddress = null;
-              s.user.walletChain = null;
-              s.user.serverBoundWallet = null;
-              s.user.walletVerified = false;
-              s.user.walletVerificationState = 'unverified';
-            });
-          }
-          if (this._onChanged) this._onChanged();
+        this.ui.onStatusChange((wallet) => {
+          const revision = ++this._walletRevision;
+          const previous = store.state.user;
+          const changed = !wallet?.account || !this._sessionMatches(getWalletSession(), wallet.account);
+          if (changed) this._applyVerifiedSession(null);
+          const previousWallet = previous.address
+            ? { address: previous.address, chain: previous.walletChain }
+            : null;
+          this._walletStatusTask = this._walletStatusTask
+            .catch(() => {})
+            .then(() => this._handleWalletStatus(wallet, previousWallet, revision));
+          return this._walletStatusTask;
         });
-        this._prepareProofPayload();
       } else {
         this.lastError = L('钱包组件未加载，请检查网络后重试', 'Wallet component not loaded; please check network and retry');
       }
@@ -322,126 +315,102 @@ class A9TonConnect {
     }
   }
 
-  /** 预取一次性 ton_proof 载荷，并记录过期时间，避免超过 15 分钟 TTL 签出失效挑战。 */
-  async _prepareProofPayload(purpose = 'bind') {
-    if (!this.ui || !proofFlowEnabled() || typeof this.ui.setConnectRequestParameters !== 'function') return false;
-    if (this._proofRequest?.purpose === purpose) return this._proofRequest.promise;
-
-    const request = { purpose };
-    this._proofRequest = request;
-    this._proofPurpose = purpose;
-    this._proofPayload = null;
-    this._proofExpiresAtSec = 0;
-    this.ui.setConnectRequestParameters({ state: 'loading' });
-    request.promise = (async () => {
-      try {
-        const res = await requestTonProofPayload();
-        if (this._proofRequest !== request) return false;
-        const payload = res?.payload || '';
-        if (!payload) throw new Error('empty ton_proof payload');
-        this._proofPayload = payload;
-        this._proofExpiresAtSec = Number(res?.expiresAt || (Math.floor(Date.now() / 1000) + 900));
-        this.ui.setConnectRequestParameters({ state: 'ready', value: { tonProof: payload } });
-        return true;
-      } catch (e) {
-        if (this._proofRequest === request) {
-          this.lastError = e?.message || L('获取钱包归属挑战失败', 'Failed to fetch wallet proof challenge');
-          this.ui.setConnectRequestParameters(null);
-        }
-        return false;
-      } finally {
-        if (this._proofRequest === request) this._proofRequest = null;
-      }
-    })();
-    return request.promise;
+  _sessionMatches(session, account) {
+    return Boolean(session?.walletKey && account?.address
+      && canonicalWalletKey(account.address) === session.walletKey
+      && String(account.chain) === String(session.network)
+      && String(account.chain) === this.getExpectedChainId());
   }
 
-  /** 拉起钱包连接前确保 ton_proof 挑战有效且剩余寿命 > 120s，防止过期或首次预取失败竞态。 */
-  async _ensureFreshProofPayload(purpose = 'bind') {
-    if (!proofFlowEnabled()) return true;
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (this._proofPayload && this._proofPurpose === purpose && (this._proofExpiresAtSec - nowSec) > 120) {
-      return true;
-    }
-    return this._prepareProofPayload(purpose);
+  _applyVerifiedSession(session, state = 'unverified') {
+    setWalletSession(session);
+    store.update(s => {
+      s.user.walletVerified = Boolean(session);
+      s.user.walletVerificationState = state;
+      s.user.serverBoundWallet = session?.walletAddress || null;
+      s.user.referralCode = session?.referralCode || null;
+    });
   }
 
-  /**
-   * 钱包归属验证（P0-F）：
-   * - 新连接携带新鲜 ton_proof：由服务端验签确认后才标记为本次已验证（fresh_proof）；
-   * - 恢复旧钱包连接（无本次 ton_proof）：绝不凭前端缓存宣称本次所有权已重新验证！
-   *   仅向服务端 /api/me 核对是否存在同一钱包的历史绑定（restored_binding），否则保持 unverified 并提示重新签名。
-   */
-  async _verifyOwnership(wallet) {
-    if (!proofFlowEnabled()) return;
-    const proof = wallet?.connectItems?.tonProof;
+  async _handleWalletStatus(wallet, previous, revision) {
+    if (revision !== this._walletRevision) return;
+    const account = wallet?.account;
+    const address = account?.address || null;
+    const chain = account?.chain ? String(account.chain) : null;
+    const display = address ? walletDisplayAddress(address, chain) : null;
+    const changed = previous && (!account || canonicalWalletKey(previous.address) !== canonicalWalletKey(address) || previous.chain !== chain);
+    store.update(s => {
+      s.user.connected = Boolean(address);
+      s.user.address = address;
+      s.user.shortAddress = display ? `${display.slice(0, 6)}...${display.slice(-6)}` : null;
+      s.user.walletChain = chain;
+    });
     try {
-      let freshVerified = false;
-      let verificationState = 'unverified';
-      let pending = false;
-      let pendingSwitch = null;
-      let serverBoundWallet = null;
-      if (proof && 'error' in proof) {
-        const reason = proof.error?.message || proof.error?.code || L('钱包未提供归属签名', 'Wallet did not return ownership proof');
-        showToast(L(`钱包未完成归属签名：${reason}`, `Ownership proof incomplete: ${reason}`), 'amber');
-      } else if (proof && 'proof' in proof) {
-        const res = await submitTonProof({
-          address: wallet.account.address,
-          network: wallet.account.chain,
-          publicKey: wallet.account.publicKey,
-          walletStateInit: wallet.account.walletStateInit,
-          proof: proof.proof,
-          purpose: this._proofPurpose || 'bind',
-        });
-        freshVerified = res?.status === 'BOUND' || res?.status === 'UNCHANGED' || res?.status === 'REBIND_CANCELLED';
-        if (freshVerified) verificationState = 'fresh_proof';
-        pendingSwitch = res?.wallet?.pendingSwitch || null;
-        serverBoundWallet = res?.wallet?.address || null;
-        if (res?.status === 'PENDING_REBIND') {
-          pending = true;
-          const effTime = new Date(res.wallet.pendingSwitch.effectiveAt * 1000).toLocaleString();
-          showToast(L(`换绑申请已提交，将于 ${effTime} 生效；原钱包可签名取消`, `Rebind requested; effective at ${effTime}. Sign with original wallet to cancel`), 'amber');
-        } else if (res?.status === 'UNBOUND') {
-          showToast(L('已通过原钱包签名解除钱包绑定', 'Wallet unbound via original wallet signature'), 'amber');
-        } else if (res?.status === 'REBIND_CANCELLED') {
-          showToast(L('已取消待生效的钱包换绑申请', 'Pending wallet rebind cancelled'));
-        }
+      const proof = wallet?.connectItems?.tonProof?.proof;
+      const fresh = Boolean(proof?.payload && proof.payload === this._proofPayload);
+      if (!address || (changed && !fresh)) await logoutWalletSession();
+      if (!address || revision !== this._walletRevision) return;
+      if (chain !== this.getExpectedChainId()) {
+        if (chain) await logoutWalletSession();
+        showToast(L('钱包网络与当前应用不一致，请切换网络后重连', 'Wallet network does not match this app'), 'error');
+        return;
+      }
+      const session = fresh
+        ? await submitTonProof({
+            address, network: chain, publicKey: account.publicKey, walletStateInit: account.walletStateInit, proof,
+          })
+        : await fetchMe();
+      if (revision !== this._walletRevision) return;
+      if (this._sessionMatches(session, account)) {
+        this._applyVerifiedSession(session, fresh ? 'fresh_proof' : 'restored_binding');
+        this._onSessionChanged?.();
+        if (fresh) showToast(L('钱包归属已验证', 'Wallet verified'));
       } else {
-        // 恢复的本地钱包连接没有本次 ton_proof：不标为本次已重新验证，仅核对服务端既有绑定。
-        const me = await fetchMe();
-        pendingSwitch = me?.wallet?.pendingSwitch || null;
-        serverBoundWallet = me?.wallet?.address || null;
-        const boundKey = me?.wallet?.walletKey || canonicalWalletKey(me?.wallet?.address);
-        const restoredKey = canonicalWalletKey(wallet.account.address);
-        if (boundKey && restoredKey && boundKey === restoredKey) {
-          verificationState = 'restored_binding';
-        }
+        if (session) await logoutWalletSession();
+        showToast(L('请在钱包面板验证钱包归属', 'Verify your wallet in the wallet panel'), 'amber');
       }
-      store.update(s => {
-        s.user.walletVerified = freshVerified;
-        s.user.walletVerificationState = verificationState;
-        s.user.pendingSwitch = pendingSwitch;
-        s.user.serverBoundWallet = serverBoundWallet;
-      });
-      if (freshVerified) {
-        showToast(L('钱包归属已验证', 'Wallet ownership verified'));
-      } else if (verificationState === 'restored_binding') {
-        showToast(L('已恢复连接（沿用服务端历史绑定，本次未重新签名验证）', 'Session restored (reusing server binding; no fresh proof this session)'), 'amber');
-      } else if (!freshVerified && !pending && !(proof && 'error' in proof)) {
-        showToast(L('钱包尚未完成归属验证，请在钱包面板重新验证', 'Wallet ownership not verified; verify again in the wallet panel'), 'amber');
+    } catch (error) {
+      if (revision === this._walletRevision) {
+        this._applyVerifiedSession(null);
+        showToast(L(`钱包验证未完成：${error.message}`, `Wallet verification incomplete: ${error.message}`), 'error');
       }
-    } catch (e) {
-      store.update(s => {
-        s.user.walletVerified = false;
-        s.user.walletVerificationState = 'unverified';
-      });
-      showToast(L(`钱包归属验证失败：${e?.message || '请重试'}`, `Wallet verification failed: ${e?.message || 'please retry'}`), 'error');
     } finally {
-      if (proof?.proof?.payload && proof.proof.payload === this._proofPayload) {
+      if (wallet?.connectItems?.tonProof?.proof?.payload === this._proofPayload) {
         this._proofPayload = null;
         this._proofExpiresAtSec = 0;
       }
+      if (revision === this._walletRevision) this._onChanged?.();
     }
+  }
+
+  async _prepareProofPayload() {
+    if (!this.ui || !proofFlowEnabled() || typeof this.ui.setConnectRequestParameters !== 'function') return false;
+    if (this._proofRequest) return this._proofRequest;
+    this._proofPayload = null;
+    this._proofExpiresAtSec = 0;
+    this.ui.setConnectRequestParameters({ state: 'loading' });
+    this._proofRequest = (async () => {
+      try {
+        const res = await requestTonProofPayload();
+        if (!res?.payload) throw new Error('Missing wallet proof challenge');
+        this._proofPayload = res.payload;
+        this._proofExpiresAtSec = Number(res.expiresAt || 0);
+        this.ui.setConnectRequestParameters({ state: 'ready', value: { tonProof: res.payload } });
+        return true;
+      } catch (error) {
+        this.lastError = error.message;
+        this.ui.setConnectRequestParameters(null);
+        return false;
+      } finally {
+        this._proofRequest = null;
+      }
+    })();
+    return this._proofRequest;
+  }
+
+  async _ensureFreshProofPayload() {
+    return (this._proofPayload && this._proofExpiresAtSec - Math.floor(Date.now() / 1000) > 120)
+      || this._prepareProofPayload();
   }
 
   /**
@@ -450,7 +419,7 @@ class A9TonConnect {
    */
   openConnectModal(onChanged) {
     A9Haptic.light();
-    this._onChanged = onChanged || null;
+    if (onChanged) this._onChanged = onChanged;
     const seq = ++this._modalSeq;
     const canSandbox = config.isDemo;
 
@@ -480,7 +449,7 @@ class A9TonConnect {
         : user.walletVerificationState === 'fresh_proof'
           ? `<span class="chip chip-green">${L('已验证归属', 'Verified')}</span>`
           : user.walletVerificationState === 'restored_binding'
-            ? `<span class="chip chip-amber">${L('历史绑定', 'Restored')}</span>`
+            ? `<span class="chip chip-amber">${L('会话已恢复', 'Session restored')}</span>`
             : `<span class="chip chip-red">${L('待验证归属', 'Unverified')}</span>`;
 
       const safetyItems = [
@@ -490,7 +459,7 @@ class A9TonConnect {
         L('每笔交易都需你在钱包中确认', 'Every transaction requires your confirmation in your wallet'),
       ];
 
-      const needsProof = isConnected && proofFlowEnabled() && !user.walletVerified && !user.pendingSwitch;
+      const needsProof = isConnected && proofFlowEnabled() && !user.walletVerified;
       const primaryBtnHtml = isConnected
         ? needsProof ? `<button class="btn btn-primary" id="tc-reverify-wallet" type="button">${L('重新验证归属', 'Verify ownership again')}</button>` : ''
         : isLoading
@@ -525,7 +494,6 @@ class A9TonConnect {
                   <button class="pill-trigger neutral" id="tc-disconnect" type="button" style="color:var(--red);">${icon('x', 12)} ${L('断开', 'Disconnect')}</button>
                 </div>
               </div>
-              ${!canSandbox && user.pendingSwitch ? `<div class="num-xs text-gold">${L(`待生效换绑：将于 ${new Date(Number(user.pendingSwitch.effectiveAt) * 1000).toLocaleString()} 生效；可使用原钱包重签取消。`, `Pending rebind effective at ${new Date(Number(user.pendingSwitch.effectiveAt) * 1000).toLocaleString()}; re-sign with original wallet to cancel.`)}</div>` : ''}
             </div>
           ` : `
             <div class="sub-tile col-gap" style="gap:4px;">
@@ -547,11 +515,10 @@ class A9TonConnect {
           <div class="col-gap" style="gap:8px;">
             ${primaryBtnHtml}
             ${isConnected ? `<button class="btn btn-secondary" id="tc-switch-wallet" type="button">${icon('refresh', 15)} ${L('更换钱包', 'Switch Wallet')}</button>` : ''}
-            ${!canSandbox && this.sdkReady && user.pendingSwitch ? `<button class="btn btn-secondary" id="tc-cancel-rebind" type="button">${icon('shieldCheck', 15)} ${L('原钱包重签取消换绑', 'Cancel Rebind (Original Wallet)')}</button>` : ''}
-            ${!canSandbox && this.sdkReady && isConnected ? `<button class="btn btn-secondary" id="tc-unbind-wallet" type="button">${icon('shieldAlert', 15)} ${L('解除服务端绑定', 'Unbind Wallet')}</button>` : ''}
             <button class="btn btn-secondary" id="tc-close" type="button">${L('关闭', 'Close')}</button>
           </div>
 
+          <a class="q-small" href="https://a9.lat/#wallet-guide" target="_blank" rel="noopener">${L('没有钱包？1 分钟入门指南', 'New to wallets? 1-minute guide')}</a>
           <p class="tc-readonly-note">${escapeHtml(footerNote)}</p>
         </div>
       `;
@@ -570,7 +537,7 @@ class A9TonConnect {
       return Boolean(el && Number(el.dataset.modalSeq) === seq);
     };
 
-    const launchWithProof = async (purpose = 'bind', { reconnect = false } = {}) => {
+    const launchWithProof = async ({ reconnect = false } = {}) => {
       if (canSandbox) {
         closeModal();
         A9Haptic.success();
@@ -607,8 +574,11 @@ class A9TonConnect {
 
       try {
         if (proofFlowEnabled()) {
-          if ((purpose !== 'bind' || reconnect) && this.ui.connected) await this.ui.disconnect();
-          const ready = reconnect ? await this._prepareProofPayload(purpose) : await this._ensureFreshProofPayload(purpose);
+          if (reconnect && this.ui.connected) {
+            await this.ui.disconnect();
+            await this._walletStatusTask;
+          }
+          const ready = reconnect ? await this._prepareProofPayload() : await this._ensureFreshProofPayload();
           if (!ready) {
             this.lastError = L('获取钱包归属验证信息失败，请重试', 'Failed to prepare ownership verification; please retry');
             if (isStillOpen()) renderSheet('failed');
@@ -636,26 +606,25 @@ class A9TonConnect {
       }
 
       const connectBtn = document.getElementById('tc-real-connect');
-      if (connectBtn && !connectBtn.disabled) connectBtn.onclick = () => launchWithProof('bind');
+      if (connectBtn && !connectBtn.disabled) connectBtn.onclick = () => launchWithProof();
 
       const reverifyBtn = document.getElementById('tc-reverify-wallet');
-      if (reverifyBtn) reverifyBtn.onclick = () => launchWithProof('bind', { reconnect: true });
+      if (reverifyBtn) reverifyBtn.onclick = () => launchWithProof({ reconnect: true });
 
       const switchBtn = document.getElementById('tc-switch-wallet');
-      if (switchBtn) switchBtn.onclick = () => launchWithProof('bind', { reconnect: true });
-
-      const cancelRebindBtn = document.getElementById('tc-cancel-rebind');
-      if (cancelRebindBtn) cancelRebindBtn.onclick = () => launchWithProof('cancel_rebind');
-
-      const unbindBtn = document.getElementById('tc-unbind-wallet');
-      if (unbindBtn) unbindBtn.onclick = () => launchWithProof('unbind');
+      if (switchBtn) switchBtn.onclick = () => launchWithProof({ reconnect: true });
 
       const discBtn = document.getElementById('tc-disconnect');
       if (discBtn) {
         discBtn.onclick = async () => {
           closeModal();
           if (this.sdkReady && this.ui) {
-            try { await this.ui.disconnect(); } catch (_) {}
+            try {
+              await this.ui.disconnect();
+              await this._walletStatusTask;
+            } catch (_) {
+              await logoutWalletSession().catch(() => {});
+            }
           }
           A9Haptic.warning();
           store.update(s => {
@@ -703,7 +672,7 @@ class A9TonConnect {
       return demo.demoWalletSendResult(action);
     }
     // 实盘签发瞬间复验总闸、SDK、网络、ton_proof 与绑定钱包一致性，消除确认卡停留期间的 TOCTOU 窗口
-    this.assertWalletReadyForLiveTx();
+    await this.assertWalletReadyForLiveTx();
     const kind = action === presalePayment ? 'presale' : null;
     if (!config.allowedLiveActions.includes(kind)) {
       throw Object.assign(new Error(L('当前阶段未开放此签名', 'Signing this action is disabled')), { code: 'LIVE_ACTION_DISABLED' });
@@ -729,7 +698,7 @@ class A9TonConnect {
         this.getExpectedNetwork() !== network) {
       throw invalidPaymentIntent();
     }
-    this.assertWalletReadyForLiveTx();
+    await this.assertWalletReadyForLiveTx();
     const expectedChain = this.getExpectedChainId();
     const fromAddr = this.ui?.wallet?.account?.address || store.state.user.address || undefined;
     if (canonicalWalletKey(fromAddr) !== canonicalWalletKey(wallet) ||
@@ -773,7 +742,7 @@ class A9TonConnect {
    *   前端不再伪造 live_* 哈希作为入账凭证。
    */
   async _sendDirectLiveTx(tx, action, liveActionKind = null) {
-    this.assertWalletReadyForLiveTx();
+    await this.assertWalletReadyForLiveTx();
     if (!liveActionKind || !config.allowedLiveActions.includes(liveActionKind)) {
       throw Object.assign(new Error(L('当前阶段未开放此签名', 'Signing this action is disabled')), { code: 'LIVE_ACTION_DISABLED' });
     }
@@ -827,7 +796,7 @@ class A9TonConnect {
       err.code = 'BAD_MARKET_TRANSFER_INTENT';
       throw err;
     }
-    this.assertWalletReadyForLiveTx();
+    await this.assertWalletReadyForLiveTx();
     const tx = buildDualA9MarketTransferTx({
       userJettonWallet, sellerAddress, sellerA9Raw, teamWallet, teamFeeA9Raw, memo, userAddress, queryId,
       network: network || this.getExpectedNetwork(), expiresAt,
@@ -853,7 +822,7 @@ class A9TonConnect {
       err.code = 'BAD_FUSION_FEE_INTENT';
       throw err;
     }
-    this.assertWalletReadyForLiveTx();
+    await this.assertWalletReadyForLiveTx();
     const tx = buildA9FusionFeeTx({
       userJettonWallet, teamWallet, fusionFeeA9Raw, memo, userAddress, queryId,
       network: network || this.getExpectedNetwork(), expiresAt,
@@ -879,7 +848,7 @@ class A9TonConnect {
       err.code = 'BAD_OFFICIAL_CAP_INTENT';
       throw err;
     }
-    this.assertWalletReadyForLiveTx();
+    await this.assertWalletReadyForLiveTx();
     const tx = buildA9FusionFeeTx({
       userJettonWallet, teamWallet, fusionFeeA9Raw: amountA9Raw, memo, userAddress, queryId,
       network: network || this.getExpectedNetwork(), expiresAt,

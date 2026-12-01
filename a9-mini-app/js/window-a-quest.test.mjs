@@ -210,7 +210,7 @@ test('A1: Hero card, position card, stake bill, and final confirm match identica
     let confirmSpec = null;
     tonConnect.confirmBeforeSign = async (spec) => { confirmSpec = spec; return false; };
 
-    const select = attachStakeCard(makeEl, store, 'T1', 100);
+    const select = await attachStakeCard(makeEl, store, 'T1', 100);
     const mixRoot = makeRoot({ '#q-open-stake': openBtn });
     renderStageView(mixRoot, () => {});
     await new Promise((r) => setTimeout(r, 20));
@@ -314,7 +314,7 @@ test('A2: Only a selected T2 card sets the bill; cancel and First-6H cutoff reta
     renderStageView(root, () => {});
     await new Promise((r) => setTimeout(r, 20));
 
-    const select = attachStakeCard(makeEl, store, 'T2', 1000);
+    const select = await attachStakeCard(makeEl, store, 'T2', 1000);
     openBtn.onclick();
     const initModalHtml = byId.get('modal-root').innerHTML;
     assert.match(initModalHtml, /id="q-stake-input"[^>]*readonly[^>]*value=""/);

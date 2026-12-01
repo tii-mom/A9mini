@@ -15,8 +15,8 @@ import { escapeHtml, formatNum, copyText, showToast, closeModal } from '../compo
 import { L } from '../i18n.js';
 import { tonConnect } from '../tonconnect.js';
 import {
-  buildTmaDeepLink,
-  buildTeamInviteStartParam,
+  buildWebInviteLink,
+  buildStartAppLink,
   buildBotAddGroupUrl,
   getBotHandle,
   isBotHandleConfigured,
@@ -248,9 +248,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
         ? L('战队读取失败', 'Squad unavailable')
         : role === 'none' ? L('尚未加入战队', 'No squad yet') : L('A9 冲关小队', 'A9 Quest Squad'));
     const refCode = getShareRef();
-    const botConfigured = isBotHandleConfigured();
-    const inviteStartParam = buildTeamInviteStartParam(activeTeamId, refCode);
-    const inviteLink = botConfigured && inviteStartParam ? buildTmaDeepLink(inviteStartParam) : '';
+    const inviteLink = config.isDemo ? buildStartAppLink('invite', activeTeamId, refCode) : buildWebInviteLink(refCode);
     const shareCopy = activeTeamId
       ? L(
           `加入我的 A9 战队（#${activeTeamId}），一起冲关。`,
@@ -326,7 +324,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <button class="q-btn q-btn-white is-blue q-btn-sm q-grow" id="q-share-invite" type="button" ${inviteLink ? '' : 'disabled'}>${qIcon('share', 15)} ${L('分享邀请', 'Share invite')}</button>
             <button class="q-btn q-btn-glass q-btn-sm q-grow" id="q-copy-invite" type="button" ${inviteLink ? '' : 'disabled'}>${qIcon('copy', 15)} ${L('复制链接', 'Copy link')}</button>
           </div>
-          ${!inviteLink ? `<p class="q-team-invite-note">${(botConfigured ? L('当前战队和推荐信息无法生成完整邀请链接。', 'A complete squad referral link could not be generated.') : L('当前环境暂不可生成邀请链接。', 'Invite links are unavailable here.'))}</p>` : ''}
+          ${!inviteLink ? `<p class="q-team-invite-note">${L('验证钱包后即可复制专属邀请链接。', 'Verify your wallet to get your invite link.')}</p>` : ''}
         </section>
 
         <section class="q-card q-report-slim" id="q-team-round-report-card" data-current-round="${escapeHtml(String(finiteOrNull(store.state.round?.currentRound) ?? ''))}">
@@ -625,7 +623,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     const copyBtn = root.querySelector('#q-copy-invite');
     if (copyBtn) {
       copyBtn.onclick = () => {
-        if (!botConfigured || !inviteLink) return;
+        if (!inviteLink) return;
         copyText(inviteLink, L('邀请链接已复制', 'Invite link copied'));
       };
     }
@@ -633,10 +631,11 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     const shareBtn = root.querySelector('#q-share-invite');
     if (shareBtn) {
       shareBtn.onclick = () => {
-        if (!botConfigured || !inviteLink) return;
+        if (!inviteLink) return;
         A9Haptic.light();
-        A9TMA.shareInvite(inviteLink, shareCopy);
-        showToast(L('已调起 Telegram 分享', 'Opened Telegram share'));
+        if (A9TMA.isTelegram()) A9TMA.shareInvite(inviteLink, shareCopy);
+        else if (navigator.share) void navigator.share({ text: shareCopy, url: inviteLink }).catch(() => {});
+        else copyText(inviteLink, L('邀请链接已复制', 'Invite link copied'));
       };
     }
 

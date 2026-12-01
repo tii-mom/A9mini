@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
 // Register the tier-stepper control used by the real picker in the small DOM harness.
-export function attachStakeCard(makeEl, store, tier, amountA9) {
+export async function attachStakeCard(makeEl, store, tier, amountA9) {
   const card = {
     cardId: 'fixture-' + tier,
     tier,
@@ -13,11 +13,15 @@ export function attachStakeCard(makeEl, store, tier, amountA9) {
     faceValueRaw: String(BigInt(amountA9) * 1_000_000_000n),
   };
   store.state.round.protocolConfig.questCards = { stakeEnabled: true };
-  window.Telegram = { WebApp: { initData: 'local-slot-fixture' } };
+  const walletKey = store.state.user.address || '0:' + '11'.repeat(32);
+  const { setWalletSession } = await import('../js/data.js');
+  setWalletSession({ walletKey, walletAddress: walletKey, network: '-3' });
   const previousFetch = globalThis.fetch;
   globalThis.fetch = (url, options) => String(url).includes('/api/cards/mine')
     ? Promise.resolve(Response.json({ ok: true, data: { cards: [card] }, ts: Date.now() }))
-    : previousFetch(url, options);
+    : String(url).endsWith('/api/me')
+      ? Promise.resolve(Response.json({ ok: true, data: { walletKey, walletAddress: walletKey, network: '-3' } }))
+      : previousFetch(url, options);
   const groupKey = `${tier}|CHEST|T|OWNED`;
   const plusBtn = makeEl('', { dataset: { qcStepPlus: groupKey } });
   const host = makeEl('qc-stake-slots-host', {

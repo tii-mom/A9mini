@@ -960,7 +960,7 @@ test('docs/18 #2 [P1]: Crossing First-6H cutoff while final confirm modal is ope
     renderStageView(liveRoot, () => {});
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(typeof openBtn.onclick, 'function');
-    const select = attachStakeCard(makeEl, store, 'T3', 10000);
+    const select = await attachStakeCard(makeEl, store, 'T3', 10000);
     openBtn.onclick();
     await select();
     // The bill uses the selected card at the cutoff.
@@ -1455,7 +1455,7 @@ test('audit fix #4: Live stake re-verifies fresh a9BalanceRaw before signing; in
     rootA.querySelector = (sel) => (sel === '#q-open-stake' ? openBtn : null);
     renderStageView(rootA, () => {});
     await new Promise((r) => setTimeout(r, 25));
-    const selectA = attachStakeCard(makeEl, store, 'T3', 10000);
+    const selectA = await attachStakeCard(makeEl, store, 'T3', 10000);
     openBtn.onclick();
     await selectA();
     await submitBtn.onclick();
@@ -1479,7 +1479,7 @@ test('audit fix #4: Live stake re-verifies fresh a9BalanceRaw before signing; in
     rootB.querySelector = (sel) => (sel === '#q-open-stake' ? openBtn : null);
     renderStageView(rootB, () => {});
     await new Promise((r) => setTimeout(r, 25));
-    const selectB = attachStakeCard(makeEl, store, 'T3', 10000);
+    const selectB = await attachStakeCard(makeEl, store, 'T3', 10000);
     openBtn.onclick();
     await selectB();
     await submitBtn.onclick();
@@ -2425,7 +2425,8 @@ test('rc1-01 & rc1-04: unified teamId format, Page A -> Page B invite roundtrip 
   assert.equal(getBotHandle(), 'A9_TestnetBot');
   assert.equal(isBotHandleConfigured(), true);
   const storyLink = buildStartAppLink('round', '12', 'REF88');
-  assert.ok(storyLink.startsWith(`${TG_HOST}/A9_TestnetBot?startapp=`));
+  assert.equal(new URL(storyLink).origin, 'https://app.a9.lat');
+  assert.equal(new URL(storyLink).searchParams.get('startapp'), 'round_12_REF88');
   assert.ok(!storyLink.includes('mode='));
 
   // 3. Page A -> Page B invite roundtrip across 4 formats (team+ref, normal ref, long param <=64, legacy invite_<teamId>)
@@ -2449,7 +2450,7 @@ test('rc1-01 & rc1-04: unified teamId format, Page A -> Page B invite roundtrip 
   assert.equal(buildTeamInviteStartParam('TEAM-' + 'X'.repeat(32), 'R'.repeat(48)), '');
 
   // 4. Page B receiver renders #q-team-invite-card & #q-share-invite calls A9TMA.shareInvite (NOT openXShareSheet)
-  store.update((s) => { s.user.connected = true; s.user.address = 'EQ_INVITE_B'; });
+  store.update((s) => { s.user.connected = true; s.user.address = 'EQ_INVITE_B'; s.user.referralCode = 'ABCD23'; });
   globalThis.fetch = async (url) => ({
     ok: true, status: 200,
     async json() {
@@ -2459,6 +2460,8 @@ test('rc1-01 & rc1-04: unified teamId format, Page A -> Page B invite roundtrip 
   });
   let tgShareCalls = 0;
   const origShareInvite = A9TMA.shareInvite;
+  const origTelegram = window.Telegram;
+  window.Telegram = { WebApp: { initData: 'fixture' } };
   A9TMA.shareInvite = () => { tgShareCalls += 1; };
   const shareBtn = makeEl('q-share-invite');
   const root = makeRoot();
@@ -2474,6 +2477,7 @@ test('rc1-01 & rc1-04: unified teamId format, Page A -> Page B invite roundtrip 
     assert.equal(byId.get('modal-root')?.innerHTML || '', '', 'Telegram share button must NOT open X share sheet');
   } finally {
     A9TMA.shareInvite = origShareInvite;
+    window.Telegram = origTelegram;
     root.isConnected = false;
   }
 

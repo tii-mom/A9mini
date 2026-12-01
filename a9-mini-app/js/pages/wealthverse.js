@@ -1,10 +1,10 @@
-import { fetchUserPortfolio, fetchProgressionUser, claimProgressionTask, getEffectiveUserId, serverNowMs } from '../data.js';
+import { hasWalletSession, fetchUserPortfolio, fetchProgressionUser, claimProgressionTask, getEffectiveUserId, serverNowMs } from '../data.js';
 
 import { L } from '../i18n.js';
 import { config } from '../config.js';
 import { store } from '../store.js';
 import { icon } from '../icons.js';
-import { A9Haptic, A9TMA } from '../tma.js';
+import { A9Haptic } from '../tma.js';
 import { A9Audio } from '../audio.js';
 import { escapeHtml, formatNum, showToast } from '../components.js';
 import { burstParticles } from '../components-heavy.js';
@@ -61,16 +61,16 @@ function handbookLevelTitle(lv) {
 export function renderHandbookStampCard() {
   const prog = store.state.progression || {};
   const r = store.state.round;
-  const hasTgAuth = config.isDemo || Boolean(A9TMA.getRawInitData());
+  const hasWalletAuth = config.isDemo || hasWalletSession();
 
-  if (!config.isDemo && !hasTgAuth) {
+  if (!config.isDemo && !hasWalletAuth) {
     return `
       <section class="card handbook-stamp-card" id="a9-handbook-card">
         <div class="row-between">
           <div class="card-title">${icon('checkCircle', 15, 'text-green')} ${L('广场每日印章', 'Plaza Daily Stamps')}</div>
           <span class="chip chip-muted">${L('游戏成长数据', 'In-Game EXP')}</span>
         </div>
-        <p class="num-xs text-sec" style="margin:8px 0 0;line-height:1.5;">${L('请在 Telegram 小程序内打开以同步你的每日集章进度、连续打卡天数与成长等级（非代币资产，不可兑换 A9/GRAM）。', 'Open inside Telegram Mini App to sync your daily stamps, streak and handbook level (non-financial growth data).')}</p>
+        <p class="num-xs text-sec" style="margin:8px 0 0;line-height:1.5;">${L('连接并验证钱包后可同步你的每日集章进度、连续打卡天数与成长等级（非代币资产，不可兑换 A9/GRAM）。', 'Connect and verify your wallet to sync your daily stamps, streak and handbook level (non-financial growth data).')}</p>
       </section>
     `;
   }

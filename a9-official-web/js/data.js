@@ -219,7 +219,7 @@ export const I18N = {
     navAllocation: '代币经济',
     navEcosystem: '小程序',
     openRedpaper: '红皮书',
-    openMiniApp: '打开小程序',
+    openMiniApp: '立即进入 A9',
     themeToDark: '暗夜',
     themeToLight: '亮色',
 
@@ -229,7 +229,7 @@ export const I18N = {
     heroFlowStep2: '12H 冲价 ≥ 8/12',
     heroFlowStep3: '达标分奖 / 未过退本',
     riskPill: '未通关时，头矿 6H 亏 5%，普通亏 10%。提前解押扣 15%。',
-    ctaPrimary: '100 A9 起冲关',
+    ctaPrimary: '启动 Web 版',
     ctaSecondary: '试玩 12H 沙盘',
     paperRisk: '止损规则',
     paperVerification: '链上验真',
@@ -338,7 +338,10 @@ export const I18N = {
     outcomeAbortDesc: '锁仓期随时解押退 85%；7 天超时无许可 AbortRound 100% 退本。',
 
     ecoTitle: '小程序 4-Tab 一览',
-    ecoCta: '打开小程序',
+    ecoCta: '启动 Web 版',
+    walletGuideTitle: '1 分钟钱包入门指南',
+    walletGuideCreate: '从官方应用商店或钱包官网安装支持 TON 的自托管钱包，创建钱包后离线保存助记词。',
+    walletGuideFund: '需要链上手续费时，从你已使用的交易所选择 TON 网络提取 GRAM，粘贴钱包收款地址，先小额确认到账。',
 
     footerSummary: 'TON 链上首个涨价解锁（Price-Unlock）协议。',
     footerMeta: 'A9 Protocol v17.0 · TON · 10,000,000,000 Fixed Supply',
@@ -356,7 +359,7 @@ export const I18N = {
     navAllocation: 'Tokenomics',
     navEcosystem: 'Mini App',
     openRedpaper: 'Redpaper',
-    openMiniApp: 'Open Mini App',
+    openMiniApp: 'Enter A9',
     themeToDark: 'Dark',
     themeToLight: 'Light',
 
@@ -366,7 +369,7 @@ export const I18N = {
     heroFlowStep2: '12H Push ≥ 8/12',
     heroFlowStep3: 'Split Pool / Auto Refund',
     riskPill: 'A miss costs 5% in the first 6H or 10% later. Exiting early costs 15%.',
-    ctaPrimary: 'Lock from 100 A9',
+    ctaPrimary: 'Launch Web App',
     ctaSecondary: 'Try 12H Sandbox',
     paperRisk: 'Stop-Loss',
     paperVerification: 'On-Chain Proof',
@@ -475,7 +478,10 @@ export const I18N = {
     outcomeAbortDesc: '24H Lock exit refunds 85%; 7d AbortRound refunds 100%.',
 
     ecoTitle: 'Mini App 4-Tab Overview',
-    ecoCta: 'Launch Mini App',
+    ecoCta: 'Launch Web App',
+    walletGuideTitle: '1-minute wallet guide',
+    walletGuideCreate: 'Install a self-custody wallet that supports TON from its official site or app store. Create a wallet and back up the recovery phrase offline.',
+    walletGuideFund: 'For network fees, withdraw GRAM through the TON network from an exchange you already use. Paste your receiving address and confirm a small transfer first.',
 
     footerSummary: 'The first Price-Unlock protocol on TON.',
     footerMeta: 'A9 Protocol v17.0 · TON · 10,000,000,000 Fixed Supply',

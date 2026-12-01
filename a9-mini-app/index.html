@@ -7,8 +7,6 @@
   <meta name="description" content="A9 — 基于 TON 的全球首个涨价解锁（Price-Unlock）协议，头矿 6H 5% 止损，12H 冲价 ≥ 8/12 平分奖池，20% 秒提 + 14 天逐秒解锁（支持 3 折急提）。" />
   <meta property="og:title" content="A9" />
   <meta property="og:description" content="基于 TON 的涨价解锁协议，头矿 6H 5% 止损、永不爆仓，12H 冲价 ≥ 8/12 平分奖池，14 天逐秒解锁支持 3 折急提。" />
-  <link rel="preconnect" href="https://telegram.org" crossorigin />
-  <link rel="dns-prefetch" href="https://telegram.org" />
   <link rel="preconnect" href="https://api.a9.lat" crossorigin />
   <link rel="dns-prefetch" href="https://api.a9.lat" />
   <meta property="og:image" content="https://app.a9.lat/assets/token/a9-token-2048.png" />
@@ -17,10 +15,9 @@
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/brand/favicon-32.png" />
   <link rel="icon" type="image/png" sizes="16x16" href="./assets/brand/favicon-16.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./assets/brand/apple-touch-icon.png" />
+  <link rel="manifest" href="./manifest.webmanifest" />
   <title>A9</title>
   <script src="./js/theme-init.js"></script>
-  <!-- Telegram WebApp SDK（defer：不阻塞首屏解析，严格按文档顺序早于 module app.js 执行） -->
-  <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
   <!-- 首屏关键 ES 模块并行预加载（拍平模块瀑布流） -->
   <link rel="modulepreload" href="./js/app.js" />
   <link rel="modulepreload" href="./js/config.js" />
@@ -35,6 +32,13 @@
   <link rel="stylesheet" href="./css/quest.css?v=17.1-rc3" />
 </head>
 <body class="quest-shell-active">
+  <section id="in-app-browser-guide" class="in-app-browser-guide" role="dialog" aria-modal="true" aria-labelledby="in-app-browser-title" hidden>
+    <div class="q-card">
+      <h1 id="in-app-browser-title">请在默认浏览器打开 A9</h1>
+      <p>点击右上角的菜单，选择「在默认浏览器打开」，然后连接钱包。</p>
+      <p lang="en">Tap the menu in the top-right corner, choose “Open in default browser,” then connect your wallet.</p>
+    </div>
+  </section>
   <div id="tma-shell" class="tma-shell">
     <div class="liquid-ambient" aria-hidden="true"></div>
 
@@ -94,6 +98,7 @@
   </div>
 
   <script src="./js/runtime-config.js?v=rc1-wave2"></script>
+  <script type="module" async src="./js/web-entry.js"></script>
   <script type="module" src="./js/app.js"></script>
 </body>
 </html>

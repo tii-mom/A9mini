@@ -392,9 +392,9 @@ test('Live 阻塞回归 P1-1 · 合成前核对 A9 余额（未知 / 4 A9 / 5 A9
     window.__A9_CONFIG__ = { mode: 'live', network: 'testnet', apiBase: location.origin, liveFundsEnabled: true };
     const { store } = await import('/js/store.js');
     const { tonConnect } = await import('/js/tonconnect.js');
-    const { A9TMA } = await import('/js/tma.js');
-    A9TMA.getRawInitData = () => 'live-fixture';
     const wallet = '0:' + '1'.repeat(64);
+    const { setWalletSession } = await import('/js/data.js');
+    setWalletSession({ walletKey: wallet, walletAddress: wallet, network: '-3' });
     const jettonWallet = '0:' + '2'.repeat(64);
     const teamWallet = '0:' + '3'.repeat(64);
 
@@ -581,9 +581,9 @@ test('Live 阻塞回归 P1-2 · 买卡改价（45 A9 → 48 A9）拒付不发交
     window.__A9_CONFIG__ = { mode: 'live', network: 'testnet', apiBase: location.origin, liveFundsEnabled: true };
     const { store } = await import('/js/store.js');
     const { tonConnect } = await import('/js/tonconnect.js');
-    const { A9TMA } = await import('/js/tma.js');
-    A9TMA.getRawInitData = () => 'live-fixture';
     const wallet = '0:' + '1'.repeat(64);
+    const { setWalletSession } = await import('/js/data.js');
+    setWalletSession({ walletKey: wallet, walletAddress: wallet, network: '-3' });
     const jettonWallet = '0:' + '2'.repeat(64);
     const sellerWallet = '0:' + '4'.repeat(64);
     const teamWallet = '0:' + '3'.repeat(64);

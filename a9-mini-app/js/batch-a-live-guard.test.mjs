@@ -33,6 +33,7 @@ const sdkCalls = { openModal: 0, disconnect: 0, sendTransaction: 0, lastTx: null
 const fetchCalls = [];
 const createdElements = [];
 if (opts.storageSeed) for (const [k, v] of Object.entries(opts.storageSeed)) localStorage.setItem(k, v);
+if (opts.bridgeSeed) for (const [k, v] of Object.entries(opts.bridgeSeed)) sessionStorage.setItem(k, v);
 
 class FakeTonConnectUI {
   constructor(initOpts) {
@@ -45,7 +46,7 @@ class FakeTonConnectUI {
   setConnectRequestParameters() { sdkCalls.setConnectParams += 1; }
   onStatusChange(cb) {
     this._cb = cb;
-    if (this.connected) cb({ account: { address: '0:' + '11'.repeat(32) } });
+    if (this.connected) cb({ account: { address: '0:' + '11'.repeat(32), chain: opts.restoreWalletBinding ? '-3' : undefined } });
   }
   async openModal() { sdkCalls.openModal += 1; }
   async disconnect() {
@@ -96,8 +97,8 @@ globalThis.fetch = async (target, init = {}) => {
     status: 200,
     async json() {
       const common = { walletAddress: '0:' + '11'.repeat(32), expiresAt: Math.floor(Date.now()/1000) + 300 };
-      if (opts.restoreWalletBinding && new URL(String(target), url).pathname === '/api/me') {
-        return { ok: true, data: { wallet: { address: common.walletAddress, walletKey: common.walletAddress } } };
+      if (new URL(String(target), url).pathname === '/api/me') {
+        return { ok: true, data: { walletAddress: common.walletAddress, walletKey: common.walletAddress, network: opts.injectedConfig?.network === 'mainnet' ? '-239' : '-3', referralCode: 'ABC234' } };
       }
       if (String(target).includes('/api/presale/orders/')) return { ok: true, data: [{
         ...common, orderId: 'ord_live_1',
@@ -243,7 +244,7 @@ test('Live mode blocks all wallet sends and fund order requests even with connec
         fundsEnabled: store.fundsEnabled,
         sdkConnected: tonConnect.ui?.connected,
         sendTransactionCalls: sdkCalls.sendTransaction,
-        fetchCallsCount: fetchCalls.length,
+        fetchCallsCount: fetchCalls.filter((call) => call.method !== 'GET' && !new URL(call.url, window.location.href).pathname.startsWith('/api/auth/')).length,
         results,
         ls: localStorage._dump(),
       }));
@@ -511,6 +512,9 @@ test('W2: URL parameter cannot enable liveFundsEnabled; only explicit injected c
         throw new Error('Expected WALLET_NOT_VERIFIED before ton_proof, got: ' + unverifiedCode);
       }
 
+      const { setWalletSession } = await import(JS_URL + '/data.js');
+      const walletKey = '0:' + '11'.repeat(32);
+      setWalletSession({ walletKey, walletAddress: walletKey, network: '-3' });
       store.update((s) => {
         s.user.walletVerified = true;
         s.user.walletVerificationState = 'fresh_proof';
@@ -1151,7 +1155,7 @@ test('Settings page disables hourlyCandlePush in Live mode and syncs settlementP
         hourlyDisabled: /id="set-hourly-push-switch"[^>]*disabled/.test(root.innerHTML) || root.innerHTML.includes('id="set-hourly-push-switch" role="switch" aria-checked="false" aria-disabled="true"'),
         hourlyText: root.innerHTML.includes('个人整点推送暂未开放'),
         settleDisabledNonTg: /class="a9-switch disabled" id="set-settlement-push-switch"/.test(root.innerHTML),
-        settleNonTgHint: root.innerHTML.includes('请在 Telegram 小程序内打开以管理结算私聊提醒'),
+        settleNonTgHint: root.innerHTML.includes('连接并验证钱包后可查看提醒设置'),
         notifFetchCount: fetchCalls.filter((c) => String(c.url).includes('/api/me/notifications')).length,
       }));
     `,
@@ -1262,6 +1266,8 @@ test('Settings page disables hourlyCandlePush in Live mode and syncs settlementP
 
       const { store } = await import(JS_URL + '/store.js');
       const { renderSettingsPage, resetLiveNotificationCacheForTest } = await import(JS_URL + '/pages/system.js');
+      const { setWalletSession } = await import(JS_URL + '/data.js');
+      setWalletSession({ walletKey: '0:' + '11'.repeat(32), network: '-3' });
       store.update((s) => { s.settings.language = 'zh-CN'; s.settings.settlementPush = false; });
       resetLiveNotificationCacheForTest();
       renderSettingsPage(root);
@@ -1312,7 +1318,7 @@ test('Settings page disables hourlyCandlePush in Live mode and syncs settlementP
   assert.deepEqual(tgOut.lsKeys, ['a9_ui_prefs_v1']);
 });
 
-test('Batch C: lockMode blocks ?mode=demo, TON Connect enforces mainnet chain & injects network/from/twaReturnUrl, and static compliance files exist', () => {
+test('Batch C: lockMode blocks ?mode=demo, TON Connect enforces mainnet chain and sends from the verified Web wallet, and static compliance files exist', () => {
   const lockedOut = runScenario(
     {
       href: 'https://app.a9.lat/?mode=demo',
@@ -1325,6 +1331,8 @@ test('Batch C: lockMode blocks ?mode=demo, TON Connect enforces mainnet chain & 
       const { tonConnect } = await import(JS_URL + '/tonconnect.js');
       tonConnect.init();
 
+      await tonConnect._walletStatusTask;
+
       // Inject wrong testnet chain (-3) on mainnet config -> must block
       store.update((s) => { s.user.walletChain = '-3'; });
       let wrongChainCode = null;
@@ -1334,7 +1342,7 @@ test('Batch C: lockMode blocks ?mode=demo, TON Connect enforces mainnet chain & 
         wrongChainCode = e.code || e.message;
       }
 
-      // Switch to mainnet chain (-239) outside Telegram Mini App -> must block with WALLET_NOT_VERIFIED
+      // Matching network alone is insufficient without a wallet session
       store.update((s) => { s.user.walletChain = '-239'; s.user.walletVerificationState = 'restored_binding'; });
       let nonTmaCode = null;
       try {
@@ -1343,15 +1351,17 @@ test('Batch C: lockMode blocks ?mode=demo, TON Connect enforces mainnet chain & 
         nonTmaCode = e.code || e.message;
       }
 
-      // Inside Telegram Mini App with restored_binding -> succeeds and injects network: '-239' + from
-      window.Telegram = { WebApp: { initData: 'user=%7B%22id%22%3A123%7D' } };
+      // A wallet session is enough in a normal browser.
+      const { setWalletSession } = await import(JS_URL + '/data.js');
+      const walletKey = '0:' + '11'.repeat(32);
+      setWalletSession({ walletKey, walletAddress: walletKey, network: '-239' });
       await tonConnect.sendV15PresaleTx({orderId:'ord_live_1', payTo:'0:' + '55'.repeat(32), payTonNano:'1050000000', memo:'buy:ord_live_1'});
 
       console.log(JSON.stringify({
         mode: config.mode,
         lockMode: config.lockMode,
         expectedChainId: config.expectedChainId,
-        twaReturnUrl: tonConnect.ui?.opts?.actionsConfiguration?.twaReturnUrl || null,
+        returnStrategy: tonConnect.ui?.opts?.actionsConfiguration?.returnStrategy,
         wrongChainCode,
         nonTmaCode,
         sentNetwork: sdkCalls.lastTx?.network || null,
@@ -1363,7 +1373,7 @@ test('Batch C: lockMode blocks ?mode=demo, TON Connect enforces mainnet chain & 
   assert.equal(lockedOut.mode, 'live');
   assert.equal(lockedOut.lockMode, true);
   assert.equal(lockedOut.expectedChainId, '-239');
-  assert.equal(lockedOut.twaReturnUrl, 'https://t.me/A9_TonBot?startapp=tonconnect');
+  assert.equal(lockedOut.returnStrategy, 'back');
   assert.equal(lockedOut.wrongChainCode, 'WRONG_WALLET_NETWORK');
   assert.equal(lockedOut.nonTmaCode, 'WALLET_NOT_VERIFIED');
   assert.equal(lockedOut.sentNetwork, '-239');
@@ -1892,7 +1902,7 @@ test('C-restore-2: an existing stored bridge session preloads the SDK without an
       href: CANDIDATE_PAGE,
       injectedConfig: CANDIDATE_LIVE_CFG,
       sdkAvailable: false,
-      storageSeed: { 'ton-connect-storage_bridge-connection': '{"connectionType":"http","connectEvent":{}}' },
+      bridgeSeed: { 'ton-connect-storage_bridge-connection': '{"connectionType":"http","connectEvent":{}}' },
     },
     RESTORE_PROBE,
   );
@@ -1903,7 +1913,7 @@ test('C-restore-2: an existing stored bridge session preloads the SDK without an
 test('C-restore-3: when the SDK object already exists, restore initializes synchronously without await and never opens the modal', () => {
   for (const opts of [
     { startParam: 'tonconnect-AbC123' },
-    { storageSeed: { 'ton-connect-storage_bridge-connection': '{}' } },
+    { bridgeSeed: { 'ton-connect-storage_bridge-connection': '{}' } },
   ]) {
     const out = runScenario(
       { href: CANDIDATE_PAGE, injectedConfig: CANDIDATE_LIVE_CFG, sdkAvailable: true, ...opts },
@@ -1928,7 +1938,7 @@ test('C-restore-4: Demo never loads the wallet SDK, even with a stored session a
       injectedConfig: { mode: 'demo' },
       startParam: 'tonconnect-AbC123',
       sdkAvailable: false,
-      storageSeed: { 'ton-connect-storage_bridge-connection': '{}' },
+      bridgeSeed: { 'ton-connect-storage_bridge-connection': '{}' },
     },
     RESTORE_PROBE,
   );
@@ -1983,7 +1993,7 @@ test('C-return-1: candidate runtime-config botHandle drives twaReturnUrl; Testne
   ];
   for (const c of cases) {
     const out = runScenario(
-      { href: CANDIDATE_PAGE, injectedConfig: c.injected, sdkAvailable: true },
+      { href: CANDIDATE_PAGE, injectedConfig: c.injected, sdkAvailable: true, startParam: 'tonconnect' },
       `const SERVER_HANDLE = ${JSON.stringify(c.server)};\n${RETURN_URL_PROBE}`,
     );
     assert.equal(out.twaReturnUrl, c.expect, c.name);
@@ -2004,12 +2014,12 @@ test('C-return-1: candidate runtime-config botHandle drives twaReturnUrl; Testne
 test('C-return-2: Mainnet keeps the historical production default when no handle is configured', () => {
   const mainnetCfg = { mode: 'live', lockMode: true, network: 'mainnet', apiBase: 'https://api.a9.lat', liveFundsEnabled: false };
   const dflt = runScenario(
-    { href: 'https://app.a9.lat/', injectedConfig: mainnetCfg, sdkAvailable: true },
+    { href: 'https://app.a9.lat/', injectedConfig: mainnetCfg, sdkAvailable: true, startParam: 'tonconnect' },
     `const SERVER_HANDLE = null;\n${RETURN_URL_PROBE}`,
   );
   assert.equal(dflt.twaReturnUrl, 'https://t.me/A9_TonBot?startapp=tonconnect');
   const explicit = runScenario(
-    { href: 'https://app.a9.lat/', injectedConfig: { ...mainnetCfg, botHandle: 'A9_OfficialBot' }, sdkAvailable: true },
+    { href: 'https://app.a9.lat/', injectedConfig: { ...mainnetCfg, botHandle: 'A9_OfficialBot' }, sdkAvailable: true, startParam: 'tonconnect' },
     `const SERVER_HANDLE = null;\n${RETURN_URL_PROBE}`,
   );
   assert.equal(explicit.twaReturnUrl, 'https://t.me/A9_OfficialBot?startapp=tonconnect');
@@ -2383,14 +2393,12 @@ test('Testnet accuracy: #/ledger Tonviewer link targets testnet.tonviewer.com, u
   assert.equal(out.auditPendingSync, true);
 });
 
-test('UX Phase 1: index.html uses defer (not async) for Telegram SDK, loadSnapshot streams config+rounds before detail, unknown values never become 0, and offline falls back to memory lastGoodSnapshot only', () => {
+test('UX Phase 1: index.html loads the Telegram SDK only for Telegram visitors, loadSnapshot streams config+rounds before detail, unknown values never become 0, and offline falls back to memory lastGoodSnapshot only', () => {
   const indexHtml = readFileSync(join(JS_DIR, '..', 'index.html'), 'utf8');
-  assert.match(
-    indexHtml,
-    /<script\s+defer\s+src="https:\/\/telegram\.org\/js\/telegram-web-app\.js"><\/script>/,
-    'Telegram WebApp SDK must use defer (never async or render-blocking sync)'
-  );
-  assert.doesNotMatch(indexHtml, /telegram-web-app\.js[^>]*\basync\b/, 'Telegram WebApp SDK must never use async');
+  assert.match(indexHtml, /<script type="module" async src="\.\/js\/web-entry\.js"/);
+  assert.doesNotMatch(indexHtml, /<script[^>]+src="https:\/\/telegram\.org/);
+  const entry = readFileSync(join(JS_DIR, 'web-entry.js'), 'utf8');
+  assert.match(entry, /if \(isTelegramEnvironment\(\)/);
   assert.ok(indexHtml.includes('href="#/market"'), 'Static first-paint shell must expose Chest Mall entry');
   assert.ok(indexHtml.includes('id="app-tabbar"'), 'Static first-paint shell must include bottom navigation');
 
@@ -2903,4 +2911,69 @@ test('M1: card_fuse, official_cap, card_market, stake, claim, and early_exit are
     actions: ['demo_v15_stake', 'demo_v15_claim', 'demo_v17_early_exit'],
     txCount: 3,
   });
+});
+
+test('Web TonConnect signs a fresh proof, restores a matching session, and logs out on disconnect', () => {
+  const out = runScenario({
+    href: 'https://app.a9.lat/?ref=ABCD23',
+    injectedConfig: { mode: 'live', network: 'testnet', apiBase: 'https://api.a9.lat', liveFundsEnabled: false },
+  }, `
+    const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+    const { getWalletSession, fetchUserPortfolio } = await import(JS_URL + '/data.js');
+    const walletKey = '0:' + '11'.repeat(32);
+    const account = { address: walletKey, chain: '-3', publicKey: 'fixture', walletStateInit: 'fixture' };
+    const session = { walletKey, walletAddress: walletKey, network: '-3', referralCode: 'ABC234' };
+    const requests = [];
+    let active = false;
+    let portfolioReads = 0;
+    let verifiedEvents = 0;
+    globalThis.fetch = async (url, options) => {
+      const path = new URL(url, window.location.href).pathname;
+      requests.push({ path, credentials: options.credentials, authorization: options.headers.authorization });
+      let result;
+      if (path === '/api/auth/ton-proof/payload') {
+        result = { payload: 'web-proof', expiresAt: Math.floor(Date.now() / 1000) + 900 };
+      } else if (path === '/api/auth/ton-proof/verify') {
+        const body = JSON.parse(options.body);
+        if (body.address !== walletKey || body.proof.payload !== 'web-proof' || body.network !== '-3') throw new Error('Bad proof submission');
+        active = true;
+        result = session;
+      } else if (path === '/api/me') {
+        result = active ? session : null;
+      } else if (path === '/api/auth/logout') {
+        active = false;
+        result = { revoked: true };
+      } else if (path.startsWith('/api/user/')) {
+        result = { a9BalanceRaw: String(++portfolioReads) };
+      }
+      return { status: 200, json: async () => ({ ok: true, data: result }) };
+    };
+    tonConnect.restoreOnStartup(() => {}, () => { verifiedEvents += 1; });
+    await tonConnect._prepareProofPayload();
+    await tonConnect.ui._cb({ account, connectItems: { tonProof: { proof: { payload: 'web-proof' } } } });
+    const login = getWalletSession()?.walletKey;
+    await fetchUserPortfolio(walletKey);
+    await fetchUserPortfolio(walletKey);
+    const readsBeforeLogout = portfolioReads;
+    await tonConnect.ui._cb({ account });
+    const restored = getWalletSession()?.network;
+    await tonConnect.ui._cb(null);
+    const after = getWalletSession();
+    await fetchUserPortfolio(walletKey);
+    console.log(JSON.stringify({
+      login, restored, after, walletKey, readsBeforeLogout, portfolioReads, verifiedEvents,
+      action: tonConnect.ui.opts.actionsConfiguration,
+      calls: requests.map((req) => req.path),
+      credentialed: requests.every((req) => req.credentials === 'include' && req.authorization === undefined),
+    }));
+  `);
+  assert.equal(out.login, out.walletKey);
+  assert.equal(out.restored, '-3');
+  assert.equal(out.after, null);
+  assert.equal(out.readsBeforeLogout, 1);
+  assert.equal(out.portfolioReads, 2);
+  assert.equal(out.verifiedEvents, 2);
+  assert.deepEqual(out.action, { returnStrategy: 'back' });
+  assert.ok(out.calls.includes('/api/auth/logout'));
+  assert.equal(out.credentialed, true);
 });

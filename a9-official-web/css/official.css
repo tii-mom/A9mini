@@ -1916,3 +1916,17 @@ html[lang="en"] .page-404 [lang="zh-CN"] { display: none; }
     transition-duration: 0.01ms !important;
   }
 }
+
+#wallet-guide {
+  margin-top: 24px;
+  scroll-margin-top: 96px;
+}
+
+#wallet-guide ol {
+  margin: 12px 0 0;
+  padding-inline-start: 1.25em;
+}
+
+#wallet-guide li + li {
+  margin-top: 8px;
+}

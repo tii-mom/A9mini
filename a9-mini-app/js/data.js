@@ -9,7 +9,6 @@
 
 import { config, apiUrl } from './config.js';
 import { loadDemoModule } from './demo-loader.js';
-import { A9TMA } from './tma.js';
 import { L } from './i18n.js';
 
 /** v17.0 涨价解锁（Price-Unlock）唯一前端展示口径常量源（Single Source of Truth） */
@@ -97,6 +96,7 @@ export const ENDPOINTS = Object.freeze({
   meNotifications: '/api/me/notifications',
   tonProofPayload: '/api/auth/ton-proof/payload',
   tonProofVerify: '/api/auth/ton-proof/verify',
+  logout: '/api/auth/logout',
   cardsClaimNewbie: '/api/cards/claim-newbie',
   cardsMine: '/api/cards/mine',
   cardsFuse: '/api/cards/fuse',
@@ -188,6 +188,29 @@ const SHORT_READ_CACHE_TTL_MS = 8_000;
 const SHORT_READ_CACHE_MAX = 64;
 const shortReadCache = new Map();
 
+let walletSession = null;
+let sessionEpoch = 0;
+
+export function getWalletSession() {
+  return walletSession;
+}
+
+export function hasWalletSession() {
+  return Boolean(walletSession);
+}
+
+export function setWalletSession(session) {
+  if (walletSession?.walletKey === session?.walletKey && walletSession?.network === session?.network) return;
+  walletSession = session;
+  sessionEpoch += 1;
+  shortReadCache.clear();
+  inflightRequests.clear();
+}
+
+function requireWalletSession() {
+  if (!hasWalletSession()) throw new ApiError('AUTH_REQUIRED', L('请连接并验证钱包', 'Connect and verify your wallet'));
+}
+
 function invalidateShortReadCache(pathFragment) {
   if (!pathFragment || shortReadCache.size === 0) return;
   for (const key of shortReadCache.keys()) {
@@ -196,18 +219,18 @@ function invalidateShortReadCache(pathFragment) {
 }
 
 /** 生成请求去重键：纳入路径、方法、认证身份、有效头与超时 */
-function makeRequestKey(path, method, initData, extraHeaders, timeoutMs) {
+function makeRequestKey(path, method, epoch, extraHeaders, timeoutMs) {
   const headers = Object.entries(extraHeaders || {}).map(([key, value]) => [key.toLowerCase(), String(value)]).sort(([a], [b]) => a.localeCompare(b));
   // This key stays in memory only; never log it or persist authentication data.
-  return JSON.stringify([config.isDemo, config.network, apiUrl(path), method, initData, timeoutMs, headers]);
+  return JSON.stringify([config.isDemo, config.network, apiUrl(path), method, epoch, timeoutMs, headers]);
 }
 
 /** BAM ApiResponse<T> 信封：{ ok, data, ts } | { ok:false, error:{code,message} } */
 async function request(path, { timeoutMs = config.timeoutMs, method = 'GET', body: payload, headers: extraHeaders = null, fresh = false, cacheTtlMs = 0 } = {}) {
   // 只读请求去重：同一路径、方法、身份、头、超时在途时复用 Promise
-  const initData = config.isDemo ? '' : A9TMA.getRawInitData();
+  const epoch = sessionEpoch;
   const isReadOnly = payload === undefined && (method === 'GET' || method === 'HEAD');
-  const requestKey = isReadOnly && !fresh ? makeRequestKey(path, method, initData, extraHeaders, timeoutMs) : null;
+  const requestKey = isReadOnly && !fresh ? makeRequestKey(path, method, epoch, extraHeaders, timeoutMs) : null;
 
   if (isReadOnly && requestKey && cacheTtlMs > 0) {
     const cached = shortReadCache.get(requestKey);
@@ -228,15 +251,12 @@ async function request(path, { timeoutMs = config.timeoutMs, method = 'GET', bod
 
   const executeRequest = async () => {
     try {
-      const init = { method, signal: controller.signal, credentials: 'same-origin', headers: { ...(extraHeaders || {}) } };
+      const init = { method, signal: controller.signal, credentials: 'include', headers: { ...(extraHeaders || {}) } };
       if (fresh) init.cache = 'no-store';
       if (payload !== undefined) {
         init.headers['content-type'] = 'application/json';
         init.body = JSON.stringify(payload);
       }
-      // 真实模式：附带 Telegram 原始 initData，由服务端验签确定用户身份（P0-1）。
-      // 演示模式永不附带，演示身份不能冒充已认证用户。
-      if (initData) init.headers.authorization = `tma ${initData}`;
       const res = await fetch(apiUrl(path), init);
       let body;
       try {
@@ -248,6 +268,10 @@ async function request(path, { timeoutMs = config.timeoutMs, method = 'GET', bod
       if (!body || typeof body !== 'object' || !('ok' in body)) {
         throw new ApiError('BAD_RESPONSE', sanitizeUserErrorMessage('BAD_RESPONSE', '', res.status), res.status);
       }
+      if (isReadOnly && epoch !== sessionEpoch) {
+        throw new ApiError('SESSION_CHANGED', L('钱包已切换，请刷新', 'Wallet changed. Refresh to continue.'));
+      }
+      if (res.status === 401 && walletSession && epoch === sessionEpoch) setWalletSession(null);
       if (typeof body.ts === 'number' && Number.isFinite(body.ts) && body.ts > 1_000_000_000_000) {
         serverClockOffsetMs = body.ts - Date.now();
       }
@@ -273,7 +297,7 @@ async function request(path, { timeoutMs = config.timeoutMs, method = 'GET', bod
     inflightRequests.set(requestKey, promise);
     promise.then((data) => {
       if (inflightRequests.get(requestKey) === promise) inflightRequests.delete(requestKey);
-      if (cacheTtlMs > 0) {
+      if (cacheTtlMs > 0 && epoch === sessionEpoch) {
         if (shortReadCache.size >= SHORT_READ_CACHE_MAX) {
           const oldestKey = shortReadCache.keys().next().value;
           if (oldestKey !== undefined) shortReadCache.delete(oldestKey);
@@ -885,38 +909,32 @@ export async function fetchPresaleOrders(walletAddress, { fresh = false } = {}) 
   return request(ENDPOINTS.presaleOrders(walletAddress), { fresh });
 }
 
-/**
- * 解析可用于预言局与推荐归因的真实用户 ID：
- * - live 模式下：仅允许真实 Telegram initData userId 或已连接钱包地址；两者均无时返回 null（绝不使用假 ID 4402919）。
- * - demo 模式下：允许使用 demo_user_01。
- */
 export function getEffectiveUserId(user) {
-  const realTgUser = A9TMA.getRealTelegramUser();
-  // 真实模式：服务端只认可已验签的 Telegram 用户；钱包地址不再充当用户 ID。
-  if (!config.isDemo) return realTgUser?.id ? String(realTgUser.id) : null;
-  if (realTgUser?.id) return String(realTgUser.id);
-  if (user?.connected && user?.address) return String(user.address);
-  return 'demo_user_01';
+  if (!config.isDemo) return walletSession?.walletKey || null;
+  return user?.connected && user?.address ? String(user.address) : 'demo_user_01';
 }
 
-/** 当前 Telegram 身份与服务端确认的钱包绑定（真实模式；演示模式返回 null）。 */
-export async function fetchMe() {
-  if (config.isDemo || !A9TMA.getRawInitData()) return null;
-  return request(ENDPOINTS.me);
+export async function fetchMe({ fresh = false } = {}) {
+  if (config.isDemo) return null;
+  try {
+    return await request(ENDPOINTS.me, { fresh });
+  } catch (error) {
+    if (error.status === 401) return null;
+    throw error;
+  }
 }
 
-/** TON Connect ton_proof：向服务端申请一次性签名载荷。 */
 export async function requestTonProofPayload() {
   return request(ENDPOINTS.tonProofPayload, { method: 'POST', body: {} });
 }
 
-/**
- * TON Connect ton_proof：提交钱包签名，由服务端验证地址、网络、StateInit、公钥与签名。
- * purpose: 'bind'（绑定 / 申请换绑）| 'unbind'（解除绑定，需当前钱包签名）| 'cancel_rebind'。
- * 注意：前端断开钱包连接不会解除服务端长期绑定。
- */
-export async function submitTonProof({ address, network, publicKey, walletStateInit, proof, purpose = 'bind' }) {
-  return request(ENDPOINTS.tonProofVerify, { method: 'POST', body: { address, network, publicKey, walletStateInit, proof, purpose } });
+export async function submitTonProof({ address, network, publicKey, walletStateInit, proof }) {
+  return request(ENDPOINTS.tonProofVerify, { method: 'POST', body: { address, network, publicKey, walletStateInit, proof } });
+}
+
+export async function logoutWalletSession() {
+  setWalletSession(null);
+  if (!config.isDemo) await request(ENDPOINTS.logout, { method: 'POST', body: {} });
 }
 
 /** 读取旧活动账户及通用待激活奖励余额（保留历史履约）。 */
@@ -938,7 +956,7 @@ export async function fetchProgressionUser(userId, roundId = null) {
     const demo = await loadDemoModule();
     return demo.demoProgressionUser(userId || 'demo_user_01', roundId);
   }
-  if (!A9TMA.getRawInitData()) return null;
+  if (!hasWalletSession()) return null;
   return request(ENDPOINTS.progressionMe(roundId));
 }
 
@@ -952,9 +970,7 @@ export async function claimProgressionTask({ userId, taskKey, roundId = null }) 
       throw new ApiError('DEMO_CLAIM_ERR', e.message);
     }
   }
-  if (!A9TMA.getRawInitData()) {
-    throw new ApiError('IDENTITY_REQUIRED', L('请在 Telegram 小程序内打开以完成每日打卡盖章', 'Open inside Telegram Mini App for daily check-in'));
-  }
+  requireWalletSession();
   return request(ENDPOINTS.progressionClaim, {
     method: 'POST',
     body: { taskKey: String(taskKey), roundId: roundId ? Number(roundId) : null }
@@ -1105,9 +1121,7 @@ export async function requestPresaleIntent(walletAddress, tonAmount, referrerId 
 
 /** 阶段五：战队队长提交 Telegram 群名进入待核验状态（verifying，绝不直接置为 bound） */
 export async function bindTeamGroupTg({ teamId, name = null, tgGroupHandle }) {
-  if (!A9TMA.getRawInitData()) {
-    throw new ApiError('IDENTITY_REQUIRED', L('请在 Telegram 小程序内以队长身份提交群组绑定', 'Open inside Telegram Mini App as captain to link a group'));
-  }
+  requireWalletSession();
   return request(ENDPOINTS.teamBindTg, {
     method: 'POST',
     body: { teamId: String(teamId), name: name ? String(name) : undefined, tgGroupHandle: String(tgGroupHandle) }
@@ -1116,9 +1130,7 @@ export async function bindTeamGroupTg({ teamId, name = null, tgGroupHandle }) {
 
 /** 阶段五：战队队长发起 Telegram 群真实权限核验 */
 export async function verifyTeamGroupTg({ teamId }) {
-  if (!A9TMA.getRawInitData()) {
-    throw new ApiError('IDENTITY_REQUIRED', L('请在 Telegram 小程序内以队长身份发起群核验', 'Open inside Telegram Mini App as captain to verify the group'));
-  }
+  requireWalletSession();
   return request(ENDPOINTS.teamVerifyTg, {
     method: 'POST',
     body: { teamId: String(teamId) }
@@ -1126,11 +1138,11 @@ export async function verifyTeamGroupTg({ teamId }) {
 }
 
 /** 阶段五：提交 Telegram startapp 深链邀请归因 */
-export async function submitStartAppAttribution({ startParam, referrerId = null }) {
-  if (!A9TMA.getRawInitData()) return null;
+export async function submitStartAppAttribution({ startParam, ref = null, referrerId = null }) {
+  if (!hasWalletSession()) return null;
   return request(ENDPOINTS.referralAttribution, {
     method: 'POST',
-    body: { startapp: startParam || '', referrerId: referrerId || null }
+    body: { startapp: startParam || null, ref, referrerId }
   });
 }
 
@@ -1421,7 +1433,7 @@ export async function fetchMyChests() {
     const demo = await loadDemoModule();
     return demo.demoChestsMe();
   }
-  if (!A9TMA.getRawInitData()) return null;
+  if (!hasWalletSession()) return null;
   return request(ENDPOINTS.chestsMe);
 }
 
@@ -1431,7 +1443,7 @@ export async function claimStarterChests() {
     const demo = await loadDemoModule();
     return demo.demoClaimStarterChests();
   }
-  if (!A9TMA.getRawInitData()) throw new ApiError('IDENTITY_REQUIRED', L('请在 Telegram 小程序内打开', 'Open inside Telegram Mini App'));
+  requireWalletSession();
   return request(ENDPOINTS.chestsStarter, { method: 'POST', body: {} });
 }
 
@@ -1450,7 +1462,7 @@ export async function assistChestById(chestId, walletAddress = null) {
     const demo = await loadDemoModule();
     try { return demo.demoAssistChest(chestId); } catch (e) { throw new ApiError('DEMO_ASSIST_ERR', e.message); }
   }
-  if (!A9TMA.getRawInitData()) throw new ApiError('IDENTITY_REQUIRED', L('请在 Telegram 小程序内打开后助力', 'Open inside Telegram Mini App to assist'));
+  requireWalletSession();
   return request(ENDPOINTS.chestAssist(chestId), { method: 'POST', body: { walletAddress: walletAddress || null } });
 }
 
@@ -1470,7 +1482,7 @@ export async function openChestById(chestId, stateForDemo = null, walletAddress 
     throw new ApiError('MODE_MISMATCH', L('演示宝箱不可在真实模式下开启', 'Demo chests cannot be opened in Live mode'));
   }
   assertFundsAllowedInMode();
-  if (!A9TMA.getRawInitData()) throw new ApiError('IDENTITY_REQUIRED', L('请在 Telegram 小程序内打开后开箱', 'Open inside Telegram Mini App to open chest'));
+  requireWalletSession();
   return request(ENDPOINTS.chestOpen(chestId), { method: 'POST', body: { walletAddress: walletAddress || null } });
 }
 
@@ -1481,7 +1493,7 @@ export async function openAllChests({ tier = null, stateForDemo = null, walletAd
     try { return demo.demoOpenAllChests(stateForDemo, tier); } catch (e) { throw new ApiError('DEMO_OPEN_ALL_ERR', e.message); }
   }
   assertFundsAllowedInMode();
-  if (!A9TMA.getRawInitData()) throw new ApiError('IDENTITY_REQUIRED', L('请在 Telegram 小程序内打开后一键开箱', 'Open inside Telegram Mini App to open all chests'));
+  requireWalletSession();
   return request(ENDPOINTS.chestsOpenAll, {
     method: 'POST',
     body: { walletAddress: walletAddress || null, tier: tier || null }
@@ -1507,7 +1519,7 @@ export async function requestChestPurchaseIntent({ walletAddress, skuId, openMod
   });
 }
 
-/** 读取 Telegram 私聊结算提醒偏好（Demo 返回模拟，Live 无 initData 返回 null） */
+/** 读取 Telegram 私聊结算提醒偏好（Demo 返回模拟，Live 无钱包会话时返回 null） */
 export async function fetchNotificationPrefs() {
   if (config.isDemo) {
     return {
@@ -1518,7 +1530,7 @@ export async function fetchNotificationPrefs() {
       updatedAt: null,
     };
   }
-  if (!A9TMA.getRawInitData()) return null;
+  if (!hasWalletSession()) return null;
   return request(ENDPOINTS.meNotifications);
 }
 
@@ -1533,20 +1545,20 @@ export async function updateNotificationPrefs({ settlementPush }) {
       updatedAt: Math.floor(Date.now() / 1000),
     };
   }
-  if (!A9TMA.getRawInitData()) throw new ApiError('IDENTITY_REQUIRED', L('请在 Telegram 小程序内打开', 'Open inside Telegram Mini App'));
+  requireWalletSession();
   return request(ENDPOINTS.meNotifications, {
     method: 'POST',
     body: { settlementPush: Boolean(settlementPush) },
   });
 }
 
-/** 好友通关返佣明细。Live 读取服务端记录，无 initData 时返回 null。 */
+/** 好友通关返佣明细。Live 读取服务端记录，无钱包会话时返回 null。 */
 export async function fetchMyStakeReferrals(limit = 50) {
   if (config.isDemo) {
     const demo = await loadDemoModule();
     return demo.demoStakeReferralsMe(limit);
   }
-  if (!A9TMA.getRawInitData()) return null;
+  if (!hasWalletSession()) return null;
   return request(ENDPOINTS.v17StakeReferralMe(limit));
 }
 
@@ -1565,19 +1577,18 @@ export async function fetchMyQuestCards() {
     const demo = await loadDemoModule();
     return demo.demoQuestCardsMine();
   }
-  if (!A9TMA.getRawInitData()) throw Object.assign(new Error('Telegram authentication required'), { code: 'AUTH_REQUIRED' });
   const mine = await request(ENDPOINTS.cardsMine, { fresh: true });
   if (!Array.isArray(mine?.cards)) throw new Error(L('卡片库存数据不完整，请重试', 'Incomplete card inventory; please retry'));
   return mine;
 }
 
-/** 冲关卡：新人免费领取 20 张非卖 T1 白卡（每 TG 账号限领 1 次） */
+/** 冲关卡：新人免费领取 20 张非卖 T1 白卡（每个验证钱包限领 1 次） */
 export async function claimNewbieQuestCards() {
   if (config.isDemo) {
     const demo = await loadDemoModule();
     return demo.demoClaimNewbieQuestCards();
   }
-  if (!A9TMA.getRawInitData()) throw new ApiError('IDENTITY_REQUIRED', L('请在 Telegram 小程序内打开以领取新人冲关卡', 'Open inside Telegram Mini App to claim newbie Quest Cards'));
+  requireWalletSession();
   return request(ENDPOINTS.cardsClaimNewbie, { method: 'POST', body: {} });
 }
 

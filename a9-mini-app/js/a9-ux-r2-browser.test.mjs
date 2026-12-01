@@ -131,3 +131,67 @@ test('r2 浏览器 · 英文市场两层导航文字与读屏名称同步', asyn
   await assertTradeNav(page, false);
   assert.deepEqual(errors, []);
 });
+
+test('Web entry leaves Telegram unloaded, sizes desktop to 480px, and guides WeChat visitors', async (t) => {
+  const { browser, ctx, page } = await openApp('zh-CN');
+  t.after(async () => { await ctx.close(); await browser.close(); });
+  const telegramRequests = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).hostname === 'telegram.org') telegramRequests.push(request.url());
+  });
+  await page.goto(ORIGIN + '/');
+  await page.locator('#app-tabbar').waitFor();
+  const shell = page.locator('#tma-shell');
+  assert.equal((await shell.boundingBox()).width, 390);
+  await page.setViewportSize({ width: 1200, height: 850 });
+  const desktop = await shell.boundingBox();
+  assert.equal(desktop.width, 480);
+  assert.equal(desktop.x, 360);
+  assert.equal(await page.locator('link[rel="manifest"]').getAttribute('href'), './manifest.webmanifest');
+  assert.equal(telegramRequests.length, 0);
+
+  await ctx.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 MicroMessenger' });
+  });
+  await page.reload();
+  await page.getByRole('dialog', { name: '请在默认浏览器打开 A9' }).waitFor();
+  assert.match(await page.locator('#in-app-browser-guide').innerText(), /点击右上角/);
+  assert.equal(await shell.getAttribute('inert'), '');
+});
+
+test('Official site sends every entry CTA to the Web app with the short referral code', async (t) => {
+  const browser = await loadPlaywright().chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
+  t.after(() => browser.close());
+  const site = 'https://a9-official-fixture.invalid';
+  const root = fileURLToPath(new URL('../../a9-official-web/', import.meta.url));
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'zh-CN' });
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== site) return route.abort();
+    return route.fulfill({ path: join(root, url.pathname === '/' ? 'index.html' : url.pathname) });
+  });
+  await page.goto(site + '/?ref=abcd23#wallet-guide');
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('[data-miniapp-cta]'))
+    .every((cta) => cta.href === 'https://app.a9.lat/?ref=ABCD23'));
+  assert.match(await page.locator('#wallet-guide').innerText(), /助记词/);
+  assert.match(await page.locator('#wallet-guide').innerText(), /TON.*GRAM/);
+  await page.goto(site + '/?ref=invalid-code');
+  assert.ok((await page.locator('[data-miniapp-cta]').evaluateAll((entries) => entries.map((node) => node.href)))
+    .every((href) => href === 'https://app.a9.lat/'));
+});
+
+test('Telegram launch data survives until the conditional SDK reads the fragment', async (t) => {
+  const { browser, ctx, page } = await openApp('zh-CN');
+  t.after(async () => { await ctx.close(); await browser.close(); });
+  await page.route('https://telegram.org/js/telegram-web-app.js', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await route.fulfill({
+      contentType: 'text/javascript',
+      body: 'window.sdkLaunchFragment = location.hash; window.Telegram = { WebApp: { initData: "launch" } };',
+    });
+  });
+  await page.goto(ORIGIN + '/#tgWebAppPlatform=ios&tgWebAppData=start_param%3Dmarket');
+  await page.waitForFunction(() => window.sdkLaunchFragment !== undefined);
+  assert.match(await page.evaluate(() => window.sdkLaunchFragment), /tgWebAppData=/);
+  await page.waitForURL((url) => /^#\/(?:internal\/)?market$/.test(url.hash));
+});

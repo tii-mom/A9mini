@@ -76,10 +76,16 @@ export function buildTmaDeepLink(startParam) {
 }
 
 export function getShareRef() {
+  if (!config.isDemo) return store.state.user.referralCode || '';
   const uid = getEffectiveUserId(store.state.user);
   if (uid) return uid;
   const short = (store.state.user.shortAddress || '').replace(/[^a-zA-Z0-9]/g, '');
   return short || 'a9';
+}
+
+export function buildWebInviteLink(ref = getShareRef()) {
+  if (!/^[A-Z0-9]{6}$/i.test(ref)) return '';
+  return `https://app.a9.lat/?ref=${encodeURIComponent(ref.toUpperCase())}`;
 }
 
 /** Worker 动态 OG 短链：/c/:type/:id?ref=<uid> */
@@ -93,14 +99,20 @@ export function buildOgShareUrl(type, id, userRef = getShareRef()) {
 export function buildStartAppLink(type, id, userRef = getShareRef()) {
   if (type === 'invite') {
     const param = buildTeamInviteStartParam(id, userRef);
-    return param ? buildTmaDeepLink(param) : '';
+    if (A9TMA.isTelegram()) return param ? buildTmaDeepLink(param) : '';
+    const link = new URL(buildWebInviteLink(userRef) || 'https://app.a9.lat/');
+    if (param) link.searchParams.set('startapp', param);
+    return link.href;
   }
   const safeType = String(type === 'bet' ? 'round' : type || 'round').replace(/[^a-zA-Z0-9_-]/g, '');
   const safeId = String(id ?? '1').replace(/^A9-STAKE-/, '').replace(/[^a-zA-Z0-9_-]/g, '');
   const safeRef = String(userRef || '').replace(/[^a-zA-Z0-9_-]/g, '');
   const candidate = safeRef ? `${safeType}_${safeId}_${safeRef}` : `${safeType}_${safeId}`;
   const param = candidate.length <= 64 ? candidate : `${safeType}_${safeId}`.slice(0, 64);
-  return buildTmaDeepLink(param);
+  if (A9TMA.isTelegram()) return buildTmaDeepLink(param);
+  const link = new URL(buildWebInviteLink(userRef) || 'https://app.a9.lat/');
+  link.searchParams.set('startapp', param);
+  return link.href;
 }
 
 export function buildShareAngles(type, id, ctx = {}) {

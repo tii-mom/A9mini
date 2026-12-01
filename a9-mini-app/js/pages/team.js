@@ -8,7 +8,7 @@ import { peekDemoModule } from '../demo-loader.js';
 
 import { store } from '../store.js';
 import { config } from '../config.js';
-import {
+import { hasWalletSession,
   PROTOCOL_SPECS,
   joinTeam,
   bindTeamGroupTg,
@@ -114,7 +114,7 @@ function renderTeamStakeReferralCardHtml({ loading = false, error = null, data =
 function mountTeamStakeReferrals(root, { inInvitePage = false } = {}) {
   const mount = root.querySelector('#team-stake-referral-mount');
   if (!mount) return;
-  if (!config.isDemo && !A9TMA.getRawInitData()) {
+  if (!config.isDemo && !hasWalletSession()) {
     mount.innerHTML = renderTeamStakeReferralCardHtml({ loading: false, data: null, inInvitePage });
     return;
   }

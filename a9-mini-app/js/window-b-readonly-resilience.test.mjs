@@ -490,14 +490,14 @@ test('B1 & B2: Full live read-only lifecycle — config 503, rounds 503, timeout
   assert.equal(/D1_DB|PRODUCTION_CONFIG/.test(sanitizeUserErrorMessage({ code: 'PRODUCTION_CONFIG_INCOMPLETE', message: 'D1_DB missing', status: 503 })), false);
 });
 
-test('B3: index.html static shell exposes rules entry, 4 tabs, defer SDK, and router preserves all historical deep links', async () => {
+test('B3: index.html static shell exposes rules entry, 4 tabs, conditional SDK, and router preserves all historical deep links', async () => {
   const html = readFileSync(join(MINIAPP_DIR, 'index.html'), 'utf8');
   assert.ok(html.includes('href="#/rules"'), 'index.html must expose #/rules entry');
   assert.ok(html.includes('先看规则'), 'index.html static shell must expose 先看规则');
   for (const tab of ['#/round', '#/rewards', '#/market', '#/team']) {
     assert.ok(html.includes(`href="${tab}"`), `index.html static shell must include ${tab}`);
   }
-  assert.match(html, /<script\s+defer\s+src="https:\/\/telegram\.org\/js\/telegram-web-app\.js"><\/script>/);
+  assert.match(html, /<script type="module" async src="\.\/js\/web-entry\.js"/);
 
   const { matchRoute, resolveRouteAlias } = await import(`${JS_URL}/router.js`);
   const expected = {

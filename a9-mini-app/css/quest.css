@@ -4187,3 +4187,30 @@ html[data-kb-open="true"] .app-tabbar {
 [data-theme="dark"] .qc-target-btn.is-active { background: var(--q-surface); border-color: var(--q-red); }
 [data-theme="dark"] .qc-order-row.is-action-needed { background: var(--q-yellow-soft); border-color: var(--q-yellow-d); }
 [data-theme="dark"] .qc-scatter-dot { fill: #FF5C6C; }
+
+@media (min-width: 640px) {
+  .quest-shell-active .tma-shell {
+    max-width: 480px;
+    margin-inline: auto;
+  }
+}
+
+.in-app-browser-guide:not([hidden]) {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--q-bg);
+}
+
+.in-app-browser-guide .q-card {
+  width: min(100%, 420px);
+  padding: 24px;
+}
+
+.in-app-browser-guide h1 {
+  margin: 0 0 12px;
+  font-size: 1.25rem;
+}

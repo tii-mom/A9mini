@@ -195,6 +195,7 @@ test('P2: 已连接态展示短地址 + 复制 + 断开，且主按钮不超过 
       s.user.shortAddress = 'kQARER...ERER';
       s.user.walletChain = '-3';
       s.user.walletVerificationState = 'fresh_proof';
+      s.user.walletVerified = true;
     });
     tonConnect.sdkReady = true;
     tonConnect.openConnectModal(() => {});

@@ -4,6 +4,25 @@
  */
 
 const getTg = () => (typeof window !== 'undefined' ? window.Telegram?.WebApp : null);
+const readTelegramParams = () => {
+  const location = typeof window !== 'undefined' ? window.location : null;
+  const query = new URLSearchParams(location?.search);
+  const fragment = new URLSearchParams((location?.hash || '').replace(/^#/, ''));
+  const get = (key) => query.get(key) || fragment.get(key);
+  return {
+    withPlatform: Boolean(get('tgWebAppPlatform')),
+    rawData: get('tgWebAppData'),
+    start: get('tgWebAppStartParam'),
+  };
+};
+const launchParams = readTelegramParams();
+
+export function isTelegramEnvironment() {
+  if (typeof window === 'undefined') return false;
+  const current = readTelegramParams();
+  return Boolean(getTg()?.initData || launchParams.rawData || launchParams.withPlatform || current.rawData
+    || current.withPlatform || /Telegram/i.test(globalThis.navigator?.userAgent || ''));
+}
 
 export const A9TMA = {
   isTelegram() {
@@ -238,7 +257,10 @@ export const A9TMA = {
   parseStartParam() {
     const tg = getTg();
     const urlParams = new URLSearchParams(window.location.search);
-    const rawParam = String(tg?.initDataUnsafe?.start_param || urlParams.get('startapp') || '').trim().slice(0, 128);
+    const current = readTelegramParams();
+    const telegramStart = new URLSearchParams(current.rawData || launchParams.rawData || '').get('start_param');
+    const rawParam = String(tg?.initDataUnsafe?.start_param || urlParams.get('startapp')
+      || current.start || launchParams.start || telegramStart || '').trim().slice(0, 128);
     if (!rawParam) return null;
     const sanitizeToken = (v, maxLen = 64) => String(v || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, maxLen);
 

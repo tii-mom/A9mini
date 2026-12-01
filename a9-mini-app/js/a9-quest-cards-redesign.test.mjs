@@ -91,7 +91,7 @@ test('Batch 1 · 消除资金与卡片歧义（3 个 P0 文案、中英文同步
 
   // 3) 卡片读取失败原因与可执行下一步
   const authErr = describeCardLoadError({ code: 'AUTH_REQUIRED', message: '401' });
-  assert.match(authErr.reason, /Telegram/);
+  assert.match(authErr.reason, /验证钱包/);
   assert.match(authErr.nextStep, /重试/);
   const netErr = describeCardLoadError(new Error('Network timeout'));
   assert.match(netErr.reason, /Network timeout/);

@@ -8,7 +8,7 @@ import { peekDemoModule } from './demo-loader.js';
 
 import { store } from './store.js';
 import { config } from './config.js';
-import { loadSnapshot, mapRoundView, sanitizeUserErrorMessage, submitStartAppAttribution, fetchChestById, assistChestById, rawToA9, fetchMe, fetchUserPortfolio, fetchPromoBalance, serverNowMs } from './data.js';
+import { loadSnapshot, mapRoundView, sanitizeUserErrorMessage, submitStartAppAttribution, fetchChestById, assistChestById, rawToA9, getWalletSession, serverNowMs } from './data.js';
 import { A9TMA, A9Haptic, isReducedMotion } from './tma.js';
 import { A9Audio, bindKineticSurfaces, cleanupKineticSurfaces } from './audio.js';
 import { matchRoute, resolveRouteAlias, getCachedRouteHandler, loadRouteHandler } from './router.js';
@@ -1364,18 +1364,22 @@ try {
     else if (typeof motionMql.addListener === 'function') motionMql.addListener(syncRunningMotionState);
   }
 } catch (_) {}
-A9TMA.init();
-A9TMA.setSettingsButton(true, openMoreQuickSheet);
-tonConnect.restoreOnStartup(renderCurrentRoute);
+const setupTelegramUI = () => {
+  A9TMA.init();
+  A9TMA.setSettingsButton(true, openMoreQuickSheet);
+};
+setupTelegramUI();
+window.addEventListener('a9:telegram-ready', setupTelegramUI, { once: true });
 
 if (config.apiOverrideRejected && config.apiOverrideError) {
   showToast(config.apiOverrideError, 'amber');
 }
 
 const startParsed = A9TMA.parseStartParam();
-if (startParsed?.ref) {
-  store.setReferrerId(startParsed.ref);
-}
+const rawRef = new URLSearchParams(window.location.search).get('ref') || '';
+const inviteCode = /^[A-Za-z0-9]{6}$/.test(rawRef) ? rawRef.toUpperCase() : null;
+if (inviteCode || startParsed?.ref) store.setReferrerId(inviteCode || startParsed.ref);
+
 if (startParsed?.scrollTarget) {
   store.state.referral.pendingScrollTarget = startParsed.scrollTarget;
 }
@@ -1386,34 +1390,20 @@ if (startParsed && (startParsed.type === 'bet' || startParsed.type === 'round' |
     scrollTarget: startParsed.scrollTarget || null,
   };
 }
-// 仅对含归因语义（invite / 带 ref / 业务实体分享）的 startapp 提交归因，避免把纯导航词 claim/warmup/market 发给后端触发 400
-if (!config.isDemo && startParsed?.raw && (startParsed.isAttribution || startParsed.ref) && A9TMA.getRawInitData()) {
-  submitStartAppAttribution({ startParam: startParsed.raw, referrerId: startParsed.ref || null })
-    .then((res) => {
-      if (res?.referrerId) store.setReferrerId(res.referrerId);
-    })
-    .catch(() => {});
-}
-// Live + Telegram 环境启动同步 /api/me，恢复 tgBound、username、服务端已绑定钱包与 72h 换绑状态，并提前预热钱包余额与金库缓存
-if (!config.isDemo && A9TMA.getRawInitData()) {
-  fetchMe()
-    .then((me) => {
-      if (!me) return;
-      const boundAddr = me.wallet?.address || null;
-      store.update((s) => {
-        s.user.tgBound = Boolean(me.telegramUserId || me.user?.id || me.telegram?.id);
-        const uname = me.user?.username || me.telegram?.username || '';
-        if (uname) s.user.username = uname.startsWith('@') ? uname : `@${uname}`;
-        s.user.pendingSwitch = me.wallet?.pendingSwitch || null;
-        s.user.serverBoundWallet = boundAddr;
-      });
-      if (boundAddr) {
-        fetchUserPortfolio(boundAddr).catch(() => {});
-        fetchPromoBalance(boundAddr).catch(() => {});
-      }
-    })
-    .catch(() => {});
-}
+
+const submittedInvites = new Set();
+tonConnect.restoreOnStartup(renderCurrentRoute, () => {
+  const session = getWalletSession();
+  if (config.isDemo || !session || (!inviteCode && !startParsed?.ref) || submittedInvites.has(session.walletKey)) return;
+  submittedInvites.add(session.walletKey);
+  submitStartAppAttribution({
+    ref: inviteCode,
+    startParam: startParsed?.isAttribution || startParsed?.ref ? startParsed.raw : null,
+    referrerId: startParsed?.ref || null,
+  }).then((result) => {
+    if (result?.referrerId && getWalletSession()?.walletKey === session.walletKey) store.setReferrerId(result.referrerId);
+  }).catch(() => submittedInvites.delete(session.walletKey));
+});
 
 /** 单屏宝箱双人同行礼弹窗（startapp=chest_<chestId> 落地闭环，规则与门槛不变） */
 async function openChestAssistModal(chestId) {
@@ -1495,10 +1485,16 @@ async function openChestAssistModal(chestId) {
 
 renderCurrentRoute();
 
-if (startParsed?.route) {
-  window.location.hash = `#${startParsed.route}`;
-} else if (!window.location.hash) {
-  window.location.hash = '#/round';
+function applyLaunchRoute() {
+  if (startParsed?.route) window.location.hash = `#${startParsed.route}`;
+  else if (!window.location.hash || /^#tgWebApp/i.test(window.location.hash)) window.location.hash = '#/round';
+}
+
+// The Telegram SDK still needs to read its launch fragment before the router replaces it.
+if (/^#tgWebApp/i.test(window.location.hash) && !window.Telegram?.WebApp && !window.__A9_TELEGRAM_SCRIPT_DONE__) {
+  window.addEventListener('a9:telegram-ready', applyLaunchRoute, { once: true });
+} else {
+  applyLaunchRoute();
 }
 
 let lastRuntimeErrAt = 0;

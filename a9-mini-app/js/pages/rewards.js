@@ -614,7 +614,7 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
         }
 
         try {
-          tonConnect.assertWalletReadyForLiveTx();
+          await tonConnect.assertWalletReadyForLiveTx();
         } catch (guardErr) {
           showToast(guardErr?.message || L('请检查钱包连接与网络状态', 'Check wallet connection and network'), 'error');
           return;
@@ -693,7 +693,7 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
           return;
         }
         try {
-          tonConnect.assertWalletReadyForLiveTx();
+          await tonConnect.assertWalletReadyForLiveTx();
         } catch (guardErr) {
           showToast(guardErr?.message || L('请检查钱包连接与网络状态', 'Check wallet connection and network'), 'error');
           return;
@@ -739,7 +739,7 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
           return;
         }
         try {
-          tonConnect.assertWalletReadyForLiveTx();
+          await tonConnect.assertWalletReadyForLiveTx();
         } catch (guardErr) {
           showToast(guardErr?.message || L('请检查钱包连接与网络状态', 'Check wallet connection and network'), 'error');
           return;
