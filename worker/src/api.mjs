@@ -456,6 +456,17 @@ export function createApiRouter({
         return ok({ ...wallet, referralCode: await walletSessions.referralCode(wallet, wallet.network, nowSec) });
       }
 
+      if (method === 'GET' && pathname === '/api/auth/session') {
+        // 轻量会话探针：永远 200，只回答「当前 Cookie 是否还是一个有效会话」。
+        // 双端首屏用它避免用 401 判断登录态（浏览器会把它记成控制台错误）。
+        const probeToken = cookieValue(headers, SESSION_COOKIE);
+        const probeNetwork = expectedChainId(env);
+        const probe = probeToken && probeNetwork ? await walletSessions.get(probeToken, probeNetwork, nowSec) : null;
+        return ok(probe
+          ? { authenticated: true, walletKey: probe.walletKey, walletAddress: probe.walletAddress, network: probeNetwork }
+          : { authenticated: false });
+      }
+
       if (method === 'GET' && pathname === '/api/me/notifications') {
         const id = await auth.wallet();
         const telegramId = await identityStore.getTelegramUserIdByWallet(id.walletAddress);

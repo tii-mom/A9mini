@@ -185,4 +185,24 @@ await test('session revoke is immediate for the very next request on every backe
   assert.equal((await route({ method: 'GET', pathname: '/api/me', headers: session, nowSec: 1002 })).status, 401);
 });
 
+await test('session probe answers 200 for guests and verified wallets alike', async () => {
+  const { route } = buildRouter();
+  const account = await makeV4R2Wallet();
+  const anon = await route({ method: 'GET', pathname: '/api/auth/session', headers: {}, nowSec: 1000 });
+  assert.equal(anon.status, 200);
+  assert.deepEqual(anon.body.data, { authenticated: false });
+  assert.equal(anon.body.ok, true);
+
+  const session = await proveWalletSession(route, account);
+  const authed = await route({ method: 'GET', pathname: '/api/auth/session', headers: session, nowSec: 1001 });
+  assert.equal(authed.status, 200);
+  assert.equal(authed.body.data.authenticated, true);
+  assert.equal(authed.body.data.walletAddress, account.address);
+
+  await route({ method: 'POST', pathname: '/api/auth/logout', headers: { origin: TEST_APP_ORIGIN, cookie: session.cookie }, nowSec: 1002 });
+  const after = await route({ method: 'GET', pathname: '/api/auth/session', headers: session, nowSec: 1003 });
+  assert.equal(after.status, 200);
+  assert.equal(after.body.data.authenticated, false);
+});
+
 console.log(`\n${passed} tests passed`);

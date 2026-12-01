@@ -96,6 +96,7 @@ export const ENDPOINTS = Object.freeze({
   meNotifications: '/api/me/notifications',
   tonProofPayload: '/api/auth/ton-proof/payload',
   tonProofVerify: '/api/auth/ton-proof/verify',
+  authSession: '/api/auth/session',
   logout: '/api/auth/logout',
   cardsClaimNewbie: '/api/cards/claim-newbie',
   cardsMine: '/api/cards/mine',
