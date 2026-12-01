@@ -1,26 +1,22 @@
 #!/usr/bin/env node
 /**
- * A9 v16.2 主网「零私钥 · 手机钱包扫码」5 步部署交易包生成器
+ * A9 v17.3 主网「零私钥 · 手机钱包扫码」5 步部署交易包生成器（零外部依赖）
  *
- * - 严格先校验 v16/ci/artifacts.sha256（4 份锁定合约产物）
- * - 使用 TON 官方 @ton/core 构造与 Tolk v16.2 结构体逐位一致的 StateInit & Payload BOC
- * - 生成后必须配合 ops/tolk/verify_mainnet_bundle_v16.tolk 在本地 TVM 沙盒完成 100% 端到端交叉验真
+ * - 严格先校验 v17/ci/artifacts.sha256（4 份锁定合约产物）
+ * - 使用仓库内置 worker/src/ton-cell.mjs 与 ton-address.mjs 构造与 Tolk v17.3 逐位一致的 StateInit & Payload BoC
+ * - 生成后必须配合 ops/tolk/verify_mainnet_bundle_v17.tolk 在本地 TVM 沙盒完成 100% 端到端交叉验真
  */
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
 import { verifyV15Artifacts, loadParams, OPS_ROOT, V17_ROOT } from './lib/v15-core.mjs';
+import { Cell, cellFromBits, parseBoc, serializeBoc } from '../../worker/src/ton-cell.mjs';
+import { formatTonAddress, parseTonAddress } from '../../worker/src/ton-address.mjs';
 
-const require = createRequire(import.meta.url);
-const { Address, Cell, Dictionary, beginCell, storeStateInit } = require('/tmp/a9-ton-tools/node_modules/@ton/core');
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = resolve(OPS_ROOT, 'deploy-console');
-const OUT_FILE = resolve(OUT_DIR, 'bundle-mainnet-v17.0.json');
+const OUT_FILE = resolve(OUT_DIR, 'bundle-mainnet-v17.json');
 
-// 业主确认的 主网角色地址（keeper 与 roundOpener 共用 2/3 多签）（零私钥，仅公开地址）
+// 业主确认的主网角色地址（零私钥，仅公开地址）
 const MAINNET_ROLES = Object.freeze({
   deployer: 'UQBqTR8EYSz-uNKIBODC-3z0vOFlqoBGzLJb38wJOvCuiwbX',
   treasury: 'UQCOoxmYvHU7OmvLOWGGSAS7RKalF-2lI_M1S6I1Dx0stW7e',
@@ -33,7 +29,6 @@ const MAINNET_ROLES = Object.freeze({
 
 const METADATA_URI = 'https://app.a9.lat/a9.json';
 
-// 精算 3 GRAM 预算内的 5 步 Gas（远高于合约最低保底：JM 18x、RC 6.5x；余量原路退回签名钱包）
 const STEP_AMOUNTS = Object.freeze({
   deployMasterNano: '200000000',     // 0.20 GRAM (deployer)
   mintTotalNano: '350000000',        // 0.35 GRAM (treasury, excess refunded)
@@ -41,53 +36,88 @@ const STEP_AMOUNTS = Object.freeze({
   mintMsgTotalNano: '200000000',     // 0.20 GRAM totalTonAmount inside MintOnce
   dropAdminNano: '60000000',         // 0.06 GRAM (treasury, excess refunded)
   deployRcNano: '700000000',         // 0.70 GRAM (deployer, 7x RC_MIN_BALANCE)
-  fundRcNano: '200000000',           // 0.20 GRAM (treasury, excess refunded)
+  fundRcNano: '400000000',           // 0.40 GRAM (treasury, 符合 deploy_v17 >= 0.40 GRAM 校验)
 });
+
+function uintBits(val, width) {
+  const n = BigInt(val);
+  if (n < 0n || n >= (1n << BigInt(width))) {
+    throw new Error(`value ${n} overflows uint${width}`);
+  }
+  return n.toString(2).padStart(width, '0');
+}
+
+function bytesBits(bytes) {
+  return Array.from(bytes, (b) => b.toString(2).padStart(8, '0')).join('');
+}
+
+function addrBits(addrStr) {
+  if (addrStr == null) return '00';
+  const p = parseTonAddress(addrStr);
+  if (!p) throw new Error(`Invalid TON address: ${addrStr}`);
+  const wcByte = p.workchain < 0 ? 255 : p.workchain;
+  return '100' + uintBits(wcByte, 8) + bytesBits(p.hash);
+}
+
+function coinsBits(val) {
+  const n = BigInt(val);
+  if (n < 0n) throw new Error('coins cannot be negative');
+  if (n === 0n) return '0000';
+  let hex = n.toString(16);
+  if (hex.length % 2) hex = '0' + hex;
+  const byteLen = hex.length / 2;
+  return uintBits(byteLen, 4) + BigInt('0x' + hex).toString(2).padStart(byteLen * 8, '0');
+}
+
+function buildStateInitCell({ code, data, splitDepth = null }) {
+  if (splitDepth === null) {
+    return cellFromBits('00110', [code, data]);
+  }
+  return cellFromBits('1' + uintBits(splitDepth, 5) + '0110', [code, data]);
+}
 
 function loadCodeCell(name) {
   const json = JSON.parse(readFileSync(resolve(V17_ROOT, 'build', `${name}.json`), 'utf8'));
-  return Cell.fromBase64(json.code_boc64);
+  const roots = parseBoc(json.code_boc64);
+  if (roots.length !== 1) throw new Error(`Invalid code BoC for ${name}`);
+  return roots[0];
 }
 
-function sha256BigInt(str) {
-  return BigInt('0x' + createHash('sha256').update(str, 'utf8').digest('hex'));
-}
-
-/** TEP-64 Snake string with 0x00 prefix (exact Tolk string.prefixWith00() layout: 0x00 + ref(utf8)) */
 function buildPrefixed00Cell(utf8Str) {
-  const strCell = beginCell().storeBuffer(Buffer.from(utf8Str, 'utf8')).endCell();
-  return beginCell().storeUint(0x00, 8).storeRef(strCell).endCell();
+  const buf = Buffer.from(utf8Str, 'utf8');
+  const strCell = cellFromBits(bytesBits(buf));
+  return cellFromBits(uintBits(0x00, 8), [strCell]);
 }
 
-/** Tolk JettonWallet SHARD_DEPTH=8 deterministic address derivation */
-function calcShardedJettonWalletAddress(ownerAddr, minterAddr, walletCodeCell) {
-  const data = beginCell()
-    .storeCoins(0n)
-    .storeAddress(ownerAddr)
-    .storeAddress(minterAddr)
-    .endCell();
-  // Tolk AutoDeployAddress with toShard { fixedPrefixLength: 8, closeTo: ownerAddr }
-  // sets fixed_prefix_length = 8 in StateInit (split_depth = 8) and replaces top 8 bits of hash with ownerAddr.hash[0].
-  const initCell = beginCell()
-    .store(storeStateInit({ splitDepth: 8, code: walletCodeCell, data }))
-    .endCell();
-  const hash = Buffer.from(initCell.hash());
-  hash[0] = ownerAddr.hash[0];
-  return new Address(0, hash);
+function buildSingleEntryDict256Cell(keyBytes, valueCell) {
+  // Hashmap 256 Cell: hml_long$10 + len:(## 9) = 256 + key(256 bits) + ref(valueCell)
+  const labelBits = '10' + uintBits(256, 9) + bytesBits(keyBytes);
+  return cellFromBits(labelBits, [valueCell]);
 }
 
-function main() {
-  // 1. 强校验 v17 锁定哈希
+async function calcShardedJettonWalletAddress(ownerAddrStr, minterAddrStr, walletCodeCell) {
+  const owner = parseTonAddress(ownerAddrStr);
+  const data = cellFromBits(coinsBits(0n) + addrBits(ownerAddrStr) + addrBits(minterAddrStr));
+  const initCell = buildStateInitCell({ splitDepth: 8, code: walletCodeCell, data });
+  const hash = new Uint8Array(await initCell.hash());
+  hash[0] = owner.hash[0];
+  return formatTonAddress(0, hash, { bounceable: true, testOnly: false });
+}
+
+async function toStdBocB64(cell) {
+  return serializeBoc(cell);
+}
+
+async function main() {
   const verified = verifyV15Artifacts(V17_ROOT);
   const { data: params } = loadParams('mainnet');
+  if (params.version !== '17.3.0') {
+    throw new Error(`Expected v17.3.0 mainnet profile, got ${params.version}`);
+  }
 
-  const deployerAddr = Address.parse(MAINNET_ROLES.deployer);
-  const treasuryAddr = Address.parse(MAINNET_ROLES.treasury);
-  const keeperAddr = Address.parse(MAINNET_ROLES.keeper);
-  const openerAddr = Address.parse(MAINNET_ROLES.roundOpener);
-  const teamAddr = Address.parse(MAINNET_ROLES.teamWallet);
-  for (const [k, a] of [['deployer', deployerAddr], ['treasury', treasuryAddr], ['keeper', keeperAddr], ['teamWallet', teamAddr]]) {
-    if (a.workChain !== 0) throw new Error(`${k} must be Basechain (workchain 0)`);
+  for (const [role, addr] of Object.entries(MAINNET_ROLES)) {
+    const p = parseTonAddress(addr);
+    if (!p || p.workchain !== 0) throw new Error(`${role} must be Basechain (workchain 0)`);
   }
 
   const masterCode = loadCodeCell('JettonMaster');
@@ -95,114 +125,122 @@ function main() {
   const controllerCode = loadCodeCell('RoundController');
   const ticketCode = loadCodeCell('StakeTicket');
 
-  // 2. JettonMaster StateInit (与 deploy_v16.tolk 第 111-122 行逐位一致)
-  const contentDict = Dictionary.empty(Dictionary.Keys.BigUint(256), Dictionary.Values.Cell());
-  contentDict.set(sha256BigInt('uri'), buildPrefixed00Cell(METADATA_URI));
-  const metadataCell = beginCell()
-    .storeUint(0x00, 8)
-    .storeDict(contentDict)
-    .endCell();
+  // 2. JettonMaster StateInit
+  const uriKey = createHash('sha256').update('uri', 'utf8').digest();
+  const dictRoot = buildSingleEntryDict256Cell(uriKey, buildPrefixed00Cell(METADATA_URI));
+  const metadataCell = cellFromBits(uintBits(0x00, 8) + '1', [dictRoot]);
+  const masterData = cellFromBits(
+    coinsBits(0n) + addrBits(MAINNET_ROLES.treasury) + addrBits(null),
+    [metadataCell],
+  );
+  const masterStateInitCell = buildStateInitCell({ code: masterCode, data: masterData });
+  const masterHash = await masterStateInitCell.hash();
+  const masterAddr = formatTonAddress(0, masterHash, { bounceable: true, testOnly: false });
+  const masterAddrNonBounce = formatTonAddress(0, masterHash, { bounceable: false, testOnly: false });
+  const masterAddrRaw = `0:${Buffer.from(masterHash).toString('hex')}`;
 
-  const masterData = beginCell()
-    .storeCoins(0n)                // totalSupply = 0
-    .storeAddress(treasuryAddr)    // adminAddress = treasury
-    .storeAddress(null)            // nextAdminAddress = null (addr_none)
-    .storeRef(metadataCell)        // metadata: cell
-    .endCell();
+  // 3. RoundController v17.3 StateInit
+  const econCell = cellFromBits(
+    addrBits(MAINNET_ROLES.teamWallet) +
+      uintBits(params.econ.p0UsdE8, 128) +
+      uintBits(params.econ.minStakeRaw, 128),
+  );
 
-  const masterStateInitCell = beginCell()
-    .store(storeStateInit({ code: masterCode, data: masterData }))
-    .endCell();
-  const masterAddr = new Address(0, masterStateInitCell.hash());
+  const timingCell = cellFromBits(
+    uintBits(params.timing.stakeDurationSeconds, 32) +
+      uintBits(params.timing.earlyWindowSeconds, 32) +
+      uintBits(params.timing.observationSeconds, 32) +
+      uintBits(params.timing.candleCount, 8) +
+      uintBits(params.timing.minQualifiedCandles, 8) +
+      uintBits(params.timing.abortTimeoutSeconds, 32) +
+      uintBits(params.timing.vestingSeconds, 32) +
+      uintBits(params.timing.roleTimelockSeconds, 32),
+  );
 
-  // 3. RoundController StateInit (与 deploy_v16.tolk 第 124-163 行逐位一致)
-  const econCell = beginCell()
-    .storeAddress(teamAddr)
-    .storeUint(BigInt(params.econ.p0UsdE8), 128)
-    .storeUint(BigInt(params.econ.roundRewardRaw), 128)
-    .storeUint(BigInt(params.econ.teamRoundRaw), 128)
-    .storeUint(BigInt(params.econ.minStakeRaw), 128)
-    .endCell();
+  const codesCell = cellFromBits('', [walletCode, ticketCode]);
 
-  const timingCell = beginCell()
-    .storeUint(BigInt(params.timing.stakeDurationSeconds), 32)
-    .storeUint(BigInt(params.timing.earlyWindowSeconds), 32)
-    .storeUint(BigInt(params.timing.observationSeconds), 32)
-    .storeUint(BigInt(params.timing.candleCount), 8)
-    .storeUint(BigInt(params.timing.minQualifiedCandles), 8)
-    .storeUint(BigInt(params.timing.abortTimeoutSeconds), 32)
-    .storeUint(BigInt(params.timing.vestingSeconds), 32)
-    .endCell();
+  const configCell = cellFromBits(
+    addrBits(MAINNET_ROLES.keeper) + addrBits(MAINNET_ROLES.roundOpener) + addrBits(masterAddr),
+    [econCell, timingCell, codesCell],
+  );
 
-  const codesCell = beginCell()
-    .storeRef(walletCode)
-    .storeRef(ticketCode)
-    .endCell();
+  // ProtocolAux: rewardFundedRaw(128) + teamFundedRaw(128) + treasury(267) + nextPayoutId(32)
+  // + pendingRoleUpdate(null->0) + inFlightPayouts(empty->0) + failedPayouts(empty->0)
+  const auxCell = cellFromBits(
+    uintBits(0n, 128) +
+      uintBits(0n, 128) +
+      addrBits(MAINNET_ROLES.treasury) +
+      uintBits(0n, 32) +
+      '0' +
+      '0' +
+      '0',
+  );
 
-  const configCell = beginCell()
-    .storeAddress(keeperAddr)
-    .storeAddress(openerAddr)
-    .storeAddress(masterAddr)
-    .storeRef(econCell)
-    .storeRef(timingCell)
-    .storeRef(codesCell)
-    .endCell();
+  const controllerData = cellFromBits(
+    '0' + // rounds: empty map
+      uintBits(0n, 32) + // currentRoundId
+      uintBits(0n, 32) + // successCount
+      uintBits(0n, 128) + // poolRemainingRaw (real top-up credits on-chain)
+      uintBits(0n, 128) + // carryRaw
+      uintBits(0n, 128) + // teamPoolRemainingRaw
+      uintBits(0n, 128) + // teamCarryRaw
+      uintBits(0n, 64) + // lastSuccessAt
+      uintBits(0n, 64) + // endAt
+      uintBits(0n, 128) + // pendingTeamReleaseRaw
+      uintBits(0n, 128), // pendingBurnRaw
+    [configCell, auxCell],
+  );
 
-  const controllerData = beginCell()
-    .storeRef(configCell)
-    .storeBit(0) // rounds: empty map<uint32, RoundData>
-    .storeUint(0n, 32) // currentRoundId
-    .storeUint(0n, 32) // successCount
-    .storeUint(BigInt(params.supply.rewardPoolRaw), 128)
-    .storeUint(0n, 128) // carryRaw
-    .storeUint(BigInt(params.supply.teamPoolRaw), 128)
-    .storeUint(0n, 128) // teamCarryRaw
-    .storeUint(0n, 64) // lastSuccessAt
-    .storeUint(0n, 64) // endAt
-    .storeUint(0n, 128) // pendingTeamReleaseRaw
-    .storeUint(0n, 128) // pendingBurnRaw
-    .endCell();
+  const controllerStateInitCell = buildStateInitCell({ code: controllerCode, data: controllerData });
+  const controllerHash = await controllerStateInitCell.hash();
+  const controllerAddr = formatTonAddress(0, controllerHash, { bounceable: true, testOnly: false });
+  const controllerAddrNonBounce = formatTonAddress(0, controllerHash, { bounceable: false, testOnly: false });
+  const controllerAddrRaw = `0:${Buffer.from(controllerHash).toString('hex')}`;
 
-  const controllerStateInitCell = beginCell()
-    .store(storeStateInit({ code: controllerCode, data: controllerData }))
-    .endCell();
-  const controllerAddr = new Address(0, controllerStateInitCell.hash());
+  // 4. Sharded JettonWallet addresses
+  const treasuryJettonWalletAddr = await calcShardedJettonWalletAddress(MAINNET_ROLES.treasury, masterAddr, walletCode);
+  const treasuryJettonWalletParsed = parseTonAddress(treasuryJettonWalletAddr);
+  const treasuryJettonWalletRaw = `0:${Buffer.from(treasuryJettonWalletParsed.hash).toString('hex')}`;
 
-  // 4. 派生两个 sharded JettonWallet 地址（与 JettonMaster.get_wallet_address 逐位一致）
-  const treasuryJettonWalletAddr = calcShardedJettonWalletAddress(treasuryAddr, masterAddr, walletCode);
-  const rcJettonWalletAddr = calcShardedJettonWalletAddress(controllerAddr, masterAddr, walletCode);
+  const rcJettonWalletAddr = await calcShardedJettonWalletAddress(controllerAddr, masterAddr, walletCode);
+  const rcJettonWalletParsed = parseTonAddress(rcJettonWalletAddr);
+  const rcJettonWalletRaw = `0:${Buffer.from(rcJettonWalletParsed.hash).toString('hex')}`;
 
-  // 5. 构造 5 笔交易载荷 BOC
-  const topUpTonsBody = beginCell().storeUint(0xd372158c, 32).endCell();
+  // 5. 5 step payloads
+  const topUpTonsBody = cellFromBits(uintBits(0xd372158c, 32));
 
-  const mintOnceBody = beginCell()
-    .storeUint(0x00000015, 32)                         // MintOnce
-    .storeUint(1n, 64)                                 // queryId
-    .storeAddress(treasuryAddr)                        // recipient
-    .storeCoins(BigInt(STEP_AMOUNTS.mintForwardNano))  // tonAmount (0.15 GRAM)
-    .storeCoins(BigInt(params.supply.totalSupplyRaw))  // jettonAmount (10B A9)
-    .storeCoins(BigInt(STEP_AMOUNTS.mintMsgTotalNano)) // totalTonAmount (0.20 GRAM)
-    .storeUint(0, 1)                                   // inline empty forwardPayload
-    .endCell();
+  const mintOnceBody = cellFromBits(
+    uintBits(0x00000015, 32) +
+      uintBits(1n, 64) +
+      addrBits(MAINNET_ROLES.treasury) +
+      coinsBits(STEP_AMOUNTS.mintForwardNano) +
+      coinsBits(params.supply.totalSupplyRaw) +
+      coinsBits(STEP_AMOUNTS.mintMsgTotalNano) +
+      '0',
+  );
 
-  const dropAdminBody = beginCell()
-    .storeUint(0x7431f221, 32) // DropMinterAdmin
-    .storeUint(2n, 64)         // queryId
-    .endCell();
+  const dropAdminBody = cellFromBits(uintBits(0x7431f221, 32) + uintBits(2n, 64));
 
-  const fundRcBody = beginCell()
-    .storeUint(0x0f8a7ea5, 32)                         // OP_JETTON_TRANSFER (AskToTransfer)
-    .storeUint(3n, 64)                                 // queryId
-    .storeCoins(BigInt(params.supply.rcFundingRaw))    // 8,200,000,000 A9
-    .storeAddress(controllerAddr)                      // transferRecipient = RoundController
-    .storeAddress(treasuryAddr)                        // sendExcessesTo = treasury
-    .storeMaybeRef(null)                               // customPayload = null
-    .storeCoins(0n)                                    // forwardTonAmount = 0
-    .storeUint(0, 1)                                   // inline empty forwardPayload
-    .endCell();
+  const topUpPoolPayload = cellFromBits(
+    uintBits(0x52540011, 32) +
+      uintBits(params.supply.rewardPoolRaw, 128) +
+      uintBits(params.supply.teamPoolRaw, 128),
+  );
+
+  const fundRcBody = cellFromBits(
+    uintBits(0x0f8a7ea5, 32) +
+      uintBits(3n, 64) +
+      coinsBits(params.supply.rcFundingRaw) +
+      addrBits(controllerAddr) +
+      addrBits(MAINNET_ROLES.treasury) +
+      '0' +
+      coinsBits(150_000_000n) + // forwardTonAmount = 0.15 GRAM for TransferNotification
+      '1', // forwardPayload in ref
+    [topUpPoolPayload],
+  );
 
   const bundle = {
-    protocolVersion: '17.0.0',
+    protocolVersion: '17.3.0',
     network: 'mainnet',
     chainId: '-239',
     metadataUri: METADATA_URI,
@@ -211,20 +249,20 @@ function main() {
     timing: params.timing,
     supply: params.supply,
     contracts: {
-      jettonMaster: masterAddr.toString({ bounceable: true, testOnly: false }),
-      jettonMasterRaw: masterAddr.toRawString(),
-      roundController: controllerAddr.toString({ bounceable: true, testOnly: false }),
-      roundControllerRaw: controllerAddr.toRawString(),
-      treasuryJettonWallet: treasuryJettonWalletAddr.toString({ bounceable: true, testOnly: false }),
-      treasuryJettonWalletRaw: treasuryJettonWalletAddr.toRawString(),
-      rcJettonWallet: rcJettonWalletAddr.toString({ bounceable: true, testOnly: false }),
-      rcJettonWalletRaw: rcJettonWalletAddr.toRawString(),
+      jettonMaster: masterAddr,
+      jettonMasterRaw: masterAddrRaw,
+      roundController: controllerAddr,
+      roundControllerRaw: controllerAddrRaw,
+      treasuryJettonWallet: treasuryJettonWalletAddr,
+      treasuryJettonWalletRaw: treasuryJettonWalletRaw,
+      rcJettonWallet: rcJettonWalletAddr,
+      rcJettonWalletRaw: rcJettonWalletRaw,
     },
     budgetPlan: {
       deployerRecommendedGram: '1.10',
-      treasuryRecommendedGram: '0.70',
-      totalRecommendedGram: '1.80',
-      estimatedNetSpendGram: '~1.15',
+      treasuryRecommendedGram: '0.90',
+      totalRecommendedGram: '2.00',
+      estimatedNetSpendGram: '~1.25',
     },
     steps: [
       {
@@ -235,12 +273,12 @@ function main() {
         signerAddress: MAINNET_ROLES.deployer,
         amountGram: '0.20',
         message: {
-          address: masterAddr.toString({ bounceable: false, testOnly: false }),
+          address: masterAddrNonBounce,
           amount: STEP_AMOUNTS.deployMasterNano,
-          stateInit: masterStateInitCell.toBoc().toString('base64'),
-          payload: topUpTonsBody.toBoc().toString('base64'),
+          stateInit: await toStdBocB64(masterStateInitCell),
+          payload: await toStdBocB64(topUpTonsBody),
         },
-        description: '使用部署钱包 (UQBq...wbX) 部署标准 TEP-74 JettonMaster，初始管理员指向金库钱包，元数据永久指向 https://app.a9.lat/a9.json。',
+        description: '使用部署钱包 (UQBq...wbX) 部署标准 TEP-74 JettonMaster，初始管理员指向金库钱包，元数据指向 https://app.a9.lat/a9.json。',
       },
       {
         step: 2,
@@ -250,65 +288,71 @@ function main() {
         signerAddress: MAINNET_ROLES.treasury,
         amountGram: '0.35',
         message: {
-          address: masterAddr.toString({ bounceable: true, testOnly: false }),
+          address: masterAddr,
           amount: STEP_AMOUNTS.mintTotalNano,
-          payload: mintOnceBody.toBoc().toString('base64'),
+          payload: await toStdBocB64(mintOnceBody),
         },
-        description: '使用金库钱包 (UQCO...W7e) 调用 MintOnce 一次性铸造 100 亿 A9 至金库钱包（Gas 余量自动退回）。',
+        description: '使用金库钱包 (UQCO...W7e) 调用 MintOnce 一次性铸造 10,000,000,000 A9 至金库钱包（Gas 余量自动退回）。',
       },
       {
         step: 3,
         id: 'drop-minter-admin',
-        title: '第 3 步 · 验明实收 100 亿后永久弃权 (DropMinterAdmin)',
+        title: '第 3 步 · 验明实收 10,000,000,000 A9 后永久弃权 (DropMinterAdmin)',
         signerRole: 'treasury',
         signerAddress: MAINNET_ROLES.treasury,
         amountGram: '0.06',
         message: {
-          address: masterAddr.toString({ bounceable: true, testOnly: false }),
+          address: masterAddr,
           amount: STEP_AMOUNTS.dropAdminNano,
-          payload: dropAdminBody.toBoc().toString('base64'),
+          payload: await toStdBocB64(dropAdminBody),
         },
-        description: '控制台先自动核验金库 JettonWallet 实收 10,000,000,000 A9，再由金库钱包永久销毁铸币管理员权限（admin_address = addr_none，永不可增发）。',
+        description: '验明金库 JettonWallet 实收 10,000,000,000 A9 后，由金库钱包永久销毁铸币管理员权限（admin_address = addr_none）。',
       },
       {
         step: 4,
         id: 'deploy-round-controller',
-        title: '第 4 步 · 部署主控合约 (RoundController v17.0)',
+        title: '第 4 步 · 部署主控合约 (RoundController v17.3)',
         signerRole: 'deployer',
         signerAddress: MAINNET_ROLES.deployer,
         amountGram: '0.70',
         message: {
-          address: controllerAddr.toString({ bounceable: false, testOnly: false }),
+          address: controllerAddrNonBounce,
           amount: STEP_AMOUNTS.deployRcNano,
-          stateInit: controllerStateInitCell.toBoc().toString('base64'),
-          payload: topUpTonsBody.toBoc().toString('base64'),
+          stateInit: await toStdBocB64(controllerStateInitCell),
+          payload: await toStdBocB64(topUpTonsBody),
         },
-        description: '使用部署钱包 (UQBq...wbX) 部署 v17.0 涨价解锁 RoundController（24H 锁仓/头矿 6H 5% 止损/12H 冲价/14 天逐秒解锁/3 折急提）。',
+        description: '使用部署钱包 (UQBq...wbX) 部署 v17.3 涨价解锁 RoundController（含出账恢复队列、团队池 10% 同步递减、锁仓期急停与两步角色交接）。',
       },
       {
         step: 5,
         id: 'fund-rc-82b',
-        title: '第 5 步 · 向主控合约注资 8,200,000,000 A9 奖池与团队池',
+        title: '第 5 步 · 向主控合约实收注资 8,200,000,000 A9（7,000,000,000 用户池 + 1,200,000,000 团队池）',
         signerRole: 'treasury',
         signerAddress: MAINNET_ROLES.treasury,
-        amountGram: '0.20',
+        amountGram: '0.40',
         message: {
-          address: treasuryJettonWalletAddr.toString({ bounceable: true, testOnly: false }),
+          address: treasuryJettonWalletAddr,
           amount: STEP_AMOUNTS.fundRcNano,
-          payload: fundRcBody.toBoc().toString('base64'),
+          payload: await toStdBocB64(fundRcBody),
         },
-        description: '使用金库钱包 (UQCO...W7e) 将 82 亿 A9（70 亿奖池 + 12 亿团队池）划入 RoundController；剩余 18 亿 A9 留在你手机金库冷存。',
+        description: '使用金库钱包 (UQCO...W7e) 经 OP_TOP_UP_POOL 向 RoundController 实收记账注资 8,200,000,000 A9；剩余 1,800,000,000 A9 留在金库冷存。',
       },
     ],
   };
 
   mkdirSync(OUT_DIR, { recursive: true });
-  writeFileSync(OUT_FILE, JSON.stringify(bundle, null, 2) + '\n', 'utf8');
+  const content = JSON.stringify(bundle, null, 2) + '\n';
+  writeFileSync(OUT_FILE, content, 'utf8');
+  const sha256 = createHash('sha256').update(content, 'utf8').digest('hex');
   console.log('Generated verified bundle draft:', OUT_FILE);
+  console.log('  bundleSha256         =', sha256);
   console.log('  JettonMaster         =', bundle.contracts.jettonMaster);
   console.log('  RoundController      =', bundle.contracts.roundController);
   console.log('  TreasuryJettonWallet =', bundle.contracts.treasuryJettonWallet);
   console.log('  RcJettonWallet       =', bundle.contracts.rcJettonWallet);
 }
 
-main();
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

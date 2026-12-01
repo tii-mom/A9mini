@@ -1,15 +1,16 @@
-// A9 协议 v17.0 — 涨价解锁（Price-Unlock）极简主控合约
-// 严格 O(1) 状态、零待决字典、32 位无限轮次、全员 1:1 分奖（单轮封顶 5x）、
+// A9 协议 v17.3 — 涨价解锁（Price-Unlock）加固主控合约
+// 严格零待决奖励字典、32 位无限轮次、全员 1:1 分奖（单轮封顶 5x）、
 // 24H 锁仓（头矿前 6H 享 5% 轻止损 / 之后 10% 止损）→ 封盘禁进禁出 → 12H 冲价（>= 8/12 达标）、
-// 锁仓期提前解押（退 85% 烧 15%）、通关 20% 秒提 + 14 天逐秒解锁 + 3 折急提（7 折销毁）
+// 锁仓期提前解押（退 85% 烧 15%）、通关 20% 秒提 + 14 天逐秒解锁 + 3 折急提（7 折销毁）、
+// 用户出账追踪恢复、低 Gas 无效入金入账可领、团队/用户池 10% 同步递减、两步角色交接与锁仓期急停护栏
 import "@stdlib/gas-payments"
 import "types"
 import "jetton/storage"
 
 contract RoundController {
     author: "A9 Protocol"
-    version: "17.0.0"
-    description: "Minimalist A9 v17.0 Price-Unlock RoundController with 6H 5% stop-loss, lock-only early exit, and 14D vesting with 30% instant cashout."
+    version: "17.3.0"
+    description: "Hardened A9 v17.3 Price-Unlock RoundController with bounce payout recovery, synchronized 10% team decay, lock-only emergency abort, and two-step role handoff."
     storage: Storage
     incomingMessages: ControllerMessage
 }
@@ -18,7 +19,14 @@ type ControllerMessage =
     | OpenRound
     | SettleRound
     | AbortRound
+    | CancelEmptyRound
+    | EmergencyAbortRound
+    | ProposeRoleUpdate
+    | AcceptRoleUpdate
+    | ExecuteRoleUpdate
+    | CancelRoleUpdate
     | RetrySettlePayouts
+    | RetryUserPayout
     | TransferNotification
     | TicketClaimReq
     | TicketEarlyExitReq
@@ -26,7 +34,7 @@ type ControllerMessage =
     | TopUpTons
 
 // ===========================================================================
-// 基础工具函数
+// 基础工具与出账余额守卫
 // ===========================================================================
 fun now64(): uint64 { return blockchain.now() as uint64; }
 
@@ -42,12 +50,30 @@ fun emitEvent<T>(body: T) {
     createExternalLogMessage({ dest: createAddressNone(), body }).send(SEND_MODE_REGULAR);
 }
 
-/** 补齐历史存储欠费并保底 RC_MIN_BALANCE，安全留存主控原有 GRAM 余额。 */
-fun reserveRcBalance(inboundTon: coins) {
+/** 计算扣减原余额与存储欠费后的保留目标值。 */
+fun calcReserveTarget(inboundTon: coins): int {
     val orig: int = contract.getOriginalBalance() as int;
     val target: int = orig - (inboundTon as int) + (contract.getStorageDuePayment() as int);
     val minBal: int = RC_MIN_BALANCE as int;
-    reserveToncoinsOnBalance((target > minBal ? target : minBal) as coins, RESERVE_MODE_AT_MOST);
+    return target > minBal ? target : minBal;
+}
+
+/** 补齐历史存储欠费并保底 RC_MIN_BALANCE，安全留存主控原有 GRAM 余额。 */
+fun reserveRcBalance(inboundTon: coins) {
+    reserveToncoinsOnBalance(calcReserveTarget(inboundTon) as coins, RESERVE_MODE_AT_MOST);
+}
+
+/** 计算完成保留后本次交易可用于支付计算、转发与出账消息的净可用 GRAM。 */
+fun availableForOutbound(inboundTon: coins): int {
+    val orig: int = contract.getOriginalBalance() as int;
+    val reserveTarget: int = calcReserveTarget(inboundTon);
+    val cappedReserve: int = orig < reserveTarget ? orig : reserveTarget;
+    return orig - cappedReserve;
+}
+
+/** 在修改凭证或池状态前确认净可用 GRAM 足以覆盖必要出账，从源头避免半成功 bounce。 */
+fun assertAvailableForOutbound(inboundTon: coins, minRequired: coins) {
+    assert (availableForOutbound(inboundTon) >= (minRequired as int)) throw Errors.NotEnoughValue;
 }
 
 fun buildJettonTransfer(queryId: uint64, amount: coins, recipient: address, excessTo: address): cell {
@@ -82,6 +108,19 @@ fun sendJettonFromBalance(wallet: address, body: cell) {
     }).send(SEND_MODE_PAY_FEES_SEPARATELY | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
 }
 
+fun returnExcessTo(dest: address, inboundTon: coins, queryId: uint64) {
+    if (availableForOutbound(inboundTon) <= (ton("0.01") as int)) {
+        return;
+    }
+    reserveRcBalance(inboundTon);
+    createMessage({
+        bounce: BounceMode.NoBounce,
+        value: 0,
+        dest,
+        body: ReturnExcessesIgnore { queryId },
+    }).send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_IGNORE_ERRORS);
+}
+
 fun unwrapPayload(raw: slice): slice {
     var p = raw;
     if (p.remainingBitsCount() >= 1) {
@@ -92,10 +131,30 @@ fun unwrapPayload(raw: slice): slice {
     return p;
 }
 
+/** 清理用户自定义 queryId，确保不与内部系统标签前缀发生碰撞。 */
 fun safeUserQid(queryId: uint64): uint64 {
-    return (queryId & TEAM_QID_MASK) == TEAM_QID_PREFIX
-        ? (queryId ^ TEAM_QID_PREFIX)
-        : queryId;
+    val prefix = queryId & QID_PREFIX_MASK;
+    if (prefix == TEAM_QID_PREFIX || prefix == USER_PAYOUT_QID_PREFIX) {
+        return queryId ^ QID_XOR_SAFE;
+    }
+    return queryId;
+}
+
+/** 分配非零自增用户出账追踪编号。 */
+fun nextUserPayoutId(aux: ProtocolAux): (ProtocolAux, uint32) {
+    var nextId: uint32 = aux.nextPayoutId + 1;
+    if (nextId == 0) {
+        nextId = 1;
+    }
+    var updated = aux;
+    updated.nextPayoutId = nextId;
+    return (updated, nextId);
+}
+
+fun isValidRoleAddress(addr: address, rc: address, rcWallet: address, jettonMaster: address): bool {
+    if (addr.getWorkchain() != BASECHAIN) { return false; }
+    if (addr == rc || addr == rcWallet || addr == jettonMaster) { return false; }
+    return true;
 }
 
 /** 计算 80% 锁仓奖金在当前时刻的按秒线性解锁额度（主网 14 天匀速释放，永久累计不倒扣）。 */
@@ -108,7 +167,7 @@ fun unlockedLocked(timing: ProtocolTiming, rd: RoundData, locked: uint128, now: 
 }
 
 // ===========================================================================
-// Bounce 回滚恢复处理器
+// Bounce 回滚与用户出账失败队列处理器
 // ===========================================================================
 fun onBouncedMessage(in: InMessageBounced) {
     in.bouncedBody.skipBouncedPrefix();
@@ -144,7 +203,7 @@ fun onBouncedMessage(in: InMessageBounced) {
         return;
     }
 
-    // 2. 来自主控自身 JettonWallet 的转账/销毁 bounce：记录至 O(1) 待重试余额或发射审计事件
+    // 2. 来自主控自身 JettonWallet 的转账/销毁 bounce：记录至滞留重试余额或用户可领失败队列
     var s = Storage.load();
     val cfg = s.config.load();
     if (in.senderAddress != ownWallet(cfg)) {
@@ -165,14 +224,58 @@ fun onBouncedMessage(in: InMessageBounced) {
         val qid = in.bouncedBody.loadUint(64) as uint64;
         val amt = in.bouncedBody.loadCoins() as uint128;
         if (amt > 0) {
-            if ((qid & TEAM_QID_MASK) == TEAM_QID_PREFIX) {
+            val prefix = qid & QID_PREFIX_MASK;
+            if (prefix == TEAM_QID_PREFIX) {
                 s.pendingTeamReleaseRaw += amt;
                 s.save();
+            } else if (prefix == USER_PAYOUT_QID_PREFIX) {
+                val payoutId = (qid & 0xFFFFFFFF) as uint32;
+                var aux = s.aux.load();
+                val recFound = aux.inFlightPayouts.get(payoutId);
+                if (recFound.isFound) {
+                    val rec = recFound.loadValue();
+                    aux.inFlightPayouts.delete(payoutId);
+                    aux.failedPayouts.set(payoutId, { recipient: rec.recipient, amountRaw: amt });
+                    s.aux = aux.toCell();
+                    s.save();
+                    emitEvent(EvUserPayoutQueued {
+                        payoutId,
+                        recipient: rec.recipient,
+                        amountRaw: amt,
+                        reason: PAYOUT_QUEUE_REASON_BOUNCE,
+                    });
+                } else {
+                    emitEvent(EvClaimPayoutBounced { queryId: qid, amountRaw: amt });
+                }
             } else {
                 emitEvent(EvClaimPayoutBounced { queryId: qid, amountRaw: amt });
             }
         }
     }
+}
+
+/** 处理 Jetton 转账余量返还：仅校验匹配收款人 JettonWallet 的 ReturnExcesses 才清除在途记录。 */
+fun handleReturnExcesses(sender: address, msg: ReturnExcessesIgnore, inboundTon: coins) {
+    if ((msg.queryId & QID_PREFIX_MASK) != USER_PAYOUT_QID_PREFIX) {
+        return;
+    }
+    var s = Storage.load();
+    var aux = s.aux.load();
+    val payoutId = (msg.queryId & 0xFFFFFFFF) as uint32;
+    val recFound = aux.inFlightPayouts.get(payoutId);
+    if (!recFound.isFound) {
+        return;
+    }
+    val rec = recFound.loadValue();
+    val cfg = s.config.load();
+    val expectedSender = calcAddressOfJettonWallet(rec.recipient, cfg.jettonMaster, cfg.codes.load().jettonWalletCode);
+    if (sender != expectedSender) {
+        return;
+    }
+    aux.inFlightPayouts.delete(payoutId);
+    s.aux = aux.toCell();
+    s.save();
+    returnExcessTo(rec.recipient, inboundTon, msg.queryId);
 }
 
 // ===========================================================================
@@ -182,14 +285,21 @@ fun onInternalMessage(in: InMessage) {
     if (in.body.isEmpty()) { return; }
     val msg = lazy ControllerMessage.fromSlice(in.body);
     match (msg) {
-        OpenRound => handleOpenRound(in.senderAddress, msg),
+        OpenRound => handleOpenRound(in.senderAddress, msg, in.valueCoins),
         SettleRound => handleSettleRound(in.senderAddress, msg, in.valueCoins),
-        AbortRound => handleAbortRound(),
+        AbortRound => handleAbortRound(in.senderAddress, 0, msg.queryId, in.valueCoins),
+        CancelEmptyRound => handleAbortRound(in.senderAddress, OP_CANCEL_EMPTY_ROUND, msg.queryId, in.valueCoins),
+        EmergencyAbortRound => handleAbortRound(in.senderAddress, OP_EMERGENCY_ABORT_ROUND, msg.queryId, in.valueCoins),
+        ProposeRoleUpdate => proposeRoles(in.senderAddress, msg, in.valueCoins),
+        AcceptRoleUpdate => acceptRoles(in.senderAddress, msg, in.valueCoins),
+        ExecuteRoleUpdate => finishRoles(in.senderAddress, true, msg.queryId, in.valueCoins),
+        CancelRoleUpdate => finishRoles(in.senderAddress, false, msg.queryId, in.valueCoins),
         RetrySettlePayouts => handleRetrySettlePayouts(msg.queryId, in.valueCoins),
+        RetryUserPayout => handleRetryUserPayout(msg, in.valueCoins),
         TransferNotification => handleDeposit(in.senderAddress, msg, in.valueCoins),
         TicketClaimReq => handleTicketClaim(in.senderAddress, msg, in.valueCoins),
         TicketEarlyExitReq => handleEarlyExit(in.senderAddress, msg, in.valueCoins),
-        ReturnExcessesIgnore => {},
+        ReturnExcessesIgnore => handleReturnExcesses(in.senderAddress, msg, in.valueCoins),
         TopUpTons => {},
         else => throw Errors.UnknownMessage,
     }
@@ -198,7 +308,11 @@ fun onInternalMessage(in: InMessage) {
 // ===========================================================================
 // 1. 开启新一轮 (OpenRound — 走廊 [1.30x, 2.00x])
 // ===========================================================================
-fun handleOpenRound(sender: address, msg: OpenRound) {
+fun rewardBudgetParts(s: Storage): (uint128, uint128) {
+    return ((s.poolRemainingRaw / 10) as uint128, s.carryRaw);
+}
+
+fun handleOpenRound(sender: address, msg: OpenRound, inboundTon: coins) {
     var s = Storage.load();
     val cfg = s.config.load();
     assert (sender == cfg.roundOpener) throw Errors.Unauthorized;
@@ -220,8 +334,8 @@ fun handleOpenRound(sender: address, msg: OpenRound) {
         msg.targetPriceUsdE8 <= mulDiv(basePrice, 2, 1)
     ) throw Errors.BadTargetPrice;
 
-    val baseReward = s.poolRemainingRaw < econ.roundRewardRaw ? s.poolRemainingRaw : econ.roundRewardRaw;
-    val budget = baseReward + s.carryRaw;
+    val (baseReward, carryUsed) = rewardBudgetParts(s);
+    val budget = baseReward + carryUsed;
     assert (budget > 0) throw Errors.ProtocolEnded;
     s.poolRemainingRaw -= baseReward;
     s.carryRaw = 0;
@@ -240,7 +354,7 @@ fun handleOpenRound(sender: address, msg: OpenRound) {
         earlyStakeRaw: 0,
         rewardBudgetRaw: budget,
         qualifiedCandles: 0,
-        meta: emptyMeta().toCell(),
+        meta: initialRoundMeta(baseReward).toCell(),
     });
     s.save();
 
@@ -252,23 +366,51 @@ fun handleOpenRound(sender: address, msg: OpenRound) {
         stakeOpenAt: now,
         stakeCloseAt: closeAt,
     });
+    returnExcessTo(sender, inboundTon, msg.queryId);
 }
 
 // ===========================================================================
-// 2. 质押入金与无效入金即时退回 (TransferNotification)
+// 2. 质押入金、分阶段直充与低 Gas 无效入金退回/可领恢复 (TransferNotification)
 // ===========================================================================
-fun refundInvalidDeposit(wallet: address, initiator: address?, amount: coins, inboundTon: coins, queryId: uint64) {
-    if (initiator == null || initiator!.getWorkchain() != BASECHAIN || inboundTon < MIN_REFUND_VALUE) {
+fun refundInvalidDeposit(
+    sOrig: Storage,
+    wallet: address,
+    initiator: address?,
+    amount: coins,
+    inboundTon: coins,
+    queryId: uint64,
+) {
+    if (initiator == null || initiator!.getWorkchain() != BASECHAIN) {
         return;
     }
-    reserveRcBalance(inboundTon);
-    emitEvent(EvDepositRefunded { recipient: initiator!, amountRaw: amount as uint128 });
-    createMessage({
-        bounce: BounceMode.NoBounce,
-        value: 0,
-        dest: wallet,
-        body: buildJettonTransfer(queryId, amount, initiator!, initiator!),
-    }).send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_IGNORE_ERRORS);
+    if (inboundTon >= MIN_REFUND_VALUE && availableForOutbound(inboundTon) >= (MIN_REFUND_VALUE as int)) {
+        reserveRcBalance(inboundTon);
+        emitEvent(EvDepositRefunded { recipient: initiator!, amountRaw: amount as uint128 });
+        createMessage({
+            bounce: BounceMode.NoBounce,
+            value: 0,
+            dest: wallet,
+            body: buildJettonTransfer(safeUserQid(queryId), amount, initiator!, initiator!),
+        }).send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_IGNORE_ERRORS);
+        return;
+    }
+    val rawAmt = amount as uint128;
+    if (rawAmt < MIN_RECOVERABLE_DEPOSIT_RAW) {
+        return;
+    }
+    var s = sOrig;
+    var aux = s.aux.load();
+    var payoutId: uint32 = 0;
+    (aux, payoutId) = nextUserPayoutId(aux);
+    aux.failedPayouts.set(payoutId, { recipient: initiator!, amountRaw: rawAmt });
+    s.aux = aux.toCell();
+    s.save();
+    emitEvent(EvUserPayoutQueued {
+        payoutId,
+        recipient: initiator!,
+        amountRaw: rawAmt,
+        reason: PAYOUT_QUEUE_REASON_LOW_GAS_DEPOSIT,
+    });
 }
 
 fun handleDeposit(sender: address, msg: TransferNotification, inboundTon: coins) {
@@ -281,8 +423,33 @@ fun handleDeposit(sender: address, msg: TransferNotification, inboundTon: coins)
     if (amount == 0) { return; }
 
     var p = unwrapPayload(msg.forwardPayload);
+    if (p.remainingBitsCount() >= 32 && p.preloadUint(32) == OP_TOP_UP_POOL) {
+        var aux = s.aux.load();
+        val funder = msg.transferInitiator;
+        if (funder != null && (funder == cfg.roundOpener || funder == aux.treasury) && s.endAt == 0 &&
+            p.remainingBitsCount() == 288 && p.remainingRefsCount() == 0) {
+            p.skipBits(32);
+            val rewardAddRaw = p.loadUint(128) as uint128;
+            val teamAddRaw = p.loadUint(128) as uint128;
+            val rewardFunded = aux.rewardFundedRaw + rewardAddRaw;
+            val teamFunded = aux.teamFundedRaw + teamAddRaw;
+            if (rewardAddRaw + teamAddRaw == amount && rewardFunded <= REWARD_POOL_LIMIT_RAW && teamFunded <= TEAM_POOL_LIMIT_RAW) {
+                aux.rewardFundedRaw = rewardFunded;
+                aux.teamFundedRaw = teamFunded;
+                s.aux = aux.toCell();
+                s.poolRemainingRaw += rewardAddRaw;
+                s.teamPoolRemainingRaw += teamAddRaw;
+                s.save();
+                emitEvent(EvPoolToppedUp { rewardAddRaw, teamAddRaw });
+                returnExcessTo(funder!, inboundTon, msg.queryId);
+                return;
+            }
+        }
+        refundInvalidDeposit(s, wallet, msg.transferInitiator, msg.jettonAmount, inboundTon, msg.queryId);
+        return;
+    }
     if (p.remainingBitsCount() < 64 || (p.loadUint(32) as uint32) != OP_STAKE_DEPOSIT) {
-        refundInvalidDeposit(wallet, msg.transferInitiator, msg.jettonAmount, inboundTon, msg.queryId);
+        refundInvalidDeposit(s, wallet, msg.transferInitiator, msg.jettonAmount, inboundTon, msg.queryId);
         return;
     }
     val roundId = p.loadUint(32) as uint32;
@@ -305,11 +472,16 @@ fun handleDeposit(sender: address, msg: TransferNotification, inboundTon: coins)
     val econ = cfg.econ.load();
     val timing = cfg.timing.load();
     val now = now64();
-    val validOwner = payloadValid && owner != null && owner!.getWorkchain() == BASECHAIN;
+    val validOwner = payloadValid && owner != null &&
+        owner!.getWorkchain() == BASECHAIN &&
+        owner! != contract.getAddress() &&
+        owner! != wallet &&
+        owner! != cfg.jettonMaster;
 
-    // 单笔入金 <= uint64 最大值（184 亿 A9 > 100 亿总供应量），保障 TicketAddStake bounce 精确回传
+    // 单笔入金 <= uint64 最大值，且净可用 GRAM 足额到达凭证合约，防 TicketAddStake 因欠费 bounce 吞币
     val fitsU64 = (amount as int) <= 0xFFFFFFFFFFFFFFFF;
-    if (validOwner && fitsU64 && s.currentRoundId > 0 && roundId == s.currentRoundId && amount >= econ.minStakeRaw && inboundTon >= MIN_DEPOSIT_VALUE) {
+    val gasOk = inboundTon >= MIN_DEPOSIT_VALUE && availableForOutbound(inboundTon) >= (ton("0.08") as int);
+    if (validOwner && fitsU64 && gasOk && s.currentRoundId > 0 && roundId == s.currentRoundId && amount >= econ.minStakeRaw) {
         var rd = s.rounds.get(roundId).loadValue();
         if (rd.status == STATUS_ACTIVE && now >= rd.stakeOpenAt && now < rd.stakeCloseAt) {
             val isEarly = now < rd.stakeOpenAt + (timing.earlyWindowSeconds as uint64);
@@ -335,7 +507,7 @@ fun handleDeposit(sender: address, msg: TransferNotification, inboundTon: coins)
         }
     }
 
-    refundInvalidDeposit(wallet, msg.transferInitiator, msg.jettonAmount, inboundTon, msg.queryId);
+    refundInvalidDeposit(s, wallet, msg.transferInitiator, msg.jettonAmount, inboundTon, msg.queryId);
 }
 
 // ===========================================================================
@@ -343,6 +515,7 @@ fun handleDeposit(sender: address, msg: TransferNotification, inboundTon: coins)
 // ===========================================================================
 fun handleEarlyExit(sender: address, msg: TicketEarlyExitReq, inboundTon: coins) {
     assert (inboundTon >= MIN_RC_DUAL_CLAIM_VALUE) throw Errors.NotEnoughValue;
+    assertAvailableForOutbound(inboundTon, MIN_RC_DUAL_CLAIM_VALUE);
     var s = Storage.load();
     val cfg = s.config.load();
     assert (sender == calcTicketAddress(contract.getAddress(), msg.owner, msg.roundId, cfg.codes.load().ticketCode)) throw Errors.NotTicket;
@@ -363,12 +536,20 @@ fun handleEarlyExit(sender: address, msg: TicketEarlyExitReq, inboundTon: coins)
     if (meta.stakeCount > 0) { meta.stakeCount -= 1; }
     rd.meta = meta.toCell();
     s.rounds.set(msg.roundId, rd);
-    s.save();
 
     val refundRaw = mulDiv(totalAmt, BPS - EARLY_EXIT_BURN_BPS, BPS);
     val burnRaw = totalAmt - refundRaw;
     val safeQid = safeUserQid(msg.queryId);
     val wallet = ownWallet(cfg);
+
+    var aux = s.aux.load();
+    var payoutId: uint32 = 0;
+    if (refundRaw > 0) {
+        (aux, payoutId) = nextUserPayoutId(aux);
+        aux.inFlightPayouts.set(payoutId, { recipient: msg.owner, amountRaw: refundRaw });
+        s.aux = aux.toCell();
+    }
+    s.save();
 
     reserveRcBalance(inboundTon);
     emitEvent(EvEarlyExited {
@@ -398,16 +579,26 @@ fun handleEarlyExit(sender: address, msg: TicketEarlyExitReq, inboundTon: coins)
         sendJettonFromBalance(wallet, buildJettonBurn(safeQid, burnRaw as coins, msg.owner));
     }
 
-    createMessage({
-        bounce: BounceMode.Only256BitsOfBody,
-        value: 0,
-        dest: wallet,
-        body: buildJettonTransfer(safeQid, refundRaw as coins, msg.owner, msg.owner),
-    }).send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
+    if (refundRaw > 0) {
+        val trackedQid = USER_PAYOUT_QID_PREFIX | (payoutId as uint64);
+        createMessage({
+            bounce: BounceMode.Only256BitsOfBody,
+            value: 0,
+            dest: wallet,
+            body: buildJettonTransfer(trackedQid, refundRaw as coins, msg.owner, contract.getAddress()),
+        }).send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
+    } else {
+        createMessage({
+            bounce: BounceMode.NoBounce,
+            value: 0,
+            dest: msg.owner,
+            body: ReturnExcessesIgnore { queryId: msg.queryId },
+        }).send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_IGNORE_ERRORS);
+    }
 }
 
 // ===========================================================================
-// 4. 单笔结算轮次 (SettleRound — 通关 5x 封顶；失败头矿烧 5% / 普通烧 10% + 烧半池)
+// 4. 单笔结算轮次 (SettleRound — 团队池 10% 同步递减；空轮原路退回；终局置 endAt)
 // ===========================================================================
 fun handleSettleRound(sender: address, msg: SettleRound, inboundTon: coins) {
     assert (inboundTon >= MIN_SETTLE_VALUE) throw Errors.NotEnoughValue;
@@ -420,13 +611,10 @@ fun handleSettleRound(sender: address, msg: SettleRound, inboundTon: coins) {
     assert (rd.status == STATUS_ACTIVE) throw Errors.BadRoundStatus;
 
     val timing = cfg.timing.load();
+    val econ = cfg.econ.load();
     val now = now64();
     assert (now >= rd.stakeCloseAt + (timing.observationSeconds as uint64)) throw Errors.TooEarly;
     assert (msg.qualifiedCandles <= timing.candleCount) throw Errors.BadInput;
-
-    val econ = cfg.econ.load();
-    val teamBase = s.teamPoolRemainingRaw < econ.teamRoundRaw ? s.teamPoolRemainingRaw : econ.teamRoundRaw;
-    s.teamPoolRemainingRaw -= teamBase;
 
     var meta = rd.meta.load();
     meta.candleHash = msg.candleHash;
@@ -437,9 +625,10 @@ fun handleSettleRound(sender: address, msg: SettleRound, inboundTon: coins) {
     var totalBurn: uint128 = 0;
 
     if (rd.totalStakeRaw == 0) {
-        // 无人锁仓的空轮无论达标与否均视为无效轮，奖池与团队额度 100% 滚存，零销毁、不计胜场
-        s.carryRaw += rd.rewardBudgetRaw;
-        s.teamCarryRaw += teamBase;
+        // 无人锁仓的空轮不扣团队池：基础预算退回未划拨用户池，滚存退回 carryRaw，零销毁、不计胜场
+        val baseReward = meta.baseRewardRaw;
+        s.poolRemainingRaw += baseReward;
+        s.carryRaw += (rd.rewardBudgetRaw - baseReward);
         rd.rewardBudgetRaw = 0;
         rd.status = msg.qualifiedCandles >= timing.minQualifiedCandles ? STATUS_SUCCEEDED : STATUS_FAILED;
         rd.meta = meta.toCell();
@@ -449,9 +638,16 @@ fun handleSettleRound(sender: address, msg: SettleRound, inboundTon: coins) {
         val distributable: uint128 = (rd.rewardBudgetRaw as int) < capRaw ? rd.rewardBudgetRaw : (capRaw as uint128);
         s.carryRaw += (rd.rewardBudgetRaw - distributable);
 
+        val isExhausted = s.poolRemainingRaw < MIN_ROUND_REWARD_RAW && s.carryRaw == 0;
+        val teamBase: uint128 = isExhausted ? s.teamPoolRemainingRaw : ((s.teamPoolRemainingRaw / 10) as uint128);
+        s.teamPoolRemainingRaw -= teamBase;
+
         val teamBudget = teamBase + s.teamCarryRaw;
         teamReleased = rd.rewardBudgetRaw > 0 ? mulDiv(teamBudget, distributable, rd.rewardBudgetRaw) : (0 as uint128);
         s.teamCarryRaw = teamBudget - teamReleased;
+        if (isExhausted) {
+            s.endAt = now;
+        }
 
         s.successCount += 1;
         s.lastSuccessAt = now;
@@ -469,8 +665,15 @@ fun handleSettleRound(sender: address, msg: SettleRound, inboundTon: coins) {
         // 向上取整折半销毁奖池与团队结转；锁仓本金按头矿 5% / 普通 10% 精确止损销毁，严格保证退本总额不产生 1 纳币缺口
         val rewardBurn = (rd.rewardBudgetRaw + 1) / 2;
         s.carryRaw += (rd.rewardBudgetRaw - rewardBurn);
-        val teamCarryBurn = (s.teamCarryRaw + 1) / 2;
+
+        val isExhausted = s.poolRemainingRaw < MIN_ROUND_REWARD_RAW && s.carryRaw == 0;
+        val teamBase: uint128 = isExhausted ? s.teamPoolRemainingRaw : ((s.teamPoolRemainingRaw / 10) as uint128);
+        s.teamPoolRemainingRaw -= teamBase;
+        val teamCarryBurn: uint128 = isExhausted ? s.teamCarryRaw : (((s.teamCarryRaw + 1) / 2) as uint128);
         s.teamCarryRaw -= teamCarryBurn;
+        if (isExhausted) {
+            s.endAt = now;
+        }
 
         val lateStake = rd.totalStakeRaw - rd.earlyStakeRaw;
         val earlyRefundMax = mulDiv(rd.earlyStakeRaw, BPS - FAIL_EARLY_BURN_BPS, BPS);
@@ -481,13 +684,6 @@ fun handleSettleRound(sender: address, msg: SettleRound, inboundTon: coins) {
         rd.status = STATUS_FAILED;
         rd.meta = meta.toCell();
         s.rounds.set(msg.roundId, rd);
-    }
-
-    if (s.poolRemainingRaw == 0 && s.carryRaw == 0) {
-        s.endAt = now;
-        totalBurn += s.teamPoolRemainingRaw + s.teamCarryRaw;
-        s.teamPoolRemainingRaw = 0;
-        s.teamCarryRaw = 0;
     }
 
     s.save();
@@ -516,21 +712,33 @@ fun handleSettleRound(sender: address, msg: SettleRound, inboundTon: coins) {
 }
 
 // ===========================================================================
-// 5. 超时中止逃生门 (AbortRound) 与 6. O(1) 滞留出账无许可重试 (RetrySettlePayouts)
+// 5. 安全中止（超时逃生 / 空轮撤销 / 仅限锁仓期的紧急中止）与 6. 无许可重试
 // ===========================================================================
-fun handleAbortRound() {
+fun handleAbortRound(sender: address, op: uint32, queryId: uint64, inboundTon: coins) {
     var s = Storage.load();
+    val cfg = s.config.load();
+    if (op != 0) { assert (sender == cfg.roundOpener) throw Errors.Unauthorized; }
     assert (s.currentRoundId > 0) throw Errors.BadRoundId;
     var rd = s.rounds.get(s.currentRoundId).loadValue();
     assert (rd.status == STATUS_ACTIVE) throw Errors.BadRoundStatus;
 
-    val timing = s.config.load().timing.load();
+    val timing = cfg.timing.load();
     val now = now64();
-    assert (now >= rd.stakeCloseAt + (timing.observationSeconds as uint64) + (timing.abortTimeoutSeconds as uint64)) throw Errors.TooEarly;
+    if (op == 0) {
+        assert (now >= rd.stakeCloseAt + (timing.observationSeconds as uint64) + (timing.abortTimeoutSeconds as uint64)) throw Errors.TooEarly;
+    } else if (op == OP_CANCEL_EMPTY_ROUND) {
+        assert (rd.totalStakeRaw == 0) throw Errors.RoundNotEmpty;
+    } else if (op == OP_EMERGENCY_ABORT_ROUND) {
+        // 严格封死仅允许 24H 锁仓期内急停，进入 12H 冲价观察期后禁止运营方事后反悔
+        assert (now < rd.stakeCloseAt) throw Errors.LockClosed;
+    }
 
     rd.status = STATUS_ABORTED;
     rd.settledAt = now;
-    s.carryRaw += rd.rewardBudgetRaw;
+    // 所有中止路径统一按 baseRewardRaw 原路退回 poolRemainingRaw，差额退回 carryRaw，杜绝重开预算膨胀
+    val baseReward = rd.meta.load().baseRewardRaw;
+    s.poolRemainingRaw += baseReward;
+    s.carryRaw += (rd.rewardBudgetRaw - baseReward);
     s.rounds.set(s.currentRoundId, rd);
     s.save();
 
@@ -545,10 +753,12 @@ fun handleAbortRound() {
         burnedRaw: 0,
         carryAfterRaw: s.carryRaw,
     });
+    returnExcessTo(sender, inboundTon, queryId);
 }
 
 fun handleRetrySettlePayouts(queryId: uint64, inboundTon: coins) {
     assert (inboundTon >= MIN_SETTLE_VALUE) throw Errors.NotEnoughValue;
+    assertAvailableForOutbound(inboundTon, MIN_SETTLE_VALUE);
     var s = Storage.load();
     val teamAmt = s.pendingTeamReleaseRaw;
     val burnAmt = s.pendingBurnRaw;
@@ -571,12 +781,46 @@ fun handleRetrySettlePayouts(queryId: uint64, inboundTon: coins) {
     }
 }
 
+/** 无许可重试失败的用户出账或低 Gas 误转待领资产，原路打回原收款人。 */
+fun handleRetryUserPayout(msg: RetryUserPayout, inboundTon: coins) {
+    assert (inboundTon >= MIN_RETRY_USER_PAYOUT_VALUE) throw Errors.NotEnoughValue;
+    assertAvailableForOutbound(inboundTon, MIN_RETRY_USER_PAYOUT_VALUE);
+    var s = Storage.load();
+    var aux = s.aux.load();
+    val found = aux.failedPayouts.get(msg.payoutId);
+    assert (found.isFound) throw Errors.RecoveryNotFound;
+    val rec = found.loadValue();
+    assert (rec.amountRaw > 0) throw Errors.RecoveryNotFound;
+
+    aux.failedPayouts.delete(msg.payoutId);
+    var newPayoutId: uint32 = 0;
+    (aux, newPayoutId) = nextUserPayoutId(aux);
+    aux.inFlightPayouts.set(newPayoutId, rec);
+    s.aux = aux.toCell();
+    s.save();
+
+    val wallet = ownWallet(s.config.load());
+    val trackedQid = USER_PAYOUT_QID_PREFIX | (newPayoutId as uint64);
+    reserveRcBalance(inboundTon);
+    emitEvent(EvUserPayoutRecovered {
+        payoutId: msg.payoutId,
+        recipient: rec.recipient,
+        amountRaw: rec.amountRaw,
+    });
+    createMessage({
+        bounce: BounceMode.Only256BitsOfBody,
+        value: 0,
+        dest: wallet,
+        body: buildJettonTransfer(trackedQid, rec.amountRaw as coins, rec.recipient, contract.getAddress()),
+    }).send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
+}
+
 // ===========================================================================
 // 7. 凭证领奖 / 自动止损退本 / 3 折急提核销 (TicketClaimReq)
 // ===========================================================================
 fun handleTicketClaim(sender: address, msg: TicketClaimReq, inboundTon: coins) {
     assert (inboundTon >= MIN_RC_CLAIM_VALUE) throw Errors.NotEnoughValue;
-    val s = Storage.load();
+    var s = Storage.load();
     val cfg = s.config.load();
     assert (sender == calcTicketAddress(contract.getAddress(), msg.owner, msg.roundId, cfg.codes.load().ticketCode)) throw Errors.NotTicket;
 
@@ -601,7 +845,7 @@ fun handleTicketClaim(sender: address, msg: TicketClaimReq, inboundTon: coins) {
             val lateRef = mulDiv(msg.lateAmountRaw, BPS - FAIL_LATE_BURN_BPS, BPS);
             payPrincipal = earlyRef + lateRef;
         } else {
-            // 通关或超时异常中止：100% 无损退回本金
+            // 通关或异常中止：100% 无损退回本金
             payPrincipal = totalAmt;
         }
         newPrincipalDone = true;
@@ -645,9 +889,20 @@ fun handleTicketClaim(sender: address, msg: TicketClaimReq, inboundTon: coins) {
 
     val totalPay = payPrincipal + payReward;
     assert (totalPay > 0 || burnLocked > 0) throw Errors.NothingToClaim;
+    val minNeeded: coins = burnLocked > 0 ? MIN_RC_DUAL_CLAIM_VALUE : MIN_RC_CLAIM_VALUE;
+    assertAvailableForOutbound(inboundTon, minNeeded);
 
     val safeClaimQid = safeUserQid(msg.queryId);
     val wallet = ownWallet(cfg);
+
+    var payoutId: uint32 = 0;
+    if (totalPay > 0) {
+        var aux = s.aux.load();
+        (aux, payoutId) = nextUserPayoutId(aux);
+        aux.inFlightPayouts.set(payoutId, { recipient: msg.owner, amountRaw: totalPay });
+        s.aux = aux.toCell();
+        s.save();
+    }
 
     reserveRcBalance(inboundTon);
     emitEvent(EvClaimed {
@@ -686,13 +941,102 @@ fun handleTicketClaim(sender: address, msg: TicketClaimReq, inboundTon: coins) {
     }
 
     if (totalPay > 0) {
+        val trackedQid = USER_PAYOUT_QID_PREFIX | (payoutId as uint64);
         createMessage({
             bounce: BounceMode.Only256BitsOfBody,
             value: 0,
             dest: wallet,
-            body: buildJettonTransfer(safeClaimQid, totalPay as coins, msg.owner, msg.owner),
+            body: buildJettonTransfer(trackedQid, totalPay as coins, msg.owner, contract.getAddress()),
         }).send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_BOUNCE_ON_ACTION_FAIL);
+    } else {
+        createMessage({
+            bounce: BounceMode.NoBounce,
+            value: 0,
+            dest: msg.owner,
+            body: ReturnExcessesIgnore { queryId: msg.queryId },
+        }).send(SEND_MODE_CARRY_ALL_BALANCE | SEND_MODE_IGNORE_ERRORS);
     }
+}
+
+// ===========================================================================
+// 8. 角色时间锁与两步交接治理
+// ===========================================================================
+fun proposeRoles(sender: address, msg: ProposeRoleUpdate, inboundTon: coins) {
+    var s = Storage.load();
+    val cfg = s.config.load();
+    val timing = cfg.timing.load();
+    val rc = contract.getAddress();
+    val wallet = ownWallet(cfg);
+    var aux = s.aux.load();
+
+    assert (sender == cfg.roundOpener) throw Errors.Unauthorized;
+    assert (aux.pendingRoleUpdate == null) throw Errors.UpdateAlreadyPending;
+    assert (timing.roleTimelockSeconds >= MIN_ROLE_TIMELOCK_SECONDS) throw Errors.RoleTimelockTooShort;
+    assert (
+        isValidRoleAddress(msg.keeper, rc, wallet, cfg.jettonMaster) &&
+        isValidRoleAddress(msg.roundOpener, rc, wallet, cfg.jettonMaster) &&
+        isValidRoleAddress(msg.teamWallet, rc, wallet, cfg.jettonMaster)
+    ) throw Errors.InvalidRoleAddress;
+
+    val accepted = msg.roundOpener == cfg.roundOpener;
+    val proposal = PendingRoleUpdate {
+        keeper: msg.keeper,
+        roundOpener: msg.roundOpener,
+        teamWallet: msg.teamWallet,
+        executeAfter: now64() + (timing.roleTimelockSeconds as uint64),
+        newOpenerAccepted: accepted,
+    }.toCell();
+    aux.pendingRoleUpdate = proposal;
+    s.aux = aux.toCell();
+    s.save();
+    emitEvent(EvRoleUpdateProposed { proposal });
+    returnExcessTo(sender, inboundTon, msg.queryId);
+}
+
+fun acceptRoles(sender: address, msg: AcceptRoleUpdate, inboundTon: coins) {
+    var s = Storage.load();
+    var aux = s.aux.load();
+    assert (aux.pendingRoleUpdate != null) throw Errors.NoPendingUpdate;
+    var roles = aux.pendingRoleUpdate!.load();
+    assert (sender == roles.roundOpener) throw Errors.Unauthorized;
+
+    roles.newOpenerAccepted = true;
+    val updated = roles.toCell();
+    aux.pendingRoleUpdate = updated;
+    s.aux = aux.toCell();
+    s.save();
+    emitEvent(EvRoleUpdateAccepted { proposal: updated });
+    returnExcessTo(sender, inboundTon, msg.queryId);
+}
+
+fun finishRoles(sender: address, execute: bool, queryId: uint64, inboundTon: coins) {
+    var s = Storage.load();
+    var cfg = s.config.load();
+    var aux = s.aux.load();
+    assert (sender == cfg.roundOpener) throw Errors.Unauthorized;
+    assert (aux.pendingRoleUpdate != null) throw Errors.NoPendingUpdate;
+    val proposal = aux.pendingRoleUpdate!;
+    if (execute) {
+        val roles = proposal.load();
+        assert (roles.newOpenerAccepted) throw Errors.RoleUpdateNotAccepted;
+        assert (now64() >= roles.executeAfter) throw Errors.TooEarly;
+        assert (s.currentRoundId == 0 || s.rounds.get(s.currentRoundId).loadValue().status != STATUS_ACTIVE) throw Errors.BadRoundStatus;
+        assert (s.pendingTeamReleaseRaw == 0) throw Errors.PendingTeamPayoutExists;
+
+        var econ = cfg.econ.load();
+        econ.teamWallet = roles.teamWallet;
+        cfg.econ = econ.toCell();
+        cfg.keeper = roles.keeper;
+        cfg.roundOpener = roles.roundOpener;
+        s.config = cfg.toCell();
+        emitEvent(EvRoleUpdateExecuted { proposal });
+    } else {
+        emitEvent(EvRoleUpdateCancelled { proposal });
+    }
+    aux.pendingRoleUpdate = null;
+    s.aux = aux.toCell();
+    s.save();
+    returnExcessTo(sender, inboundTon, queryId);
 }
 
 // ===========================================================================
@@ -774,4 +1118,37 @@ get fun get_jetton_wallet_address(): address {
 
 get fun get_ticket_address(owner: address, roundId: uint32): address {
     return calcTicketAddress(contract.getAddress(), owner, roundId, Storage.load().config.load().codes.load().ticketCode);
+}
+
+get fun get_pending_role_update(): Cell<PendingRoleUpdate>? {
+    return Storage.load().aux.load().pendingRoleUpdate;
+}
+
+get fun get_reward_pool_budget(): (uint128, uint128, uint128, uint128) {
+    val s = Storage.load();
+    val aux = s.aux.load();
+    val (base, carry) = rewardBudgetParts(s);
+    return (aux.rewardFundedRaw, aux.teamFundedRaw, base, carry);
+}
+
+get fun get_governance_config(): GovernanceConfigView {
+    val s = Storage.load();
+    val cfg = s.config.load();
+    val econ = cfg.econ.load();
+    val timing = cfg.timing.load();
+    val aux = s.aux.load();
+    return {
+        keeper: cfg.keeper,
+        roundOpener: cfg.roundOpener,
+        teamWallet: econ.teamWallet,
+        treasury: aux.treasury,
+        roleTimelockSeconds: timing.roleTimelockSeconds,
+        abortTimeoutSeconds: timing.abortTimeoutSeconds,
+    };
+}
+
+get fun get_failed_payout(payoutId: uint32): UserPayoutRecord? {
+    val found = Storage.load().aux.load().failedPayouts.get(payoutId);
+    if (!found.isFound) { return null; }
+    return found.loadValue();
 }

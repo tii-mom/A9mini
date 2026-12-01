@@ -19,3 +19,7 @@ test('candidate CLI rejects invalid round IDs and extra execution flags', () => 
 test('candidate CLI rejects a mainnet package before RPC', () => {
   rejected(['w5', '/dev/stdin'], /Expected a Testnet package/, JSON.stringify({network:'mainnet',chainId:'-239'}));
 });
+
+test('retired candidate verifier cannot produce new W5 proposals', () => {
+  rejected(['prepare-w5', '/dev/stdin'], /Legacy candidate archived/);
+});

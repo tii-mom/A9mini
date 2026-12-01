@@ -30,8 +30,9 @@ console.log('Running A9 v15 ops offline self-test...');
 test('v17 compiled artifacts match ci/artifacts.sha256 (4 contracts) and invalid protocol throws', () => {
   const list = verifyV15Artifacts();
   assert.equal(list.length, 4);
-  assert.throws(() => resolveProtocolRoot('v15'), /must be v17 or v16/);
-  assert.throws(() => resolveProtocolRoot('v14'), /must be v17 or v16/);
+  assert.throws(() => resolveProtocolRoot('v16'), /must be v17/);
+  assert.throws(() => resolveProtocolRoot('v15'), /must be v17/);
+  assert.throws(() => resolveProtocolRoot('v14'), /must be v17/);
 });
 
 test('testnet / testnet-fast / mainnet param profiles validate cleanly', () => {
@@ -140,7 +141,7 @@ test('validateDeployPreflight rejects malformed URI, invalid/wrong-network TON a
 
   try {
     const ok = validateDeployPreflight({
-      protocol: 'v16',
+      protocol: 'v17',
       profile: 'testnet-fast',
       env: validEnv,
       strict: true,
@@ -152,24 +153,24 @@ test('validateDeployPreflight rejects malformed URI, invalid/wrong-network TON a
     assert.equal(capturedActon.env.OPS_EXECUTE, 'false');
 
     // 1) Incomplete URI ("https://") -> invalid & throws in strict mode
-    const badUri = validateDeployPreflight({ protocol: 'v16', profile: 'testnet-fast', env: { ...validEnv, A9_METADATA_URI: 'https://' }, strict: false, spawnImpl: okActonSpawn });
+    const badUri = validateDeployPreflight({ protocol: 'v17', profile: 'testnet-fast', env: { ...validEnv, A9_METADATA_URI: 'https://' }, strict: false, spawnImpl: okActonSpawn });
     assert.equal(badUri.readyForExecute, false);
     assert.ok(badUri.invalid.some((x) => x.includes('A9_METADATA_URI')));
-    assert.throws(() => validateDeployPreflight({ protocol: 'v16', profile: 'testnet-fast', env: { ...validEnv, A9_METADATA_URI: 'https://' }, strict: true, spawnImpl: okActonSpawn }), /A9_METADATA_URI/);
+    assert.throws(() => validateDeployPreflight({ protocol: 'v17', profile: 'testnet-fast', env: { ...validEnv, A9_METADATA_URI: 'https://' }, strict: true, spawnImpl: okActonSpawn }), /A9_METADATA_URI/);
 
     // 2) Invalid TON address ("invalid") -> invalid & throws in strict mode
-    assert.throws(() => validateDeployPreflight({ protocol: 'v16', profile: 'testnet-fast', env: { ...validEnv, A9_KEEPER_ADDRESS: 'invalid' }, strict: true, spawnImpl: okActonSpawn }), /A9_KEEPER_ADDRESS/);
+    assert.throws(() => validateDeployPreflight({ protocol: 'v17', profile: 'testnet-fast', env: { ...validEnv, A9_KEEPER_ADDRESS: 'invalid' }, strict: true, spawnImpl: okActonSpawn }), /A9_KEEPER_ADDRESS/);
 
     // 3) Mainnet-only friendly address on testnet -> rejected; testnet-only address on mainnet -> rejected
-    assert.throws(() => validateDeployPreflight({ protocol: 'v16', profile: 'testnet-fast', env: { ...validEnv, A9_TEAM_WALLET_ADDRESS: MAINNET_ADDR }, strict: true, spawnImpl: okActonSpawn }), /mainnet-only friendly address/);
-    assert.throws(() => validateDeployPreflight({ protocol: 'v16', profile: 'mainnet', env: { ...validEnv, A9_KEEPER_ADDRESS: TESTNET_ADDR, A9_TEAM_WALLET_ADDRESS: TESTNET_ADDR }, strict: true, spawnImpl: okActonSpawn }), /testnet-only address/);
+    assert.throws(() => validateDeployPreflight({ protocol: 'v17', profile: 'testnet-fast', env: { ...validEnv, A9_TEAM_WALLET_ADDRESS: MAINNET_ADDR }, strict: true, spawnImpl: okActonSpawn }), /mainnet-only friendly address/);
+    assert.throws(() => validateDeployPreflight({ protocol: 'v17', profile: 'mainnet', env: { ...validEnv, A9_KEEPER_ADDRESS: TESTNET_ADDR, A9_TEAM_WALLET_ADDRESS: TESTNET_ADDR }, strict: true, spawnImpl: okActonSpawn }), /testnet-only address/);
 
     // 4) Unresolvable Acton wallet ("missing") -> rejected via Acton read-only resolution
-    assert.throws(() => validateDeployPreflight({ protocol: 'v16', profile: 'testnet-fast', env: { ...validEnv, A9_DEPLOY_WALLET: 'missing' }, strict: true, spawnImpl: failMissingSpawn }), /Acton read-only wallet\/deploy resolution failed/);
+    assert.throws(() => validateDeployPreflight({ protocol: 'v17', profile: 'testnet-fast', env: { ...validEnv, A9_DEPLOY_WALLET: 'missing' }, strict: true, spawnImpl: failMissingSpawn }), /Acton read-only wallet\/deploy resolution failed/);
 
     // 5) Empty section ([wallets.fake]) or invalid credentials -> rejected via Acton read-only resolution
     const actonFail = validateDeployPreflight({
-      protocol: 'v16',
+      protocol: 'v17',
       profile: 'testnet-fast',
       env: { ...validEnv, A9_DEPLOY_WALLET: 'fake' },
       strict: false,
@@ -178,7 +179,7 @@ test('validateDeployPreflight rejects malformed URI, invalid/wrong-network TON a
     assert.equal(actonFail.readyForExecute, false);
     assert.ok(actonFail.invalid.some((x) => x.includes('Acton read-only wallet/deploy resolution failed')));
     assert.throws(() => validateDeployPreflight({
-      protocol: 'v16',
+      protocol: 'v17',
       profile: 'testnet-fast',
       env: { ...validEnv, A9_DEPLOY_WALLET: 'fake' },
       strict: true,
@@ -250,7 +251,7 @@ test('W2: round-ops enforces explicit --round on open-round, blocks mainnet cand
 
 test('Mainnet preflight hardening: Acton network API key mapping, ample mainnet deployTon, and Basechain-only role guard', () => {
   const m = loadParams('mainnet').data;
-  assert.equal(m.version, '17.0.0');
+  assert.equal(m.version, '17.3.0');
   assert.ok(BigInt(m.deployTon.jettonMaster) >= 500_000_000n);
   assert.ok(BigInt(m.deployTon.mintTotal) >= BigInt(m.deployTon.mintForward) + 100_000_000n);
   assert.ok(BigInt(m.deployTon.roundController) >= 1_500_000_000n);
@@ -325,3 +326,17 @@ test('Mainnet preflight hardening: Acton network API key mapping, ample mainnet 
 });
 
 console.log(`All ${passed} v15 ops self-tests passed.`);
+
+test('v17.2 initial funding conserves the selected batch and timelocks follow profile', () => {
+  const batch = { A9_REWARD_POOL_RAW: '1400000000000000000',
+    A9_TEAM_POOL_RAW: '240000000000000000', A9_RC_FUNDING_RAW: '1640000000000000000' };
+  for (const profile of ['mainnet', 'testnet', 'testnet-fast']) {
+    const {data} = loadParams(profile, batch);
+    assert.equal(data.timing.roleTimelockSeconds, profile === 'testnet-fast' ? 60 : 172800);
+    assert.equal(data.supply.rcFundingRaw, batch.A9_RC_FUNDING_RAW);
+    assert.equal(data.econ.minStakeRaw, '100000000000');
+  }
+  assert.throws(() => loadParams('testnet', {...batch, A9_RC_FUNDING_RAW:'1'}));
+  assert.throws(() => loadParams('testnet', {A9_REWARD_POOL_RAW:'8200000000000000001',
+    A9_TEAM_POOL_RAW:'0', A9_RC_FUNDING_RAW:'8200000000000000001'}));
+});

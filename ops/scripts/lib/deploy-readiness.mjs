@@ -7,8 +7,8 @@ import { OPS_ROOT, validateDeployPreflight, withActonNetworkKeyEnv } from './v15
 import { normalizeTonAddress, parseTonAddress } from '../../../worker/src/ton-address.mjs';
 import { parseBoc, parseStateInit, inspectWalletStateInit } from '../../../worker/src/ton-cell.mjs';
 
-export const LOCKED_BUNDLE_PATH = resolve(OPS_ROOT, 'deploy-console/bundle-mainnet-v17.0.json');
-export const LOCKED_BUNDLE_SHA256 = '8a95151ea908324fed63a747f5f6a5c6fb4bb0aef7d7e6c8cd1ca1259d7f657b';
+export const LOCKED_BUNDLE_PATH = resolve(OPS_ROOT, 'deploy-console/bundle-mainnet-v17.json');
+export const LOCKED_BUNDLE_SHA256 = '4d23165164771472fbc45e2ba77064282e17b9330e666e47e07b11c61165d1ac';
 // Canonical zero-state identities, from https://ton.org/{global-config.json,testnet-global.config.json}.
 export const ZERO_STATES = Object.freeze({
   mainnet: 'F6OpKZKqvqeFp6CQmFomXNMfMj2EnaUSOXN+Mh+wVWk=',
@@ -57,7 +57,8 @@ export async function verifyLockedBundle({ params, protocolRoot, artifacts, read
   const bytes = readFile(LOCKED_BUNDLE_PATH);
   if (createHash('sha256').update(bytes).digest('hex') !== LOCKED_BUNDLE_SHA256) fail('BUNDLE_FINGERPRINT_MISMATCH');
   const bundle = JSON.parse(String(bytes));
-  if (bundle.network !== 'mainnet' || bundle.chainId !== '-239' || bundle.protocolVersion !== '17.0.0') fail('BUNDLE_NETWORK_OR_PROTOCOL_MISMATCH');
+  if (bundle.network !== 'mainnet' || bundle.chainId !== '-239' || bundle.protocolVersion !== '17.3.0') fail('BUNDLE_NETWORK_OR_PROTOCOL_MISMATCH');
+  if (bundle.protocolVersion !== params.version) fail('BUNDLE_VERSION_MISMATCH');
   if (JSON.stringify(bundle.timing) !== JSON.stringify(params.timing)
     || Object.keys(params.supply).some((k) => String(bundle.supply?.[k]) !== String(params.supply[k]))) fail('BUNDLE_PARAMETERS_MISMATCH');
   if (artifacts.some((a) => !bundle.artifactsSha256.some((b) => b.relPath === a.relPath && b.sha256 === a.sha256))) fail('BUNDLE_ARTIFACT_MISMATCH');
@@ -132,21 +133,27 @@ export async function verifySignerSources({ manifest, bundle, env, protocolRoot,
   return checked;
 }
 
-export async function checkDeploymentReadiness({
-  protocol = 'v17', profile = 'testnet', env = process.env, execute = false,
-  deploymentMode = 'local', signerManifest = null, fetchImpl = globalThis.fetch,
-  spawnImpl = spawnSync, rpcTimeoutMs = 10000,
+export async function checkDeploymentReadiness(options = {}) {
+  const external = options.deploymentMode === 'external';
+  let preflight;
+  try {
+    preflight = validateDeployPreflight({ protocol: options.protocol, profile: options.profile,
+      env: options.env, spawnImpl: options.spawnImpl, strict: false, execute: false,
+      resolveWallets: !external, requireDeployWalletNames: !external });
+  } catch {
+    const checks = { static: false, rpc: false, bundle: false, signers: false, metadata: false };
+    return { readyForExecute: false, readyForExternalDeployment: false, checks, errors: ['STATIC_PREFLIGHT_FAILED'] };
+  }
+  return evaluateDeploymentReadiness(preflight, options);
+}
+
+export async function evaluateDeploymentReadiness(preflight, {
+  protocol = 'v17', env = process.env, execute = false, deploymentMode = 'local',
+  signerManifest = null, fetchImpl = globalThis.fetch, spawnImpl = spawnSync, rpcTimeoutMs = 10000,
 } = {}) {
   const errors = [];
   const checks = { static: false, rpc: false, bundle: false, signers: false, metadata: false };
   const external = deploymentMode === 'external';
-  let preflight;
-  try {
-    preflight = validateDeployPreflight({ protocol, profile, env, strict: false, execute: false, spawnImpl,
-      resolveWallets: !external, requireDeployWalletNames: !external });
-  } catch {
-    return { readyForExecute: false, readyForExternalDeployment: false, checks, errors: ['STATIC_PREFLIGHT_FAILED'] };
-  }
   errors.push(...preflight.missing, ...preflight.invalid);
   checks.static = errors.length === 0;
   if (!['local', 'external'].includes(deploymentMode)) errors.push('DEPLOYMENT_MODE_INVALID');

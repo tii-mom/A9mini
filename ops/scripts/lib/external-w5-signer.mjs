@@ -7,7 +7,7 @@
 //    钱包出站消息与目标入站消息的 msgHash 关联、精确金额（=== amountNano）、规范化 BoC 根 Cell 哈希与双边执行成功。
 // 3. ExternalW5SessionStore 强制状态机转换规则（CONFIRMED/REJECTED 终态不可回退），版本递增完全由存储层控制，
 //    同版本不同内容或旧分支覆盖一律抛 STATE_VERSION_CONFLICT；原子写入 + O_EXCL 进程互斥锁。
-// 4. 绝不修改锁定部署包 ops/deploy-console/bundle-mainnet-v17.0.json；保留 keeper/roundOpener 合设待业主签认。
+// 4. 绝不修改锁定部署包 ops/deploy-console/bundle-mainnet-v17.json；保留 keeper/roundOpener 合设待业主签认。
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -1003,7 +1003,7 @@ export function buildMainnetRoleConfirmationTable(bundlePath = LOCKED_BUNDLE_PAT
   if (actualSha !== LOCKED_BUNDLE_SHA256) {
     throw new ExternalW5Error(
       'LOCKED_BUNDLE_TAMPERED',
-      `bundle-mainnet-v17.0.json sha256 mismatch: expected ${LOCKED_BUNDLE_SHA256}, got ${actualSha}`,
+      `bundle-mainnet-v17.json sha256 mismatch: expected ${LOCKED_BUNDLE_SHA256}, got ${actualSha}`,
     );
   }
   const bundle = JSON.parse(String(bytes));
