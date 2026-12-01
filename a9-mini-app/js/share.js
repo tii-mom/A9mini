@@ -6,7 +6,7 @@
 
 import { config } from './config.js';
 import { store } from './store.js';
-import { getEffectiveUserId, serverNowMs, formatRoundA9 } from './data.js';
+import { getEffectiveUserId, serverNowMs, formatRoundA9, formatQuestCardReward } from './data.js';
 import { deriveRoundUiState, deriveRoundReportStatus } from './round-state.js';
 import { A9TMA, A9Haptic } from './tma.js';
 import { escapeHtml, formatNum, showToast, copyText, openModal, closeModal } from './components.js';
@@ -218,16 +218,19 @@ export function buildShareAngles(type, id, ctx = {}) {
     const order = ctx.order;
     const paidOrder = ctx.orderId && order?.orderId === ctx.orderId && order.status === 'COMPLETED';
     const openReceipt = receipt?.chest?.chestId === id && receipt?.chest?.status === 'OPENED';
+    const issuedCards = openReceipt ? (receipt.issuedCards ?? receipt.cards) : null;
+    const cardText = Array.isArray(issuedCards) && issuedCards.length > 0 ? formatQuestCardReward(issuedCards) : '';
     const walletPayout = paidOrder || (openReceipt && ['WALLET', 'DIRECT_WALLET'].includes(receipt.destination));
     const raw = paidOrder ? order.totalA9Raw : openReceipt ? receipt.rewardA9Raw : null;
     const hasAmount = typeof raw === 'string' && /^\d+$/.test(raw);
-    let message = L(`来看看 A9 的【${label}】。`, `Explore [${label}] in A9.`);
-    if (hasAmount && walletPayout) {
-      message = L(`【${label}】已到账 ${formatRoundA9(raw)}。`, `[${label}] paid ${formatRoundA9(raw)} to my wallet.`);
+    let message = L(`来看看 A9 的【${label}】（冲关卡奖励）。`, `Explore [${label}] (Quest Card rewards) in A9.`);
+    if (cardText) {
+      message = L(`【${label}】已获得 ${cardText}（直入金库）。`, `[${label}] granted ${cardText} straight to my Vault.`);
+    } else if (hasAmount && walletPayout) {
+      message = L(`【${label}】已到账 ${formatRoundA9(raw)}（固定 A9 到钱包，冲关卡到金库）。`, `[${label}] paid ${formatRoundA9(raw)} (fixed A9 to wallet, Quest Cards to Vault).`);
     } else if (hasAmount && openReceipt && receipt.destination === 'PROMO_BALANCE') {
-      message = L(`【${label}】奖励 ${formatRoundA9(raw)} 已记入待领取余额。`, `[${label}] added ${formatRoundA9(raw)} to my claimable balance.`);
-    }
-    if (hasAmount && openReceipt && !paidOrder && receipt.destination === 'PENDING_VAULT') {
+      message = L(`【${label}】历史奖励 ${formatRoundA9(raw)} 已入档。`, `[${label}] historical reward ${formatRoundA9(raw)} recorded.`);
+    } else if (hasAmount && openReceipt && !paidOrder && receipt.destination === 'PENDING_VAULT') {
       message = L(`【${label}】奖励 ${formatRoundA9(raw)} 已记入金库，待解锁。`, `[${label}] added ${formatRoundA9(raw)} to my vault, pending unlock.`);
     }
     return tagDemo([
@@ -246,12 +249,12 @@ export function buildShareAngles(type, id, ctx = {}) {
         label: L('链上规则透明', 'Transparent'),
         text: isBoost
           ? L(
-              `A9 宝箱商城透明规则：6 档纯区间随机开箱，保底 + 随机加赠（最高 +275,000 A9）合并一笔直发钱包，只收一次 0.06 GRAM Gas，规则公开可查。`,
-              `A9 Chest Mall rules: 6 random-range tiers sending base + random bonus (up to +275,000 A9) directly to your wallet in one tx (0.06 GRAM gas once), transparent on-chain.`
+              `A9 宝箱商城透明规则：6 档固定 A9 额度 + 保底冲关卡（固定 A9 直发钱包，冲关卡直入金库），另付 0.06 GRAM 固定配送费，规则公开可查。`,
+              `A9 Chest Mall rules: 6 fixed-A9 tiers + guaranteed Quest Cards (fixed A9 to wallet, Quest Cards to Vault), plus a 0.06 GRAM delivery fee, transparent on-chain.`
             )
           : L(
-              `A9 协议双向开箱礼：仅需连接链上活跃 TON 钱包校验（0 扣款、防女巫公开可查），同行推进【${label}】并立得可秒开的 200 A9 青铜新手箱。`,
-              `A9 Protocol Co-Op Gift: active TON wallet check (0 transfer, transparent anti-sybil) advances [${label}] and unlocks an instant 200 A9 Bronze Starter Chest.`
+              `A9 协议双向开箱礼：仅需连接链上活跃 TON 钱包校验（0 扣款、防女巫公开可查），同行推进【${label}】（冲关卡奖励）并立得可秒开的青铜新手箱（打开得 2×T1 绑定冲关卡）。`,
+              `A9 Protocol Co-Op Gift: active TON wallet check (0 transfer, transparent anti-sybil) advances [${label}] (Quest Card rewards) and unlocks an instant Starter Bronze Chest (opens to 2×T1 bound Quest Cards).`
             )
       }
     ]);

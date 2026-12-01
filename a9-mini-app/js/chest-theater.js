@@ -13,7 +13,6 @@ import { openModal, closeModal, escapeHtml, formatNum, showToast } from './compo
 import { icon } from './icons.js';
 import { L } from './i18n.js';
 import { buildTmaDeepLink, getShareRef } from './share.js';
-import { PROTOCOL_SPECS } from './data.js';
 
 const THEATER_TIER_SPECS = {
   bronze: {
@@ -270,7 +269,7 @@ export function openChestUnboxingTheater({
   const hasShareBtn = hasPaidSplit || isJackpot || isLucky;
 
   const capNoteHtml = budgetCapped
-    ? `<div class="ct-note">${L(`${formatNum(PROTOCOL_SPECS.promoCapA9)} A9 活动加赠池已达上限，100% 保底本金不受影响`, `${formatNum(PROTOCOL_SPECS.promoCapA9)} A9 bonus pool reached cap; 100% base principal unaffected`)}</div>`
+    ? `<div class="ct-note">${L('活动加赠额度已用尽，宝箱固定 A9 照常发放', 'Event bonus quota exhausted. Fixed chest A9 still pays out.')}</div>`
     : '';
   const nextNoteHtml = nextUnlocked
     ? `<div class="ct-note is-green">${L(`已解锁下一档「${escapeHtml(nextUnlocked.labelZh || '')}」`, `Unlocked ${escapeHtml(nextUnlocked.labelEn || '')}`)}</div>`

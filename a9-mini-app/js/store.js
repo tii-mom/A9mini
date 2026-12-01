@@ -360,17 +360,9 @@ class A9Store {
   }
 
   claimPromoDemo() {
-    const en = this.state.settings?.language === 'en-US';
-    if (!config.isDemo) {
-      return { error: en ? 'Live mode is read-only; promo claims and payments are disabled' : '当前真实模式为只读阶段，邀友奖励领取与资金支付暂未开放' };
-    }
-    const demoMod = peekDemoModule();
-    if (!demoMod || !this._demoHydrated) {
-      return { error: en ? 'Demo data is still loading; retry shortly' : '演示数据正在加载，请稍后重试' };
-    }
-    const result = demoMod.demoFundsClaimPromo(this.state);
-    this.notify();
-    return result;
+    return { error: this.state.settings?.language === 'en-US'
+      ? 'Promo rewards now issue Quest Cards. Check your Vault.'
+      : '推广奖励已升级为冲关卡，请在金库查看' };
   }
 
   buyInternalMarket(tonAmount) {

@@ -102,7 +102,7 @@ export class PromoPayoutRunner {
             this.logger.log?.(`[promo-runner][DRY-RUN] Verified ${claim.claimId} -> would send ${payoutInstruction.jettonAmountRaw} raw A9 to ${payoutInstruction.recipient}`);
             continue;
           }
-          if (typeof this.broadcaster !== 'function') {
+          if (!persistentPayouts && typeof this.broadcaster !== 'function') {
             throw new Error('broadcaster callback is required when execute=true');
           }
           const { claim, payoutInstruction } = await this.engine.verifyInboundFeeTx(tx, nowSec);
@@ -136,7 +136,10 @@ export class PromoPayoutRunner {
         await this.engine.saveScanCursor(this.engine.hotWalletAddress, nextCursor, nowSec);
       }
 
-      // D1 持久化出账状态机驱动（支持广播失败重试、崩溃重启恢复、多实例互斥与链上终局确认）
+      // 推广热钱包已正式下线：存量未终局旧单（已缴 0.06 GRAM 或已广播待确认）一律停留在对账队列 / NEEDS_REVIEW 人工核查，
+      // 严禁发起任何新的推广热钱包自动广播。
+      summary.retired = true;
+      summary.markedNeedsReview = 0;
       if (persistentPayouts) {
         if (typeof this.engine.queueConfirmedPromoPayouts === 'function') {
           await this.engine.queueConfirmedPromoPayouts(nowSec);
@@ -144,17 +147,7 @@ export class PromoPayoutRunner {
         const openPayouts = await this.engine.listOpenPromoPayouts();
         for (const p of openPayouts) {
           try {
-            const age = nowSec - Number(p.updatedAt || 0);
-            if (p.status === 'RETRY' && p.ambiguous && age < STALE_BROADCAST_SEC) {
-              summary.waiting += 1;
-              continue;
-            }
-            if ((p.status === 'BROADCASTING' && age >= STALE_BROADCAST_SEC) || (p.status === 'RETRY' && p.ambiguous)) {
-              if (typeof this.payoutVerifier !== 'function') {
-                await this.engine.markPromoPayoutNeedsReview(p.payoutId, 'uncertain promo broadcast and no chain verifier configured', nowSec);
-                summary.review += 1;
-                continue;
-              }
+            if (p.status === 'SENT' && typeof this.payoutVerifier === 'function') {
               const v = await this.payoutVerifier(p);
               if (v?.state === 'CONFIRMED') {
                 await this.engine.completePromoPayout(p.payoutId, p.claimId, v.txHash || p.txHash, nowSec);
@@ -162,111 +155,14 @@ export class PromoPayoutRunner {
                 summary.processed += 1;
                 continue;
               }
-              if (v?.state !== 'FAILED') {
-                const resolvedHash = v?.state === 'PENDING' ? (v.txHash || p.txHash || null) : null;
-                if (resolvedHash) {
-                  await this.engine.markPromoPayoutSent(p.payoutId, p.claimId, resolvedHash, nowSec);
-                  summary.waiting += 1;
-                } else if (age > UNCONFIRMED_REVIEW_SEC) {
-                  await this.engine.markPromoPayoutNeedsReview(p.payoutId, 'uncertain promo broadcast requires reconciliation; absence from index is not proof of non-delivery', nowSec);
-                  summary.review += 1;
-                } else {
-                  summary.waiting += 1;
-                }
-                continue;
-              }
-              // Only explicit terminal FAILED permits retry. NOT_FOUND and
-              // unknown verifier results retain uncertainty until review.
-              await this.engine.markPromoPayoutRetry(p.payoutId, { ambiguous: false, lastError: p.lastError || null }, nowSec);
-              p.status = 'RETRY';
-              p.ambiguous = false;
             }
-            if (p.status === 'BROADCASTING') {
-              summary.waiting += 1;
-              continue;
-            }
-            if (p.status === 'PENDING' || p.status === 'RETRY') {
-              if (Number(p.attempts || 0) >= MAX_PROMO_ATTEMPTS) {
-                await this.engine.markPromoPayoutNeedsReview(p.payoutId, 'max promo payout attempts reached', nowSec);
-                summary.review += 1;
-                continue;
-              }
-              const nextAttempt = Number(p.attempts || 0) + 1;
-              // P0-1 防双花：每次重试（attempt >= 2）重新派生唯一 64-bit queryId 并清空旧 txHash
-              const nextQueryId = nextAttempt > 1 ? deriveClaimQueryId(p.claimId, nextAttempt) : p.queryId;
-              const claimed = await this.engine.claimPromoPayout(p.payoutId, ['PENDING', 'RETRY'], {
-                status: 'BROADCASTING',
-                attempts: nextAttempt,
-                ...(nextAttempt > 1 ? { queryId: nextQueryId, clearTxHash: true } : {}),
-                updatedAt: nowSec,
-              });
-              if (!claimed) continue;
-              p.attempts = nextAttempt;
-              if (nextAttempt > 1) {
-                p.queryId = nextQueryId;
-                p.txHash = null;
-              }
-              let justBroadcast = false;
-              try {
-                const instr = this.engine.buildPromoInstruction(p);
-                const sent = await this.broadcaster(instr);
-                if (!sent?.txHash) throw Object.assign(new Error('broadcaster returned no txHash'), { notSent: false });
-                await this.engine.markPromoPayoutSent(p.payoutId, p.claimId, sent.txHash, nowSec);
-                p.status = 'SENT';
-                p.txHash = sent.txHash;
-                p.updatedAt = nowSec;
-                justBroadcast = true;
-                summary.broadcast += 1;
-              } catch (e) {
-                const msg = String(e?.message || e).slice(0, 300);
-                const deterministic = e?.deterministic === true
-                  || /insufficient hot wallet|insufficient.*inventory|insufficient.*balance|insufficient.*gas|not deployed yet|wallet address mismatch|ops_confirm|missing positive|missing a9_|exceeds single-cell|enoent/i.test(msg);
-                await this.engine.markPromoPayoutRetry(p.payoutId, { ambiguous: e?.notSent !== true && !deterministic, lastError: msg }, nowSec);
-                summary.retry += 1;
-                if (deterministic) {
-                  summary.errors.push({ payoutId: p.payoutId, code: e?.code || 'DETERMINISTIC_BROADCAST_FAILURE', message: msg });
-                }
-                this.logger.log?.(`[promo-runner] payout ${p.payoutId} broadcast failed: ${msg}`);
-                continue;
-              }
-              // 同 tick 刚广播：允许立即命中 CONFIRMED，但严禁同 tick 误判 FAILED 引发重发
-              if (justBroadcast) {
-                if (typeof this.payoutVerifier === 'function') {
-                  const v = await this.payoutVerifier(p);
-                  if (v?.state === 'CONFIRMED') {
-                    await this.engine.completePromoPayout(p.payoutId, p.claimId, v.txHash || p.txHash, nowSec);
-                    summary.confirmed += 1;
-                    summary.processed += 1;
-                  } else {
-                    summary.waiting += 1;
-                  }
-                } else {
-                  summary.waiting += 1;
-                }
-                continue;
-              }
-            }
-            if (p.status === 'SENT') {
-              if (typeof this.payoutVerifier !== 'function') {
-                // 未配置下游核验器时保持 SENT 等待人工或后续核验器确认，绝不自动误标 COMPLETED
-                summary.waiting += 1;
-                continue;
-              }
-              const v = await this.payoutVerifier(p);
-              if (v?.state === 'CONFIRMED') {
-                await this.engine.completePromoPayout(p.payoutId, p.claimId, v.txHash || p.txHash, nowSec);
-                summary.confirmed += 1;
-                summary.processed += 1;
-              } else if (v?.state === 'FAILED') {
-                await this.engine.markPromoPayoutRetry(p.payoutId, { ambiguous: false, lastError: 'on-chain promo jetton transfer failed' }, nowSec);
-                summary.retry += 1;
-              } else if (nowSec - Number(p.updatedAt || 0) > UNCONFIRMED_REVIEW_SEC) {
-                await this.engine.markPromoPayoutNeedsReview(p.payoutId, 'promo payout sent but unconfirmed past threshold', nowSec);
-                summary.review += 1;
-              } else {
-                summary.waiting += 1;
-              }
-            }
+            await this.engine.markPromoPayoutNeedsReview(
+              p.payoutId,
+              'PROMO_HOT_WALLET_RETIRED: legacy promo payout frozen for manual reconciliation',
+              nowSec,
+            );
+            summary.review += 1;
+            summary.markedNeedsReview += 1;
           } catch (e) {
             summary.errors.push({ payoutId: p.payoutId, code: e?.code || 'ERR', message: e?.message || String(e) });
           }

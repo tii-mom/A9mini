@@ -8,7 +8,7 @@ import { A9Haptic } from '../tma.js';
 import { A9Audio } from '../audio.js';
 import { icon } from '../icons.js';
 import { L } from '../i18n.js';
-import { estimateRewardRaw, formatRoundA9, PROTOCOL_SPECS, rawToA9, serverNowMs } from '../data.js';
+import { estimateRewardRaw, formatRoundA9, formatPromoReward, PROTOCOL_SPECS, rawToA9, serverNowMs } from '../data.js';
 import { deriveRoundUiState } from '../round-state.js';
 
 function stagePillTrigger(roundOrStage, roundNum) {
@@ -161,8 +161,8 @@ export function buildBattleRallyCopy(round, inviteLink, tpl = 'push') {
   }
   if (tpl === 'free') {
     return L(
-      `【A9 新人 0 GRAM 上车】免费秒开新手青铜箱领 200 A9。宝箱商城 0.99 GRAM 起保底 + 随机直发钱包：${inviteLink}`,
-      `[A9 0 GRAM Free Start] Open your free 200 A9 Starter Bronze Chest.  Chest Mall starts at 0.99 GRAM with direct wallet payout: ${inviteLink}`
+      `【A9 新人 0 GRAM 上车】免费秒开新手青铜箱（打开得 2×T1 绑定冲关卡）。宝箱商城 0.99 GRAM 起固定 A9 直发钱包 + 保底冲关卡直入金库：${inviteLink}`,
+      `[A9 0 GRAM Free Start] Open your free Starter Bronze Chest (2×T1 bound Quest Cards). Chest Mall starts at 0.99 GRAM with fixed A9 to wallet + Quest Cards to Vault: ${inviteLink}`
     );
   }
   const priceLineZh = m.deltaPct !== null
@@ -185,15 +185,15 @@ export function buildBattleRallyCopy(round, inviteLink, tpl = 'push') {
 export function renderRoundRallyCard(round) {
   const m = computeRoundPriceMetrics(round);
   const hintText = m.deltaPct === null
-    ? L('拉好友一起参与本轮涨价解锁，通关享 8% 好友奖金返佣 + 商城直推 6%。', 'Rally friends to push A9 past target and earn 8% friend pass credits + 6% mall referrals.')
+    ? L('邀请好友一起冲关。好友通关或购箱可获冲关卡返佣。', 'Earn Quest Cards when invited friends pass the round or buy chests.')
     : m.isAbove
-      ? L('已站上目标线！叫上战队一起稳住买盘守住盖章，同时赚好友通关 8% 返佣。', 'Above target! Rally your squad to hold the line and earn 8% friend pass credits.')
-      : L('想让本轮 A9 冲过目标价、尽快解锁奖池并额外赚好友通关 8% 返佣？立刻去战队动员喊单！', 'Want A9 to cross target, unlock the pool faster, and earn 8% friend pass credits? Rally your squad now!');
+      ? L('已站上目标线。邀请好友参与，好友通关可获冲关卡返佣。', 'Above target. Earn Quest Cards when invited friends pass.')
+      : L('邀请好友一起冲关，好友通关可获冲关卡返佣。', 'Invite friends to join the round and earn Quest Cards when they pass.');
   return `
     <section class="card sw-rally-card" id="round-rally-card">
       <div class="row-between" style="margin-bottom:6px;">
         <span class="card-title">${icon('team', 15, 'text-red')} ${L('战队动员助推 · 一起冲线', 'Squad Rally · Push Together')}</span>
-        <span class="chip chip-green mono">6% + 8%</span>
+        <span class="chip chip-green">${L('冲关卡', 'Quest Cards')}</span>
       </div>
       <p class="num-xs text-sec" style="margin:0 0 10px;line-height:1.5;">${hintText}</p>
       <div class="grid-2" style="gap:8px;">
@@ -205,7 +205,7 @@ export function renderRoundRallyCard(round) {
 }
 
 /**
- * v17.0 心理安全垫卡片：头矿 6H (5% 止损) vs 普通 (10% 止损) + 24H 锁仓期提前解押 (退 85% / 烧 15%) + 每轮 100,000 A9 等权空投
+ * v17.0 心理安全垫卡片：头矿 6H (5% 止损) vs 普通 (10% 止损) + 24H 锁仓期提前解押 (退 85% / 烧 15%) + 每轮冲关卡等权空投
  */
 export function renderSafetyCushionCard(round) {
   const inFirst6h = Boolean(round?.inFirst6h);
@@ -214,7 +214,7 @@ export function renderSafetyCushionCard(round) {
     <section class="card safety-cushion-card" id="a9-safety-cushion">
       <div class="row-between" style="margin-bottom:8px;">
         <span class="card-title">${icon('shieldCheck', 15, 'text-green')} ${L('v17.0 永不爆仓 · 三重安全垫', 'v17.0 No Liquidation · 3 Safety Cushions')}</span>
-        <span class="chip ${inFirst6h && isLocking ? 'chip-red' : 'chip-green'}">${inFirst6h && isLocking ? L('头矿 6H · 5% 止损', 'First 6H · 5% SL') : L('100,000 A9 空投', '100,000 A9 Airdrop')}</span>
+        <span class="chip ${inFirst6h && isLocking ? 'chip-red' : 'chip-green'}">${inFirst6h && isLocking ? L('头矿 6H · 5% 止损', 'First 6H · 5% SL') : L('冲关卡等权空投', 'Equal Card Airdrop')}</span>
       </div>
       <div class="metric-strip cols-3" style="margin:0 0 8px;padding:8px 0;border-bottom:1px solid var(--card-border);">
         <div class="metric-cell">
@@ -231,7 +231,7 @@ export function renderSafetyCushionCard(round) {
         </div>
       </div>
       <div class="num-xs text-sec" style="line-height:1.5;">
-        ${L('最低锁仓 100 A9 即自动获得本轮 100,000 A9 等权空投抽奖资格；24H 锁仓期内随时可提前解押，进入 12H 冲价后封盘禁进禁出。', 'Locking 100+ A9 automatically enters the 100,000 A9 per-round equal airdrop. Early Exit is open throughout the 24H lock window and locked during the 12H push.')}
+        ${L('最低锁仓 100 A9 即获得本轮等权冲关卡空投参与资格（按开放排期公示）；24H 锁仓期内随时可提前解押，进入 12H 冲价后封盘禁进禁出。', 'Locking 100+ A9 qualifies for the per-round equal Quest Card airdrop (published per release schedule). Early Exit is open throughout the 24H lock window and locked during the 12H push.')}
       </div>
     </section>
   `;
@@ -317,101 +317,6 @@ export function renderMyRoundPositionCard(round, ticket) {
 }
 
 /**
- * 第一刀 ①：待提现奖金金库高亮条（真实二步进度 + 48h 作废倒计时 + 直连宝箱商城 0.99 GRAM 起）
- */
-export function renderPlazaCompactBanner(pred, round) {
-  const p = pred || {};
-  const pendingA9 = rawToA9(p.pendingActivationRaw) || 0;
-  const showVault = pendingA9 > 0 && (config.isDemo || p.loaded);
-  if (showVault) {
-    const rawExp = Number(p.pendingExpiresAt);
-    const expAtMs = (Number.isFinite(rawExp) && rawExp > 0) ? (rawExp < 1e12 ? rawExp * 1000 : rawExp) : 0;
-    const expRemSec = expAtMs > Date.now() ? Math.floor((expAtMs - Date.now()) / 1000) : null;
-    const firstOrderTotalA9 = Math.round(1500 + pendingA9);
-    return `
-      <a class="plaza-compact-strip is-vault" id="a9-pending-vault-banner" href="#/internal/market">
-        <span class="plaza-compact-left">
-          <span class="chip chip-gold" style="min-height:20px;font-size:11px;padding:0 6px;">${L('首单加赠', 'BONUS')}</span>
-          <span class="plaza-compact-text">${L(`0.99 GRAM 得 ${formatNum(firstOrderTotalA9, 0)} A9（含 ${formatNum(Math.round(pendingA9), 0)} 赠金）`, `0.99 GRAM → ${formatNum(firstOrderTotalA9, 0)} A9 (+${formatNum(Math.round(pendingA9), 0)} bonus)`)}</span>
-        </span>
-        <span class="plaza-compact-right mono">${expRemSec !== null ? formatTimer(expRemSec) : '48H'} ›</span>
-      </a>
-    `;
-  }
-
-  if (round && deriveRoundUiState({ detail: round, user: store.state.user, serverNowMs: serverNowMs() }).stage === 'stake') {
-    const openAt = toUnixSec(round.stakeOpenAt);
-    const closeAt = toUnixSec(round.stakeCloseAt);
-    const explicitEarlyEnd = toUnixSec(round.earlyCloseAt);
-    const nowSec = Math.floor(Date.now() / 1000);
-    let remSec = null;
-    const earlyEnd = explicitEarlyEnd > 0
-      ? explicitEarlyEnd
-      : (openAt > 0 && closeAt > openAt ? openAt + Number(round.earlyWindowSeconds || 21600) : 0);
-    if (earlyEnd > 0 && nowSec < earlyEnd) {
-      remSec = earlyEnd - nowSec;
-    }
-    if ((remSec === null || remSec <= 0) && config.isDemo && Number(round.earlyBirdSec) > 0) {
-      remSec = Math.floor(Number(round.earlyBirdSec));
-    }
-    if (remSec !== null && remSec > 0) {
-      return `
-        <a class="plaza-compact-strip is-early" id="a9-early-bird-banner" data-early-rem="${remSec}" href="#/challenge/confirm">
-          <span class="plaza-compact-left">
-            <span class="chip chip-red" style="min-height:20px;font-size:11px;padding:0 6px;">-5%</span>
-            <span class="plaza-compact-text">${L('头矿 6H · 5% 轻止损窗口开放中（全员 1:1 分奖）', 'First 6H · 5% Stop-Loss Live (1:1 Fair Split)')}</span>
-          </span>
-          <span class="plaza-compact-right mono" id="early-window-cd">${formatTimer(remSec)} ›</span>
-        </a>
-      `;
-    }
-  }
-  return '';
-}
-
-export function renderPendingVaultBanner(pred, round) {
-  const p = pred || {};
-  const pendingA9 = rawToA9(p.pendingActivationRaw) || 0;
-  if (pendingA9 <= 0) return '';
-  if (!config.isDemo && !p.loaded) return '';
-
-  const rawExp = Number(p.pendingExpiresAt);
-  const expAtMs = (Number.isFinite(rawExp) && rawExp > 0) ? (rawExp < 1e12 ? rawExp * 1000 : rawExp) : 0;
-  const expRemSec = expAtMs > Date.now() ? Math.floor((expAtMs - Date.now()) / 1000) : null;
-  const refPrice = (round?.priceValid !== false) ? Number(round?.livePrice || round?.twap24h || 0) : 0;
-  const usdEst = refPrice > 0 ? pendingA9 * refPrice : null;
-  const firstOrderTotalA9 = Math.round(1500 + pendingA9);
-  const bonusPct = Math.round((pendingA9 / 1500) * 100);
-
-  return `
-    <section class="card vault-unlock-banner" id="a9-pending-vault-banner">
-      <div class="row-between" style="margin-bottom:6px;">
-        <span class="chip chip-gold">${icon('unlock', 12)} ${L('首单加赠金库 · 待激活', 'Bonus Vault · Ready to Activate')}</span>
-        <span class="num-xs mono text-red" style="font-weight:800;">
-          ${expRemSec !== null ? `<span data-pred-exp-cd="vault">${L('作废倒计时', 'Expires')} ${formatTimer(expRemSec)}</span>` : L('48H 未激活自动作废', 'Expires in 48H')}
-        </span>
-      </div>
-      <div class="row-between" style="align-items:baseline;margin-bottom:8px;">
-        <div class="num-lg text-green mono" style="font-weight:900;">+${formatNum(Math.round(pendingA9), 0)} A9</div>
-        ${usdEst !== null ? `<span class="num-xs text-sec mono">${L('参考估值约', 'Est.')} $${formatNum(usdEst, 2)}</span>` : ''}
-      </div>
-      <div class="vault-two-step" role="status" aria-label="${L('解锁进度', 'Unlock progress')}">
-        <span class="vault-step done">1/2 ${L('赠金已入库', 'Bonus Credited')}</span>
-        <span class="vault-step-line" aria-hidden="true"></span>
-        <span class="vault-step next">2/2 ${L('首单加赠或 0 元激活', 'Activate with Order / 0-Cost')}</span>
-      </div>
-      <p class="num-xs text-sec" style="margin:6px 0 10px;line-height:1.45;">
-        ${L(`0.99 GRAM 购箱共得 ${formatNum(firstOrderTotalA9, 0)} A9（含 +${bonusPct}% 赠金），或锁仓 / 邀 1 友购箱自动激活。`, `0.99 GRAM chest yields ${formatNum(firstOrderTotalA9, 0)} A9 (+${bonusPct}% bonus), or auto-activates via lock / one invited buyer.`)}
-      </p>
-      <div class="grid-2" style="gap:8px;">
-        <button class="btn btn-primary btn-sm" data-nav="/internal/market" type="button" style="width:100%;min-height:40px;white-space:nowrap;">${icon('swap', 14)} ${L('首单加赠领箱', 'Claim with Bonus')}</button>
-        <button class="btn btn-secondary btn-sm" data-nav="/team/invite" type="button" style="width:100%;min-height:40px;white-space:nowrap;">${icon('send', 14)} ${L('邀 1 友购箱激活', 'Invite a Buyer')}</button>
-      </div>
-    </section>
-  `;
-}
-
-/**
  * 将 Unix 秒或毫秒时间戳统一归一化为秒
  */
 function toUnixSec(v) {
@@ -473,9 +378,9 @@ export function renderWarmupStage(round, user) {
         <span class="row-start num-sm text-sec">${icon('clock', 13)} <span id="early-cd" class="mono">${round.earlyBirdSec === null ? '—' : formatTimer(round.earlyBirdSec)}</span></span>
       </div>
       <div class="num-xs text-muted">${L('单人预热宝箱上限（免本金）', 'Per-User Pre-Round Chest Cap')}</div>
-      <div class="num-hero" style="margin-top:4px;">300–900 <span class="num-md text-green">A9</span></div>
+      <div class="num-hero" style="margin-top:4px;">2–5 <span class="num-md text-green">${L('张绑定 T1', 'Bound T1')}</span></div>
       <div class="metric-strip cols-3">
-        <div class="metric-cell"><span class="num-xs text-muted">${L('推广总熔断池', 'Promo Cap')}</span><span class="num-sm">550,000,000 A9</span></div>
+        <div class="metric-cell"><span class="num-xs text-muted">${L('推广发卡限量', 'Promo Quotas')}</span><span class="num-sm">${L('按渠道按卡档', 'By Channel/Tier')}</span></div>
         <div class="metric-cell"><span class="num-xs text-muted">${L('我的有效直邀', 'Valid Invites')}</span><span class="num-sm text-gold">${user.warmupInvites}</span></div>
         <div class="metric-cell"><span class="num-xs text-muted">${L('开箱门槛', 'Unlock Goal')}</span><span class="num-sm">2–5</span></div>
       </div>
@@ -938,21 +843,19 @@ export function renderSettlementFailed(round, ticket = null) {
  * v17.0 每轮等权空投抽奖公示卡片（Demo 展示演示数据，Live 严格展示服务端结果）
  */
 export function renderAirdropDrawsCard({ loading = false, error = null, items = [], bucketRemainingRaw = null, hasQualifiedPosition = null } = {}) {
-  const remA9 = bucketRemainingRaw !== null && bucketRemainingRaw !== undefined ? rawToA9(bucketRemainingRaw) : null;
   const list = Array.isArray(items) ? items : [];
   const qualHtml = hasQualifiedPosition === true
-    ? `<div class="sub-tile row-start" style="margin-bottom:8px;padding:8px 10px;border-color:var(--green-border);gap:7px;">${icon('checkCircle', 14, 'text-green')}<span class="num-xs text-green" style="font-weight:800;">${L('本轮已锁仓 ≥ 100 A9 · 已自动获得 100,000 A9 等权空投抽奖资格', 'Locked ≥ 100 A9 this round · Auto-entered in 100,000 A9 equal airdrop')}</span></div>`
+    ? `<div class="sub-tile row-start" style="margin-bottom:8px;padding:8px 10px;border-color:var(--green-border);gap:7px;">${icon('checkCircle', 14, 'text-green')}<span class="num-xs text-green" style="font-weight:800;">${L('本轮已锁仓 ≥ 100 A9 · 已获得本轮等权冲关卡空投参与资格', 'Locked ≥ 100 A9 this round · Qualified for equal Quest Card airdrop')}</span></div>`
     : hasQualifiedPosition === false
-      ? `<a class="sub-tile row-between" href="#/challenge/confirm" style="margin-bottom:8px;padding:8px 10px;border-color:var(--gold-border);text-decoration:none;"><span class="num-xs" style="font-weight:800;color:var(--ink);">${L('锁仓 ≥ 100 A9 即自动参与本轮 100,000 A9 等权空投', 'Lock ≥ 100 A9 to auto-enter 100,000 A9 equal airdrop')}</span><span class="sw-menu-arrow" aria-hidden="true">›</span></a>`
+      ? `<a class="sub-tile row-between" href="#/challenge/confirm" style="margin-bottom:8px;padding:8px 10px;border-color:var(--gold-border);text-decoration:none;"><span class="num-xs" style="font-weight:800;color:var(--ink);">${L('锁仓 ≥ 100 A9 即获得本轮等权冲关卡空投参与资格', 'Lock ≥ 100 A9 to qualify for the equal Quest Card airdrop')}</span><span class="sw-menu-arrow" aria-hidden="true">›</span></a>`
       : '';
   const bodyHtml = loading
     ? `<div class="num-xs text-muted" style="padding:6px 0;">${L('正在读取每轮空投公示…', 'Loading round airdrop draws…')}</div>`
     : error
       ? `<div class="row-between" style="gap:8px;"><span class="num-xs text-red">${escapeHtml(error)}</span><button class="btn btn-secondary btn-sm" id="btn-retry-airdrop-draws" type="button">${L('重试', 'Retry')}</button></div>`
       : list.length === 0
-        ? `<div class="num-xs text-muted" style="padding:4px 0;">${L('暂无已开奖的每轮空投记录，轮次结算后将自动公示中奖地址与可验证 Seed。', 'No round airdrop draws yet. Winners and verifiable seeds are published upon settlement.')}</div>`
+        ? `<div class="num-xs text-muted" style="padding:4px 0;">${L('暂无已开奖的每轮空投记录，开奖记录按开放排期公示中奖地址与可验证 Seed。', 'No round airdrop draws yet. Winners and verifiable seeds are published per release schedule.')}</div>`
         : `<div class="col-gap" style="gap:6px;">${list.map((d) => {
-            const prizeA9 = rawToA9(d.prizeRaw) ?? 0;
             const seedStr = String(d.seedHash || '');
             const seedShort = seedStr.length > 18 ? `${seedStr.slice(0, 10)}…${seedStr.slice(-6)}` : seedStr;
             const isCredited = String(d.status || '').toUpperCase() === 'CREDITED';
@@ -963,8 +866,8 @@ export function renderAirdropDrawsCard({ loading = false, error = null, items = 
                   <div class="num-xs text-muted mono" style="margin-top:2px;">Seed: ${escapeHtml(seedShort || '—')}</div>
                 </div>
                 <div style="text-align:right;flex-shrink:0;">
-                  <div class="num-sm text-green mono" style="font-weight:900;">+${formatNum(Math.round(prizeA9), 0)} A9</div>
-                  <span class="chip ${isCredited ? 'chip-green' : 'chip-gold'}" style="min-height:18px;font-size:11px;margin-top:2px;">${isCredited ? L('已入推广金库', 'Credited') : L('待入账', 'Pending')}</span>
+                  <div class="num-sm text-green mono" style="font-weight:900;">${escapeHtml(formatPromoReward(d, d.prizeRaw))}</div>
+                  <span class="chip ${isCredited ? 'chip-green' : 'chip-gold'}" style="min-height:18px;font-size:11px;margin-top:2px;">${isCredited ? L('已入账', 'Credited') : L('待入账', 'Pending')}</span>
                 </div>
               </div>
             `;
@@ -974,7 +877,7 @@ export function renderAirdropDrawsCard({ loading = false, error = null, items = 
     <section class="card" id="a9-airdrop-draws-card">
       <div class="row-between" style="margin-bottom:8px;">
         <span class="card-title">${icon('trophy', 15, 'text-gold')} ${L('每轮等权空投公示', 'Per-Round Equal Airdrop')}</span>
-        <span class="chip chip-muted mono">${remA9 !== null ? L(`池余 ${formatNum(Math.round(remA9), 0)} A9`, `${formatNum(Math.round(remA9), 0)} A9 Left`) : L('50,000,000 A9 池', '50,000,000 A9 Pool')}</span>
+        <span class="chip chip-muted mono">${L('按渠道按卡档限量', 'By Channel & Tier')}</span>
       </div>
       ${qualHtml}
       ${bodyHtml}

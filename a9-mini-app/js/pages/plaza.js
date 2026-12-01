@@ -69,7 +69,7 @@ export function renderCity(root, navigate) {
   const initialRewards = isLive
     ? null
     : {
-        claimableA9: u.profileMode === 'empty' ? 0 : (Number(u.a9Claimable || 0) + Number(u.promoClaimableA9 || 0)),
+        claimableA9: u.profileMode === 'empty' ? 0 : Number(u.a9Claimable || 0),
       };
 
   const uiState = deriveRoundUiState({
@@ -113,7 +113,7 @@ export function renderCity(root, navigate) {
     ? (u.profileMode === 'empty' ? 0 : (Number(r.myStakeTon) || 0))
     : null;
   const demoClaimable = !isLive
-    ? (u.profileMode === 'empty' ? 0 : (Number(u.a9Claimable || 0) + Number(u.promoClaimableA9 || 0)))
+    ? (u.profileMode === 'empty' ? 0 : Number(u.a9Claimable || 0))
     : null;
 
   const hideHowTo = Boolean(store.state.settings?.hidePlazaHowToPlay);
@@ -205,14 +205,12 @@ export function renderCity(root, navigate) {
   const addr = u.address;
   const curRoundId = r.currentRound;
   const syncMyStatusAndAction = async () => {
-    const [pfRes, promoRes] = await Promise.allSettled([
+    const [pfRes] = await Promise.allSettled([
       fetchUserPortfolio(addr, { fresh: true }),
-      fetchPromoBalance(addr),
     ]);
     if (!root.isConnected || addr !== store.state.user.address) return;
 
     const pf = pfRes.status === 'fulfilled' ? pfRes.value : null;
-    const promo = promoRes.status === 'fulfilled' ? promoRes.value : null;
     const pfReady = Boolean(pf && pf.ticketsAvailable !== false);
     const tickets = pfReady && Array.isArray(pf.tickets) ? pf.tickets : [];
 
@@ -223,18 +221,15 @@ export function renderCity(root, navigate) {
       lockedA9 = curTicket ? rawToA9(curTicket.amountRaw) : 0;
     }
 
+    // 轮次可领取独立展示，不再混入已退役的旧推广余额
     const roundClaimable = pfReady && pf.claimableRaw != null ? rawToA9(pf.claimableRaw) : null;
-    const promoClaimable = promo ? (rawToA9(promo.claimableRaw ?? promo.availableRaw) ?? null) : null;
-    const totalClaimable = (roundClaimable !== null && promoClaimable !== null)
-      ? (roundClaimable + promoClaimable)
-      : null;
 
     const lockedEl = root.querySelector('#plaza-status-locked');
     if (lockedEl) lockedEl.textContent = fmtStatusA9(lockedA9);
     const claimEl = root.querySelector('#plaza-status-claimable');
     if (claimEl) {
-      claimEl.textContent = fmtStatusA9(totalClaimable);
-      claimEl.classList.toggle('text-green', Number(totalClaimable) > 0);
+      claimEl.textContent = fmtStatusA9(roundClaimable);
+      claimEl.classList.toggle('text-green', Number(roundClaimable) > 0);
     }
 
     // 同步刷新唯一「下一步」按钮（覆盖优先级 3 去领取）
@@ -244,7 +239,7 @@ export function renderCity(root, navigate) {
       rewards: {
         claimableRaw: pfReady ? (pf.claimableRaw ?? null) : null,
         tickets,
-        promoClaimableRaw: promo?.claimableRaw ?? promo?.availableRaw ?? null,
+        promoClaimableRaw: null,
       },
       serverNowMs: serverNowMs(),
     });

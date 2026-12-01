@@ -82,33 +82,22 @@ for (const backend of ['memory', 'sqlite']) {
  }
 }
 
-test('SQLite promo restart: ambiguous payout remains reserved, then confirms without a second broadcast', async () => {
+test('SQLite promo retired: unfinalized legacy promo claims stay in NEEDS_REVIEW with zero new broadcasts', async () => {
   const db = createSqliteD1(MIGRATIONS);
-  let engine = new D1PromoStore({ db, hotWalletAddress: HOT });
+  const engine = new D1PromoStore({ db, hotWalletAddress: HOT });
   await engine.creditReward(USER, '100000000000', NOW);
   const claim = await engine.createClaimIntent(USER, NOW + 1);
   await engine.verifyInboundFeeTx({ txHash: 'fee', finality: 'finalized', from: USER, to: HOT, valueNano: '60000000', memo: claim.memo }, NOW + 2);
   let broadcasts = 0;
-  const broadcaster = async () => { broadcasts += 1; throw new Error('response lost after send'); };
+  const broadcaster = async () => { broadcasts += 1; throw new Error('must never broadcast after retirement'); };
   const tc = { fetchInboundTransfers: async () => [] };
-  await new PromoPayoutRunner({ engine, tonCenter: tc, broadcaster, execute: true, logger: quiet }).tick(NOW + 3);
-  let [row] = await engine.listOpenPromoPayouts();
-  const originalQuery = row.queryId;
-  engine = new D1PromoStore({ db, hotWalletAddress: HOT });
-  for (const v of [undefined, {}, { state: 'NOT_FOUND' }, { state: 'UNKNOWN', txHash: 'untrusted' }]) {
-    const runner = new PromoPayoutRunner({ engine, tonCenter: tc, broadcaster, payoutVerifier: async () => v, execute: true, logger: quiet });
-    await runner.tick(NOW + 600);
-    [row] = await engine.listOpenPromoPayouts();
-    assert.equal(row.status, 'RETRY');
-    assert.equal(row.ambiguous, true);
-    assert.equal(row.attempts, 1);
-    assert.equal(row.queryId, originalQuery);
-    assert.equal(broadcasts, 1);
-  }
-  await new PromoPayoutRunner({ engine, tonCenter: tc, broadcaster, payoutVerifier: async () => ({ state: 'CONFIRMED', txHash: 'late-indexed-tx' }), execute: true, logger: quiet }).tick(NOW + 700);
-  assert.equal((await engine.listOpenPromoPayouts()).length, 0);
+  const tickRes = await new PromoPayoutRunner({ engine, tonCenter: tc, broadcaster, execute: true, logger: quiet }).tick(NOW + 3);
+  assert.equal(broadcasts, 0);
+  assert.equal(tickRes.retired, true);
+  assert.ok(tickRes.markedNeedsReview >= 1);
+  const updated = await engine.getClaim(claim.claimId);
+  assert.equal(updated.status, 'NEEDS_REVIEW');
   assert.equal((await engine.getBalance(USER)).claimableRaw, '0');
-  assert.equal(broadcasts, 1);
 });
 
 test('TonCenterClient v3/v2 accepts valid uninit no_state non-bounceable credit while still rejecting real aborts/bounces', () => {

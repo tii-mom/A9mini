@@ -106,9 +106,9 @@ CREATE TABLE IF NOT EXISTS team_groups (
   tg_chat_id TEXT,
   bind_status TEXT NOT NULL DEFAULT 'unbound', -- unbound | verifying | bound | expired
   member_count INTEGER NOT NULL DEFAULT 1,
-  tg_member_count INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  tg_member_count INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS team_members (
@@ -341,12 +341,12 @@ CREATE TABLE IF NOT EXISTS captain_founding_bonuses (
   team_id TEXT PRIMARY KEY,
   captain_user_id TEXT NOT NULL,
   captain_wallet_key TEXT NOT NULL,
-  tg_chat_id TEXT,
   tg_member_count INTEGER NOT NULL,
   amount_raw TEXT NOT NULL,
   grant_token TEXT NOT NULL UNIQUE,
   status TEXT NOT NULL DEFAULT 'CREDITED_PENDING',
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  tg_chat_id TEXT
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_captain_bonus_tg_chat
@@ -561,7 +561,10 @@ CREATE TABLE IF NOT EXISTS presale_order_reservations (
   snapshot_promo_wallet TEXT,
   snapshot_at INTEGER,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  promo_card_tier TEXT,
+  promo_card_count INTEGER NOT NULL DEFAULT 0,
+  promo_card_status TEXT NOT NULL DEFAULT 'NONE'
 );
 
 CREATE INDEX IF NOT EXISTS idx_presale_res_status
@@ -618,9 +621,7 @@ CREATE TABLE IF NOT EXISTS hot_wallet_payout_debits (
   PRIMARY KEY (network, jetton_master, jetton_wallet, tx_hash)
 );
 
--- ---------------------------------------------------------------------------
--- Quest Cards (5-Tier Non-Principal Entry Pass), Fusion & Secondary Market (migrations 0019..0024)
--- ---------------------------------------------------------------------------
+-- 0019..0024: Quest Cards, Market, Stake Signing, Paid Chest Jobs & Durable Paid Intents
 CREATE TABLE IF NOT EXISTS quest_cards (
   card_id TEXT PRIMARY KEY,
   serial_no INTEGER,
@@ -810,7 +811,7 @@ CREATE TABLE IF NOT EXISTS quest_card_chest_drop_plans (
 CREATE INDEX IF NOT EXISTS idx_quest_card_drop_plans_order_status
   ON quest_card_chest_drop_plans(order_id, status);
 
-CREATE TABLE quest_card_chest_jobs (
+CREATE TABLE IF NOT EXISTS quest_card_chest_jobs (
   order_id TEXT NOT NULL PRIMARY KEY REFERENCES presale_orders(order_id),
   completed_at INTEGER NOT NULL,
   next_attempt_at INTEGER NOT NULL,
@@ -818,10 +819,10 @@ CREATE TABLE quest_card_chest_jobs (
   last_error TEXT
 );
 
-CREATE INDEX idx_quest_card_chest_jobs_due
+CREATE INDEX IF NOT EXISTS idx_quest_card_chest_jobs_due
   ON quest_card_chest_jobs(status, next_attempt_at, order_id);
 
-CREATE TRIGGER enqueue_quest_card_chest_job
+CREATE TRIGGER IF NOT EXISTS enqueue_quest_card_chest_job
 AFTER UPDATE OF status ON presale_orders
 WHEN NEW.status = 'COMPLETED' AND OLD.status <> 'COMPLETED'
 BEGIN
@@ -829,7 +830,7 @@ BEGIN
   VALUES (NEW.order_id, NEW.updated_at, NEW.updated_at)
   ON CONFLICT(order_id) DO NOTHING; END;
 
-CREATE TABLE quest_card_paid_intents (
+CREATE TABLE IF NOT EXISTS quest_card_paid_intents (
   intent_id TEXT PRIMARY KEY NOT NULL,
   user_id TEXT NOT NULL,
   wallet_key TEXT NOT NULL,
@@ -844,7 +845,127 @@ CREATE TABLE quest_card_paid_intents (
   cancelled_at INTEGER,
   last_check_at INTEGER,
   card_ids_json TEXT NOT NULL,
-  output_card_id TEXT
+  output_card_id TEXT,
+  required_count INTEGER NOT NULL DEFAULT 11,
+  recipe_version TEXT NOT NULL DEFAULT 'v1'
 );
 
-CREATE INDEX idx_quest_card_paid_intents_user ON quest_card_paid_intents(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_quest_card_paid_intents_user
+  ON quest_card_paid_intents(user_id, created_at DESC);
+
+-- 0025: Promo-to-Quest-Cards v2 quotas, persistent jobs, referral cap & admin alert sentinel
+CREATE TABLE IF NOT EXISTS quest_card_promo_quotas (
+  channel TEXT NOT NULL,
+  tier TEXT NOT NULL CHECK (tier IN ('T1', 'T2', 'T3', 'T4', 'T5')),
+  cap_count INTEGER NOT NULL CHECK (cap_count >= 0),
+  reserved_count INTEGER NOT NULL DEFAULT 0 CHECK (reserved_count >= 0),
+  minted_count INTEGER NOT NULL DEFAULT 0 CHECK (minted_count >= 0),
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (channel, tier)
+);
+
+INSERT OR IGNORE INTO quest_card_promo_quotas (channel, tier, cap_count, reserved_count, minted_count, updated_at) VALUES
+  ('CHEST_REFERRAL',   'T1', 200000, 0, 0, 0),
+  ('CHEST_REFERRAL',   'T2',  80000, 0, 0, 0),
+  ('CHEST_REFERRAL',   'T3',  10000, 0, 0, 0),
+  ('CHEST_REFERRAL',   'T4',   1000, 0, 0, 0),
+  ('FREE_CHEST',       'T1', 300000, 0, 0, 0),
+  ('FREE_CHEST',       'T2',  20000, 0, 0, 0),
+  ('FREE_CHEST',       'T3',   1000, 0, 0, 0),
+  ('CAPTAIN_FOUNDING', 'T2',  10000, 0, 0, 0),
+  ('WARMUP_CHEST',     'T1', 200000, 0, 0, 0),
+  ('STAKE_REFERRAL',   'T1', 300000, 0, 0, 0),
+  ('STAKE_REFERRAL',   'T2',  50000, 0, 0, 0),
+  ('STAKE_REFERRAL',   'T3',   5000, 0, 0, 0),
+  ('ROUND_AIRDROP',    'T2',  20000, 0, 0, 0),
+  ('ROUND_AIRDROP',    'T3',   2000, 0, 0, 0),
+  ('ROUND_AIRDROP',    'T4',    100, 0, 0, 0),
+  ('PREDICTION',       'T1', 200000, 0, 0, 0),
+  ('PREDICTION',       'T2',  10000, 0, 0, 0);
+
+CREATE TABLE IF NOT EXISTS quest_card_promo_jobs (
+  job_id TEXT PRIMARY KEY NOT NULL,
+  channel TEXT NOT NULL,
+  source_ref TEXT NOT NULL,
+  recipient_user_id TEXT NOT NULL,
+  sku_id TEXT,
+  cards_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'COMPLETED', 'NEEDS_REVIEW', 'EXHAUSTED')),
+  error_detail TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(channel, source_ref)
+);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_promo_jobs_status
+  ON quest_card_promo_jobs(status, updated_at, job_id);
+
+CREATE TRIGGER IF NOT EXISTS enqueue_quest_card_promo_referral_job
+AFTER UPDATE OF status ON presale_orders
+WHEN NEW.status = 'COMPLETED'
+  AND OLD.status <> 'COMPLETED'
+  AND NEW.referrer_id IS NOT NULL
+  AND TRIM(NEW.referrer_id) <> ''
+BEGIN
+  INSERT INTO quest_card_promo_jobs (
+    job_id, channel, source_ref, recipient_user_id, sku_id, cards_json, status, error_detail, created_at, updated_at
+  ) VALUES (
+    'qcpj_ref_' || NEW.order_id,
+    'CHEST_REFERRAL',
+    NEW.order_id,
+    TRIM(NEW.referrer_id),
+    COALESCE(
+      NEW.sku_id,
+      CASE CAST(NEW.ton_nano AS TEXT)
+        WHEN '990000000' THEN 'chest_bronze'
+        WHEN '4990000000' THEN 'chest_silver'
+        WHEN '9990000000' THEN 'chest_gold'
+        WHEN '19990000000' THEN 'chest_platinum'
+        WHEN '99990000000' THEN 'chest_diamond'
+        WHEN '500000000000' THEN 'chest_legendary'
+        ELSE NULL
+      END
+    ),
+    CASE COALESCE(
+      NEW.sku_id,
+      CASE CAST(NEW.ton_nano AS TEXT)
+        WHEN '990000000' THEN 'chest_bronze'
+        WHEN '4990000000' THEN 'chest_silver'
+        WHEN '9990000000' THEN 'chest_gold'
+        WHEN '19990000000' THEN 'chest_platinum'
+        WHEN '99990000000' THEN 'chest_diamond'
+        WHEN '500000000000' THEN 'chest_legendary'
+        ELSE ''
+      END
+    )
+      WHEN 'chest_bronze'    THEN '[{"tier":"T1","count":2,"tradable":true,"fusable":true}]'
+      WHEN 'chest_silver'    THEN '[{"tier":"T2","count":1,"tradable":true,"fusable":true}]'
+      WHEN 'chest_gold'      THEN '[{"tier":"T2","count":2,"tradable":true,"fusable":true}]'
+      WHEN 'chest_platinum'  THEN '[{"tier":"T2","count":4,"tradable":true,"fusable":true}]'
+      WHEN 'chest_diamond'   THEN '[{"tier":"T3","count":2,"tradable":true,"fusable":true}]'
+      WHEN 'chest_legendary' THEN '[{"tier":"T4","count":1,"tradable":true,"fusable":true}]'
+      ELSE '[]'
+    END,
+    'PENDING',
+    NULL,
+    NEW.updated_at,
+    NEW.updated_at
+  )
+  ON CONFLICT(channel, source_ref) DO NOTHING; END;
+
+CREATE TABLE IF NOT EXISTS admin_alert_state (
+  alert_key TEXT PRIMARY KEY NOT NULL,
+  status TEXT NOT NULL DEFAULT 'OK' CHECK (status IN ('OK', 'FIRING')),
+  last_sent_at INTEGER,
+  last_recovered_at INTEGER,
+  detail_json TEXT,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS v17_stake_referral_caps (
+  round_id INTEGER NOT NULL,
+  referrer_key TEXT NOT NULL,
+  used_t1_eq INTEGER NOT NULL DEFAULT 0 CHECK (used_t1_eq >= 0 AND used_t1_eq <= 300),
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (round_id, referrer_key)
+);

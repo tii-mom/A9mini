@@ -22,7 +22,9 @@ export const BPS = 10_000n;
 export const NEWBIE_FREE_CARD_COUNT = 20;
 export const MAX_SLOTS_PER_ROUND = 3;
 export const MAX_NEWBIE_FREE_SLOTS_PER_ROUND = 1;
-export const FUSION_INPUT_COUNT = 11;
+export const FUSION_INPUT_COUNT = 10;
+export const LEGACY_FUSION_INPUT_COUNT = 11;
+export const FUSION_MEMO_REGEX = /^fuse:T[1-4]:\d+$/;
 export const MARKET_DEFAULT_FEE_BPS = 400; // 4% -> teamWallet
 export const MARKET_DISCOUNT_FEE_BPS = 200; // 2% with 3-slot discount voucher
 export const MARKET_LOCK_TTL_SEC = 180; // 3-min backend lock
@@ -41,7 +43,8 @@ export const QUEST_CARD_TIERS = Object.freeze({
     faceValueA9: '100',
     faceValueRaw: String(100n * A9_RAW),
     fusableTo: 'T2',
-    fusionFeeA9Raw: String(10n * A9_RAW), // 10 A9 -> teamWallet
+    fusionInputCount: 10,
+    fusionFeeA9Raw: String(5n * A9_RAW), // 5 A9 -> teamWallet
     serialTracked: false,
     officialCapPriceRaw: null,
   }),
@@ -53,7 +56,8 @@ export const QUEST_CARD_TIERS = Object.freeze({
     faceValueA9: '1000',
     faceValueRaw: String(1_000n * A9_RAW),
     fusableTo: 'T3',
-    fusionFeeA9Raw: String(50n * A9_RAW), // 50 A9 -> teamWallet
+    fusionInputCount: 15,
+    fusionFeeA9Raw: String(20n * A9_RAW), // 20 A9 -> teamWallet
     serialTracked: false,
     officialCapPriceRaw: null,
   }),
@@ -64,8 +68,9 @@ export const QUEST_CARD_TIERS = Object.freeze({
     en: 'T3 Graphite Pass Card',
     faceValueA9: '10000',
     faceValueRaw: String(10_000n * A9_RAW),
-    fusableTo: null, // MAX FUSION: T4 & T5 cannot be fused
-    fusionFeeA9Raw: null,
+    fusableTo: 'T4',
+    fusionInputCount: 20,
+    fusionFeeA9Raw: String(200n * A9_RAW), // 200 A9 -> teamWallet
     serialTracked: false,
     officialCapPriceRaw: null,
   }),
@@ -76,8 +81,9 @@ export const QUEST_CARD_TIERS = Object.freeze({
     en: 'T4 Molten Gold Pass Card',
     faceValueA9: '100000',
     faceValueRaw: String(100_000n * A9_RAW),
-    fusableTo: null,
-    fusionFeeA9Raw: null,
+    fusableTo: 'T5',
+    fusionInputCount: 25,
+    fusionFeeA9Raw: String(1_000n * A9_RAW), // 1,000 A9 -> teamWallet
     serialTracked: true,
     officialCapPriceRaw: String(2_500n * A9_RAW), // 2.5% of face value official cap valve (non-tradable)
   }),
@@ -89,11 +95,146 @@ export const QUEST_CARD_TIERS = Object.freeze({
     faceValueA9: '1000000',
     faceValueRaw: String(1_000_000n * A9_RAW),
     fusableTo: null,
+    fusionInputCount: null,
     fusionFeeA9Raw: null,
     serialTracked: true,
     officialCapPriceRaw: String(25_000n * A9_RAW), // 2.5% of face value official cap valve (non-tradable)
   }),
 });
+
+export const FUSION_RECIPES = Object.freeze({
+  T1: Object.freeze({ fromTier: 'T1', toTier: 'T2', requiredCount: 10, feeA9Raw: String(5n * A9_RAW), recipeVersion: 'v2' }),
+  T2: Object.freeze({ fromTier: 'T2', toTier: 'T3', requiredCount: 15, feeA9Raw: String(20n * A9_RAW), recipeVersion: 'v2' }),
+  T3: Object.freeze({ fromTier: 'T3', toTier: 'T4', requiredCount: 20, feeA9Raw: String(200n * A9_RAW), recipeVersion: 'v2' }),
+  T4: Object.freeze({ fromTier: 'T4', toTier: 'T5', requiredCount: 25, feeA9Raw: String(1_000n * A9_RAW), recipeVersion: 'v2' }),
+});
+
+export function getFusionRecipe(tier) {
+  const t = String(tier || '').trim().toUpperCase();
+  return FUSION_RECIPES[t] || null;
+}
+
+export const PROMO_CARD_DEFAULT_QUOTAS = Object.freeze({
+  CHEST_REFERRAL: Object.freeze({ T1: 200000, T2: 80000, T3: 10000, T4: 1000 }),
+  FREE_CHEST: Object.freeze({ T1: 300000, T2: 20000, T3: 1000 }),
+  CAPTAIN_FOUNDING: Object.freeze({ T2: 10000 }),
+  WARMUP_CHEST: Object.freeze({ T1: 200000 }),
+  STAKE_REFERRAL: Object.freeze({ T1: 300000, T2: 50000, T3: 5000 }),
+  ROUND_AIRDROP: Object.freeze({ T2: 20000, T3: 2000, T4: 100 }),
+  PREDICTION: Object.freeze({ T1: 200000, T2: 10000 }),
+});
+
+export const CHEST_REFERRAL_CARD_REWARDS = Object.freeze({
+  chest_bronze: Object.freeze([Object.freeze({ tier: 'T1', count: 2, tradable: true, fusable: true })]),
+  chest_silver: Object.freeze([Object.freeze({ tier: 'T2', count: 1, tradable: true, fusable: true })]),
+  chest_gold: Object.freeze([Object.freeze({ tier: 'T2', count: 2, tradable: true, fusable: true })]),
+  chest_platinum: Object.freeze([Object.freeze({ tier: 'T2', count: 4, tradable: true, fusable: true })]),
+  chest_diamond: Object.freeze([Object.freeze({ tier: 'T3', count: 2, tradable: true, fusable: true })]),
+  chest_legendary: Object.freeze([Object.freeze({ tier: 'T4', count: 1, tradable: true, fusable: true })]),
+});
+
+export const FREE_CHEST_CARD_REWARDS = Object.freeze({
+  bronze: Object.freeze([Object.freeze({ tier: 'T1', count: 2, tradable: false, fusable: false })]),
+  silver: Object.freeze([Object.freeze({ tier: 'T1', count: 5, tradable: false, fusable: false })]),
+  gold: Object.freeze([Object.freeze({ tier: 'T2', count: 2, tradable: true, fusable: true })]),
+  platinum: Object.freeze([Object.freeze({ tier: 'T2', count: 8, tradable: true, fusable: true })]),
+  diamond: Object.freeze([Object.freeze({ tier: 'T3', count: 2, tradable: true, fusable: true })]),
+});
+
+export const CAPTAIN_FOUNDING_CARD_REWARDS = Object.freeze([
+  Object.freeze({ tier: 'T2', count: 3, tradable: true, fusable: true }),
+]);
+
+export const ROUND_AIRDROP_CARD_REWARDS = Object.freeze({
+  normal: Object.freeze([Object.freeze({ tier: 'T2', count: 1, tradable: true, fusable: true })]),
+  jackpot: Object.freeze([Object.freeze({ tier: 'T3', count: 1, tradable: true, fusable: true })]),
+});
+
+export const PREDICTION_CARD_REWARDS = Object.freeze({
+  win: Object.freeze([Object.freeze({ tier: 'T1', count: 1, tradable: false, fusable: false })]),
+  firstLoss: Object.freeze([Object.freeze({ tier: 'T1', count: 1, tradable: false, fusable: false })]),
+});
+
+export const STAKE_REFERRAL_T3_UNIT_RAW = 100_000n * A9_RAW;
+export const STAKE_REFERRAL_T2_UNIT_RAW = 10_000n * A9_RAW;
+export const STAKE_REFERRAL_T1_UNIT_RAW = 1_000n * A9_RAW;
+export const STAKE_REFERRAL_MAX_T1_EQ_PER_ROUND = 300; // 3x T3 equivalent (T3=100, T2=10, T1=1)
+
+export function tierToT1Equivalent(tier) {
+  if (tier === 'T3') return 100;
+  if (tier === 'T2') return 10;
+  if (tier === 'T1') return 1;
+  if (tier === 'T4') return 1000;
+  if (tier === 'T5') return 10000;
+  return 0;
+}
+
+export function sumCardsT1Equivalent(cards = []) {
+  let total = 0;
+  for (const item of cards || []) {
+    total += tierToT1Equivalent(item.tier) * Math.max(0, Math.floor(Number(item.count || 0)));
+  }
+  return total;
+}
+
+export function computeStakeReferralCards(stakeRaw, { remainingCapT1Eq = STAKE_REFERRAL_MAX_T1_EQ_PER_ROUND } = {}) {
+  let stake = 0n;
+  try { stake = BigInt(String(stakeRaw ?? '0')); } catch { stake = 0n; }
+  if (stake < STAKE_REFERRAL_T1_UNIT_RAW) {
+    return { cards: [], rawCards: [], t1Eq: 0, rawT1Eq: 0, truncated: false };
+  }
+  const rawT3 = Number(stake / STAKE_REFERRAL_T3_UNIT_RAW);
+  const remAfterT3 = stake % STAKE_REFERRAL_T3_UNIT_RAW;
+  const rawT2 = Number(remAfterT3 / STAKE_REFERRAL_T2_UNIT_RAW);
+  const remAfterT2 = remAfterT3 % STAKE_REFERRAL_T2_UNIT_RAW;
+  const rawT1 = Number(remAfterT2 / STAKE_REFERRAL_T1_UNIT_RAW);
+  const rawCards = [];
+  if (rawT3 > 0) rawCards.push({ tier: 'T3', count: rawT3, tradable: true, fusable: true });
+  if (rawT2 > 0) rawCards.push({ tier: 'T2', count: rawT2, tradable: true, fusable: true });
+  if (rawT1 > 0) rawCards.push({ tier: 'T1', count: rawT1, tradable: true, fusable: true });
+  const rawT1Eq = rawT3 * 100 + rawT2 * 10 + rawT1;
+  const cap = Math.max(0, Math.floor(Number(remainingCapT1Eq ?? STAKE_REFERRAL_MAX_T1_EQ_PER_ROUND)));
+  if (rawT1Eq <= cap) {
+    return { cards: rawCards, rawCards, t1Eq: rawT1Eq, rawT1Eq, truncated: false };
+  }
+  let rem = cap;
+  const cards = [];
+  const capT3 = Math.min(rawT3, Math.floor(rem / 100));
+  if (capT3 > 0) { cards.push({ tier: 'T3', count: capT3, tradable: true, fusable: true }); rem -= capT3 * 100; }
+  const capT2 = Math.min(Math.floor(rem / 10), rawT2 + (rawT3 - capT3) * 10);
+  if (capT2 > 0) { cards.push({ tier: 'T2', count: capT2, tradable: true, fusable: true }); rem -= capT2 * 10; }
+  const capT1 = Math.min(rem, rawT1 + Math.max(0, (rawT3 - capT3) * 100 + (rawT2 - capT2) * 10));
+  if (capT1 > 0) { cards.push({ tier: 'T1', count: capT1, tradable: true, fusable: true }); rem -= capT1; }
+  return { cards, rawCards, t1Eq: cap - rem, rawT1Eq, truncated: true };
+}
+
+export function computeWarmupChestCards(validInvites, config = {}) {
+  const minInvites = Math.max(1, Math.floor(Number(config.minInvites ?? config.chestMinInvites ?? 2)));
+  const maxInvites = Math.max(minInvites, Math.floor(Number(config.maxInvites ?? config.chestMaxInvites ?? 5)));
+  const invites = Math.max(0, Math.floor(Number(validInvites || 0)));
+  if (invites < minInvites) return [];
+  const clamped = Math.min(invites, maxInvites);
+  const cardBase = config.cardBaseCount != null ? Math.max(1, Math.floor(Number(config.cardBaseCount))) : minInvites;
+  const cardStep = config.cardStepCount != null ? Math.max(0, Math.floor(Number(config.cardStepCount))) : 1;
+  const count = cardBase + (clamped - minInvites) * cardStep;
+  return count > 0 ? [{ tier: 'T1', count, tradable: false, fusable: false }] : [];
+}
+
+export function normalizePromoCardSpecs(cards) {
+  const list = Array.isArray(cards) ? cards : [];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const tier = normalizeTier(item.tier);
+    const count = Math.floor(Number(item.count || 0));
+    if (!Number.isInteger(count) || count <= 0) continue;
+    const tradable = Boolean(item.tradable);
+    const spec = QUEST_CARD_TIERS[tier];
+    const fusable = item.fusable !== undefined ? Boolean(item.fusable) : Boolean(tradable && spec.fusableTo !== null);
+    out.push({ tier, count, tradable, fusable: Boolean(fusable && spec.fusableTo !== null) });
+  }
+  return out;
+}
 
 export const TIER_ORDER = Object.freeze(['T1', 'T2', 'T3', 'T4', 'T5']);
 
@@ -320,6 +461,13 @@ export class QuestCardEngine {
     this.supplyCaps = new Map(); // `${roundId}:${tier}` -> { maxSupply, mintedCount }
     this.usedTxHashes = new Map(); // txHashLower -> { purpose, refId, createdAt }
     this.chestDropPlans = new Map(); // orderId -> [{ slotIndex, tier, isBonus, roundId, enforceSupplyCap, status, cardId }]
+    this.promoQuotas = new Map(); // `${channel}:${tier}` -> { channel, tier, capCount, reservedCount, mintedCount, updatedAt }
+    for (const [ch, tiers] of Object.entries(PROMO_CARD_DEFAULT_QUOTAS)) {
+      for (const [t, cap] of Object.entries(tiers)) {
+        this.promoQuotas.set(`${ch}:${t}`, { channel: ch, tier: t, capCount: cap, reservedCount: 0, mintedCount: 0, updatedAt: 0 });
+      }
+    }
+    this.promoJobs = new Map(); // `${channel}:${sourceRef}` -> job record
     this.serialCounters = { T4: 0, T5: 0 };
     this.events = [];
   }
@@ -525,7 +673,7 @@ export class QuestCardEngine {
           walletAddress,
           tier: 'T1',
           tradable: false,
-          fusable: false,
+          fusable: true,
           sourceKind: 'NEWBIE_FREE',
           sourceRef: `newbie:${uid}:${i + 1}`,
         },
@@ -632,36 +780,54 @@ export class QuestCardEngine {
   }
 
   async fuseCards(
-    { userId, walletAddress, cardIds, fusionFeeTxHash = null, fusionFeeMemo = null, minUtime = 0 },
+    { userId, walletAddress, cardIds, fusionFeeTxHash = null, fusionFeeMemo = null, minUtime = 0, requiredCountOverride = null, feeAmountRawOverride = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     const teamWallet = this._requireTeamWallet();
     const uid = String(userId || '').trim();
     if (!uid || !walletAddress) throw new QuestCardError('BAD_REQUEST', 'userId and walletAddress required', 400);
     if (this.requireOnchainVerification) {
-      if (!fusionFeeMemo || !/^fuse:T[12]:\d+$/.test(String(fusionFeeMemo))) {
-        throw new QuestCardError('FUSION_MEMO_INVALID', '合成费 memo 缺失或格式错误（须为 fuse:T1|T2:<ts>）', 400);
+      if (!fusionFeeMemo || !FUSION_MEMO_REGEX.test(String(fusionFeeMemo))) {
+        throw new QuestCardError('FUSION_MEMO_INVALID', '合成费 memo 缺失或格式错误（须为 fuse:T1..T4:<ts>）', 400);
       }
     }
     const ids = [...new Set((Array.isArray(cardIds) ? cardIds : []).map((x) => String(x || '').trim()).filter(Boolean))];
-    if (ids.length !== FUSION_INPUT_COUNT) {
-      throw new QuestCardError('FUSION_COUNT_INVALID', `11合1合成需要正好 ${FUSION_INPUT_COUNT} 张同级可交易冲关卡`, 400);
+    if (!ids.length) {
+      throw new QuestCardError('FUSION_COUNT_INVALID', '请选择同档位冲关卡参与合成', 400);
     }
 
     const targets = ids.map((id) => this.cards.get(id)).filter(Boolean);
-    if (targets.length !== FUSION_INPUT_COUNT) {
+    if (targets.length !== ids.length) {
       throw new QuestCardError('CARD_NOT_FOUND', '部分冲关卡不存在', 404);
     }
     const baseTier = targets[0].tier;
     const spec = QUEST_CARD_TIERS[baseTier];
     if (!spec?.fusableTo) {
-      throw new QuestCardError('FUSION_TIER_FORBIDDEN', `${baseTier} 不可向上合成（T4/T5 仅限稀缺产出，不可合成）`, 400);
+      throw new QuestCardError('FUSION_TIER_FORBIDDEN', `${baseTier} 为最高档位，不可再向上合成`, 400);
     }
+    const requiredCount = requiredCountOverride != null ? Number(requiredCountOverride) : Number(spec.fusionInputCount);
+    if (ids.length !== requiredCount) {
+      throw new QuestCardError('FUSION_COUNT_INVALID', `${baseTier} → ${spec.fusableTo} 合成需要正好 ${requiredCount} 张同档位冲关卡`, 400);
+    }
+    const expectedFeeRaw = feeAmountRawOverride ? String(feeAmountRawOverride) : spec.fusionFeeA9Raw;
+
+    let hasTradable = false;
+    let hasBound = false;
     for (const c of targets) {
       if (c.ownerUserId !== uid) throw new QuestCardError('FORBIDDEN', '只能合成自己持有的冲关卡', 403);
-      if (c.tier !== baseTier) throw new QuestCardError('FUSION_TIER_MISMATCH', '合成的 11 张卡必须为同一档位', 400);
+      if (c.tier !== baseTier) throw new QuestCardError('FUSION_TIER_MISMATCH', `合成的 ${requiredCount} 张卡必须为同一档位`, 400);
       if (c.status !== 'OWNED') throw new QuestCardError('CARD_NOT_AVAILABLE', '挂单中或已锁定的冲关卡不可合成', 409);
-      if (!c.tradable || !c.fusable) throw new QuestCardError('CARD_NOT_FUSABLE', '新人免费白卡或绑定卡不可参与合成', 400);
+      if (c.tradable) hasTradable = true;
+      else hasBound = true;
+    }
+    if (hasTradable && hasBound) {
+      throw new QuestCardError('FUSION_MIXED_TRADABILITY', '严禁混用可交易卡与绑定卡进行合成', 400);
+    }
+    for (const c of targets) {
+      if (!c.fusable) throw new QuestCardError('CARD_NOT_FUSABLE', '该绑定卡不可参与合成', 400);
+      if (!c.tradable && (baseTier !== 'T1' || c.sourceKind !== 'NEWBIE_FREE')) {
+        throw new QuestCardError('CARD_NOT_FUSABLE', '仅新人免费 T1 绑定卡可合成绑定 T2，其他绑定卡不可合成', 400);
+      }
     }
 
     let verifiedFusionTxHash = null;
@@ -670,7 +836,7 @@ export class QuestCardEngine {
         verifier: this.onchainTransferVerifier,
         required: true,
         senderAddress: walletAddress,
-        expectedTransfers: [{ destination: teamWallet, minAmountRaw: spec.fusionFeeA9Raw, memo: fusionFeeMemo }],
+        expectedTransfers: [{ destination: teamWallet, minAmountRaw: expectedFeeRaw, memo: fusionFeeMemo }],
         minUtime,
       });
       verifiedFusionTxHash = proof.txHash;
@@ -688,14 +854,19 @@ export class QuestCardEngine {
       c.status = 'FUSED_BURNED';
       c.updatedAt = nowSec;
     }
+    const outTradable = hasTradable;
+    const outSpec = QUEST_CARD_TIERS[spec.fusableTo];
+    const outFusable = outTradable && outSpec.fusableTo !== null;
     const output = await this.mintCard(
       {
         userId: uid,
         walletAddress,
         tier: spec.fusableTo,
-        tradable: true,
+        tradable: outTradable,
+        fusable: outFusable,
         sourceKind: 'FUSION',
         sourceRef: effectiveTxHash || ids[0],
+        enforceSupplyCap: false,
       },
       nowSec,
     );
@@ -706,8 +877,10 @@ export class QuestCardEngine {
       {
         fromTier: baseTier,
         toTier: spec.fusableTo,
+        requiredCount,
+        outputTradable: outTradable,
         burnedCardIds: ids,
-        fusionFeeA9Raw: spec.fusionFeeA9Raw,
+        fusionFeeA9Raw: expectedFeeRaw,
         teamWalletAddress: teamWallet,
         fusionFeeTxHash: effectiveTxHash,
       },
@@ -715,10 +888,257 @@ export class QuestCardEngine {
     );
     return {
       outputCard: output,
-      burnedCount: FUSION_INPUT_COUNT,
-      fusionFeeA9Raw: spec.fusionFeeA9Raw,
+      burnedCount: requiredCount,
+      fusionFeeA9Raw: expectedFeeRaw,
       teamWalletAddress: teamWallet,
     };
+  }
+
+  async getPromoQuota(channel, tier) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const t = normalizeTier(tier);
+    const rec = this.promoQuotas.get(`${ch}:${t}`);
+    if (!rec) return null;
+    return { ...rec, remaining: Math.max(0, rec.capCount - rec.reservedCount - rec.mintedCount) };
+  }
+
+  async setPromoQuotaCap({ channel, tier, capCount }, nowSec = Math.floor(Date.now() / 1000)) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const t = normalizeTier(tier);
+    const cap = Math.max(0, Math.floor(Number(capCount)));
+    const key = `${ch}:${t}`;
+    const cur = this.promoQuotas.get(key) || { channel: ch, tier: t, capCount: cap, reservedCount: 0, mintedCount: 0, updatedAt: nowSec };
+    cur.capCount = cap;
+    cur.updatedAt = nowSec;
+    this.promoQuotas.set(key, cur);
+    return { ...cur, remaining: Math.max(0, cur.capCount - cur.reservedCount - cur.mintedCount) };
+  }
+
+  async reservePromoQuota({ channel, cards }, nowSec = Math.floor(Date.now() / 1000)) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const specs = normalizePromoCardSpecs(cards);
+    if (!specs.length) return { reserved: true, specs: [] };
+    const agg = new Map();
+    for (const s of specs) agg.set(s.tier, (agg.get(s.tier) || 0) + s.count);
+    for (const [tier, cnt] of agg.entries()) {
+      const rec = this.promoQuotas.get(`${ch}:${tier}`);
+      if (!rec || rec.reservedCount + rec.mintedCount + cnt > rec.capCount) {
+        throw new QuestCardError('PROMO_CARD_QUOTA_EXHAUSTED', `推广发卡渠道 ${ch} 的 ${tier} 额度已耗尽`, 503);
+      }
+    }
+    for (const [tier, cnt] of agg.entries()) {
+      const rec = this.promoQuotas.get(`${ch}:${tier}`);
+      rec.reservedCount += cnt;
+      rec.updatedAt = nowSec;
+    }
+    return { reserved: true, specs };
+  }
+
+  async releasePromoQuota({ channel, cards }, nowSec = Math.floor(Date.now() / 1000)) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const specs = normalizePromoCardSpecs(cards);
+    for (const s of specs) {
+      const rec = this.promoQuotas.get(`${ch}:${s.tier}`);
+      if (rec) {
+        rec.reservedCount = Math.max(0, rec.reservedCount - s.count);
+        rec.updatedAt = nowSec;
+      }
+    }
+    return { released: true };
+  }
+
+  async getPromoJob(channel, sourceRef) {
+    const job = this.promoJobs.get(`${String(channel || '').trim().toUpperCase()}:${String(sourceRef || '').trim()}`);
+    return job ? { ...job } : null;
+  }
+
+  async listPromoJobs({ status = null, channel = null, limit = 50 } = {}) {
+    return [...this.promoJobs.values()]
+      .filter((j) => (!status || j.status === status) && (!channel || j.channel === channel))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, limit)
+      .map((j) => ({ ...j }));
+  }
+
+  async enqueuePromoJob({ channel, sourceRef, recipientUserId, skuId = null, cards = [] }, nowSec = Math.floor(Date.now() / 1000)) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const ref = String(sourceRef || '').trim();
+    const key = `${ch}:${ref}`;
+    if (this.promoJobs.has(key)) return { enqueued: false, job: { ...this.promoJobs.get(key) } };
+    const job = {
+      jobId: `qcpj_${randomHex(6)}`,
+      channel: ch,
+      sourceRef: ref,
+      recipientUserId: String(recipientUserId || '').trim(),
+      skuId: skuId ? String(skuId) : null,
+      cardsJson: JSON.stringify(Array.isArray(cards) ? cards : []),
+      status: 'PENDING',
+      errorDetail: null,
+      createdAt: nowSec,
+      updatedAt: nowSec,
+    };
+    this.promoJobs.set(key, job);
+    return { enqueued: true, job: { ...job } };
+  }
+
+  async issuePromoCards(
+    { channel, sourceRef, recipientUserId, walletAddress = null, skuId = null, cards, preReserved = false, sourceKind = null },
+    nowSec = Math.floor(Date.now() / 1000),
+  ) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const ref = String(sourceRef || '').trim();
+    const uid = String(recipientUserId || '').trim();
+    if (!ch || !ref || !uid) throw new QuestCardError('BAD_REQUEST', 'channel, sourceRef, recipientUserId required', 400);
+    const key = `${ch}:${ref}`;
+    const existing = this.promoJobs.get(key);
+    if (existing?.status === 'COMPLETED') {
+      const existingCards = [...this.cards.values()]
+        .filter((c) => c.sourceKind === (sourceKind || ch) && c.sourceRef === ref)
+        .map(formatCardRecord);
+      return { minted: false, alreadyCompleted: true, job: { ...existing }, cards: existingCards };
+    }
+    const specs = normalizePromoCardSpecs(cards);
+    if (!specs.length) throw new QuestCardError('BAD_REQUEST', 'at least one valid card spec required', 400);
+    const agg = new Map();
+    for (const s of specs) agg.set(s.tier, (agg.get(s.tier) || 0) + s.count);
+    for (const [tier, cnt] of agg.entries()) {
+      const rec = this.promoQuotas.get(`${ch}:${tier}`);
+      const ok = rec && (preReserved ? rec.reservedCount >= cnt : (rec.reservedCount + rec.mintedCount + cnt <= rec.capCount));
+      if (!ok) {
+        const exJob = existing || {
+          jobId: `qcpj_${randomHex(6)}`,
+          channel: ch,
+          sourceRef: ref,
+          recipientUserId: uid,
+          skuId: skuId ? String(skuId) : null,
+          cardsJson: JSON.stringify(specs),
+          status: 'EXHAUSTED',
+          errorDetail: `PROMO_CARD_QUOTA_EXHAUSTED:${ch}:${tier}`,
+          createdAt: nowSec,
+          updatedAt: nowSec,
+        };
+        exJob.status = 'EXHAUSTED';
+        exJob.errorDetail = `PROMO_CARD_QUOTA_EXHAUSTED:${ch}:${tier}`;
+        exJob.updatedAt = nowSec;
+        this.promoJobs.set(key, exJob);
+        throw new QuestCardError('PROMO_CARD_QUOTA_EXHAUSTED', `推广发卡渠道 ${ch} 的 ${tier} 额度已耗尽`, 503);
+      }
+    }
+    for (const [tier, cnt] of agg.entries()) {
+      const rec = this.promoQuotas.get(`${ch}:${tier}`);
+      if (preReserved) rec.reservedCount -= cnt;
+      rec.mintedCount += cnt;
+      rec.updatedAt = nowSec;
+    }
+    const mintedCards = [];
+    for (const s of specs) {
+      for (let i = 0; i < s.count; i += 1) {
+        const c = await this.mintCard({
+          userId: uid,
+          walletAddress,
+          tier: s.tier,
+          tradable: s.tradable,
+          fusable: s.fusable,
+          sourceKind: sourceKind || ch,
+          sourceRef: ref,
+          enforceSupplyCap: false,
+        }, nowSec);
+        mintedCards.push(c);
+      }
+    }
+    const job = existing || {
+      jobId: `qcpj_${randomHex(6)}`,
+      channel: ch,
+      sourceRef: ref,
+      recipientUserId: uid,
+      skuId: skuId ? String(skuId) : null,
+      cardsJson: JSON.stringify(specs),
+      status: 'COMPLETED',
+      errorDetail: null,
+      createdAt: nowSec,
+      updatedAt: nowSec,
+    };
+    job.status = 'COMPLETED';
+    job.errorDetail = null;
+    job.cardsJson = JSON.stringify(specs);
+    job.updatedAt = nowSec;
+    this.promoJobs.set(key, job);
+    return { minted: true, alreadyCompleted: false, job: { ...job }, cards: mintedCards };
+  }
+
+  async processPendingPromoJobs({ nowSec = Math.floor(Date.now() / 1000), limit = 20, identityStore = null, broadcaster = null, orderLookup = null, preReservedLookup = null } = {}) {
+    const summary = { completed: 0, review: 0, exhausted: 0, skipped: 0 };
+    const pending = [...this.promoJobs.values()].filter((j) => j.status === 'PENDING').slice(0, limit);
+    for (const job of pending) {
+      let specs = [];
+      try { specs = normalizePromoCardSpecs(JSON.parse(job.cardsJson || '[]')); } catch { specs = []; }
+      if (!specs.length) {
+        job.status = 'NEEDS_REVIEW';
+        job.errorDetail = 'UNKNOWN_SKU_OR_EMPTY_CARDS';
+        job.updatedAt = nowSec;
+        summary.review += 1;
+        continue;
+      }
+      let uid = String(job.recipientUserId || '').trim();
+      let walletAddress = null;
+      if (!/^\d{1,20}$/.test(uid)) {
+        if (identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
+          const resolved = await identityStore.getTelegramUserIdByWallet(uid).catch(() => null);
+          if (resolved) {
+            walletAddress = uid;
+            uid = String(resolved);
+          } else {
+            job.status = 'NEEDS_REVIEW';
+            job.errorDetail = 'UNRESOLVABLE_RECIPIENT';
+            job.updatedAt = nowSec;
+            summary.review += 1;
+            continue;
+          }
+        } else {
+          job.status = 'NEEDS_REVIEW';
+          job.errorDetail = 'UNRESOLVABLE_RECIPIENT';
+          job.updatedAt = nowSec;
+          summary.review += 1;
+          continue;
+        }
+      }
+      const dupCard = [...this.cards.values()].some((c) => c.sourceKind === job.channel && c.sourceRef === job.sourceRef);
+      if (dupCard) {
+        job.status = 'NEEDS_REVIEW';
+        job.errorDetail = 'HISTORICAL_DUPLICATE_CONFLICT';
+        job.updatedAt = nowSec;
+        summary.review += 1;
+        continue;
+      }
+      const preReserved = typeof preReservedLookup === 'function' ? Boolean(await preReservedLookup(job)) : false;
+      try {
+        await this.issuePromoCards({
+          channel: job.channel,
+          sourceRef: job.sourceRef,
+          recipientUserId: uid,
+          walletAddress,
+          skuId: job.skuId,
+          cards: specs,
+          preReserved,
+        }, nowSec);
+        summary.completed += 1;
+        if (job.channel === 'CHEST_REFERRAL' && broadcaster) {
+          const order = typeof orderLookup === 'function' ? await orderLookup(job.sourceRef).catch(() => null) : null;
+          if (typeof broadcaster.notifyReferralCardReward === 'function') {
+            await broadcaster.notifyReferralCardReward({ order, recipientUserId: uid, cards: specs, sourceRef: job.sourceRef, nowSec }).catch(() => {});
+          }
+        }
+      } catch (e) {
+        if (e?.code === 'PROMO_CARD_QUOTA_EXHAUSTED') summary.exhausted += 1;
+        else {
+          job.status = 'NEEDS_REVIEW';
+          job.errorDetail = String(e?.code || e?.message || 'JOB_ERROR').slice(0, 200);
+          job.updatedAt = nowSec;
+          summary.review += 1;
+        }
+      }
+    }
+    return summary;
   }
 
   async createStakeIntent(
@@ -768,7 +1188,7 @@ export class QuestCardEngine {
       }
     }
     if (usedFreeSlots + freeCount > MAX_NEWBIE_FREE_SLOTS_PER_ROUND) {
-      throw new QuestCardError('NEWBIE_SLOT_LIMIT', `新人免费白卡单轮最多插入 ${MAX_NEWBIE_FREE_SLOTS_PER_ROUND} 张，其余卡槽请使用可交易冲关卡`, 400);
+      throw new QuestCardError('NEWBIE_SLOT_LIMIT', `新人免费白卡单轮最多插入 ${MAX_NEWBIE_FREE_SLOTS_PER_ROUND} 张，其他符合条件的卡（含绑定 T2）可占普通槽`, 400);
     }
 
     for (const c of cards) {

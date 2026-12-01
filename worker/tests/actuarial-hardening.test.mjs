@@ -398,12 +398,9 @@ for (const backend of ['memory', 'd1']) {
     assert.equal((await predictionEngine.getRoundStats(1)).settled, false);
     assert.equal((await predictionEngine.getUserSummary('501')).pendingActivationRaw, '0');
 
-    // 3) Presale budget exhausted before payment -> createOrderIntent rejects cleanly with PROMO_BUDGET_EXHAUSTED (no payable order left behind)
-    await assert.rejects(
-      () => presaleEngine.createOrderIntent(W_U, null, 1030, { skuId: 'chest_silver', referrerId: W_REF }),
-      { code: 'PROMO_BUDGET_EXHAUSTED' },
-    );
-    assert.equal((await presaleEngine.listOrders(W_U)).length, 0);
+    // 3) Presale cash referral budget retired: createOrderIntent succeeds with 0 cash promo_balances credit
+    const ordSilver = await presaleEngine.createOrderIntent(W_U, null, 1030, { skuId: 'chest_silver', referrerId: W_REF });
+    assert.equal(ordSilver.status, 'PENDING_PAYMENT');
     assert.equal((await promoEngine.getBalance(W_REF)).claimableRaw, '0');
   });
 

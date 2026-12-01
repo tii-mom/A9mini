@@ -541,7 +541,7 @@ export function buildDualA9MarketTransferTx({
   };
 }
 
-/** 11 合 1 合成费：单笔 TEP-74 Jetton Transfer 将 A9 合成费转入团队钱包并附 fuse:<tier>:<ts> memo。 */
+/** 阶梯合成费：单笔 TEP-74 Jetton Transfer 将 A9 合成费转入团队钱包并附 fuse:<tier>:<ts> memo。 */
 export function buildA9FusionFeeTx({
   userJettonWallet,
   teamWallet,
@@ -558,7 +558,7 @@ export function buildA9FusionFeeTx({
   const memoText = String(memo || '').trim();
   if (!memoText) throw new Error('memo is required');
   return {
-    validUntil: resolveValidUntil(null),
+    validUntil: resolveValidUntil(expiresAt),
     messages: [
       {
         address: userJettonWallet,

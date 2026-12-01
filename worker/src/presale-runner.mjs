@@ -1,12 +1,10 @@
-// A9 Protocol v15 — Presale ("A9 固定兑换所") hot-wallet payout & refund runner.
+// A9 Protocol v15/v17 — Presale ("A9 固定兑换所") hot-wallet payout & refund runner.
 //
 // One tick = (1) read finalized inbound transfers, (2) persist each decision idempotently,
 // (3) move PAYMENT_CONFIRMED orders to PAYOUT_PENDING, (4) drive persisted payouts
-// (broadcast / verify / retry), (5) book referral rewards for COMPLETED orders.
-//
-// Dry-run (default): only step (1) + a pure plan. NOTHING is written to the order store,
-// no broadcaster is called and no referral reward is booked. Real execution requires
-// execute=true AND an a9Broadcaster (server.mjs additionally requires OPS_EXECUTE=1).
+// (broadcast / verify / retry), (5) run buyer chest card & referral promo card jobs
+// (independent of A9_PRESALE_OPEN).
+import { retryPaidChestCardJobs } from './presale-hotwallet.mjs';
 
 export class PresalePayoutRunner {
   constructor({
@@ -121,9 +119,28 @@ export class PresalePayoutRunner {
       summary.completed = Math.max(0, (await this._countCompleted()) - before);
       summary.refunded = Math.max(0, (await this._countRefunded()) - beforeRefunded);
       summary.errors.push(...ps.errors);
+      if (this.engine.repo?.db && this.engine.questCardEngine) {
+        await retryPaidChestCardJobs({
+          db: this.engine.repo.db,
+          questCardEngine: this.engine.questCardEngine,
+          nowSec,
+        }).catch((e) => {
+          summary.errors.push({ code: e?.code || 'CHEST_JOB_ERR', message: e?.message || String(e) });
+        });
+        if (typeof this.engine.questCardEngine.processPendingPromoJobs === 'function') {
+          await this.engine.questCardEngine.processPendingPromoJobs({
+            nowSec,
+            identityStore: this.engine.identityStore || null,
+            broadcaster: this.engine.broadcaster || null,
+          }).catch((e) => {
+            summary.errors.push({ code: e?.code || 'PROMO_JOB_ERR', message: e?.message || String(e) });
+          });
+        }
+      }
       const cs = await this.engine.processReferralCredits(nowSec, {
-        promoEngine: this.promoEngine || this.engine.promoEngine,
-        budgetLedger: this.engine.budgetLedger || null,
+        identityStore: this.engine.identityStore || null,
+        questCardEngine: this.engine.questCardEngine || null,
+        broadcaster: this.engine.broadcaster || null,
         creditingStaleSec: 120,
       });
       summary.credited = cs.credited;

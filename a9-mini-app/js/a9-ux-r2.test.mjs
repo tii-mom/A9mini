@@ -62,7 +62,7 @@ test('r2-1 · 底栏与市场三级入口命名、图标、读屏标签与项目
   assert.match(router, /path: '\/market',\s*title: \(\) => L\('市场', 'Market'\)/);
   assert.match(router, /'\/internal\/market':\s*Object\.freeze\(\{ target: '\/market' \}\)/);
   const app = read('a9-mini-app/js/app.js');
-  assert.match(app, /key: 'market',\s*path: '\/market',\s*ic: 'navCity'/);
+  assert.match(app, /key: 'market',\s*path: '\/market',\s*ic: 'navMarket'/);
   assert.doesNotMatch(app, /key: 'market',[^\n]*ic: 'chest'/);
   assert.match(app, /aria-label="\$\{t\(item\.labelKey\)\}"/);
   const html = read('a9-mini-app/index.html');
@@ -152,10 +152,11 @@ test('r2-4 · 单张寄售提交前复验、买卡售价与入场额度分列、
   assert.ok(ui.includes('retryOnchainPending('));
 });
 
-test('r2-5 · 两种合成共用布局，按合格材料计算，确认前展示结果卡与费用', () => {
+test('r2-5 · 四档合成共用布局，按合格材料计算，确认前展示结果卡与费用', () => {
   const ui = read('a9-mini-app/js/quest/quest-cards-ui.js');
-  assert.ok(ui.includes('const eligibleFor = (tier) =>'));
-  assert.ok(ui.includes('L(`持有 ${r.held} 张，本次消耗 11 张`'));
+  assert.ok(ui.includes('const eligibleFor = (tier, bound) =>'));
+  assert.ok(ui.includes('L(`持有 ${have} 张，本次消耗 ${required} 张`'));
+  assert.ok(ui.includes('data-qc-fusion-material="bound"'));
   assert.ok(ui.includes('qc-forge-progress'));
   assert.ok(ui.includes('openFusionConfirm'));
   assert.ok(ui.includes('id="qc-fuse-final"'));

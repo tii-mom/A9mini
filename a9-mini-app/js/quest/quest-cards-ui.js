@@ -1,6 +1,5 @@
-import { renderTradeHistory, getTierMarketSummary, formatTradeUtc } from './trade-history.js';
 /**
- * A9 冲关卡（5 档 3:4 竖版实体通行卡）与冲关卡交易 / 11 合 1 合成台前端组件
+ * A9 冲关卡（5 档 3:4 竖版实体通行卡）与冲关卡交易、阶梯合成台前端组件。
  * - 交易页「先看卡，再看价」；合成页「先看成品，再配材料」；
  * - 严格沿用雪白、品牌正红、暗夜石墨视觉体系与 A9 术语规范；
  * - 冲关卡是不含本金的入场额度通行卡：插 1–3 张卡定额度 + 自备等额 A9 本金 + 用户自付 Gas；
@@ -37,16 +36,53 @@ import {
 } from '../data.js';
 import { qIcon, openQuestSheet } from './quest-ui.js';
 import { renderOnboardingBanner } from './onboarding.js';
+import { renderTradeHistory, getTierMarketSummary, formatTradeUtc } from './trade-history.js';
 
 export const QUEST_CARD_TIER_META = Object.freeze({
-  T1: { tier: 'T1', zh: 'T1 白卡', en: 'T1 White', faceA9: '100', faceRaw: '100000000000', cls: 'qc-t1', fusableTo: 'T2', fuseFeeA9: '10', fuseRaw: '10000000000', artPath: 'assets/quest-cards/t1-white.jpg' },
-  T2: { tier: 'T2', zh: 'T2 红卡', en: 'T2 Red', faceA9: '1,000', faceRaw: '1000000000000', cls: 'qc-t2', fusableTo: 'T3', fuseFeeA9: '50', fuseRaw: '50000000000', artPath: 'assets/quest-cards/t2-red.jpg' },
-  T3: { tier: 'T3', zh: 'T3 石墨黑卡', en: 'T3 Graphite', faceA9: '10,000', faceRaw: '10000000000000', cls: 'qc-t3', fusableTo: null, fuseFeeA9: null, fuseRaw: null, artPath: 'assets/quest-cards/t3-graphite.jpg' },
-  T4: { tier: 'T4', zh: 'T4 熔金卡', en: 'T4 Molten Gold', faceA9: '100,000', faceRaw: '100000000000000', cls: 'qc-t4', fusableTo: null, fuseFeeA9: null, fuseRaw: null, artPath: 'assets/quest-cards/t4-gold.jpg' },
-  T5: { tier: 'T5', zh: 'T5 幻彩透明卡', en: 'T5 Phantom Clear', faceA9: '1,000,000', faceRaw: '1000000000000000', cls: 'qc-t5', fusableTo: null, fuseFeeA9: null, fuseRaw: null, artPath: 'assets/quest-cards/t5-phantom.jpg' },
+  T1: { tier: 'T1', zh: 'T1 白卡', en: 'T1 White', faceA9: '100', faceRaw: '100000000000', cls: 'qc-t1', fusableTo: 'T2', fuseCount: 10, fuseFeeA9: '5', fuseRaw: '5000000000', artPath: 'assets/quest-cards/t1-white.jpg' },
+  T2: { tier: 'T2', zh: 'T2 红卡', en: 'T2 Red', faceA9: '1,000', faceRaw: '1000000000000', cls: 'qc-t2', fusableTo: 'T3', fuseCount: 15, fuseFeeA9: '20', fuseRaw: '20000000000', artPath: 'assets/quest-cards/t2-red.jpg' },
+  T3: { tier: 'T3', zh: 'T3 石墨黑卡', en: 'T3 Graphite', faceA9: '10,000', faceRaw: '10000000000000', cls: 'qc-t3', fusableTo: 'T4', fuseCount: 20, fuseFeeA9: '200', fuseRaw: '200000000000', artPath: 'assets/quest-cards/t3-graphite.jpg' },
+  T4: { tier: 'T4', zh: 'T4 熔金卡', en: 'T4 Molten Gold', faceA9: '100,000', faceRaw: '100000000000000', cls: 'qc-t4', fusableTo: 'T5', fuseCount: 25, fuseFeeA9: '1,000', fuseRaw: '1000000000000', artPath: 'assets/quest-cards/t4-gold.jpg' },
+  T5: { tier: 'T5', zh: 'T5 幻彩透明卡', en: 'T5 Phantom Clear', faceA9: '1,000,000', faceRaw: '1000000000000000', cls: 'qc-t5', fusableTo: null, fuseCount: null, fuseFeeA9: null, fuseRaw: null, artPath: 'assets/quest-cards/t5-phantom.jpg' },
 });
 
 export const QUEST_CARD_TIERS_LIST = Object.freeze(['T1', 'T2', 'T3', 'T4', 'T5']);
+
+export function resolveQuestCardFusionRecipes(protocolConfig = store.state.round?.protocolConfig) {
+  const serverRecipes = protocolConfig?.questCards?.fusionRecipes;
+  const recipes = [];
+  for (const fromTier of QUEST_CARD_TIERS_LIST) {
+    const { fusableTo: toTier, fuseCount, fuseRaw } = QUEST_CARD_TIER_META[fromTier];
+    if (!toTier) continue;
+
+    const server = serverRecipes?.[fromTier];
+    const inputCount = server?.inputCount ?? server?.requiredCount;
+    const feeA9Raw = server?.feeA9Raw;
+    const valid = server?.toTier === toTier
+      && (server.fromTier === undefined || server.fromTier === fromTier)
+      && (server.recipeVersion === undefined || server.recipeVersion === 'v2')
+      && Number.isSafeInteger(inputCount) && inputCount >= 2
+      && typeof feeA9Raw === 'string' && /^[1-9]\d*$/.test(feeA9Raw);
+    if (!valid && !config.isDemo) return [];
+
+    const fee = valid ? feeA9Raw : fuseRaw;
+    recipes.push({
+      fromTier,
+      toTier,
+      inputCount: valid ? inputCount : fuseCount,
+      feeA9Raw: fee,
+      feeA9Text: formatRoundA9(fee).replace(/ A9$/, ''),
+    });
+  }
+  return recipes;
+}
+
+function isFusionMaterial(card, tier, bound) {
+  if (card?.tier !== tier || card.status !== 'OWNED' || card.fusable !== true) return false;
+  return bound
+    ? tier === 'T1' && card.tradable === false && card.sourceKind === 'NEWBIE_FREE'
+    : card.tradable === true;
+}
 
 // 仅用于 Demo 演示兜底；Live 模式强制读取服务端 /api/config 或市场接口返回的 teamWalletAddress
 export const QUEST_CARD_TEAM_WALLET = 'UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf';
@@ -70,9 +106,14 @@ export function formatCardSourceLabel(sourceKind) {
   const k = String(sourceKind || '').toUpperCase();
   if (k === 'NEWBIE_FREE') return L('新人免费领取', 'Newbie Free Pack');
   if (k === 'CHEST') return L('宝箱掉落', 'Chest Drop');
-  if (k === 'FUSION' || k === 'FUSE') return L('11 合 1 合成', '11-to-1 Forge');
+  if (k === 'FUSION' || k === 'FUSE') return L('阶梯合成', 'Stepped Fusion');
   if (k === 'MARKET') return L('冲关卡交易', 'Quest Card Trade');
   if (k === 'OFFICIAL_CAP') return L('官方限量发行', 'Official Cap');
+  if (k === 'CHEST_REFERRAL' || k === 'STAKE_REFERRAL') return L('邀请返佣', 'Referral reward');
+  if (k === 'FREE_CHEST' || k === 'WARMUP_CHEST') return L('免费宝箱', 'Free chest');
+  if (k === 'CAPTAIN_FOUNDING') return L('创世金库', 'Founding Vault');
+  if (k === 'ROUND_AIRDROP') return L('轮次空投', 'Round airdrop');
+  if (k === 'PREDICTION') return L('擂台奖励', 'Arena reward');
   if (k === 'EVENT') return L('活动发放', 'Event reward');
   return L('来源待核验', 'Source unverified');
 }
@@ -237,7 +278,7 @@ export function groupQuestCardInventory(cards = [], { tierFilter = null } = {}) 
       operableCount += 1;
       group.canStake = true;
       group.canList = tradable;
-      group.canFuse = tradable && card?.fusable !== false && tier !== 'T4' && tier !== 'T5';
+      group.canFuse ||= Boolean(QUEST_CARD_TIER_META[tier]?.fusableTo) && isFusionMaterial(card, tier, !tradable);
     }
     groups.set(key, group);
   }
@@ -1890,7 +1931,7 @@ export function evaluateFusionFeeBalance(portfolio, feeRaw) {
   return { ok: true, kind: 'ok', balanceRaw: rawStr, shortfallRaw: '0' };
 }
 
-/** 4. 市场 Tab 第三子页：11 合 1 合成工作台（先看成品，再配材料 · 仅 T1→T2 / T2→T3） */
+/** 市场合成工作台使用服务端配方，并保留旧付款单的原单核验。 */
 export function mountQuestCardFusionPanel(container, {
   navigate = null,
   initialTarget = null,
@@ -1906,7 +1947,8 @@ export function mountQuestCardFusionPanel(container, {
   let loadError = null;
   let busyTier = null;
   let pendingPayments = [];
-  let selectedTarget = (initialTarget === 'T2' || initialTarget === 'T3') ? initialTarget : null;
+  let selectedTarget = /^T[2-5]$/.test(initialTarget) ? initialTarget : null;
+  let selectedBound = false;
   let userPickedTarget = Boolean(selectedTarget);
 
   const networkFeeGram = (() => {
@@ -1960,6 +2002,7 @@ export function mountQuestCardFusionPanel(container, {
             ${renderQuestCardCover({ tier: toMeta.tier, serialNo: outputCard?.serialNo }, { large: true })}
           </div>
           <b class="qc-fuse-result-title">${L(`获得 1 张 ${toMeta.zh}`, `Received 1 × ${toMeta.en}`)}</b>
+          ${outputCard?.tradable === false ? `<span class="qc-stamp">${L('绑定 · 不可寄售或继续合成', 'Bound · Cannot be listed or fused')}</span>` : ''}
           <div class="q-small q-muted">${L(`单槽入场额度 ${toMeta.faceA9} A9 · 剩余合格 ${fromMeta.zh} ${remainingEligible} 张`, `Single-slot entry quota ${toMeta.faceA9} A9 · ${remainingEligible} eligible ${fromMeta.en} left`)}</div>
         </div>
       `,
@@ -1988,84 +2031,90 @@ export function mountQuestCardFusionPanel(container, {
 
   const paint = () => {
     if (!container.isConnected) return;
-    const sum = mine?.summaryByTier || {};
     const canFuse = isCardFeatureEnabled('fuseEnabled');
     const fuseBlock = !config.isDemo && !canFuse ? describeCardBlockReason('fuseEnabled') : { blocked: false };
 
-    const allCards = Array.isArray(mine?.cards) ? mine.cards : [];
-    const inventory = groupQuestCardInventory(allCards);
-    const eligibleFor = (tier) => inventory.groups
-      .filter((g) => g.tier === tier && g.status === 'OWNED' && g.canFuse)
-      .flatMap((g) => g.cards)
-      .filter((c) => c?.fusable !== false && c?.tradable !== false);
-
-    const breakdownFor = (tier) => {
-      const same = allCards.filter((c) => String(c?.tier || '').toUpperCase() === tier);
+    const allCards = Array.isArray(mine?.cards) ? mine.cards.filter(Boolean) : [];
+    const eligibleFor = (tier, bound) => allCards.filter((card) => isFusionMaterial(card, tier, bound));
+    const breakdownFor = (tier, bound) => {
+      const same = allCards.filter((c) => c.tier === tier);
       let eligible = 0;
-      let bound = 0;
+      let ineligible = 0;
       let listed = 0;
       let locked = 0;
       for (const c of same) {
-        const st = String(c?.status || 'OWNED').toUpperCase();
-        if (st === 'LISTED') listed += 1;
-        else if (st === 'LOCKED' || st === 'LOCKED_IN_ROUND' || st === 'PENDING_PAYMENT') locked += 1;
-        else if (st === 'OWNED') {
-          if (c?.tradable === false || c?.fusable === false) bound += 1;
+        if (c.status === 'LISTED') listed += 1;
+        else if (c.status === 'LOCKED' || c.status === 'LOCKED_IN_ROUND' || c.status === 'PENDING_PAYMENT') locked += 1;
+        else if (c.status === 'OWNED') {
+          if (!isFusionMaterial(c, tier, bound)) ineligible += 1;
           else eligible += 1;
         }
       }
-      return { eligible, bound, listed, locked, total: eligible + bound + listed + locked };
+      return { eligible, ineligible, listed, locked };
     };
 
-    const recipes = [
-      { from: 'T1', to: 'T2', feeA9: '10', inQuotaA9: '1,100', have: eligibleFor('T1').length, held: Number(sum.T1?.owned || breakdownFor('T1').total), breakdown: breakdownFor('T1') },
-      { from: 'T2', to: 'T3', feeA9: '50', inQuotaA9: '11,000', have: eligibleFor('T2').length, held: Number(sum.T2?.owned || breakdownFor('T2').total), breakdown: breakdownFor('T2') },
-    ];
+    const recipes = resolveQuestCardFusionRecipes().map((recipe) => ({
+      ...recipe,
+      from: recipe.fromTier,
+      to: recipe.toTier,
+      have: eligibleFor(recipe.fromTier, false).length,
+    }));
+    const boundCount = eligibleFor('T1', true).length;
 
-    // 首次进入优先选材料已齐的配方；都不足时选完成比例更高的一种；用户手动选过则保留选择
-    if (!userPickedTarget) {
-      const readyRecipe = recipes.find((r) => !loadError && r.have >= 11);
-      if (readyRecipe) selectedTarget = readyRecipe.to;
-      else selectedTarget = recipes[1].have > recipes[0].have ? 'T3' : 'T2';
+    if (!userPickedTarget && recipes.length) {
+      const ranked = recipes.map((recipe) => ({
+        recipe,
+        bound: recipe.from === 'T1' && boundCount > recipe.have,
+      })).sort((a, b) => {
+        const progress = ({ recipe, bound }) => Math.min(1, (bound ? boundCount : recipe.have) / recipe.inputCount);
+        return progress(b) - progress(a);
+      });
+      selectedTarget = ranked[0].recipe.to;
+      selectedBound = ranked[0].bound;
     }
-    const activeRecipe = recipes.find((x) => x.to === selectedTarget) || recipes[0];
-    const r = activeRecipe;
-    const fromMeta = QUEST_CARD_TIER_META[r.from];
-    const toMeta = QUEST_CARD_TIER_META[r.to];
-    const ready = loaded && !loadError && r.have >= 11;
-    const progress = loadError ? 0 : Math.min(100, Math.max(0, Math.round((r.have / 11) * 100)));
-    const gap = Math.max(0, 11 - r.have);
-    const remainAfter = Math.max(0, r.have - 11);
+    const activeRecipe = recipes.find((recipe) => recipe.to === selectedTarget) || recipes[0];
+    const bound = activeRecipe?.from === 'T1' && selectedBound;
+    const r = activeRecipe && { ...activeRecipe, bound, have: bound ? boundCount : activeRecipe.have };
+    const fromMeta = QUEST_CARD_TIER_META[r?.from];
+    const toMeta = QUEST_CARD_TIER_META[r?.to];
+    const required = r?.inputCount || 1;
+    const have = r?.have || 0;
+    const ready = Boolean(r && loaded && !loadError && have >= required);
+    const progress = loadError ? 0 : Math.min(100, Math.round((have / required) * 100));
+    const gap = Math.max(0, required - have);
+    const remainAfter = Math.max(0, have - required);
 
     const statusRightText = !loaded
       ? L('读取中…', 'Loading…')
       : loadError
         ? L('库存读取失败', 'Read failed')
-        : r.have < 11
+        : have < required
           ? L(`还差 ${gap} 张`, `Need ${gap} more`)
-          : r.have === 11
+          : have === required
             ? L('已齐备 · 可合成 1 次', 'Ready to forge 1')
-            : `${L(`持有 ${r.held} 张，本次消耗 11 张`, `Holding ${r.held} cards; this fuse consumes 11`)} · ${L(`剩余 ${remainAfter} 张`, `${remainAfter} left`)}`;
+            : `${L(`持有 ${have} 张，本次消耗 ${required} 张`, `Holding ${have} cards. This fuse consumes ${required}`)} · ${L(`剩余 ${remainAfter} 张`, `${remainAfter} left`)}`;
 
     const feeCheck = config.isDemo
       ? { ok: true, kind: 'ok', balanceRaw: null, shortfallRaw: '0' }
-      : evaluateFusionFeeBalance(livePortfolio, fromMeta?.fuseRaw);
+      : evaluateFusionFeeBalance(livePortfolio, r?.feeA9Raw);
 
-    const primaryCtaHtml = loadError
+    const primaryCtaHtml = !r ? '' : loadError
       ? `<button type="button" class="q-btn q-btn-red q-btn-block" id="qc-fusion-retry">${qIcon('refresh', 15)} ${L('重新读取', 'Reload inventory')}</button>`
       : !canFuse
         ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" disabled>${L('合成开关暂未开放', 'Fusion closed')}</button>`
         : !loaded
           ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" disabled>${L('读取材料中…', 'Loading materials…')}</button>`
           : !ready
-            ? `<button type="button" class="q-btn q-btn-red q-btn-block" data-qc-find-materials="${activeRecipe.from}" ${busyTier ? 'disabled' : ''}>${L(`去找 ${fromMeta.zh}`, `Find ${fromMeta.en}`)}</button>`
+            ? bound
+              ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" disabled>${L('新人白卡不足', 'More newbie cards needed')}</button>`
+              : `<button type="button" class="q-btn q-btn-red q-btn-block" data-qc-find-materials="${r.from}" ${busyTier ? 'disabled' : ''}>${L(`去找 ${fromMeta.zh}`, `Find ${fromMeta.en}`)}</button>`
             : feeCheck.kind === 'unknown'
               ? `<button type="button" class="q-btn q-btn-red q-btn-block" id="qc-fusion-retry">${qIcon('refresh', 15)} ${L('重新读取', 'Reload balance')}</button>`
               : feeCheck.kind === 'insufficient'
                 ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" id="qc-fusion-fee-shortfall" disabled>${L(`A9 余额不足 · 还差 ${formatRoundA9(feeCheck.shortfallRaw)}`, `Insufficient A9 · Short ${formatRoundA9(feeCheck.shortfallRaw)}`)}</button>`
-                : `<button type="button" class="q-btn q-btn-red q-btn-block" data-qc-fuse="${activeRecipe.from}" ${busyTier ? 'disabled' : ''}>${busyTier === activeRecipe.from ? L('核对中…', 'Reviewing…') : L('核对合成', 'Review fusion')}</button>`;
+                : `<button type="button" class="q-btn q-btn-red q-btn-block" data-qc-fuse="${r.from}" data-qc-fuse-bound="${bound ? '1' : '0'}" ${busyTier ? 'disabled' : ''}>${busyTier === r.from ? L('核对中…', 'Reviewing…') : L('核对合成', 'Review fusion')}</button>`;
 
-    const bd = activeRecipe.breakdown;
+    const bd = r ? breakdownFor(r.from, bound) : null;
     const detailsOpen = Boolean(container.querySelector('#qc-forge-mat-details')?.open);
 
     container.innerHTML = `
@@ -2076,7 +2125,9 @@ export function mountQuestCardFusionPanel(container, {
               <div class="q-notice yellow">
                 ${qIcon('clock', 16)}
                 <div class="q-grow">
-                  <b>${L('已付款待核验合成单', 'Paid fusion awaiting verification')}</b>
+                  <b>${payment.kind === 'OFFICIAL_CAP'
+                    ? L('官方购卡待核验', 'Official card purchase awaiting verification')
+                    : L('合成付款单待核验', 'Fusion payment awaiting verification')}</b>
                   <div class="q-small">${escapeHtml(payment.tier || '')} · ${escapeHtml(formatRoundA9(payment.amountRaw))}</div>
                 </div>
                 <button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-paid-reverify="${escapeHtml(payment.intentId)}" ${busyTier ? 'disabled' : ''}>${busyTier === 'payment-recovery' ? L('核验中…', 'Verifying…') : L('核验原单', 'Verify order')}</button>
@@ -2105,15 +2156,16 @@ export function mountQuestCardFusionPanel(container, {
           </div>
         ` : ''}
 
-        <div class="qc-forge-target-bar">
+        ${r ? `<div class="qc-forge-target-bar">
           <span class="qc-forge-target-lbl">${L('合成目标', 'Target')}</span>
           <div class="qc-forge-targets" role="tablist" aria-label="${L('选择合成成品', 'Select target card')}">
-            ${recipes.map((r) => {
-              const tMeta = QUEST_CARD_TIER_META[r.to];
-              const isSelected = r.to === activeRecipe.to;
-              const pillText = loadError ? '—/11' : (r.have >= 11 ? L('可合成', 'Ready') : `${r.have}/11`);
+            ${recipes.map((recipe) => {
+              const tMeta = QUEST_CARD_TIER_META[recipe.to];
+              const isSelected = recipe.to === r.to;
+              const count = recipe.from === 'T1' && selectedBound ? boundCount : recipe.have;
+              const pillText = loadError ? `—/${recipe.inputCount}` : (count >= recipe.inputCount ? L('可合成', 'Ready') : `${count}/${recipe.inputCount}`);
               return `
-                <button type="button" class="qc-target-btn${isSelected ? ' is-active' : ''}" role="tab" aria-selected="${isSelected ? 'true' : 'false'}" data-qc-target="${r.to}">
+                <button type="button" class="qc-target-btn${isSelected ? ' is-active' : ''}" role="tab" aria-selected="${isSelected ? 'true' : 'false'}" data-qc-target="${recipe.to}" ${busyTier ? 'disabled' : ''}>
                   <img class="qc-target-thumb" data-qc-img="1" src="${escapeHtml(tMeta.artPath)}" alt="" loading="lazy" />
                   <span class="qc-target-copy">
                     <b>${escapeHtml(L(tMeta.zh, tMeta.en))}</b>
@@ -2126,6 +2178,12 @@ export function mountQuestCardFusionPanel(container, {
         </div>
 
         <section class="qc-forge-workbench" data-qc-recipe="${r.from}" data-qc-target-tier="${r.to}">
+          ${r.from === 'T1' ? `
+            <div class="q-btn-row" role="group" aria-label="${L('选择白卡材料类型', 'Choose white card material')}">
+              <button type="button" class="q-btn ${bound ? 'q-btn-ghost' : 'q-btn-red'} q-btn-sm q-grow" data-qc-fusion-material="tradable" aria-pressed="${!bound}" ${busyTier ? 'disabled' : ''}>${L('可交易白卡', 'Tradable T1')}</button>
+              <button type="button" class="q-btn ${bound ? 'q-btn-red' : 'q-btn-ghost'} q-btn-sm q-grow" data-qc-fusion-material="bound" aria-pressed="${bound}" ${busyTier ? 'disabled' : ''}>${L('新人绑定白卡', 'Bound newbie T1')}</button>
+            </div>
+          ` : ''}
           <div class="qc-forge-stage">
             <div class="qc-forge-mat-side">
               <div class="qc-mat-stack" aria-hidden="true">
@@ -2134,8 +2192,8 @@ export function mountQuestCardFusionPanel(container, {
                 <div class="qc-mat-card is-front"><img data-qc-img="1" src="${escapeHtml(fromMeta.artPath)}" alt="" loading="lazy" /></div>
               </div>
               <div class="qc-stage-caption">
-                <b>${L('消耗 11 张', 'Consume 11')}</b>
-                <small>11 × ${escapeHtml(L(fromMeta.zh, fromMeta.en))}</small>
+                <b>${L(`消耗 ${required} 张`, `Consume ${required}`)}</b>
+                <small>${required} × ${escapeHtml(L(fromMeta.zh, fromMeta.en))}</small>
               </div>
             </div>
 
@@ -2146,6 +2204,7 @@ export function mountQuestCardFusionPanel(container, {
               <div class="qc-stage-caption is-result">
                 <b>${L('获得 1 张', 'Receive 1')} · ${escapeHtml(L(toMeta.zh, toMeta.en))}</b>
                 <small class="q-num">${L('入场额度', 'Entry quota')} ${escapeHtml(toMeta.faceA9)} A9</small>
+                ${bound ? `<small>${L('绑定 · 不可寄售或继续合成', 'Bound · Cannot be listed or fused')}</small>` : ''}
               </div>
             </div>
           </div>
@@ -2153,7 +2212,7 @@ export function mountQuestCardFusionPanel(container, {
           <div class="qc-forge-mat-box">
             <div class="qc-forge-mat-head">
               <span>${L('我的合格材料', 'Eligible materials')}</span>
-              <b class="q-num" id="qc-forge-eligible-count">${loadError ? '—' : activeRecipe.have} / 11 ${L('张', '')}</b>
+              <b class="q-num" id="qc-forge-eligible-count">${loadError ? '—' : have} / ${required} ${L('张', '')}</b>
             </div>
             <div class="qc-forge-progress" aria-hidden="true"><i style="width:${progress}%"></i></div>
             <div class="qc-forge-mat-sub">
@@ -2162,10 +2221,12 @@ export function mountQuestCardFusionPanel(container, {
             <details class="qc-mat-details" id="qc-forge-mat-details" ${detailsOpen ? 'open' : ''}>
               <summary>${L('查看材料明细', 'Material details')}</summary>
               <div class="qc-mat-breakdown">
-                <p class="q-small q-muted">${L('仅同档可用且可交易卡计入合格材料；新人绑定、已挂单、已锁定卡不可用于合成。', 'Only owned, tradable cards of the same tier qualify; newbie bound, listed, and locked cards are excluded.')}</p>
+                <p class="q-small q-muted">${bound
+                  ? L('只计可用且允许合成的新人绑定白卡。', 'Only owned, fusable bound newbie T1 cards count.')
+                  : L('只计同档可用且允许合成的可交易卡。', 'Only owned, fusable tradable cards of the same tier count.')}</p>
                 <dl class="qc-fee-list">
                   <div><dt>${L('合格可用', 'Eligible')}</dt><dd class="q-num">${loadError ? '—' : bd.eligible} ${L('张', '')}</dd></div>
-                  ${bd.bound > 0 ? `<div><dt>${L('新人绑定（不可合成）', 'Newbie bound (ineligible)')}</dt><dd class="q-num">${bd.bound} ${L('张', '')}</dd></div>` : ''}
+                  ${bd.ineligible > 0 ? `<div><dt>${L('不符合当前配方', 'Ineligible for this recipe')}</dt><dd class="q-num">${bd.ineligible} ${L('张', '')}</dd></div>` : ''}
                   ${bd.listed > 0 ? `<div><dt>${L('已挂单（不可合成）', 'Listed (ineligible)')}</dt><dd class="q-num">${bd.listed} ${L('张', '')}</dd></div>` : ''}
                   ${bd.locked > 0 ? `<div><dt>${L('已锁定（不可合成）', 'Locked (ineligible)')}</dt><dd class="q-num">${bd.locked} ${L('张', '')}</dd></div>` : ''}
                 </dl>
@@ -2174,7 +2235,7 @@ export function mountQuestCardFusionPanel(container, {
           </div>
 
           <div class="qc-forge-fees">
-            <div class="qc-forge-fee-row"><span>${L('合成费', 'Fusion fee')}</span><b class="q-num">${escapeHtml(activeRecipe.feeA9)} A9</b></div>
+            <div class="qc-forge-fee-row"><span>${L('合成费', 'Fusion fee')}</span><b class="q-num">${escapeHtml(r.feeA9Text)} A9</b></div>
             <div class="qc-forge-fee-row"><span>${L('网络费用', 'Network fee')}</span><b class="q-num">${escapeHtml(networkFeeGram)} GRAM</b></div>
             ${!config.isDemo && ready && !feeCheck.ok ? `
               <div class="qc-forge-fee-row" id="qc-fusion-fee-status">
@@ -2189,7 +2250,9 @@ export function mountQuestCardFusionPanel(container, {
           <div class="qc-forge-cta">
             ${primaryCtaHtml}
           </div>
-        </section>
+        </section>` : `
+          <div class="q-notice yellow">${qIcon('info', 16)} ${L('合成配方暂不可用，请刷新后重试。', 'Fusion recipes are unavailable. Refresh and try again.')}</div>
+        `}
 
         ${!config.isDemo && isCardFeatureEnabled('officialCapEnabled') ? ['T4', 'T5'].map((tier) => `
           <button type="button" class="q-btn q-btn-ghost q-btn-sm" style="margin-top:8px;" data-qc-official-cap="${tier}" ${loadError || busyTier ? 'disabled' : ''}>
@@ -2199,7 +2262,7 @@ export function mountQuestCardFusionPanel(container, {
 
         <details class="qc-forge-help" id="qc-fusion-t4-t5-lock" ${container.querySelector('#qc-fusion-t4-t5-lock')?.open ? 'open' : ''}>
           <summary>${qIcon('info', 15)} ${L('T4 / T5 怎么获得？', 'How to get T4 / T5?')}</summary>
-          <p class="q-small q-muted">${L('T4 熔金卡（100,000 A9 额度）与 T5 幻彩透明卡（1,000,000 A9 额度）不能由合成产出；可从宝箱限量掉落或冲关卡交易获取。', 'T4 (100,000 A9 quota) and T5 (1,000,000 A9 quota) cannot be forged — get them from limited chest drops or Quest Card Trade.')}</p>
+          <p class="q-small q-muted">${L('可交易卡支持 T1 至 T5 阶梯合成，也可通过宝箱掉落和交易获得。新人绑定白卡只合成绑定 T2，成品可用于冲关。', 'Tradable cards can be forged from T1 to T5 or obtained from chests and trades. Bound newbie T1 cards forge bound T2 cards for Quest entry.')}</p>
           <div class="q-btn-row" style="margin-top:8px;">
             <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="qc-lock-goto-mall">${L('去宝箱商城', 'Chest Mall')}</button>
             <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="qc-lock-goto-market">${L('看交易挂单', 'Browse Trade')}</button>
@@ -2213,11 +2276,20 @@ export function mountQuestCardFusionPanel(container, {
     container.querySelectorAll('[data-qc-target]').forEach((btn) => {
       btn.onclick = () => {
         const next = btn.dataset.qcTarget;
-        if (next !== 'T2' && next !== 'T3') return;
+        if (busyTier || !recipes.some((recipe) => recipe.to === next)) return;
         A9Haptic.light();
         selectedTarget = next;
         userPickedTarget = true;
         if (typeof onTargetChange === 'function') onTargetChange(next);
+        paint();
+      };
+    });
+
+    container.querySelectorAll('[data-qc-fusion-material]').forEach((btn) => {
+      btn.onclick = () => {
+        if (busyTier) return;
+        userPickedTarget = true;
+        selectedBound = btn.dataset.qcFusionMaterial === 'bound';
         paint();
       };
     });
@@ -2288,13 +2360,11 @@ export function mountQuestCardFusionPanel(container, {
           showToast(L('原单已核验完成，成品已发至金库', 'Order verified; card delivered to Vault'));
           await load();
           if (res?.outputCard) {
-            const outTier = res.outputCard.tier || activeRecipe.to;
-            const srcTier = outTier === 'T3' ? 'T2' : 'T1';
-            const freshInv = groupQuestCardInventory(mine?.cards || []);
-            const rem = freshInv.groups
-              .filter((g) => g.tier === srcTier && g.status === 'OWNED' && g.canFuse)
-              .flatMap((g) => g.cards).length;
-            openFusionResultSheet({ fromTier: srcTier, outputCard: res.outputCard, remainingEligible: rem });
+            const srcTier = QUEST_CARD_TIERS_LIST.find((tier) => QUEST_CARD_TIER_META[tier].fusableTo === res.outputCard.tier);
+            if (srcTier) {
+              const rem = (mine?.cards || []).filter((card) => isFusionMaterial(card, srcTier, res.outputCard.tradable === false)).length;
+              openFusionResultSheet({ fromTier: srcTier, outputCard: res.outputCard, remainingEligible: rem });
+            }
           }
         } catch (error) {
           showToast(error.message, 'error');
@@ -2314,8 +2384,11 @@ export function mountQuestCardFusionPanel(container, {
     const mktBtn = container.querySelector('#qc-lock-goto-market');
     if (mktBtn && typeof onGoMarket === 'function') mktBtn.onclick = () => onGoMarket('T4');
 
-    const runFusion = async (fromTier, candidates) => {
-      busyTier = fromTier;
+    const runFusion = async (recipe, candidates) => {
+      if (busyTier || !isCardFeatureEnabled('fuseEnabled')) return;
+      const { from, to, inputCount, feeA9Raw: feeRaw } = recipe;
+      const wallet = store.state.user.address || null;
+      busyTier = from;
       paint();
       try {
         let paymentIntent = null;
@@ -2324,8 +2397,6 @@ export function mountQuestCardFusionPanel(container, {
           if (!teamWalletAddr) {
             throw new Error(L('团队收款钱包未配置，暂不可执行合成', 'Team wallet not configured; fusion unavailable'));
           }
-          const wallet = store.state.user.address || null;
-          const feeRaw = QUEST_CARD_TIER_META[fromTier]?.fuseRaw;
           const readFundingWallet = async () => {
             if (!wallet || store.state.user.address !== wallet) {
               throw new Error(L('钱包已变更，请重新核对合成', 'Wallet changed. Review the fusion again.'));
@@ -2349,13 +2420,15 @@ export function mountQuestCardFusionPanel(container, {
           };
           if (!await readFundingWallet()) return;
           const accepted = await tonConnect.confirmBeforeSign({
-            title: L('确认 11 合 1 合成费（签名前核验）', 'Confirm 11-to-1 fusion fee'),
+            title: L(`确认 ${from}→${to} 合成费（${inputCount} 合 1）`, `Confirm ${from}→${to} fusion fee (${inputCount}-to-1)`),
             contractLabel: L('团队钱包 TeamWallet', 'Team wallet'),
             targetAddress: teamWalletAddr,
             principalText: `${formatRoundA9(feeRaw)}`,
             gasText: L(`${networkFeeGram} GRAM 预附 · 钱包发起费另计`, `${networkFeeGram} GRAM attached · wallet sending fee separate`),
             totalText: `${formatRoundA9(feeRaw)} + ${networkFeeGram} GRAM`,
-            note: L('合成费 100% 归团队钱包；合成后单张卡槽可承载更高入场额度，不增加 A9 本金。', 'Fusion fee goes 100% to team wallet; fusion upgrades single-slot entry quota without adding A9 principal.'),
+            note: recipe.bound
+              ? L('合成费全额归团队钱包，成品为绑定 T2，仅可用于冲关。', 'The full fee goes to the team wallet. The bound T2 can be used for Quest entry.')
+              : L('合成费全额归团队钱包，成品提高单槽入场额度。', 'The full fee goes to the team wallet. The new card increases single-slot entry quota.'),
             confirmText: L('确认并唤起钱包签名', 'Confirm & Sign in Wallet'),
           });
           if (!accepted) {
@@ -2365,7 +2438,8 @@ export function mountQuestCardFusionPanel(container, {
           const userJettonWallet = await readFundingWallet();
           if (!userJettonWallet) return;
           paymentIntent = await createCardPaymentIntent({ kind: 'FUSE', cardIds: candidates, walletAddress: wallet });
-          if (paymentIntent?.recipient !== teamWalletAddr || paymentIntent?.amountRaw !== feeRaw) {
+          if (paymentIntent?.recipient !== teamWalletAddr || paymentIntent?.amountRaw !== feeRaw ||
+              paymentIntent.tier !== from || paymentIntent.requiredCount !== inputCount || paymentIntent.recipeVersion !== 'v2') {
             throw new Error(L('付款信息已更新，请核对原单', 'Payment terms changed. Review the existing order.'));
           }
           await tonConnect.sendA9FusionFeeTransfer({
@@ -2379,19 +2453,19 @@ export function mountQuestCardFusionPanel(container, {
         }
         const res = await retryOnchainPending(
           () => paymentIntent
-            ? confirmCardPaymentIntent(paymentIntent.intentId, store.state.user.address || null)
+            ? confirmCardPaymentIntent(paymentIntent.intentId, wallet)
             : fuseQuestCards({ cardIds: candidates }),
           { onPending: (n, max) => showToast(L(`链上确认中…（${n}/${max}）`, `Confirming on-chain... (${n}/${max})`), 'info') },
         );
+        if (!res?.outputCard || res.outputCard.tier !== to) {
+          throw new Error(L('成品状态待核验，请刷新后查看金库。', 'The result is pending verification. Refresh and check Vault.'));
+        }
         A9Haptic.success();
         await load();
-        const freshInv = groupQuestCardInventory(mine?.cards || []);
-        const remainingEligible = freshInv.groups
-          .filter((g) => g.tier === fromTier && g.status === 'OWNED' && g.canFuse)
-          .flatMap((g) => g.cards).length;
+        const remainingEligible = (mine?.cards || []).filter((card) => isFusionMaterial(card, from, recipe.bound)).length;
         openFusionResultSheet({
-          fromTier,
-          outputCard: res?.outputCard || { tier: QUEST_CARD_TIER_META[fromTier]?.fusableTo || 'T2' },
+          fromTier: from,
+          outputCard: res.outputCard,
           remainingEligible,
         });
       } catch (e) {
@@ -2406,11 +2480,12 @@ export function mountQuestCardFusionPanel(container, {
       }
     };
 
-    const openFusionConfirm = (fromTier, candidates, totalEligible) => {
-      const fromMeta = QUEST_CARD_TIER_META[fromTier];
-      const toMeta = QUEST_CARD_TIER_META[fromMeta?.fusableTo || 'T2'];
-      const recipeMeta = recipes.find((r) => r.from === fromTier);
-      const remainingAfter = Math.max(0, totalEligible - 11);
+    const openFusionConfirm = (recipe, candidates, totalEligible) => {
+      const { from, to, inputCount } = recipe;
+      const fromMeta = QUEST_CARD_TIER_META[from];
+      const toMeta = QUEST_CARD_TIER_META[to];
+      const inputQuotaRaw = BigInt(fromMeta.faceRaw) * BigInt(inputCount);
+      const remainingAfter = totalEligible - inputCount;
       const modeLabel = config.isDemo ? L('演示模式', 'Demo') : L('链上实盘', 'Live');
       openQuestSheet(
         L('核对合成', 'Review Fusion'),
@@ -2420,16 +2495,16 @@ export function mountQuestCardFusionPanel(container, {
               ${renderQuestCardCover({ tier: toMeta.tier }, { large: true, showSerial: false })}
               <div class="qc-fuse-confirm-copy">
                 <span class="q-chip ${config.isDemo ? 'q-chip-yellow' : 'q-chip-red'}">${escapeHtml(modeLabel)}</span>
-                <b>${L(`11 张 ${fromMeta.zh} → 1 张 ${toMeta.zh}`, `11 × ${fromMeta.en} → 1 × ${toMeta.en}`)}</b>
-                <div class="q-small q-muted">${L(`本次消耗 11 张，剩余 ${remainingAfter} 张合格 ${fromMeta.zh}`, `Consumes 11, leaving ${remainingAfter} eligible ${fromMeta.en}`)}</div>
+                <b>${L(`${inputCount} 张 ${fromMeta.zh} → 1 张 ${toMeta.zh}`, `${inputCount} × ${fromMeta.en} → 1 × ${toMeta.en}`)}</b>
+                <div class="q-small q-muted">${L(`本次消耗 ${inputCount} 张，剩余 ${remainingAfter} 张合格 ${fromMeta.zh}`, `Consumes ${inputCount}, leaving ${remainingAfter} eligible ${fromMeta.en}`)}</div>
               </div>
             </div>
 
             <div class="qc-fuse-io-grid">
               <div class="qc-fuse-io-box">
                 <small>${L('投入材料', 'Input')}</small>
-                <b>11 × ${escapeHtml(L(fromMeta.zh, fromMeta.en))}</b>
-                <span class="q-num">${L('合计入场额度', 'Combined quota')} ${escapeHtml(recipeMeta?.inQuotaA9 || '1,100')} A9</span>
+                <b>${inputCount} × ${escapeHtml(L(fromMeta.zh, fromMeta.en))}</b>
+                <span class="q-num">${L('合计入场额度', 'Combined quota')} ${escapeHtml(formatRoundA9(inputQuotaRaw.toString()))}</span>
               </div>
               <div class="qc-fuse-io-box is-output">
                 <small>${L('获得成品', 'Output')}</small>
@@ -2437,12 +2512,14 @@ export function mountQuestCardFusionPanel(container, {
                 <span class="q-num">${L('单槽入场额度', 'Single-slot quota')} ${escapeHtml(toMeta.faceA9)} A9</span>
               </div>
             </div>
-            <div class="qc-fuse-quota-note">${L('合成升级的是单张卡槽可承载的入场额度，不增加 A9 本金或总额度；成品为可交易卡并存入金库。', 'Fusion upgrades single-slot entry quota — it does not add A9 principal or total quota. The new tradable card is saved in your Vault.')}</div>
+            <div class="qc-fuse-quota-note">${L('合成升级的是单张卡槽可承载的入场额度。', 'Fusion increases the entry quota of a single slot.')} ${recipe.bound
+              ? L('成品为绑定 T2，可用于冲关，无法寄售或继续合成。', 'The bound T2 can be used for Quest entry and cannot be listed or fused.')
+              : L('可交易成品存入金库。', 'Your tradable card goes to Vault.')}</div>
 
             <dl class="qc-fee-list">
-              <div><dt>${L('合成材料', 'Materials')}</dt><dd class="q-num">11 × ${escapeHtml(fromMeta.tier)}</dd></div>
+              <div><dt>${L('合成材料', 'Materials')}</dt><dd class="q-num">${inputCount} × ${escapeHtml(fromMeta.tier)}</dd></div>
               <div><dt>${L('合成后剩余', 'Remaining after')}</dt><dd class="q-num">${remainingAfter} × ${escapeHtml(fromMeta.tier)}</dd></div>
-              <div><dt>${L('合成费', 'Fusion fee')}</dt><dd class="q-num">${escapeHtml(fromMeta.fuseFeeA9)} A9</dd></div>
+              <div><dt>${L('合成费', 'Fusion fee')}</dt><dd class="q-num">${escapeHtml(recipe.feeA9Text)} A9</dd></div>
               <div><dt>${L('网络费', 'Network fee')}</dt><dd class="q-num">${escapeHtml(networkFeeGram)} GRAM</dd></div>
             </dl>
           </div>
@@ -2454,37 +2531,23 @@ export function mountQuestCardFusionPanel(container, {
       const modalRoot = typeof document !== 'undefined' ? document.getElementById('modal-root') : null;
       if (modalRoot) bindCardImageFallbacks(modalRoot);
       const finalBtn = typeof document !== 'undefined' ? document.getElementById('qc-fuse-final') : null;
-      // 隔离 DOM 桩没有弹层节点时直接执行，保持既有单测契约；真实浏览器必须先确认。
-      if (!finalBtn) {
-        void runFusion(fromTier, candidates);
-        return;
-      }
-      finalBtn.onclick = async () => {
+      if (finalBtn) finalBtn.onclick = () => {
         closeModal();
-        try {
-          await runFusion(fromTier, candidates);
-        } catch (err) {
-          showToast(err?.message || L('合成操作失败，请稍后重试', 'Fusion failed; please try again'), 'error');
-        }
+        void runFusion(recipe, candidates);
       };
     };
 
     container.querySelectorAll('[data-qc-fuse]').forEach((btn) => {
       btn.onclick = () => {
-        const fromTier = btn.dataset.qcFuse;
-        if (!fromTier || busyTier) return;
+        if (!r || busyTier || !canFuse) return;
         A9Haptic.light();
-        // 每次点击都重新核对库存，取消后返回合成台不会留下临时状态。
-        const fresh = groupQuestCardInventory(mine?.cards || []);
-        const stillEligible = fresh.groups
-          .filter((g) => g.tier === fromTier && g.status === 'OWNED' && g.canFuse)
-          .flatMap((g) => g.cards)
-          .filter((c) => c?.fusable !== false);
-        if (stillEligible.length < 11) {
+        const stillEligible = (mine?.cards || []).filter((card) => isFusionMaterial(card, r.from, r.bound));
+        if (stillEligible.length < r.inputCount) {
           showToast(L('合格材料已变化，请先刷新库存', 'Eligible materials changed; refresh inventory'), 'amber');
           return;
         }
-        openFusionConfirm(fromTier, stillEligible.slice(0, 11).map((c) => c.cardId), stillEligible.length);
+        userPickedTarget = true;
+        openFusionConfirm(r, stillEligible.slice(0, r.inputCount).map((c) => c.cardId), stillEligible.length);
       };
     });
   };

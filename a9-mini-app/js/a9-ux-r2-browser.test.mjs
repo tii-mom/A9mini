@@ -105,7 +105,7 @@ test('r2 浏览器 · 中文市场两层导航、深链与选中内容一致', a
 
   await page.locator('[data-chest-tab="fuse"]').click();
   await page.locator('#qc-fusion-panel').waitFor();
-  assert.match(await page.locator('#qc-fusion-panel').innerText(), /11 × T1 白卡/);
+  assert.match(await page.locator('#qc-fusion-panel').innerText(), /10 × T1 白卡/);
 
   await page.goto(`${ORIGIN}/?mode=demo#/internal/market`, { waitUntil: 'load' });
   await assertMarketNav(page, true);

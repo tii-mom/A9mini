@@ -53,11 +53,9 @@ export const ENDPOINTS = Object.freeze({
   config: '/api/config',
   rounds: '/api/rounds',
   round: (id) => `/api/rounds/${id}`,
-  promoIntent: '/api/promo/intent',
   promoClaim: (id) => `/api/promo/claim/${id}`,
   promoBalance: (addr) => `/api/promo/balance/${encodeURIComponent(addr)}`,
   predictionUser: (userId, roundId) => `/api/prediction/user/${encodeURIComponent(userId)}${roundId !== undefined && roundId !== null ? `?roundId=${encodeURIComponent(roundId)}` : ''}`,
-  predictionActivate: '/api/prediction/activate',
   progressionMe: (roundId) => `/api/progression/me${roundId !== undefined && roundId !== null ? `?roundId=${encodeURIComponent(roundId)}` : ''}`,
   progressionClaim: '/api/progression/claim',
   userProfile: (wallet, { fromRound = null, toRound = null, fresh = false } = {}) => {
@@ -855,16 +853,13 @@ function assertFundsAllowedInMode() {
   }
 }
 
-/** 请求生成推广奖励 0.06 GRAM 领奖单（live 只读阶段统一拦截，不发网络订单请求）。 */
-export async function requestPromoClaimIntent(walletAddress) {
+/** 保留旧调用的明确错误码，避免旧客户端尝试建单。 */
+export async function requestPromoClaimIntent() {
   assertFundsAllowedInMode();
-  return request(ENDPOINTS.promoIntent, {
-    method: 'POST',
-    body: { walletAddress }
-  });
+  throw new ApiError('PROMO_A9_RETIRED', L('推广奖励已升级为冲关卡，请在金库查看', 'Promo rewards now issue Quest Cards. Check your Vault.'));
 }
 
-/** 查询当前钱包的推广可领余额（真实只读接口；支持 8 秒内存短缓存与 fresh 强制刷新）。 */
+/** 查询当前钱包的历史推广余额（真实只读接口；支持 8 秒内存短缓存与 fresh 强制刷新）。 */
 export async function fetchPromoBalance(walletAddress, { fresh = false } = {}) {
   if (!walletAddress) return null;
   const path = ENDPOINTS.promoBalance(walletAddress);
@@ -872,10 +867,10 @@ export async function fetchPromoBalance(walletAddress, { fresh = false } = {}) {
   return request(path, { fresh, cacheTtlMs: fresh ? 0 : SHORT_READ_CACHE_TTL_MS });
 }
 
-/** 查询单笔推广领奖单状态（轮询热钱包自动出账进度）。 */
+/** 查询单笔历史推广领奖单状态。 */
 export async function fetchPromoClaim(claimId, { fresh = false } = {}) {
-  if (!claimId) return null;
-  return request(ENDPOINTS.promoClaim(claimId), { fresh });
+  if (typeof claimId !== 'string' || !/^[a-f0-9]{12}$/i.test(claimId)) return null;
+  return request(ENDPOINTS.promoClaim(claimId.toLowerCase()), { fresh });
 }
 
 /** 查询当前钱包的宝箱商城/固定兑换额度（真实只读接口）。 */
@@ -934,27 +929,8 @@ export async function fetchPredictionUser(userId, roundId) {
   return request(ENDPOINTS.predictionUser(userId, roundId));
 }
 
-/** 12H 预言擂台：激活待激活预言奖励到 promo_balances（live 只读阶段拦截，实盘态附带幂等键） */
-export async function activatePredictionReward(userId, walletAddress, activationId = null) {
-  if (!userId) throw new ApiError('IDENTITY_REQUIRED', L('请在 Telegram 内打开或先连接 TON 钱包', 'Open inside Telegram or connect a TON wallet'));
-  if (!walletAddress) throw new ApiError('WALLET_REQUIRED', L('请先连接 TON 钱包以激活奖励', 'Connect a TON wallet to activate rewards'));
-  if (config.isDemo) {
-    const demo = await loadDemoModule();
-    try {
-      const { store } = await import('./store.js');
-      return demo.demoPredictionActivate(userId, walletAddress, store.state);
-    } catch (e) {
-      throw new ApiError('DEMO_ACTIVATE_ERR', e.message);
-    }
-  }
-  assertFundsAllowedInMode();
-  const idemKey = activationId || `act:${userId}:${Date.now()}`;
-  return request(ENDPOINTS.predictionActivate, {
-    method: 'POST',
-    headers: { 'x-idempotency-key': idemKey },
-    body: { userId: String(userId), walletAddress: String(walletAddress), activationId: idemKey }
-  });
-}
+// 旧预言奖励激活入口与旧推广领奖单一起退役。
+export const activatePredictionReward = requestPromoClaimIntent;
 
 /** 阶段三：每日集章成长进度读取（非金融成长数据） */
 export async function fetchProgressionUser(userId, roundId = null) {
@@ -1193,6 +1169,29 @@ export function formatNanoTokenAmount(raw, unit) {
 
 export function formatRoundA9(raw) {
   return formatNanoTokenAmount(raw, 'A9');
+}
+
+/** Formats either issued card rows or reward specs without treating card value as an A9 balance. */
+export function formatQuestCardReward(cards) {
+  const counts = new Map();
+  for (const card of Array.isArray(cards) ? cards : []) {
+    const tier = String(card?.tier || '');
+    const count = Number(card?.count ?? 1);
+    if (!/^T[1-5]$/.test(tier) || !Number.isSafeInteger(count) || count < 1) continue;
+    counts.set(tier, (counts.get(tier) || 0) + count);
+  }
+  return [...counts].map(([tier, count]) => `${count.toLocaleString('en-US')}×${tier}`).join(' + ');
+}
+
+export function formatPromoReward(reward, legacyAmountRaw) {
+  const cards = formatQuestCardReward(reward?.cards) || formatQuestCardReward(reward?.issuedCards);
+  if (reward?.status === 'PENDING_BIND') {
+    const pending = L('绑定钱包后可认领', 'Available after wallet binding');
+    return cards ? `${cards} · ${pending}` : pending;
+  }
+  if (cards) return cards;
+  if (reward?.rewardMode === 'QUEST_CARDS') return L('未发卡', 'No cards issued');
+  return formatRoundA9(legacyAmountRaw);
 }
 
 // Display-only rounding for previews and summaries. Transactions use raw amounts.
@@ -1445,7 +1444,7 @@ export async function fetchChestById(chestId) {
   return request(ENDPOINTS.chestDetail(chestId));
 }
 
-/** 宝箱助力：连接已激活 TON 钱包为好友助力，立得可秒开的 200 A9 新手青铜宝箱 */
+/** 宝箱助力：连接已激活 TON 钱包为好友助力，立得可秒开的新手青铜宝箱（2 张绑定 T1） */
 export async function assistChestById(chestId, walletAddress = null) {
   if (config.isDemo) {
     const demo = await loadDemoModule();
@@ -1541,7 +1540,7 @@ export async function updateNotificationPrefs({ settlementPush }) {
   });
 }
 
-/** v17.0 好友通关 8% 返佣明细（Demo 返回演示数据；Live 严格读取服务端真实数据，无 initData 返回 null） */
+/** 好友通关返佣明细。Live 读取服务端记录，无 initData 时返回 null。 */
 export async function fetchMyStakeReferrals(limit = 50) {
   if (config.isDemo) {
     const demo = await loadDemoModule();
@@ -1582,7 +1581,7 @@ export async function claimNewbieQuestCards() {
   return request(ENDPOINTS.cardsClaimNewbie, { method: 'POST', body: {} });
 }
 
-/** 冲关卡：11 合 1 合成升级（仅前 3 档：T1→T2 / T2→T3，T4/T5 不可合成） */
+/** 创建冲关卡阶梯合成或官方购卡付款单。 */
 export function createCardPaymentIntent({ kind, tier, cardIds, walletAddress }) {
   assertFundsAllowedInMode();
   return request(ENDPOINTS.cardPaymentIntents, { method: 'POST', body: { kind, tier, cardIds, walletAddress } });
@@ -1599,7 +1598,8 @@ export function confirmCardPaymentIntent(intentId, walletAddress) {
 export async function fuseQuestCards({ cardIds, walletAddress = null, fusionFeeTxHash = null, fusionFeeMemo = null }) {
   if (config.isDemo) {
     const demo = await loadDemoModule();
-    return demo.demoFuseQuestCards(cardIds);
+    const { store } = await import('./store.js');
+    return demo.demoFuseQuestCards(store.state, cardIds);
   }
   assertFundsAllowedInMode();
   return request(ENDPOINTS.cardsFuse, { method: 'POST', body: { cardIds, walletAddress, fusionFeeTxHash, fusionFeeMemo } });
@@ -1643,7 +1643,8 @@ export async function verifyQuestCardStakeIntent({ intentId, stakeTxHash, onchai
 export async function fetchQuestCardMarket({ tier = null, roundId = null } = {}) {
   if (config.isDemo) {
     const demo = await loadDemoModule();
-    return demo.demoQuestCardMarket(tier);
+    const { store } = await import('./store.js');
+    return demo.demoQuestCardMarket(tier, Number(store.state.round?.currentRound) || 3);
   }
   return request(ENDPOINTS.marketListings(tier, roundId), { fresh: true });
 }

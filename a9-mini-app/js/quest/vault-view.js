@@ -7,7 +7,7 @@
  *   严禁自行拼装多票据批量消息；
  * - 打开确认弹层与发起签名前，必须以服务端 fetchUserPortfolio 返回的真实字段核对展示；
  * - 急提价值曲线明确区分「本金 100% 不打折」、「80% 线性锁定奖金（30% → 100%）」与「整笔总奖金（44% → 100%）」口径；
- * - 支持未通关止损退本、aborted 100% 退本，以及推广余额 0.06 GRAM 一键领币。
+ * - 支持未通关止损退本、aborted 100% 退本，以及历史推广余额和旧单只读查询。
  */
 
 import { loadDemoModule, peekDemoModule } from '../demo-loader.js';
@@ -27,10 +27,6 @@ import {
   formatEstimatedA9,
   fetchUserPortfolio,
   fetchPromoBalance,
-  fetchPredictionUser,
-  activatePredictionReward,
-  getEffectiveUserId,
-  requestPromoClaimIntent,
   fetchPromoClaim,
 } from '../data.js';
 import {
@@ -397,10 +393,26 @@ export function cashoutQuoteStillApplies(ticket, quote, latestTicket, latestQuot
 }
 
 /** 渲染 Tab 2 · 金库主视图 */
+function legacyPromoClaimStatus(status) {
+  switch (status) {
+    case 'PENDING_FEE': return L('未收到旧单手续费', 'Legacy fee not received');
+    case 'FEE_CONFIRMED': return L('手续费已确认 · 待人工核查', 'Fee confirmed · manual review');
+    case 'PAYOUT_SENT': return L('已提交出账 · 待核查到账', 'Payout submitted · delivery unverified');
+    case 'COMPLETED': return L('已完成', 'Completed');
+    case 'NEEDS_REVIEW': return L('待人工核查', 'Manual review required');
+    case 'FAILED': return L('失败', 'Failed');
+    case 'EXPIRED': return L('已过期', 'Expired');
+    default: return L('状态待核查', 'Status unverified');
+  }
+}
+
 export function renderVaultView(root, _navigate, _param = null, query = {}) {
   const seq = ++vaultViewSeq;
   const isLive = !config.isDemo;
   const selectedTicket = query?.ticket || null;
+  const activeTx = pendingTxManager.getActive();
+  const requestedClaimId = query?.claimId || (activeTx?.kind === 'promo' ? activeTx.refId : '');
+  const initialClaimId = /^[a-f0-9]{12}$/i.test(requestedClaimId) ? requestedClaimId.toLowerCase() : '';
 
   const state = {
     loading: isLive && Boolean(store.state.user.connected && store.state.user.address),
@@ -416,9 +428,10 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     promoError: null,
     promoNeedsVerification: false,
     busyTicket: null,
-    promoBusy: false,
-    activationBusy: false,
-    pendingReward: null,
+    legacyClaimId: initialClaimId,
+    legacyClaimStatus: null,
+    legacyClaimError: null,
+    legacyClaimLoading: false,
     selectedTicketAddr: selectedTicket,
     curvePreset: 'today',
     curveExpanded: false,
@@ -429,6 +442,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
 
   let tickerTimer = null;
   let loadSeq = 0;
+  let claimLookupSeq = 0;
 
   const getTicketsAndTotals = () => {
     const u = store.state.user;
@@ -799,10 +813,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
 
     const d = getTicketsAndTotals();
     const claimableTickets = d.tickets.filter((t) => Boolean(t.canClaim) && !t.pending && (rawToA9(t.claimableTotalRaw) ?? 0) > 0);
-    const reward = state.pendingReward;
     const user = store.state.user;
-    const hasPendingReward = reward && reward.wallet === (user.connected ? user.address : null) && reward.uid === getEffectiveUserId(user) &&
-      /^\d+$/.test(reward.raw) && BigInt(reward.raw) > 0n;
+    const showLegacyClaims = isLive && user.connected && Boolean(user.address) && user.address === state.lastWallet;
     const isReadOnlyLive = isLive && !store.fundsEnabled;
     const isBusyAny = Boolean(state.busyTicket) || pendingTxManager.isLocked();
 
@@ -1020,50 +1032,42 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
 
         <section class="q-card" id="q-promo-vault-card">
           <div class="q-card-h">
-            <h3>${qIcon('gift', 18)} ${L('推广与待激活余额', 'Promo & Pending Rewards')}</h3>
-            <span class="q-chip q-chip-green q-num">${escapeHtml(promoAmount)}</span>
+            <h3>${qIcon('gift', 18)} ${L('推广奖励（冲关卡直入金库）', 'Promo Rewards (Quest Cards to Vault)')}</h3>
+            <span class="q-chip q-chip-green q-num">${L('已升级冲关卡', 'Upgraded')}</span>
           </div>
-          ${state.promoError ? `
-            <div class="q-notice red" id="q-promo-error-banner" style="margin-bottom:10px;">
-              ${qIcon('info', 16)}
-              <span class="q-grow">${escapeHtml(state.promoError)}</span>
-              ${state.promoNeedsVerification
-                ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-promo-verify">${L('验证钱包', 'Verify Wallet')}</button>`
-                : `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-promo-retry">${L('重试', 'Retry')}</button>`}
+          <div class="q-notice blue" id="q-promo-retired-notice" style="margin-bottom:8px;">
+            ${qIcon('info', 16)}
+            <span>${L('推广奖励已升级为冲关卡直入金库，购箱返佣、助力宝箱、预热宝箱与通关返佣发放后均可在上方「我的冲关卡」直接查看。', 'Promo rewards have upgraded to Quest Cards straight to Vault. Check your cards in My Quest Cards above.')}</span>
+          </div>
+          ${finiteOrNull(d.promoClaimable) > 0 ? `
+            <div class="q-small q-muted" id="q-promo-legacy-readonly">
+              ${L(`历史推广余额（只读）：${promoAmount}`, `Historical promo balance (read-only): ${promoAmount}`)}
             </div>
           ` : ''}
-          ${hasPendingReward ? `
-            <div class="q-pending-bar" id="q-pending-reward">
-              <div>
-                <b class="q-num" style="font-size:13px;">${L('待激活', 'Pending')} ${escapeHtml(formatRoundA9(reward.raw))}</b>
-                <small>${L('购箱、持票或直邀好友购箱即可激活至推广余额', 'Activate via chest purchase, round ticket, or direct invitee purchase')}</small>
-              </div>
-              <button class="q-btn q-btn-blue q-btn-sm" type="button" id="q-activate-reward" ${isReadOnlyLive || state.activationBusy ? 'disabled' : ''}>
-                ${isReadOnlyLive ? L('只读', 'Read-only') : state.activationBusy ? L('激活中…', 'Activating…') : !d.hasWallet ? L('连接钱包', 'Connect') : L('激活', 'Activate')}
-              </button>
-            </div>
+          ${showLegacyClaims ? `
+            ${state.promoError ? `
+              <div class="q-row" role="status" style="flex-wrap:wrap;gap:6px;">
+                <span class="q-small q-muted">${escapeHtml(state.promoError)}</span>
+                ${state.promoNeedsVerification
+                  ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-promo-verify">${L('验证钱包', 'Verify Wallet')}</button>`
+                  : `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-promo-retry">${L('重试', 'Retry')}</button>`}
+              </div>` : ''}
+            <details class="q-details" id="q-promo-legacy-orders" ${(root.querySelector('#q-promo-legacy-orders')?.open ?? Boolean(initialClaimId)) ? 'open' : ''}>
+              <summary>${L('查询历史推广单（只读）', 'Find a legacy promo order (read-only)')}</summary>
+              <form id="q-promo-legacy-lookup">
+                <label for="q-promo-legacy-id" class="q-small q-muted">${L('旧单编号（12 位）', 'Legacy order ID (12 characters)')}</label>
+                <div class="q-row" style="flex-wrap:wrap;gap:6px;">
+                  <input class="input-box" id="q-promo-legacy-id" style="min-width:0;flex:1;padding:8px;" value="${escapeHtml(state.legacyClaimId)}" maxlength="12" required pattern="[a-fA-F0-9]{12}" autocomplete="off" spellcheck="false">
+                  <button type="submit" class="q-btn q-btn-ghost q-btn-sm" ${state.legacyClaimLoading ? 'disabled' : ''}>${L('查询', 'Look Up')}</button>
+                </div>
+              </form>
+              <p class="q-small q-muted" role="status">${state.legacyClaimLoading
+                ? L('正在查询…', 'Looking up…')
+                : escapeHtml(state.legacyClaimError || (state.legacyClaimStatus
+                    ? `${legacyPromoClaimStatus(state.legacyClaimStatus.status)} · ${formatRoundA9(state.legacyClaimStatus.amountRaw)}`
+                    : L('推广热钱包已下线。若旧单需要核查，请保留交易记录并联系客服。', 'The promo hot wallet has been retired. Keep the transaction record and contact support for any order that needs review.')))}</p>
+            </details>
           ` : ''}
-          ${(() => {
-            const promoTxLocked = pendingTxManager.isLocked();
-            const promoDisabled = isReadOnlyLive || !d.hasWallet || state.promoBusy || promoTxLocked || Boolean(state.promoError) || !(finiteOrNull(d.promoClaimable) > 0);
-            const promoDisableReason = isReadOnlyLive
-              ? L('当前只读验收态，推广领币暂未开放', 'Read-only mode; promo claims disabled')
-              : !d.hasWallet
-                ? L('请先连接钱包后领取', 'Connect wallet first to claim')
-                : promoTxLocked
-                  ? L('当前有在途交易确认中，完成后可发起推广领币', 'Another transaction is in progress; wait for confirmation before claiming')
-                  : state.promoError
-                    ? L('推广余额读取失败，请先点击上方重试', 'Promo balance failed to load; retry above')
-                    : !(finiteOrNull(d.promoClaimable) > 0)
-                      ? L('当前无可领推广余额', 'No claimable promo balance')
-                      : '';
-            return `
-              <button class="q-btn q-btn-blue q-btn-block q-btn-sm" id="q-claim-promo-btn" type="button" ${promoDisabled ? 'disabled' : ''}>
-                ${qIcon('wallet', 16)} ${state.promoBusy ? L('准备支付单中…', 'Preparing Claim…') : L('0.06 GRAM 一键领币', 'Claim via 0.06 GRAM')}
-              </button>
-              ${promoDisabled && promoDisableReason ? `<div class="q-small q-muted" id="q-claim-promo-reason" style="margin-top:6px;">${escapeHtml(promoDisableReason)}</div>` : ''}
-            `;
-          })()}
         </section>
 
         <section class="q-card" id="q-instant-curve-card" data-curve-ticket="${escapeHtml(curveTicket?.ticketAddress || '')}" data-curve-round="${escapeHtml(String(curveTicket?.roundId ?? ''))}" data-curve-expanded="${showCurveBody ? '1' : '0'}">
@@ -1190,6 +1194,13 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     if (promoRetryBtn) promoRetryBtn.onclick = () => loadAll({ fresh: true });
     const promoVerifyBtn = root.querySelector('#q-promo-verify');
     if (promoVerifyBtn) promoVerifyBtn.onclick = () => tonConnect.openConnectModal(() => loadAll({ fresh: true }));
+    const legacyLookupForm = root.querySelector('#q-promo-legacy-lookup');
+    const legacyLookupInput = root.querySelector('#q-promo-legacy-id');
+    if (legacyLookupInput) legacyLookupInput.oninput = () => { state.legacyClaimId = legacyLookupInput.value; };
+    if (legacyLookupForm && legacyLookupInput) legacyLookupForm.onsubmit = (event) => {
+      event.preventDefault();
+      void lookupLegacyClaim(legacyLookupInput.value);
+    };
 
     const heroClaimBtn = root.querySelector('#q-vault-claim-hero');
     if (heroClaimBtn) {
@@ -1253,105 +1264,36 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       };
     });
 
-    const activateBtn = root.querySelector('#q-activate-reward');
-    if (activateBtn) activateBtn.onclick = async () => {
-      if (!store.fundsEnabled || state.activationBusy || !hasPendingReward ||
-          reward.wallet !== (store.state.user.connected ? store.state.user.address : null) || reward.uid !== getEffectiveUserId(store.state.user)) return;
-      if (!reward.wallet) {
-        tonConnect.openConnectModal(() => loadAll({ fresh: true }));
-        return;
-      }
-      state.activationBusy = true;
-      paint();
-      try {
-        await activatePredictionReward(reward.uid, reward.wallet);
-        state.pendingReward = null;
-        if (seq === vaultViewSeq && root.isConnected && reward.wallet === store.state.user.address) {
-          showToast(L('奖励已计入推广余额', 'Rewards added to your promo balance'));
-          await loadAll({ fresh: true });
-        }
-      } catch (err) {
-        showToast(err?.message || L('激活失败，请重试', 'Activation failed. Try again.'), 'error');
-      } finally {
-        state.activationBusy = false;
-        paint();
-      }
-    };
+  };
 
-    const promoBtn = root.querySelector('#q-claim-promo-btn');
-    if (promoBtn) {
-      promoBtn.onclick = async () => {
-        if (!store.fundsEnabled) {
-          showToast(LIVE_READONLY_REASON, 'amber');
-          return;
-        }
-        if (state.promoBusy || pendingTxManager.isLocked()) {
-          showToast(L('当前有在途交易确认中，请完成后再试', 'Another transaction is in progress; please wait'), 'amber');
-          return;
-        }
-        if (!isLive) {
-          const res = store.claimPromoDemo();
-          if (res?.error) showToast(res.error, 'amber');
-          else showToast(L(`[演示模式] 已领取推广奖励 ${formatNum(res.amountA9)} A9`, `[Demo] Claimed ${formatNum(res.amountA9)} A9`));
-          paint();
-          return;
-        }
-        const wallet = store.state.user.address;
-        if (!wallet) return;
-        state.promoBusy = true;
+  const lookupLegacyClaim = async (claimId) => {
+    const wallet = store.state.user.connected ? store.state.user.address : null;
+    if (!isLive || !wallet || !/^[a-f0-9]{12}$/i.test(claimId)) return;
+    const lookupSeq = ++claimLookupSeq;
+    const isCurrent = () => seq === vaultViewSeq && lookupSeq === claimLookupSeq && root.isConnected
+      && store.state.user.connected && wallet === store.state.user.address;
+    state.legacyClaimId = claimId;
+    state.legacyClaimStatus = null;
+    state.legacyClaimError = null;
+    state.legacyClaimLoading = true;
+    paint();
+    try {
+      const claim = await fetchPromoClaim(claimId, { fresh: true });
+      if (isCurrent()) state.legacyClaimStatus = claim;
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (error?.code === 'NOT_FOUND') {
+        state.legacyClaimError = L('未找到此钱包下的旧单', 'No matching order for this wallet');
+      } else if (error?.code === 'WALLET_NOT_VERIFIED') {
+        state.legacyClaimError = L('请先在钱包面板验证钱包归属', 'Verify ownership in the wallet panel first');
+      } else {
+        state.legacyClaimError = L('旧单查询失败，请重试', 'Could not read the order. Try again.');
+      }
+    } finally {
+      if (isCurrent()) {
+        state.legacyClaimLoading = false;
         paint();
-        try {
-          const intent = await requestPromoClaimIntent(wallet);
-          const expectedHot = store.state.round?.protocolConfig?.promoHotWallet?.address || '';
-          if (expectedHot && canonicalWalletKey(intent?.payTo) !== canonicalWalletKey(expectedHot)) {
-            throw new Error(L('领奖目标热钱包地址与协议配置不一致，已拦截签名', 'Promo hot wallet mismatch; blocked'));
-          }
-          const feeGram = fmtRawGramOrDash(intent?.feeRequiredNano);
-          const feeText = feeGram === '—' || feeGram === '0 GRAM' ? `${PROTOCOL_SPECS.deliveryFeeGram.toFixed(2)} GRAM` : feeGram;
-          const payoutA9 = formatRoundA9(intent?.amountRaw ?? state.promo?.claimableRaw);
-          const ok = await tonConnect.confirmBeforeSign({
-            title: L('确认领取站内推广余额', 'Confirm Promo Balance Claim'),
-            contractLabel: 'Promo Hot Wallet',
-            targetAddress: intent.payTo,
-            principalText: payoutA9,
-            gasText: feeText,
-            totalText: feeText,
-            memo: intent.memo || '',
-          });
-          if (!ok || wallet !== store.state.user.address || pendingTxManager.isLocked()) return;
-          await tonConnect.sendV15PromoFee(intent);
-          A9Haptic.success();
-          const tx = pendingTxManager.start({
-            kind: 'promo',
-            title: '推广奖励发放',
-            titleEn: 'Promo A9 Payout',
-            amountText: payoutA9,
-            explorerAddress: intent.payTo,
-            refId: intent.claimId,
-            targetRoute: '/rewards',
-          });
-          pendingTxManager.pollUntilConfirmed({
-            txId: tx?.id,
-            checkFn: async () => {
-              const c = await fetchPromoClaim(intent.claimId);
-              if (c?.status === 'COMPLETED') return { confirmed: true, detail: '推广奖励已到账。', detailEn: 'Promo A9 credited.' };
-              if (c?.status === 'FAILED' || c?.status === 'EXPIRED') return { terminal: true };
-              return false;
-            },
-            onConfirmed: () => {
-              showToast(L('推广奖励已到账钱包！', 'Promo rewards credited!'));
-              void loadAll({ fresh: true });
-            },
-          });
-          showToast(L('已发起 0.06 GRAM 领币转账，正在核验自动发币…', 'Fee sent, awaiting automatic A9 payout…'));
-        } catch (e) {
-          A9Haptic.error();
-          showToast(e?.message || L('推广领币失败', 'Promo claim failed'), 'error');
-        } finally {
-          state.promoBusy = false;
-          paint();
-        }
-      };
+      }
     }
   };
 
@@ -1409,7 +1351,11 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       state.lastWallet = addr;
       state.portfolio = null;
       state.promo = null;
-      state.pendingReward = null;
+      claimLookupSeq += 1;
+      state.legacyClaimId = '';
+      state.legacyClaimStatus = null;
+      state.legacyClaimError = null;
+      state.legacyClaimLoading = false;
       state.ticketFilter = 'all';
       state.curvePreset = 'today';
       state.selectedTicketAddr = selectedTicket;
@@ -1421,8 +1367,6 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     state.loadingEarlier = false;
     state.earlierError = null;
     state.earlierMerged = false;
-    const uid = getEffectiveUserId(store.state.user);
-    const loadReward = uid && (isLive || (addr && store.state.user.profileMode !== 'empty'));
     state.loading = isLive && Boolean(addr);
     state.portfolioError = null;
     state.promoError = null;
@@ -1432,14 +1376,12 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     if (!isLive && !peekDemoModule()) {
       try { await loadDemoModule(); } catch (_) {}
     }
-    const [pfRes, prRes, rewardRes] = await Promise.allSettled([
+    const [pfRes, prRes] = await Promise.allSettled([
       isLive && addr ? fetchUserPortfolio(addr, { fresh }) : null,
       isLive && addr ? fetchPromoBalance(addr, { fresh }) : null,
-      loadReward ? fetchPredictionUser(uid, store.state.round.currentRound) : null,
     ]);
-    if (seq !== vaultViewSeq || reqLoadSeq !== loadSeq || !root.isConnected || addr !== (store.state.user.connected ? store.state.user.address : null) || uid !== getEffectiveUserId(store.state.user)) return;
+    if (seq !== vaultViewSeq || reqLoadSeq !== loadSeq || !root.isConnected || addr !== (store.state.user.connected ? store.state.user.address : null)) return;
 
-    state.pendingReward = rewardRes.status === 'fulfilled' && rewardRes.value ? { uid, wallet: addr, raw: rewardRes.value.pendingActivationRaw } : null;
     state.fetchedAtMs = serverNowMs();
     if (pfRes.status === 'fulfilled') {
       state.portfolio = pfRes.value;
@@ -1468,4 +1410,5 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
 
   paint();
   void loadAll();
+  if (initialClaimId) void lookupLegacyClaim(initialClaimId);
 }

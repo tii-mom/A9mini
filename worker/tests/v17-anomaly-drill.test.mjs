@@ -164,9 +164,9 @@ test('D-02 确定性广播失败导致心跳降级（status=degraded）时禁止
   assert.equal(res.body.error.code, 'PAYOUT_RUNNER_OFFLINE');
 });
 
-test('D-03 模糊交易持久化、重启后查链确认不重复发币，且保留余额预占与 CAS 一致', async () => {
+test('D-03 推广热钱包下线后未终局旧单留在 NEEDS_REVIEW 人工核查，绝不发起新的自动广播', async () => {
   const db = createSqliteD1(MIGRATIONS);
-  let promo = new D1PromoStore({ db, hotWalletAddress: HOT_PROMO });
+  const promo = new D1PromoStore({ db, hotWalletAddress: HOT_PROMO });
   await promo.creditReward(USER_WALLET, '200000000000', NOW); // 200 A9
   const claim = await promo.createClaimIntent(USER_WALLET, NOW + 1);
   await promo.verifyInboundFeeTx(
@@ -179,10 +179,10 @@ test('D-03 模糊交易持久化、重启后查链确认不重复发币，且保
   let broadcasts = 0;
   const ambiguousBroadcaster = async () => {
     broadcasts += 1;
-    throw new Error('ETIMEDOUT: broadcast outcome unknown');
+    throw new Error('must never broadcast after promo hot wallet retirement');
   };
   const tc = { fetchInboundTransfers: async () => [] };
-  await new PromoPayoutRunner({
+  const res = await new PromoPayoutRunner({
     engine: promo,
     tonCenter: tc,
     broadcaster: ambiguousBroadcaster,
@@ -190,38 +190,10 @@ test('D-03 模糊交易持久化、重启后查链确认不重复发币，且保
     logger: quiet,
   }).tick(NOW + 3);
 
-  assert.equal(broadcasts, 1);
-  const [open1] = await promo.listOpenPromoPayouts();
-  assert.equal(open1.status, 'RETRY');
-  assert.equal(open1.ambiguous, true);
-
-  // 模拟进程重启：重新实例化 D1PromoStore，查链返回 PENDING -> 不重发、余额仍预占
-  promo = new D1PromoStore({ db, hotWalletAddress: HOT_PROMO });
-  await new PromoPayoutRunner({
-    engine: promo,
-    tonCenter: tc,
-    broadcaster: ambiguousBroadcaster,
-    payoutVerifier: async () => ({ state: 'PENDING' }),
-    execute: true,
-    logger: quiet,
-  }).tick(NOW + 600);
-  assert.equal(broadcasts, 1);
+  assert.equal(broadcasts, 0);
+  assert.equal(res.retired, true);
+  assert.equal((await promo.getClaim(claim.claimId)).status, 'NEEDS_REVIEW');
   assert.equal((await promo.getBalance(USER_WALLET)).claimableRaw, '0');
-
-  // 查链返回 CONFIRMED -> 终态收口、仍只广播 1 次
-  await new PromoPayoutRunner({
-    engine: promo,
-    tonCenter: tc,
-    broadcaster: ambiguousBroadcaster,
-    payoutVerifier: async () => ({ state: 'CONFIRMED', txHash: 'confirmed_onchain_hash' }),
-    execute: true,
-    logger: quiet,
-  }).tick(NOW + 700);
-  assert.equal(broadcasts, 1);
-  assert.equal((await promo.listOpenPromoPayouts()).length, 0);
-  const finalBal = await promo.getBalance(USER_WALLET);
-  assert.equal(finalBal.claimableRaw, '0');
-  assert.equal(finalBal.totalClaimedRaw, '200000000000');
 });
 
 test('D-04 真实 TonCenter v2 费用口径对账：tx.fee 已包含转发费，严禁重复累加 out_msgs.fwd_fee', () => {

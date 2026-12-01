@@ -78,7 +78,8 @@ test('Batch 1 · 消除资金与卡片歧义（3 个 P0 文案、中英文同步
   const stakeClosed = describeCardBlockReason('stakeEnabled', { isDemo: false, fundsEnabled: true, questCardsConfig: { stakeEnabled: false } });
   assert.equal(stakeClosed.blocked, true);
   assert.equal(stakeClosed.code, 'CARD_STAKE_CLOSED');
-  assert.match(stakeClosed.reason, /A9_CARD_STAKE_ENABLED = 0/);
+  assert.match(stakeClosed.reason, /参赛通道尚未开启.*暂不可提交锁仓/);
+  assert.doesNotMatch(stakeClosed.reason, /A9_CARD_STAKE_ENABLED/);
 
   const marketClosed = describeCardBlockReason('marketEnabled', { isDemo: false, fundsEnabled: true, questCardsConfig: { marketEnabled: false } });
   assert.equal(marketClosed.blocked, true);

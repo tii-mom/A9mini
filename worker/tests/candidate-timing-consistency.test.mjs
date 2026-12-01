@@ -153,7 +153,7 @@ test('candidate environment fails closed when the Bot handle is missing or equal
 });
 
 test('candidate contract and origin placeholders fail closed individually; configured testnet bindings stay isolated', () => {
-  const keys = ['A9_PUBLIC_ORIGIN', 'A9_TON_PROOF_DOMAINS', 'A9_ALLOWED_ORIGINS', 'A9_JETTON_MASTER_ADDRESS', 'A9_ROUND_CONTROLLER_ADDRESS', 'A9_PROMO_HOT_WALLET_ADDRESS', 'A9_PRESALE_HOT_WALLET_ADDRESS'];
+  const keys = ['A9_PUBLIC_ORIGIN', 'A9_TON_PROOF_DOMAINS', 'A9_ALLOWED_ORIGINS', 'A9_JETTON_MASTER_ADDRESS', 'A9_ROUND_CONTROLLER_ADDRESS', 'A9_PRESALE_HOT_WALLET_ADDRESS'];
   for (const key of keys) {
     const result = validateCandidateEnv({ ...BASE_VALID_CANDIDATE_ENV, [key]: '' });
     assert.equal(result.ok, false);
@@ -174,4 +174,7 @@ test('candidate contract and origin placeholders fail closed individually; confi
     assert.equal(result.ok, true);
     for (const key of keys) assert.notEqual(candidate[key], production[key], key);
   }
+  const withoutPromoWallet = validateCandidateEnv({ ...BASE_VALID_CANDIDATE_ENV, A9_PROMO_HOT_WALLET_ADDRESS: '' });
+  assert.equal(withoutPromoWallet.ok, true);
+  assert.ok(!result.missing.includes('A9_PROMO_HOT_WALLET_ADDRESS'), 'retired promo wallet must no longer be required');
 });

@@ -3,6 +3,13 @@
 // and promo_budget_ledger buckets (stake_referral: 200M A9, round_airdrop: 50M A9).
 import { addressKey, addressAliases, normalizeTonAddress } from './ton-address.mjs';
 import { BudgetError, PROMO_BUDGET_BUCKETS } from './promo-budget.mjs';
+import {
+  computeStakeReferralCards,
+  STAKE_REFERRAL_MAX_T1_EQ_PER_ROUND,
+  ROUND_AIRDROP_CARD_REWARDS,
+  normalizePromoCardSpecs,
+  sumCardsT1Equivalent,
+} from './quest-card-engine.mjs';
 
 export const STAKE_REFERRAL_BPS = 800n;
 export const BPS_DENOMINATOR = 10000n;
@@ -117,6 +124,14 @@ function parsePositiveBigInt(val, label) {
   return n;
 }
 
+function cardRewardFields(row) {
+  if (Array.isArray(row.cards)) return { rewardMode: 'QUEST_CARDS', cards: row.cards };
+  if (row.reward_cards_json == null) return {};
+  let cards = [];
+  try { cards = normalizePromoCardSpecs(JSON.parse(row.reward_cards_json)); } catch {}
+  return { rewardMode: 'QUEST_CARDS', cards, deliveryStatus: row.reward_job_status };
+}
+
 function formatCreditRow(r, { maskReferee = true } = {}) {
   return {
     creditId: String(r.creditId ?? r.credit_id),
@@ -129,6 +144,7 @@ function formatCreditRow(r, { maskReferee = true } = {}) {
     commissionRaw: String(r.commissionRaw ?? r.commission_raw),
     status: String(r.status || 'PENDING'),
     createdAt: Number(r.createdAt ?? r.created_at ?? 0),
+    ...cardRewardFields(r),
   };
 }
 
@@ -141,6 +157,7 @@ function formatDrawRow(r, { maskWinner = true } = {}) {
     prizeRaw: String(r.prizeRaw ?? r.prize_raw),
     status: String(r.status || 'PENDING'),
     createdAt: Number(r.createdAt ?? r.created_at ?? 0),
+    ...cardRewardFields(r),
   };
 }
 
@@ -166,10 +183,12 @@ export class V17RewardEngine {
   constructor() {
     this.stakeReferralCredits = new Map(); // creditId -> row
     this.airdropDraws = new Map();         // roundId -> row
+    this.stakeReferralCapUsed = new Map(); // `${roundId}:${referrerKey}` -> t1Eq
+    this.auditLogs = [];
   }
 
   async settleStakeReferral(
-    { roundId, referrerWallet, refereeWallet, refereeRewardRaw, promoEngine = null, budgetLedger = null },
+    { roundId, referrerWallet, refereeWallet, refereeRewardRaw = null, stakeRaw = null, refereeStakeRaw = null, promoEngine = null, budgetLedger = null, questCardEngine = null, recipientUserId = null, identityStore = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     const rId = Number(roundId);
@@ -177,6 +196,77 @@ export class V17RewardEngine {
       throw new V17RewardError('BAD_ROUND_ID', 'roundId must be a positive integer');
     }
     const pair = validateWalletPair(referrerWallet, refereeWallet);
+    if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
+      const effectiveStake = stakeRaw ?? refereeStakeRaw ?? refereeRewardRaw;
+      const stakeBig = parsePositiveBigInt(effectiveStake, 'stakeRaw');
+      const creditId = buildStakeReferralCreditId(rId, pair.refereeWallet);
+      const existing = this.stakeReferralCredits.get(creditId);
+      if (existing && existing.status === 'CREDITED') {
+        return { ...formatCreditRow(existing, { maskReferee: false }), duplicate: true, budgetExhausted: false, rewardMode: 'QUEST_CARDS' };
+      }
+      const refKey = addressKey(pair.referrerWallet);
+      const capKey = `${rId}:${refKey}`;
+      const usedCap = Number(this.stakeReferralCapUsed.get(capKey) || 0);
+      const remainingCap = Math.max(0, STAKE_REFERRAL_MAX_T1_EQ_PER_ROUND - usedCap);
+      const calc = computeStakeReferralCards(stakeBig.toString(), { remainingCapT1Eq: remainingCap });
+      let uid = recipientUserId ? String(recipientUserId).trim() : null;
+      if (!uid && identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
+        uid = await identityStore.getTelegramUserIdByWallet(pair.referrerWallet).catch(() => null);
+      }
+      if (!uid) uid = refKey;
+      if (calc.truncated) {
+        this.auditLogs.push({
+          type: 'STAKE_REFERRAL_CAP_TRUNCATED',
+          roundId: rId,
+          referrerWallet: pair.referrerWallet,
+          refereeWallet: pair.refereeWallet,
+          stakeRaw: stakeBig.toString(),
+          rawCards: calc.rawCards,
+          issuedCards: calc.cards,
+          rawT1Eq: calc.rawT1Eq,
+          issuedT1Eq: calc.t1Eq,
+          createdAt: nowSec,
+        });
+      }
+      let mintedCards = [];
+      if (calc.cards.length > 0) {
+        const issued = await questCardEngine.issuePromoCards(
+          {
+            channel: 'STAKE_REFERRAL',
+            sourceRef: creditId,
+            recipientUserId: uid,
+            walletAddress: pair.referrerWallet,
+            cards: calc.cards,
+          },
+          nowSec,
+        );
+        mintedCards = issued.cards || [];
+        this.stakeReferralCapUsed.set(capKey, usedCap + calc.t1Eq);
+      }
+      const rec = {
+        creditId,
+        roundId: rId,
+        referrerWallet: pair.referrerWallet,
+        refereeWallet: pair.refereeWallet,
+        refereeRewardRaw: stakeBig.toString(),
+        commissionRaw: '0',
+        cards: calc.cards,
+        status: 'CREDITED',
+        createdAt: Number(nowSec),
+      };
+      this.stakeReferralCredits.set(creditId, rec);
+      return {
+        ...formatCreditRow(rec, { maskReferee: false }),
+        duplicate: false,
+        budgetExhausted: false,
+        rewardMode: 'QUEST_CARDS',
+        cards: calc.cards,
+        mintedCards,
+        truncated: calc.truncated,
+        t1Eq: calc.t1Eq,
+        rawT1Eq: calc.rawT1Eq,
+      };
+    }
     const rewardBig = parsePositiveBigInt(refereeRewardRaw, 'refereeRewardRaw');
     const commissionBig = computeStakeReferralCommissionRaw(rewardBig);
     const creditId = buildStakeReferralCreditId(rId, pair.refereeWallet);
@@ -279,12 +369,57 @@ export class V17RewardEngine {
   }
 
   async drawRoundAirdrop(
-    { roundId, participants, seedHash, prizeRaw = DEFAULT_AIRDROP_PRIZE_RAW, promoEngine = null, budgetLedger = null },
+    { roundId, participants, seedHash, prizeRaw = DEFAULT_AIRDROP_PRIZE_RAW, promoEngine = null, budgetLedger = null, questCardEngine = null, isJackpot = false, airdropTier = 'normal', recipientUserId = null, identityStore = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     const rId = Number(roundId);
     if (!Number.isInteger(rId) || rId < 1) {
       throw new V17RewardError('BAD_ROUND_ID', 'roundId must be a positive integer');
+    }
+    if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
+      const existing = this.airdropDraws.get(rId);
+      if (existing && existing.status === 'CREDITED') {
+        return { ...formatDrawRow(existing, { maskWinner: false }), duplicate: true, budgetExhausted: false, rewardMode: 'QUEST_CARDS' };
+      }
+      const picked = existing
+        ? { winnerWallet: existing.winnerWallet }
+        : await pickDeterministicAirdropWinner(rId, participants, seedHash);
+      const jackpot = Boolean(isJackpot || String(airdropTier || '').toLowerCase() === 'jackpot');
+      const cards = jackpot ? ROUND_AIRDROP_CARD_REWARDS.jackpot : ROUND_AIRDROP_CARD_REWARDS.normal;
+      let uid = recipientUserId ? String(recipientUserId).trim() : null;
+      if (!uid && identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
+        uid = await identityStore.getTelegramUserIdByWallet(picked.winnerWallet).catch(() => null);
+      }
+      if (!uid) uid = addressKey(picked.winnerWallet);
+      const issued = await questCardEngine.issuePromoCards(
+        {
+          channel: 'ROUND_AIRDROP',
+          sourceRef: `airdrop:${rId}`,
+          recipientUserId: uid,
+          walletAddress: picked.winnerWallet,
+          cards,
+        },
+        nowSec,
+      );
+      const rec = {
+        roundId: rId,
+        seedHash: String(seedHash).trim(),
+        winnerWallet: picked.winnerWallet,
+        prizeRaw: '0',
+        cards,
+        status: 'CREDITED',
+        createdAt: Number(nowSec),
+      };
+      this.airdropDraws.set(rId, rec);
+      return {
+        ...formatDrawRow(rec, { maskWinner: false }),
+        duplicate: Boolean(issued.alreadyCompleted),
+        budgetExhausted: false,
+        rewardMode: 'QUEST_CARDS',
+        airdropTier: jackpot ? 'jackpot' : 'normal',
+        cards,
+        mintedCards: issued.cards || [],
+      };
     }
     const prizeBig = parsePositiveBigInt(prizeRaw, 'prizeRaw');
     if (!promoEngine || typeof promoEngine.creditReward !== 'function') {
@@ -494,7 +629,7 @@ export class D1V17RewardEngine {
   }
 
   async settleStakeReferral(
-    { roundId, referrerWallet, refereeWallet, refereeRewardRaw, promoEngine = null, budgetLedger = null },
+    { roundId, referrerWallet, refereeWallet, refereeRewardRaw = null, stakeRaw = null, refereeStakeRaw = null, promoEngine = null, budgetLedger = null, questCardEngine = null, recipientUserId = null, identityStore = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     const rId = Number(roundId);
@@ -502,6 +637,246 @@ export class D1V17RewardEngine {
       throw new V17RewardError('BAD_ROUND_ID', 'roundId must be a positive integer');
     }
     const pair = validateWalletPair(referrerWallet, refereeWallet);
+    if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
+      const creditId = buildStakeReferralCreditId(rId, pair.refereeWallet);
+      const existing = await this.db
+        .prepare('SELECT * FROM stake_referral_credits WHERE credit_id = ? LIMIT 1')
+        .bind(creditId)
+        .first();
+      if (existing && String(existing.status) === 'CREDITED') {
+        return { ...formatCreditRow(existing, { maskReferee: false }), duplicate: true, budgetExhausted: false, rewardMode: 'QUEST_CARDS' };
+      }
+      const refKey = addressKey(pair.referrerWallet);
+      const pendingBind = existing?.status === 'PENDING_BIND';
+      if (pendingBind && addressKey(existing.referrer_wallet) !== refKey) {
+        throw new V17RewardError('REFERRAL_CONFLICT', 'Pending referral is assigned to a different wallet');
+      }
+      const effectiveStake = pendingBind ? existing.referee_reward_raw : (stakeRaw ?? refereeStakeRaw ?? refereeRewardRaw);
+      const stakeBig = parsePositiveBigInt(effectiveStake, 'stakeRaw');
+      let uid = recipientUserId ? String(recipientUserId).trim() : null;
+      if (!uid && identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
+        uid = await identityStore.getTelegramUserIdByWallet(pair.referrerWallet).catch(() => null);
+      }
+      if (!uid) {
+        const calc = computeStakeReferralCards(stakeBig.toString());
+        await this.db.batch([
+          this.db
+            .prepare(
+              `INSERT INTO stake_referral_credits
+                 (credit_id, round_id, referrer_wallet, referee_wallet, referee_reward_raw, commission_raw, status, created_at)
+               VALUES (?, ?, ?, ?, ?, '0', 'PENDING_BIND', ?)
+               ON CONFLICT(credit_id) DO UPDATE SET referee_reward_raw = excluded.referee_reward_raw, status = 'PENDING_BIND'
+               WHERE stake_referral_credits.status = 'PENDING' AND stake_referral_credits.referrer_wallet = excluded.referrer_wallet`,
+            )
+            .bind(creditId, rId, pair.referrerWallet, pair.refereeWallet, stakeBig.toString(), Number(nowSec)),
+          this.db
+            .prepare(
+              `INSERT INTO quest_card_promo_jobs
+                 (job_id, channel, source_ref, recipient_user_id, cards_json, status, error_detail, created_at, updated_at)
+               SELECT ?, 'STAKE_REFERRAL', credit_id, ?, ?, 'NEEDS_REVIEW', 'UNRESOLVABLE_RECIPIENT', ?, ?
+               FROM stake_referral_credits
+               WHERE credit_id = ? AND status = 'PENDING_BIND' AND referrer_wallet = ?
+               ON CONFLICT(channel, source_ref) DO NOTHING`,
+            )
+            .bind(`qcpj_${creditId}`, refKey, JSON.stringify(calc.cards), Number(nowSec), Number(nowSec), creditId, pair.referrerWallet),
+        ]);
+        return {
+          creditId,
+          roundId: rId,
+          referrerWallet: pair.referrerWallet,
+          refereeWallet: pair.refereeWallet,
+          refereeRewardRaw: stakeBig.toString(),
+          commissionRaw: '0',
+          status: 'PENDING_BIND',
+          needsIdentityBind: true,
+          createdAt: Number(nowSec),
+          duplicate: pendingBind,
+          budgetExhausted: false,
+          rewardMode: 'QUEST_CARDS',
+          cards: calc.cards,
+          mintedCards: [],
+          truncated: calc.truncated,
+          t1Eq: calc.t1Eq,
+          rawT1Eq: calc.rawT1Eq,
+        };
+      }
+
+      const capKey = `tg:${uid}`;
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const curRow = await this.db
+          .prepare('SELECT * FROM stake_referral_credits WHERE credit_id = ? LIMIT 1')
+          .bind(creditId)
+          .first();
+        if (curRow && String(curRow.status) === 'CREDITED') {
+          return { ...formatCreditRow(curRow, { maskReferee: false }), duplicate: true, budgetExhausted: false, rewardMode: 'QUEST_CARDS' };
+        }
+        const capRow = await this.db
+          .prepare('SELECT used_t1_eq FROM v17_stake_referral_caps WHERE round_id = ? AND referrer_key = ? LIMIT 1')
+          .bind(rId, capKey)
+          .first();
+        const hasCapRow = Boolean(capRow);
+        let usedCap = Number(capRow?.used_t1_eq ?? 0);
+        if (!hasCapRow) {
+          // An existing deployment may have issued cards before counters were keyed by Telegram user.
+          const prior = await this.db.prepare(
+            `SELECT j.cards_json FROM quest_card_promo_jobs j
+             JOIN stake_referral_credits c ON c.credit_id = j.source_ref
+             WHERE j.channel = 'STAKE_REFERRAL' AND j.recipient_user_id = ?
+               AND j.status = 'COMPLETED' AND c.round_id = ?`,
+          ).bind(uid, rId).all();
+          usedCap = (prior.results || []).reduce((total, row) =>
+            total + sumCardsT1Equivalent(normalizePromoCardSpecs(JSON.parse(row.cards_json))), 0);
+        }
+        const remainingCap = Math.max(0, STAKE_REFERRAL_MAX_T1_EQ_PER_ROUND - usedCap);
+        const calc = computeStakeReferralCards(stakeBig.toString(), { remainingCapT1Eq: remainingCap });
+
+        if (calc.cards.length === 0) {
+          await this.db.batch([
+            this.db
+              .prepare(
+                `INSERT INTO stake_referral_credits
+                   (credit_id, round_id, referrer_wallet, referee_wallet, referee_reward_raw, commission_raw, status, created_at)
+                 VALUES (?, ?, ?, ?, ?, '0', 'CREDITED', ?)
+                 ON CONFLICT(credit_id) DO UPDATE SET status = 'CREDITED'`,
+              )
+              .bind(creditId, rId, pair.referrerWallet, pair.refereeWallet, stakeBig.toString(), Number(nowSec)),
+            this.db
+              .prepare(
+                `INSERT INTO quest_card_promo_jobs
+                   (job_id, channel, source_ref, recipient_user_id, cards_json, status, created_at, updated_at)
+                 VALUES (?, 'STAKE_REFERRAL', ?, ?, '[]', 'COMPLETED', ?, ?)
+                 ON CONFLICT(channel, source_ref) DO UPDATE SET
+                   recipient_user_id = excluded.recipient_user_id, cards_json = '[]', status = 'COMPLETED',
+                   error_detail = NULL, updated_at = excluded.updated_at
+                 WHERE quest_card_promo_jobs.status != 'COMPLETED'`,
+              )
+              .bind(`qcpj_${creditId}`, creditId, uid, Number(nowSec), Number(nowSec)),
+          ]);
+          return {
+            creditId,
+            roundId: rId,
+            referrerWallet: pair.referrerWallet,
+            refereeWallet: pair.refereeWallet,
+            refereeRewardRaw: stakeBig.toString(),
+            commissionRaw: '0',
+            status: 'CREDITED',
+            createdAt: Number(nowSec),
+            duplicate: false,
+            budgetExhausted: false,
+            rewardMode: 'QUEST_CARDS',
+            cards: [],
+            mintedCards: [],
+            truncated: calc.truncated,
+            t1Eq: 0,
+            rawT1Eq: calc.rawT1Eq,
+          };
+        }
+
+        const extraPreStatements = [];
+        if (!hasCapRow) {
+          extraPreStatements.push(
+            this.db
+              .prepare(
+                `INSERT INTO v17_stake_referral_caps (round_id, referrer_key, used_t1_eq, updated_at)
+                 VALUES (?, ?, ?, ?)`,
+              )
+              .bind(rId, capKey, usedCap + calc.t1Eq, Number(nowSec)),
+          );
+        } else {
+          extraPreStatements.push(
+            this.db
+              .prepare(
+                `UPDATE v17_stake_referral_caps
+                 SET used_t1_eq = used_t1_eq + ?, updated_at = ?
+                 WHERE round_id = ? AND referrer_key = ? AND used_t1_eq = ? AND (used_t1_eq + ?) <= ?`,
+              )
+              .bind(calc.t1Eq, Number(nowSec), rId, capKey, usedCap, calc.t1Eq, STAKE_REFERRAL_MAX_T1_EQ_PER_ROUND),
+            this.db
+              .prepare(
+                `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+                 VALUES (?, NULL, CASE WHEN (SELECT changes()) = 1 THEN 'STAKE_REFERRAL_CAP_CLAIM' ELSE NULL END, ?, ?, ?)`,
+              )
+              .bind(`qce_cap_${creditId}`, uid, JSON.stringify({ roundId: rId, creditId, addT1Eq: calc.t1Eq }), Number(nowSec)),
+          );
+        }
+
+        const extraPostStatements = [
+          this.db
+            .prepare(
+              `INSERT INTO stake_referral_credits
+                 (credit_id, round_id, referrer_wallet, referee_wallet, referee_reward_raw, commission_raw, status, created_at)
+               VALUES (?, ?, ?, ?, ?, '0', 'CREDITED', ?)
+               ON CONFLICT(credit_id) DO UPDATE SET status = 'CREDITED'`,
+            )
+            .bind(creditId, rId, pair.referrerWallet, pair.refereeWallet, stakeBig.toString(), Number(nowSec)),
+        ];
+        if (calc.truncated) {
+          extraPostStatements.push(
+            this.db
+              .prepare(
+                `INSERT OR IGNORE INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+                 VALUES (?, NULL, 'STAKE_REFERRAL_CAP_TRUNCATED', ?, ?, ?)`,
+              )
+              .bind(
+                `qce_sr_cap_${creditId}`,
+                uid,
+                JSON.stringify({
+                  roundId: rId,
+                  creditId,
+                  referrerWallet: pair.referrerWallet,
+                  refereeWallet: pair.refereeWallet,
+                  stakeRaw: stakeBig.toString(),
+                  rawCards: calc.rawCards,
+                  issuedCards: calc.cards,
+                  rawT1Eq: calc.rawT1Eq,
+                  issuedT1Eq: calc.t1Eq,
+                }),
+                Number(nowSec),
+              ),
+          );
+        }
+
+        try {
+          const issued = await questCardEngine.issuePromoCards(
+            {
+              channel: 'STAKE_REFERRAL',
+              sourceRef: creditId,
+              recipientUserId: uid,
+              walletAddress: pair.referrerWallet,
+              cards: calc.cards,
+              extraPreStatements,
+              extraPostStatements,
+            },
+            nowSec,
+          );
+          return {
+            creditId,
+            roundId: rId,
+            referrerWallet: pair.referrerWallet,
+            refereeWallet: pair.refereeWallet,
+            refereeRewardRaw: stakeBig.toString(),
+            commissionRaw: '0',
+            status: 'CREDITED',
+            createdAt: Number(nowSec),
+            duplicate: Boolean(issued.alreadyCompleted),
+            budgetExhausted: false,
+            rewardMode: 'QUEST_CARDS',
+            cards: calc.cards,
+            mintedCards: issued.cards || [],
+            truncated: calc.truncated,
+            t1Eq: calc.t1Eq,
+            rawT1Eq: calc.rawT1Eq,
+          };
+        } catch (e) {
+          const msg = String(e?.message || e);
+          if (e?.code === 'PRE_GUARD_CONFLICT' || /v17_stake_referral_caps|CHECK constraint failed/i.test(msg)) {
+            continue;
+          }
+          throw e;
+        }
+      }
+      throw new V17RewardError('CONFLICT', 'stake referral cap CAS conflict, please retry');
+    }
     const rewardBig = parsePositiveBigInt(refereeRewardRaw, 'refereeRewardRaw');
     const commissionBig = computeStakeReferralCommissionRaw(rewardBig);
     if (commissionBig <= 0n) {
@@ -631,20 +1006,27 @@ export class D1V17RewardEngine {
     const lim = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
     const aliases = Array.from(new Set([cleanWallet, ...addressAliases(cleanWallet), addressKey(cleanWallet)].filter(Boolean)));
     const placeholders = aliases.map(() => '?').join(', ');
-    const res = await this.db
+    const read = (withCards) => this.db
       .prepare(
-        `SELECT * FROM stake_referral_credits
-         WHERE referrer_wallet IN (${placeholders})
-         ORDER BY created_at DESC, round_id DESC`,
+        `SELECT c.*${withCards ? ', j.cards_json AS reward_cards_json, j.status AS reward_job_status' : ''}
+         FROM stake_referral_credits c
+         ${withCards ? "LEFT JOIN quest_card_promo_jobs j ON j.channel = 'STAKE_REFERRAL' AND j.source_ref = c.credit_id" : ''}
+         WHERE c.referrer_wallet IN (${placeholders})
+         ORDER BY c.created_at DESC, c.round_id DESC`,
       )
       .bind(...aliases)
       .all();
+    const res = await read(true).catch((error) => {
+      if (!/no such table:.*quest_card_promo_jobs/i.test(String(error?.message || error))) throw error;
+      return read(false);
+    });
 
     const rows = res?.results || [];
     let totalCommission = 0n;
     let credited = 0n;
     let pending = 0n;
     for (const r of rows) {
+      if (r.reward_cards_json != null) continue;
       const c = BigInt(String(r.commission_raw || '0'));
       totalCommission += c;
       if (String(r.status) === 'CREDITED') credited += c;
@@ -662,12 +1044,100 @@ export class D1V17RewardEngine {
   }
 
   async drawRoundAirdrop(
-    { roundId, participants, seedHash, prizeRaw = DEFAULT_AIRDROP_PRIZE_RAW, promoEngine = null, budgetLedger = null },
+    { roundId, participants, seedHash, prizeRaw = DEFAULT_AIRDROP_PRIZE_RAW, promoEngine = null, budgetLedger = null, questCardEngine = null, isJackpot = false, airdropTier = 'normal', recipientUserId = null, identityStore = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     const rId = Number(roundId);
     if (!Number.isInteger(rId) || rId < 1) {
       throw new V17RewardError('BAD_ROUND_ID', 'roundId must be a positive integer');
+    }
+    if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
+      const existing = await this.db
+        .prepare('SELECT * FROM round_jackpot_draws WHERE round_id = ? LIMIT 1')
+        .bind(rId)
+        .first();
+      if (existing && String(existing.status) === 'CREDITED') {
+        return { ...formatDrawRow(existing, { maskWinner: false }), duplicate: true, budgetExhausted: false, rewardMode: 'QUEST_CARDS' };
+      }
+      const picked = existing
+        ? { winnerWallet: String(existing.winner_wallet) }
+        : await pickDeterministicAirdropWinner(rId, participants, seedHash);
+      const jackpot = Boolean(isJackpot || String(airdropTier || '').toLowerCase() === 'jackpot');
+      const cards = jackpot ? ROUND_AIRDROP_CARD_REWARDS.jackpot : ROUND_AIRDROP_CARD_REWARDS.normal;
+      let uid = recipientUserId ? String(recipientUserId).trim() : null;
+      if (!uid && identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
+        uid = await identityStore.getTelegramUserIdByWallet(picked.winnerWallet).catch(() => null);
+      }
+      if (!uid) {
+        const winnerKey = addressKey(picked.winnerWallet);
+        await this.db.batch([
+          this.db
+            .prepare(
+              `INSERT INTO round_jackpot_draws (round_id, seed_hash, winner_wallet, prize_raw, status, created_at)
+               VALUES (?, ?, ?, '0', 'PENDING_BIND', ?)
+               ON CONFLICT(round_id) DO UPDATE SET status = 'PENDING_BIND' WHERE round_jackpot_draws.status != 'CREDITED'`,
+            )
+            .bind(rId, String(seedHash).trim(), picked.winnerWallet, Number(nowSec)),
+          this.db
+            .prepare(
+              `INSERT INTO quest_card_promo_jobs
+                 (job_id, channel, source_ref, recipient_user_id, sku_id, cards_json, status, error_detail, created_at, updated_at)
+               VALUES (?, 'ROUND_AIRDROP', ?, ?, NULL, ?, 'NEEDS_REVIEW', 'UNRESOLVABLE_RECIPIENT', ?, ?)
+               ON CONFLICT(channel, source_ref) DO UPDATE SET
+                 status = 'NEEDS_REVIEW', error_detail = 'UNRESOLVABLE_RECIPIENT', cards_json = excluded.cards_json, updated_at = excluded.updated_at
+               WHERE quest_card_promo_jobs.status != 'COMPLETED'`,
+            )
+            .bind(`qcpj_ad_${rId}`, `airdrop:${rId}`, winnerKey, JSON.stringify(cards), Number(nowSec), Number(nowSec)),
+        ]);
+        return {
+          roundId: rId,
+          seedHash: String(seedHash).trim(),
+          winnerWallet: picked.winnerWallet,
+          prizeRaw: '0',
+          status: 'PENDING_BIND',
+          needsIdentityBind: true,
+          createdAt: Number(nowSec),
+          duplicate: false,
+          budgetExhausted: false,
+          rewardMode: 'QUEST_CARDS',
+          airdropTier: jackpot ? 'jackpot' : 'normal',
+          cards,
+          mintedCards: [],
+        };
+      }
+      const issued = await questCardEngine.issuePromoCards(
+        {
+          channel: 'ROUND_AIRDROP',
+          sourceRef: `airdrop:${rId}`,
+          recipientUserId: uid,
+          walletAddress: picked.winnerWallet,
+          cards,
+          extraPostStatements: [
+            this.db
+              .prepare(
+                `INSERT INTO round_jackpot_draws (round_id, seed_hash, winner_wallet, prize_raw, status, created_at)
+                 VALUES (?, ?, ?, '0', 'CREDITED', ?)
+                 ON CONFLICT(round_id) DO UPDATE SET status = 'CREDITED'`,
+              )
+              .bind(rId, String(seedHash).trim(), picked.winnerWallet, Number(nowSec)),
+          ],
+        },
+        nowSec,
+      );
+      return {
+        roundId: rId,
+        seedHash: String(seedHash).trim(),
+        winnerWallet: picked.winnerWallet,
+        prizeRaw: '0',
+        status: 'CREDITED',
+        createdAt: Number(nowSec),
+        duplicate: Boolean(issued.alreadyCompleted),
+        budgetExhausted: false,
+        rewardMode: 'QUEST_CARDS',
+        airdropTier: jackpot ? 'jackpot' : 'normal',
+        cards,
+        mintedCards: issued.cards || [],
+      };
     }
     const prizeBig = parsePositiveBigInt(prizeRaw, 'prizeRaw');
     if (!promoEngine || typeof promoEngine.creditReward !== 'function') {
@@ -785,21 +1255,21 @@ export class D1V17RewardEngine {
 
   async listAirdropDraws({ roundId = null, limit = 20, budgetLedger = null } = {}) {
     const lim = Math.max(1, Math.min(100, Math.floor(Number(limit) || 20)));
-    let rows = [];
-    if (roundId !== null && roundId !== undefined && String(roundId).trim() !== '') {
-      const rId = Number(roundId);
-      const res = await this.db
-        .prepare('SELECT * FROM round_jackpot_draws WHERE round_id = ? LIMIT 1')
-        .bind(rId)
-        .all();
-      rows = res?.results || [];
-    } else {
-      const res = await this.db
-        .prepare('SELECT * FROM round_jackpot_draws ORDER BY round_id DESC LIMIT ?')
-        .bind(lim)
-        .all();
-      rows = res?.results || [];
-    }
+    const byRound = roundId !== null && roundId !== undefined && String(roundId).trim() !== '';
+    const read = (withCards) => this.db
+      .prepare(
+        `SELECT d.*${withCards ? ', j.cards_json AS reward_cards_json, j.status AS reward_job_status' : ''}
+         FROM round_jackpot_draws d
+         ${withCards ? "LEFT JOIN quest_card_promo_jobs j ON j.channel = 'ROUND_AIRDROP' AND j.source_ref = 'airdrop:' || d.round_id" : ''}
+         ${byRound ? 'WHERE d.round_id = ? LIMIT 1' : 'ORDER BY d.round_id DESC LIMIT ?'}`,
+      )
+      .bind(byRound ? Number(roundId) : lim)
+      .all();
+    const res = await read(true).catch((error) => {
+      if (!/no such table:.*quest_card_promo_jobs/i.test(String(error?.message || error))) throw error;
+      return read(false);
+    });
+    const rows = res?.results || [];
     const bucket = await resolveBucketRemaining(budgetLedger, 'round_airdrop');
     return {
       items: rows.map((r) => formatDrawRow(r, { maskWinner: true })),

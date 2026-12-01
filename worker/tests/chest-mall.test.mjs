@@ -252,21 +252,18 @@ await test('Shop Boost Chest: transient creation failure is idempotently backfil
   assert.equal(res.isCrit, false);
   assert.equal((await promo.getBalance(W_OWNER)).claimableRaw, '0');
 
-  // Referral 6% is computed strictly on baseA9Raw (17,500 * 6% = 1,050 A9) & triggers DM alert
+  // CHEST_REFERRAL replaces legacy 6% A9 cash referral: promo cash balance remains 0
   await presale.processReferralCredits(1050);
-  assert.equal((await promo.getBalance(W_H3)).claimableRaw, '1050000000000');
-  assert.equal(dmSent.length, 1);
-  assert.equal(dmSent[0].body.chat_id, '9001');
-  assert.match(dmSent[0].body.text, /返佣到账提醒/);
+  assert.equal((await promo.getBalance(W_H3)).claimableRaw, '0');
 });
 
-await test('Direct paid invitee (TG-only ref) unlocks vault, Captain >=50 gets 5,000 A9 & Live mode blocks /api/chests/:id/open', async () => {
+await test('Direct paid invitee preserves historical voucher; Captain eligibility and live chest gate are independent', async () => {
   const social = new SocialStore();
   const pred = new PredictionEngine();
   const promo = new PromoHotWalletEngine({ hotWalletAddress: HOT_WALLET });
   const chest = new ChestEngine();
   const identityStore = new MemoryIdentityStore();
-  const presale = new PresaleHotWalletEngine({ hotWalletAddress: HOT_WALLET, open: true, promoEngine: promo, socialStore: social, chestEngine: chest });
+  const presale = new PresaleHotWalletEngine({ hotWalletAddress: HOT_WALLET, open: true, promoEngine: promo, socialStore: social, identityStore, chestEngine: chest });
 
   await identityStore.bindVerifiedWallet('1001', W_OWNER, 1000);
   await identityStore.bindVerifiedWallet('2001', W_H1, 1000);
@@ -297,8 +294,10 @@ await test('Direct paid invitee (TG-only ref) unlocks vault, Captain >=50 gets 5
 
   const hdrOwner = await tgHeaders(1001, { nowSec: 1030 });
   const actRes = await router({ method: 'POST', pathname: '/api/prediction/activate', headers: hdrOwner, body: {}, nowSec: 1030 });
-  assert.equal(actRes.status, 200);
-  assert.equal(actRes.body.data.activatedRaw, '500000000000');
+  assert.equal(actRes.status, 410);
+  assert.equal(actRes.body.error.code, 'PROMO_A9_RETIRED');
+  assert.equal(pred.getUserSummary('1001').pendingActivationRaw, '500000000000');
+  assert.equal(promo.getBalance(W_OWNER).claimableRaw, '0');
 
   // Captain verifies TG group with 88 members + >=3 bound squad members (M-2):
   // First verify A9_CHEST_OPEN_ENABLED gate blocks 5,000 A9 founding bonus when switch is off

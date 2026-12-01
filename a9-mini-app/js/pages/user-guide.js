@@ -8,6 +8,7 @@ import { config } from '../config.js';
 import { PROTOCOL_SPECS } from '../data.js';
 import { store } from '../store.js';
 import { renderRiskAudit, renderRiskMatrix } from './system.js';
+import { resolveQuestCardFusionRecipes, QUEST_CARD_TIER_META } from '../quest/quest-cards-ui.js';
 
 export function renderUserGuide(root, _navigate, _param = null, query = {}, anchor = '') {
   const hashAnchor = typeof window !== 'undefined' ? (String(window.location?.hash || '').split('#')[2] || '') : '';
@@ -30,11 +31,18 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
   ];
   const fixedFees = [
     [L('商城配送', 'Chest delivery'), PROTOCOL_SPECS.deliveryFeeGram, '+'],
-    [L('推广领币', 'Referral claim'), PROTOCOL_SPECS.deliveryFeeGram],
   ];
+  const fusionRecipes = resolveQuestCardFusionRecipes();
   const feeRows = rows => rows.map(([label, amount, prefix = '']) =>
     `<div class="guide-fee-row"><dt>${label}</dt><dd>${prefix}${amount.toFixed(2)} GRAM</dd></div>`
   ).join('');
+  const fusionRowsHtml = fusionRecipes.map((r) => {
+    const fromMeta = QUEST_CARD_TIER_META[r.fromTier];
+    const toMeta = QUEST_CARD_TIER_META[r.toTier];
+    const label = `${L(fromMeta.zh, fromMeta.en)} → ${L(toMeta.zh, toMeta.en)}`;
+    const value = L(`${r.inputCount} 张 + ${r.feeA9Text} A9`, `${r.inputCount} cards + ${r.feeA9Text} A9`);
+    return `<div class="guide-fee-row"><dt>${label}</dt><dd>${value}</dd></div>`;
+  }).join('');
 
   const roundState = store.state.round || {};
   const isUnopened = !config.isDemo && Boolean(roundState.confirmedUnopened) && !roundState.stale && roundState.currentRound == null;
@@ -94,6 +102,18 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
       <a class="btn btn-secondary btn-sm" href="#/rewards">${L('前往金库', 'Open Vault')} ›</a>
     </section>
 
+    <section class="card guide-panel" id="guide-quest-card-fusion">
+      <h2>${L('冲关卡阶梯合成', 'Quest Card Stepped Forge')}</h2>
+      ${fusionRowsHtml ? `<dl class="guide-fees">${fusionRowsHtml}</dl>` : `<p>${L('合成配方暂不可用，请刷新后重试。', 'Fusion recipes are unavailable. Refresh and try again.')}</p>`}
+      <ul class="guide-list">
+        <li>${L('合成费以 A9 支付至团队钱包，无项目 GRAM 收费（链上网络费按 TON 实际消耗自理）。', 'Fusion fee is paid in A9 to the team wallet with 0 project GRAM fee (standard TON network gas applies).')}</li>
+        <li>${L('同档同属性才能合成，严禁混用可交易卡与绑定卡。', 'Only cards of the same tier and tradability can be fused—never mix tradable and bound cards.')}</li>
+        <li>${L('新人绑定 T1 合出的绑定 T2 不可挂售、不可继续合成 T3；冲关使用时需自带 1,000 A9 本金，并占总 3 槽中的 1 槽（不占免费槽）。', 'Bound T2 forged from newbie bound T1 is non-listable and cannot forge to T3; staking requires 1,000 A9 of your own principal and uses 1 of 3 total slots (not the free slot).')}</li>
+        <li>${L('旧 11 合 1 付款单继续按建单配方核销。', 'Existing legacy 11-to-1 fusion payment intents continue to settle under their original recipe.')}</li>
+      </ul>
+      <a class="btn btn-secondary btn-sm" href="#/market?tab=fuse">${L('前往阶梯合成台', 'Open Card Forge')} ›</a>
+    </section>
+
     <section class="card guide-panel">
       <h2>${L('签名前看费用', 'Fees before you sign')}</h2>
       <h3>${L('链上操作 · 网络手续费（多退）', 'On-chain actions · network fee (refundable excess)')}</h3>
@@ -101,13 +121,13 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
       <p>${L('扣除链上费用和必要留存后，可退余量原路返回。', 'Refundable excess returns after network fees and required reserves.')}</p>
       <h3>${L('热钱包服务 · 固定收费', 'Hot wallet services · fixed fees')}</h3>
       <dl class="guide-fees">${feeRows(fixedFees)}</dl>
-      <p>${L('配送费加在箱价上。固定费发放成功后不按实际成本退差。钱包发起费另计。', 'Delivery is added to the box price. Fixed fees are not reconciled after payout. Wallet sending fees apply separately.')}</p>
+      <p>${L('配送费加在箱价上。固定费发放成功后不按实际成本退差。钱包发起费另计。推广奖励已升级为冲关卡直入金库，不再收取 0.06 GRAM 领币费。', 'Delivery is added to the box price. Fixed fees are not reconciled after payout. Wallet sending fees apply separately. Promo rewards now issue Quest Cards straight to Vault with no 0.06 GRAM claim fee.')}</p>
     </section>
 
     <section class="card guide-panel">
       <h2>${L('战队与推广奖励', 'Squad & referral rewards')}</h2>
       <ul class="guide-list">
-        <li>${L('商城直推 6%，好友通关奖金返佣 8%。已入推广余额的奖励在「金库」合并领取。', 'Earn 6% from direct mall referrals and 8% of friends’ passing rewards. Claim credited rewards together in Vault.')}</li>
+        <li>${L('好友购箱或通关可获得冲关卡返佣，按渠道、按卡档限量，发放后在「金库」查看；可交易卡也可在市场卖出。', 'Earn Quest Cards (capped per channel and tier) when invited friends buy chests or pass a round. View cards in Vault and sell tradable cards on the Market.')}</li>
       </ul>
       <a class="btn btn-secondary btn-sm" href="#/team/invite">${L('查看邀请明细', 'View invite details')} ›</a>
     </section>

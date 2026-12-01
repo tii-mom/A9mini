@@ -22,6 +22,11 @@ import {
   maskCritActor,
   formatChestRecord,
 } from './chest-engine.mjs';
+import {
+  FREE_CHEST_CARD_REWARDS,
+  CAPTAIN_FOUNDING_CARD_REWARDS,
+  computeWarmupChestCards,
+} from './quest-card-engine.mjs';
 
 const changes = (r) => Number(r?.meta?.changes ?? r?.changes ?? 0);
 
@@ -49,10 +54,11 @@ function rowToChest(r) {
 }
 
 export class D1ChestEngine {
-  constructor({ db, budgetLedger = null }) {
+  constructor({ db, budgetLedger = null, questCardEngine = null }) {
     if (!db) throw new Error('Cloudflare D1 binding (env.DB) is required');
     this.db = db;
     this.budgetLedger = budgetLedger;
+    this.questCardEngine = questCardEngine;
   }
 
   async claimStarterBronzeChests({ userId, walletAddress = null }, nowSec = Math.floor(Date.now() / 1000)) {
@@ -462,7 +468,9 @@ export class D1ChestEngine {
       teamTgMemberCount = 0,
       promoEngine = null,
       predictionEngine = null,
+      questCardEngine = this.questCardEngine,
       budgetLedger = this.budgetLedger,
+      warmupConfig = null,
       randomFn = null,
     },
     nowSec = Math.floor(Date.now() / 1000),
@@ -471,6 +479,93 @@ export class D1ChestEngine {
     const uid = String(userId || '').trim();
     const MAX_CAS_RETRIES = 6;
     let cachedShopRoll = null;
+
+    // 免费助力链与预热宝箱走冲关卡直发路径（支持幂等重跑与额度耗尽明确报错）
+    if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
+      const chest = await this.getChest(cId);
+      if (!chest) throw new ChestError('CHEST_NOT_FOUND', '未找到对应宝箱');
+      if (chest.ownerUserId !== uid) throw new ChestError('FORBIDDEN', '只能开启自己的宝箱');
+      if (chest.status === 'LOCKED') throw new ChestError('CHEST_LOCKED', '请先开启上一个宝箱后再激活当前宝箱');
+      if (chest.status === 'OPENED') throw new ChestError('ALREADY_OPENED', '该宝箱已开启');
+      if (chest.source === 'WARMUP_ROUND' || chest.source === 'FREE_TIER') {
+        let channel = 'FREE_CHEST';
+        let cardSpecs = [];
+        let nextSpec = null;
+        if (chest.source === 'WARMUP_ROUND') {
+          if (chest.currentAssists < chest.requiredAssists) {
+            throw new ChestError('ASSISTS_UNMET', `还需 ${chest.requiredAssists - chest.currentAssists} 位已绑活跃钱包的预热好友方可开启`);
+          }
+          channel = 'WARMUP_CHEST';
+          cardSpecs = computeWarmupChestCards(chest.currentAssists, warmupConfig || { minInvites: chest.requiredAssists });
+        } else {
+          const spec = findFreeChestSpec(chest.tier, chest.slotIndex);
+          if (!spec) throw new ChestError('BAD_STATE', '未知的免费宝箱档位');
+          if (chest.currentAssists < chest.requiredAssists) {
+            throw new ChestError('ASSISTS_UNMET', `还需 ${chest.requiredAssists - chest.currentAssists} 位真实活跃钱包助力后方可开启`);
+          }
+          if (BigInt(teamVolumeNano || 0n) < BigInt(spec.minVolumeNano)) {
+            throw new ChestError('VOLUME_UNMET', '直邀/战队累计真实商城兑换额尚未达到该档位要求');
+          }
+          if (Number(teamTgMemberCount || 0) < Number(spec.minTgMembers)) {
+            throw new ChestError('TG_GROUP_UNMET', `该档位需绑定真实核验 TG 群且群人数不少于 ${spec.minTgMembers} 人`);
+          }
+          cardSpecs = FREE_CHEST_CARD_REWARDS[chest.tier] || [];
+          nextSpec = nextFreeChestSpec(chest.tier, chest.slotIndex);
+        }
+        const minted = await questCardEngine.issuePromoCards({
+          channel,
+          sourceRef: chest.chestId,
+          recipientUserId: uid,
+          walletAddress: walletAddress || null,
+          cards: cardSpecs,
+        }, nowSec);
+        const openToken = `op_${randomHex(8)}`;
+        const stmts = [
+          this.db
+            .prepare(
+              `INSERT OR IGNORE INTO chest_open_credits (chest_id, recipient_key, destination, amount_raw, open_token, created_at)
+               VALUES (?, ?, 'QUEST_CARDS', '0', ?, ?)`,
+            )
+            .bind(cId, uid, openToken, nowSec),
+          this.db
+            .prepare(
+              `UPDATE user_chests SET status = 'OPENED', opened_at = ?, updated_at = ?
+               WHERE chest_id = ? AND status IN ('ACTIVE', 'READY')`,
+            )
+            .bind(nowSec, nowSec, cId),
+        ];
+        if (nextSpec) {
+          const nextInitStatus = nextSpec.requiredAssists <= 0 ? 'READY' : 'ACTIVE';
+          stmts.push(
+            this.db
+              .prepare(
+                `UPDATE user_chests SET status = ?, updated_at = ?
+                 WHERE owner_user_id = ? AND source = 'FREE_TIER' AND tier = ? AND slot_index = ? AND status = 'LOCKED'`,
+              )
+              .bind(nextInitStatus, nowSec, uid, nextSpec.tier, nextSpec.slotIndex),
+          );
+        }
+        await this.db.batch(stmts);
+        let nextUnlocked = null;
+        if (nextSpec) {
+          const nextRow = await this.db
+            .prepare("SELECT * FROM user_chests WHERE owner_user_id = ? AND source = 'FREE_TIER' AND tier = ? AND slot_index = ? LIMIT 1")
+            .bind(uid, nextSpec.tier, nextSpec.slotIndex)
+            .first();
+          nextUnlocked = rowToChest(nextRow);
+        }
+        return {
+          chest: await this.getChest(cId),
+          rewardA9Raw: '0',
+          issuedCards: minted.cards || [],
+          destination: 'QUEST_CARDS',
+          nextUnlocked,
+          critTier: null,
+          isCrit: false,
+          budgetCapped: false,
+        };
+      }
+    }
 
     for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
       const chest = await this.getChest(cId);
@@ -912,6 +1007,7 @@ export class D1ChestEngine {
       tgMemberCount,
       teamMemberCount = null,
       predictionEngine = null,
+      questCardEngine = this.questCardEngine,
       budgetLedger = this.budgetLedger,
     },
     nowSec = Math.floor(Date.now() / 1000),
@@ -921,14 +1017,65 @@ export class D1ChestEngine {
     const chatId = tgChatId ? String(tgChatId).trim() : null;
     const count = Number(tgMemberCount || 0);
     if (!tId || !cUid || count < CAPTAIN_MIN_TG_MEMBERS) {
-      return { granted: false, reason: 'BELOW_MIN_MEMBERS', amountRaw: '0' };
+      return { granted: false, reason: 'BELOW_MIN_MEMBERS', amountRaw: '0', issuedCards: [] };
     }
     if (teamMemberCount !== null && teamMemberCount !== undefined && Number(teamMemberCount) < CAPTAIN_MIN_TEAM_MEMBERS) {
-      return { granted: false, reason: 'BELOW_MIN_TEAM_MEMBERS', amountRaw: '0' };
+      return { granted: false, reason: 'BELOW_MIN_TEAM_MEMBERS', amountRaw: '0', issuedCards: [] };
     }
 
     const amountStr = CAPTAIN_FOUNDING_BONUS_RAW.toString();
     const walletKey = addressKey(captainWallet || cUid);
+    if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
+      const existing = chatId
+        ? await this.db
+            .prepare('SELECT team_id FROM captain_founding_bonuses WHERE team_id = ? OR captain_user_id = ? OR captain_wallet_key = ? OR tg_chat_id = ? LIMIT 1')
+            .bind(tId, cUid, walletKey, chatId)
+            .first()
+        : await this.db
+            .prepare('SELECT team_id FROM captain_founding_bonuses WHERE team_id = ? OR captain_user_id = ? OR captain_wallet_key = ? LIMIT 1')
+            .bind(tId, cUid, walletKey)
+            .first();
+      if (existing) {
+        return { granted: false, reason: 'ALREADY_GRANTED', amountRaw: '0', issuedCards: [] };
+      }
+      const grantToken = `cg_${randomHex(8)}`;
+      // 同一 D1 事务内原子写入 captain_founding_bonuses（利用 team_id / captain_user_id / captain_wallet_key / tg_chat_id 唯一索引）
+      // + 扣减 CAPTAIN_FOUNDING 额度 + 铸造 3 张 T2，并发请求冲突时整批回滚、绝不多发！
+      let minted;
+      try {
+        minted = await questCardEngine.issuePromoCards({
+          channel: 'CAPTAIN_FOUNDING',
+          sourceRef: tId,
+          recipientUserId: cUid,
+          walletAddress: captainWallet || null,
+          cards: CAPTAIN_FOUNDING_CARD_REWARDS,
+          extraPreStatements: [
+            this.db
+              .prepare(
+                `INSERT INTO captain_founding_bonuses
+                   (team_id, captain_user_id, captain_wallet_key, tg_chat_id, tg_member_count, amount_raw, grant_token, status, created_at)
+                 VALUES (?, ?, ?, ?, ?, '0', ?, 'CREDITED_CARDS', ?)`,
+              )
+              .bind(tId, cUid, walletKey, chatId, count, grantToken, nowSec),
+          ],
+        }, nowSec);
+      } catch (e) {
+        if (/UNIQUE constraint failed/i.test(String(e?.message || e))) {
+          return { granted: false, reason: 'ALREADY_GRANTED', amountRaw: '0', issuedCards: [] };
+        }
+        throw e;
+      }
+      if (minted?.alreadyCompleted || !minted?.minted) {
+        return { granted: false, reason: 'ALREADY_GRANTED', amountRaw: '0', issuedCards: [] };
+      }
+      return {
+        granted: true,
+        amountRaw: '0',
+        destination: 'QUEST_CARDS',
+        issuedCards: minted.cards || [],
+        bonus: { teamId: tId, captainUserId: cUid, tgChatId: chatId, tgMemberCount: count, amountRaw: '0', createdAt: nowSec },
+      };
+    }
     const MAX_CAS_RETRIES = 6;
 
     for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {

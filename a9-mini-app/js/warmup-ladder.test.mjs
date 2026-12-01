@@ -266,3 +266,17 @@ test('P4: 端到端走 fetchWarmupCurrent 验证防假零、防 2-5 静默回落
   assert.equal((resOpen.html.match(/btn btn-primary/g) || []).length, 1);
 });
 
+
+test('Warm-up ladder displays server-issued card tiers and keeps legacy quotes compatible', () => {
+  const res = runWarmupScenario({ lang: 'zh' }, `
+    const { buildWarmupLadder } = await import(JS_URL + '/pages/warmup_market.js');
+    const cfg = {
+      chestMinInvites: 2, chestMaxInvites: 5, chestBaseA9Raw: '300000000000', chestStepA9Raw: '200000000000',
+      questCardTiers: [2, 3, 4, 5].map((invites) => ({ invites, cards: [{ tier: 'T1', count: invites, tradable: false }] })),
+    };
+    console.log(JSON.stringify({ ladder: buildWarmupLadder(cfg), empty: buildWarmupLadder({ ...cfg, questCardTiers: [] }) }));
+  `);
+  assert.deepEqual(res.ladder.tiers.map((tier) => tier.rewardLabel), ['2×T1', '3×T1', '4×T1', '5×T1']);
+  assert.equal(res.ladder.maxRewardLabel, '5×T1');
+  assert.equal(res.empty.valid, false);
+});

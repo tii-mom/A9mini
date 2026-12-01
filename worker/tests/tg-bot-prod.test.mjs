@@ -346,7 +346,7 @@ await test('GET/POST /api/me/notifications enforces TG auth, validates boolean, 
   }
 });
 
-await test('TelegramBroadcaster uses apiOrigin for /c/img/*.png and 6% referral copy (zero 12%)', async () => {
+await test('TelegramBroadcaster uses apiOrigin for /c/img/*.png and Quest Card referral copy', async () => {
   const socialStore = new SocialStore();
   const identityStore = new MemoryIdentityStore();
   const buyerWallet = 'UQ' + 'A'.repeat(46);
@@ -411,9 +411,9 @@ await test('TelegramBroadcaster uses apiOrigin for /c/img/*.png and 6% referral 
   const whaleCall = calls.find((c) => String(c.body?.text || c.body?.caption || '').includes('战队大额开箱捷报'));
   assert.ok(whaleCall, 'whale broadcast should be emitted');
   assert.ok(!String(whaleCall.body?.text || whaleCall.body?.caption || '').includes('2,002'), 'whale broadcast must not include stale fixed quote 2,002');
-  await broadcaster.notifyReferralCommission({
-    order: { orderId: 'ord_comm_1', tonNano: '10000000000', skuId: 'chest_silver' },
-    credit: { orderId: 'ord_comm_1', referrer: '888999', amountRaw: '1201200000000' },
+  await broadcaster.notifyReferralCardReward({
+    order: { orderId: 'ord_comm_1', tonNano: '4990000000', skuId: 'chest_silver' },
+    recipientUserId: '888999', cards: [{ tier: 'T2', count: 1, tradable: true }], sourceRef: 'ord_comm_1',
     nowSec: 204,
   });
 
@@ -422,10 +422,9 @@ await test('TelegramBroadcaster uses apiOrigin for /c/img/*.png and 6% referral 
   assert.equal(calls[1].body.photo, 'https://api.a9.lat/c/img/round/5.png');
   assert.equal(calls[2].body.photo, 'https://api.a9.lat/c/img/burn/5.png');
   assert.ok(!JSON.stringify(calls).includes('https://app.a9.lat/c/img/'));
-  assert.ok(calls[3].body.text.includes('6%'));
-  assert.ok(!calls[3].body.text.includes('12%'));
-  assert.ok(calls[4].body.text.includes('6%'));
-  assert.ok(!calls[4].body.text.includes('12%'));
+  assert.match(calls[3].body.text, /冲关卡返佣/);
+  assert.match(calls[4].body.text, /1×T2（可交易）/);
+  assert.doesNotMatch(calls[3].body.text + calls[4].body.text, /6%|12%/);
 });
 
 await test('sendPersonalRoundSettleReminders handles batching, 429 release+halt+resume, and 400/403 auto-unsubscribe (Memory & D1)', async () => {

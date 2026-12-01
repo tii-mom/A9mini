@@ -6,7 +6,7 @@
  * 3. 历史价能追到原始记录（同档已确认成交过滤、0/1/2+ 三态、120 笔窗口说明、Demo/Live 标识）
  * 4. 库存和寄售经得住重复操作（100 张同类卡 1 行、双点防重、稀有卡编号可选、提交前复验）
  * 5. 材料不足有路可走（缺料跳转 T1/T2 买卡、返回恢复配方、浏览器返回栈恢复筛选/配方/内容）
- * 6. 合成结果账实相符（Live 余额未知 / 9 A9 / 10 A9 校验、24→13 剩余且成品 +1）
+ * 6. 合成结果账实相符（Live 余额未知 / 4 A9 / 5 A9 校验、24→14 剩余且成品 +1）
  * 7. 买卡改价锁单复用（45 A9 → 48 A9 拒绝不支付、同意复用同一有效锁单，最多 1 次锁单 1 次钱包调用）
  *
  * 运行单元测试：
@@ -21,6 +21,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { FUSION_RECIPES } from '../../worker/src/quest-card-engine.mjs';
 
 const APP_DIR = fileURLToPath(new URL('../', import.meta.url));
 const ROOT_DIR = fileURLToPath(new URL('../../', import.meta.url));
@@ -177,7 +178,7 @@ test('验收 4 & 5 & 6 · 100 张同类卡 1 行、合成前余额核验三态�
   const uiSrc = await readFile(join(APP_DIR, 'js/quest/quest-cards-ui.js'), 'utf8');
   assert.ok(uiSrc.includes('data-qc-target='), '合成工作台须提供成品选择器');
   assert.ok(uiSrc.includes('data-qc-find-materials='), '材料不足主按钮须跳转补材料');
-  assert.ok(uiSrc.includes('本次消耗 11 张，剩余'), '合成确认单须写明剩余材料');
+  assert.ok(uiSrc.includes('本次消耗 ${inputCount} 张，剩余'), '合成确认单须按配方写明消耗与剩余材料');
   assert.ok(uiSrc.includes('合成升级的是单张卡槽可承载的入场额度'), '确认单须解释单槽入场额度升级');
   assert.ok(uiSrc.includes('qc-fuse-goto-vault'), '合成完成后须提供去金库查看');
   assert.ok(uiSrc.includes('qc-detail-conflict'), '挂单状态变化须保留上下文并提示查看同档其他挂单');
@@ -306,7 +307,7 @@ test('浏览器端到端验收 · 双视口版式、售价在底栏上方、历�
     assert.ok(overflowFuse <= 1, `${vp.name}: fusion page horizontal overflow ${overflowFuse}px`);
     if (captureShots) await page.screenshot({ path: join(shotDir, `${vp.name}-fusion-workbench.png`) });
 
-    // 4. 切到 T3（3/11 缺料）→ 点补料跳转到 T2 买卡 → 浏览器返回恢复 T3 配方 → 再返回恢复 T2 买卡筛选
+    // 4. 切到 T3（3/15 缺料）→ 点补料跳转到 T2 买卡 → 浏览器返回恢复 T3 配方 → 再返回恢复 T2 买卡筛选
     await page.locator('[data-qc-target="T3"]').click();
     await page.locator('[data-qc-find-materials="T2"]').click();
     await page.locator('#qc-market-panel').waitFor();
@@ -327,19 +328,42 @@ test('浏览器端到端验收 · 双视口版式、售价在底栏上方、历�
     await page.locator('#qc-fusion-panel').waitFor();
     assert.equal(await page.locator('[data-qc-target="T3"]').getAttribute('aria-selected'), 'true');
 
+    await page.locator('[data-qc-target="T4"]').click();
+    assert.match(await page.locator('.qc-forge-workbench').innerText(), /20 × T3[\s\S]*200 A9/);
+    await page.locator('[data-qc-target="T5"]').click();
+    assert.match(await page.locator('.qc-forge-workbench').innerText(), /25 × T4[\s\S]*1,000 A9/);
     await page.locator('[data-qc-target="T2"]').click();
+    await page.locator('[data-qc-fusion-material="tradable"]').click();
     await page.locator('[data-qc-fuse="T1"]').click();
     await page.locator('#qc-fuse-final').waitFor();
     if (captureShots) await page.screenshot({ path: join(shotDir, `${vp.name}-fusion-confirm.png`) });
     await page.locator('#qc-fuse-final').click();
     await page.locator('#qc-fuse-goto-vault').waitFor();
+    await page.locator('#qc-fuse-stay').click();
+
+    await page.evaluate(async () => (await import('/js/demo-data.js')).demoClaimNewbieQuestCards());
+    await page.locator('[data-chest-tab="mall"]').click();
+    await page.locator('[data-chest-tab="fuse"]').click();
+    await page.locator('[data-qc-target="T2"]').click();
+    await page.locator('[data-qc-fusion-material="bound"]').click();
+    await page.locator('[data-qc-fuse="T1"][data-qc-fuse-bound="1"]').click();
+    await page.locator('#qc-fuse-final').click();
+    await page.locator('#qc-fuse-goto-vault').waitFor();
+    const boundInventory = await page.evaluate(async () => {
+      const { cards } = (await import('/js/demo-data.js')).demoQuestCardsMine();
+      return {
+        whiteCards: cards.filter((card) => card.sourceKind === 'NEWBIE_FREE' && card.status === 'OWNED').length,
+        boundT2: cards.filter((card) => card.tier === 'T2' && card.sourceKind === 'FUSION' && !card.tradable && !card.fusable).length,
+      };
+    });
+    assert.deepEqual(boundInventory, { whiteCards: 10, boundT2: 1 });
 
     assert.deepEqual(errors, [], `${vp.name}: zero page errors expected`);
     await ctx.close();
   }
 });
 
-async function withControlledLiveBrowser(t, setupFn, runFn) {
+async function withControlledLiveBrowser(t, setupFn, runFn, setupData) {
   const pw = loadPlaywrightOrSkip();
   if (!pw) {
     t.skip('Playwright unavailable in this environment');
@@ -359,12 +383,12 @@ async function withControlledLiveBrowser(t, setupFn, runFn) {
     return route.fulfill({ path: join(APP_DIR, url.pathname), contentType: 'text/javascript; charset=utf-8' });
   });
   await page.goto(ORIGIN);
-  await page.evaluate(setupFn);
+  await page.evaluate(setupFn, setupData);
   await runFn(page);
 }
 
-test('Live 阻塞回归 P1-1 · 合成前核对 A9 余额（未知 / 9 A9 / 10 A9）与 24→13 且成品 +1 实测', async (t) => {
-  await withControlledLiveBrowser(t, async () => {
+test('Live 阻塞回归 P1-1 · 合成前核对 A9 余额（未知 / 4 A9 / 5 A9）与 24→14 且成品 +1 实测', async (t) => {
+  await withControlledLiveBrowser(t, async (fusionRecipes) => {
     window.__A9_CONFIG__ = { mode: 'live', network: 'testnet', apiBase: location.origin, liveFundsEnabled: true };
     const { store } = await import('/js/store.js');
     const { tonConnect } = await import('/js/tonconnect.js');
@@ -402,7 +426,7 @@ test('Live 阻塞回归 P1-1 · 合成前核对 A9 余额（未知 / 9 A9 / 10 A
       Object.assign(s.round, {
         currentRound: 9,
         protocolConfig: {
-          questCards: { enabled: true, fuseEnabled: true, marketEnabled: true, teamWalletAddress: teamWallet },
+          questCards: { enabled: true, fuseEnabled: true, marketEnabled: true, teamWalletAddress: teamWallet, fusionRecipes },
         },
       });
     });
@@ -438,10 +462,14 @@ test('Live 阻塞回归 P1-1 · 合成前核对 A9 余额（未知 / 9 A9 / 10 A
       }
       if (path === '/api/cards/payment-intents' && options?.method === 'POST') {
         fx.paymentIntentCalls += 1;
+        fx.pendingCards = payload.cardIds;
         return ok({
           intentId: `pi_${fx.paymentIntentCalls}`,
           recipient: teamWallet,
-          amountRaw: '10000000000',
+          tier: 'T1',
+          requiredCount: fusionRecipes.T1.requiredCount,
+          recipeVersion: fusionRecipes.T1.recipeVersion,
+          amountRaw: fusionRecipes.T1.feeA9Raw,
           memo: `fuse:pi_${fx.paymentIntentCalls}`,
           expiresAt: Math.floor(Date.now() / 1000) + 180,
           cardIds: payload.cardIds,
@@ -449,10 +477,10 @@ test('Live 阻塞回归 P1-1 · 合成前核对 A9 余额（未知 / 9 A9 / 10 A
       }
       if (path.startsWith('/api/cards/payment-intents/') && path.endsWith('/confirm')) {
         fx.confirmIntentCalls += 1;
-        // 消耗 11 张 T1，产出 1 张 T2（24 -> 13，T2 +1）
+        // 只消耗下单时选中的 10 张，确认后产出 1 张 T2。
         let burned = 0;
         for (const c of fx.cards) {
-          if (c.tier === 'T1' && c.status === 'OWNED' && burned < 11) {
+          if (c.tier === 'T1' && c.status === 'OWNED' && fx.pendingCards.includes(c.cardId)) {
             c.status = 'CONSUMED';
             burned += 1;
           }
@@ -485,10 +513,10 @@ test('Live 阻塞回归 P1-1 · 合成前核对 A9 余额（未知 / 9 A9 / 10 A
       confirm: window.fx.confirmBeforeSignCalls,
     })), { pi: 0, wallet: 0, confirm: 0 });
 
-    // 2) 余额 9 A9（需求 10 A9）：显示“还差 1 A9”，创建付款单与调用钱包次数均为 0
+    // 2) 余额 4 A9（需求 5 A9）：显示还差 1 A9，建单与钱包调用均为 0。
     await page.evaluate(() => {
       window.fx.balanceAvailable = true;
-      window.fx.a9BalanceRaw = '9000000000';
+      window.fx.a9BalanceRaw = '4000000000';
     });
     await page.locator('#qc-fusion-retry').click();
     await page.locator('#qc-fusion-fee-shortfall').waitFor();
@@ -500,40 +528,41 @@ test('Live 阻塞回归 P1-1 · 合成前核对 A9 余额（未知 / 9 A9 / 10 A
       confirm: window.fx.confirmBeforeSignCalls,
     })), { pi: 0, wallet: 0, confirm: 0 });
 
-    // 3) 余额 10 A9 足额 + 24 张材料开始 → 合成 1 次 → 重读库存：材料剩 13 张、目标卡 T2 增加 1 张
+    // 3) 余额 5 A9 时，支付一次并从 24 张 T1 中消耗 10 张。
     await page.evaluate(async () => {
-      window.fx.a9BalanceRaw = '10000000000';
+      window.fx.a9BalanceRaw = '5000000000';
       const { mountQuestCardFusionPanel } = await import('/js/quest/quest-cards-ui.js');
       mountQuestCardFusionPanel(document.querySelector('#app'), { navigate: () => {} });
     });
     await page.locator('[data-qc-fuse="T1"]').waitFor();
-    assert.match(await page.locator('#qc-forge-eligible-count').innerText(), /24 \/ 11/);
+    assert.match(await page.locator('#qc-forge-eligible-count').innerText(), /24 \/ 10/);
     await page.locator('[data-qc-fuse="T1"]').click();
     await page.locator('#qc-fuse-final').waitFor();
-    assert.match(await page.locator('#modal-root').innerText(), /剩余 13 张/);
+    assert.match(await page.locator('#modal-root').innerText(), /剩余 14 张/);
     await page.locator('#qc-fuse-final').click();
     await page.locator('#qc-fuse-goto-vault').waitFor();
     await page.locator('#qc-fuse-stay').click();
 
-    // 核对重读后的库存与调用次数：1 次付款单、1 次钱包调用、T1 剩 13 张、T2 增加 1 张
-    assert.match(await page.locator('#qc-forge-eligible-count').innerText(), /13 \/ 11/);
-    assert.match(await page.locator('[data-qc-target="T3"]').innerText(), /1\/11/);
+    // 只有一次建单、签名与核验，T1 剩 14 张，T2 增加 1 张。
+    assert.match(await page.locator('#qc-forge-eligible-count').innerText(), /14 \/ 10/);
+    assert.match(await page.locator('[data-qc-target="T3"]').innerText(), /1\/15/);
     assert.deepEqual(await page.evaluate(() => ({
       pi: window.fx.paymentIntentCalls,
       wallet: window.fx.walletCalls,
       confirmIntent: window.fx.confirmIntentCalls,
       t1Owned: window.fx.cards.filter((c) => c.tier === 'T1' && c.status === 'OWNED').length,
       t2Owned: window.fx.cards.filter((c) => c.tier === 'T2' && c.status === 'OWNED').length,
-    })), { pi: 1, wallet: 1, confirmIntent: 1, t1Owned: 13, t2Owned: 1 });
+      distinctInputs: new Set(window.fx.pendingCards).size,
+    })), { pi: 1, wallet: 1, confirmIntent: 1, t1Owned: 14, t2Owned: 1, distinctInputs: 10 });
 
-    // 4) 纵深防御：若打开确认单后余额突降为 9 A9，点击确认仍在 runFusion 内拦截（新增付款单=0，新增钱包调用=0）
+    // 4) 确认单打开后余额降为 4 A9，仍拦截新增付款单和钱包调用。
     await page.locator('[data-qc-fuse="T1"]').click();
     await page.locator('#qc-fuse-final').waitFor();
     await page.evaluate(async () => {
       const { tonConnect } = await import('/js/tonconnect.js');
       tonConnect.confirmBeforeSign = async () => {
         window.fx.confirmBeforeSignCalls += 1;
-        window.fx.a9BalanceRaw = '9000000000';
+        window.fx.a9BalanceRaw = '4000000000';
         return true;
       };
     });
@@ -544,7 +573,7 @@ test('Live 阻塞回归 P1-1 · 合成前核对 A9 余额（未知 / 9 A9 / 10 A
       pi: window.fx.paymentIntentCalls,
       wallet: window.fx.walletCalls,
     })), { confirm: 2, pi: 1, wallet: 1 });
-  });
+  }, FUSION_RECIPES);
 });
 
 test('Live 阻塞回归 P1-2 · 买卡改价（45 A9 → 48 A9）拒付不发交易、同意复用同一有效锁单', async (t) => {

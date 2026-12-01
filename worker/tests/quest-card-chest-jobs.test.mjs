@@ -46,7 +46,7 @@ test('Paid chest work is committed with the order and survives interrupted deliv
 });
 
 test('Orders remain readable before the card delivery migration', async () => {
-  const db = createSqliteD1(MIGRATIONS.filter((name) => !/002[34]/.test(name)));
+  const db = createSqliteD1(MIGRATIONS.slice(0, 22));
   await db.prepare(`INSERT INTO presale_orders(order_id, wallet_address, ton_nano, a9_amount_raw, memo, status, sku_id, created_at, updated_at)
     VALUES('older', 'wallet', '990000000', '1', 'older', 'COMPLETED', 'chest_bronze', 9, 9)`).run();
   const engine = new PresaleEngine({ repo: new D1PresaleRepo({ db }), hotWalletAddress: 'wallet' });

@@ -29,7 +29,7 @@ const simDrawerEl = document.getElementById('sim-drawer');
 const TABS = [
   { key: 'round',     path: '/round',           ic: 'navRound', labelKey: 'tab_round' },
   { key: 'rewards',   path: '/rewards',         ic: 'navVault', labelKey: 'tab_vault' },
-  { key: 'market',    path: '/market',          ic: 'navCity',  labelKey: 'tab_market' },
+  { key: 'market',    path: '/market',          ic: 'navMarket', labelKey: 'tab_market' },
   { key: 'team',      path: '/team',            ic: 'navTeam',  labelKey: 'tab_team' }
 ];
 
@@ -380,8 +380,8 @@ function renderTabBar(route) {
     `).join('');
   }
 
-  const { user, prediction } = store.state;
-  const hasPendingClaim = (Number(user?.a9Claimable) || 0) > 0 || (Number(prediction?.pendingActivationRaw) || 0) > 0;
+  const { user } = store.state;
+  const hasPendingClaim = (Number(user?.a9Claimable) || 0) > 0;
   const vaultBadge = tabbarEl.querySelector('#vault-tab-badge');
   if (vaultBadge) vaultBadge.classList.toggle('hidden', !hasPendingClaim);
 
@@ -1431,7 +1431,6 @@ async function openChestAssistModal(chestId) {
   const cur = hasDetail ? Number(chest.currentAssists || 0) : null;
   const req = hasDetail ? Number(chest.requiredAssists || 2) : null;
   const isBoost = chest?.source === 'SHOP_BOOST';
-  const rewardA9 = hasDetail ? rawToA9(isBoost ? chest.maxBoostA9Raw : chest.baseA9Raw) : null;
   const connected = Boolean(store.state.user?.connected);
 
   openModal(`
@@ -1443,14 +1442,14 @@ async function openChestAssistModal(chestId) {
     <div class="sub-tile" style="margin-bottom:12px;">
       <div class="row-between">
         <strong>${escapeHtml(label)}</strong>
-        <span class="chip ${isBoost ? 'chip-green' : 'chip-gold'} mono">${!hasDetail ? L('待核验', 'Pending') : isBoost ? L('合并直发钱包', 'Direct Payout') : `${cur}/${req} ${L('同行', 'co-op')}`}</span>
+        <span class="chip ${isBoost ? 'chip-green' : 'chip-gold'} mono">${!hasDetail ? L('待核验', 'Pending') : isBoost ? L('固定 A9 到钱包 · 冲关卡到金库', 'A9 to Wallet · Cards to Vault') : `${cur}/${req} ${L('同行', 'co-op')}`}</span>
       </div>
       <div class="num-xs text-sec" style="margin-top:6px;line-height:1.5;">
         ${!hasDetail
           ? L('宝箱详情待核验（暂未拉取到服务端状态），可点击下方重试读取或先连接 TON 钱包。', 'Chest details pending verification. Tap retry below or connect your TON wallet.')
           : isBoost
-            ? L('付费宝箱为 6 档固定 A9 额度直发钱包，保底冲关卡发至金库（冲关卡仅提供入场额度，不含 A9 本金，参赛需自备 A9 和 GRAM），无需好友助力。你也可以免费开启青铜新手箱（200 A9）或前往宝箱商城查看。', 'Paid chests deliver a fixed A9 amount to your wallet and guaranteed Quest Cards to your Vault (entry quota only, no A9 principal; bring your own A9 and GRAM to enter) with zero assists needed. You can also open your free 200 A9 Bronze Starter Chest or visit Chest Mall.')
-            : L(`双向开箱礼：帮好友助力开启【${escapeHtml(label)}】（${formatNum(Math.round(rewardA9), 0)} A9），确认同行后立刻为你发放可秒开的专属青铜新手箱（200 A9）！`, `Co-op gift: assist [${escapeHtml(label)}] (${formatNum(Math.round(rewardA9), 0)} A9) and instantly unlock your own 200 A9 Bronze Starter Chest!`)}
+            ? L('六档付费宝箱的固定 A9 直发钱包，保底冲关卡进入金库。冲关卡仅提供入场额度，不含 A9 本金。免费青铜新手箱开出 2 张绑定 T1。', 'Six paid chest tiers deliver fixed A9 to your wallet and guaranteed Quest Cards to Vault. Cards provide entry quota only. A free Bronze Starter Chest grants 2 bound T1 cards.')
+            : L(`双向开箱礼：帮好友助力开启【${escapeHtml(label)}】（冲关卡奖励），确认同行后立刻为你发放可秒开的专属青铜新手箱（打开得 2×T1 绑定冲关卡）！`, `Co-op gift: assist [${escapeHtml(label)}] (Quest Card rewards) and instantly unlock your own Starter Bronze Chest (opens to 2×T1 bound Quest Cards)!`)}
       </div>
     </div>
     ${loadFailed ? `<button class="btn btn-secondary" id="btn-retry-chest-detail" type="button" style="margin-bottom:10px;">${L('重试读取宝箱详情', 'Retry Loading Details')}</button>` : ''}

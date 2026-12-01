@@ -5,6 +5,7 @@ import { createApiRouter } from '../src/api.mjs';
 import { D1PromoBudgetLedger } from '../src/promo-budget.mjs';
 import { D1PromoStore } from '../src/d1-promo-store.mjs';
 import { D1V17RewardEngine } from '../src/v17-rewards.mjs';
+import { D1QuestCardEngine } from '../src/d1-quest-card-store.mjs';
 import {
   buildVerifiedRoundFinalitySnapshot,
   settleVerifiedStakeReferralsBatch,
@@ -621,4 +622,27 @@ test('B-08 反例复现：外部伪造数据并重算全部哈希的自洽快照
     }),
     (err) => err?.code === 'UNTRUSTED_SNAPSHOT_ORIGIN',
   );
+});
+
+test('Verified Quest Card rewards use the shared pending-binding and stake-cap flow', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  const questCardEngine = new D1QuestCardEngine({ db });
+  const input = { db, questCardEngine, expectedNetwork: 'testnet', expectedRoundController: RC_ADDR };
+  const snapshot = await buildVerifiedRoundFinalitySnapshot({
+    network: input.expectedNetwork, roundController: RC_ADDR, roundId: 1, chainReader: makeValidChainReader(),
+  });
+  const settled = await settleVerifiedStakeReferralsBatch({ ...input, snapshot, resolveReferrerWallet: () => REFERRER_1 });
+  assert.deepEqual(settled.items.map((item) => item.status), ['PENDING_BIND', 'PENDING_BIND']);
+  assert.equal((await questCardEngine.listUserCards(REFERRER_1)).cards.length, 0);
+  const claim = await questCardEngine.claimPendingWalletPromoJobs({ userId: '9302', walletAddress: REFERRER_1 });
+  assert.equal(claim.claimed, 2);
+  assert.equal((await questCardEngine.listUserCards('9302')).cards.length, 3);
+
+  const draw = await drawVerifiedRoundAirdrop({ ...input, snapshot });
+  assert.equal(draw.status, 'PENDING_BIND');
+  assert.equal(draw.evidenceHash, snapshot.evidenceHash);
+  assert.equal((await questCardEngine.claimPendingWalletPromoJobs({ userId: '9303', walletAddress: draw.winnerWallet })).claimed, 1);
+  const replay = await drawVerifiedRoundAirdrop({ ...input, snapshot });
+  assert.equal(replay.status, 'CREDITED');
+  assert.equal(replay.duplicate, true);
 });

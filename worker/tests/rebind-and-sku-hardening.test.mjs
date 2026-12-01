@@ -698,8 +698,8 @@ await test('T2-2 [d1-sqlite historical orders]: pre-existing legacy non-SKU orde
   assert.equal(done1.payoutTxHash, 'out-a9-leg-1');
 
   await presale.processReferralCredits(t0 + 65);
-  // 6% of 20,020 A9 = 1,201.2 A9 = 1201200000000 raw
-  assert.equal((await promo.getBalance('EQ_LEG_REF_1')).claimableRaw, '1201200000000');
+  // 推广现金 6% A9 返佣已下线，不再记入 promo_balances
+  assert.equal((await promo.getBalance('EQ_LEG_REF_1')).claimableRaw, '0');
 
   // 2) Expired historical order paid late -> automatic refund minus 0.03 GRAM gas
   const late2 = await presale.ingestInbound({

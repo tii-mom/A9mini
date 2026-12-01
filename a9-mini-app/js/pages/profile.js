@@ -16,7 +16,7 @@ import { openXShareSheet, triggerStoryShare } from '../share.js';
 import { icon } from '../icons.js';
 import { L, LANGUAGES } from '../i18n.js';
 import { tonConnect } from '../tonconnect.js';
-import { fetchUserPortfolio, fetchPromoBalance, fetchPredictionUser, fetchPresaleOrders, fetchMyStakeReferrals, getEffectiveUserId, formatRoundA9, parseA9InputToRaw, rawToA9, serverNowMs } from '../data.js';
+import { fetchUserPortfolio, fetchPromoBalance, fetchPredictionUser, fetchPresaleOrders, fetchMyStakeReferrals, getEffectiveUserId, formatRoundA9, formatPromoReward, parseA9InputToRaw, rawToA9, serverNowMs } from '../data.js';
 import { deriveRoundUiState, deriveTicketRoundStatusLabel } from '../round-state.js';
 import { renderMyRewardsPage } from './rewards.js';
 import { buildTonviewerUrl } from '../tx-ux.js';
@@ -87,13 +87,14 @@ function renderProfileSwitchView({
       ? `<div class="sw-asset-main">${formatRoundA9(availableRaw).slice(0, -3)} <span class="sw-asset-main-unit">A9</span></div>`
       : `<div class="sw-asset-main">${loading ? '…' : '—'}</div>`;
 
-  // 严格防假 0：仅当两项可领均已确认时合计；未连钱包或任一项缺失一律显示 — / …
-  const totalClaimableRaw = hasWallet && !loading && !claimError && roundClaimableRaw !== null && promoClaimableRaw !== null
-    ? roundClaimableRaw + promoClaimableRaw
+  // 严格防假 0：轮次可领取独立展示，历史推广余额单独以只读行展示，绝不混入可领取或阻断轮次展示
+  const roundClaimableDisplayRaw = hasWallet && !loading && !claimError && roundClaimableRaw !== null
+    ? roundClaimableRaw
     : null;
+  const hasLegacyPromo = hasWallet && !loading && promoClaimableRaw !== null && promoClaimableRaw > 0n;
 
   const amountDisplay = (raw) => raw === null && loading ? '…' : formatRoundA9(raw);
-  const claimableDisplay = hasWallet ? amountDisplay(totalClaimableRaw) : '—';
+  const claimableDisplay = hasWallet ? amountDisplay(roundClaimableDisplayRaw) : '—';
   const lockedDisplay = hasWallet ? amountDisplay(roundLockedRaw) : '—';
   const pendingDisplay = amountDisplay(predPendingRaw);
 
@@ -121,17 +122,23 @@ function renderProfileSwitchView({
           <div class="num-xs text-muted mono profile-gas-balance">${L('钱包 Gas 余额', 'Wallet gas')} <b>${escapeHtml(gramText)}</b></div>
           <div class="check-list profile-asset-details">
             <div class="check-row">
-              <span class="text-sec">${L('可领取奖励', 'Claimable Rewards')}</span>
-              <b class="mono ${totalClaimableRaw > 0n ? 'text-green' : 'text-sec'}">${claimableDisplay}</b>
+              <span class="text-sec">${L('轮次可领取', 'Round Claimable')}</span>
+              <b class="mono ${roundClaimableDisplayRaw > 0n ? 'text-green' : 'text-sec'}" id="profile-round-claimable">${claimableDisplay}</b>
             </div>
-            <div class="check-row">
-              <span class="text-sec">${L('待激活奖励', 'Pending Activation')}</span>
-              <span class="mono ${predPendingRaw > 0n ? 'text-gold' : 'text-sec'}">${pendingDisplay}</span>
-            </div>
+            ${predPendingRaw > 0n ? `<div class="check-row">
+              <span class="text-sec">${L('历史待激活 A9（只读）', 'Historical Pending A9 (Read-Only)')}</span>
+              <span class="mono text-sec">${pendingDisplay}</span>
+            </div>` : ''}
             <div class="check-row">
               <span class="text-sec">${L('解锁中（14 天）', 'Unlocking (14D)')}</span>
               <span class="mono">${lockedDisplay}</span>
             </div>
+            ${hasLegacyPromo ? `
+              <div class="check-row" id="profile-legacy-promo-row">
+                <span class="text-sec">${L('历史推广余额（只读）', 'Historical Promo (Read-Only)')}</span>
+                <span class="mono text-muted">${formatRoundA9(promoClaimableRaw)}</span>
+              </div>
+            ` : ''}
           </div>
           ${claimError || predError ? `
             <div class="row-between num-xs text-red" role="alert">
@@ -288,7 +295,6 @@ export function renderProfileHome(root, navigate) {
         const predData = predRes.status === 'fulfilled' ? predRes.value : null;
 
         const portErr = Boolean(addr && (portRes.status === 'rejected' || portData?.ticketsAvailable === false));
-        const promoErr = Boolean(addr && promoRes.status === 'rejected');
         const predErr = Boolean(uid && predRes.status === 'rejected');
 
         const availableRaw = portData?.balanceAvailable !== false ? walletAmountRaw(portData?.a9BalanceRaw) : null;
@@ -302,7 +308,7 @@ export function renderProfileHome(root, navigate) {
           predPendingRaw: walletAmountRaw(predData?.pendingActivationRaw),
           certsCount: portData?.ticketsAvailable ? tickets.length : null,
           loading: false,
-          claimError: portErr || promoErr,
+          claimError: portErr,
           predError: predErr,
         });
       });
@@ -745,7 +751,7 @@ export function renderLedgerPage(root) {
               </div>
               <div class="check-row">
                 <div style="min-width:0;">
-                  <div class="num-xs" style="font-weight:700;">${L('好友通关 8% 返佣', '8% Pass Referral Credits')}</div>
+                  <div class="num-xs" style="font-weight:700;">${L('好友通关返佣', 'Pass Referral Rewards')}</div>
                   <div class="num-xs text-muted">${hasTg ? (refsErr ? L('读取失败', 'Read failed') : L(`共 ${refItems.length} 笔返佣`, `${refItems.length} credit(s)`)) : L('在 Telegram 内打开查看', 'Open in Telegram to view')}</div>
                 </div>
                 <b class="mono ${Number(refTotalA9) > 0 ? 'text-green' : 'text-muted'}" style="white-space:nowrap;">${hasTg ? (loading ? '…' : formatA9Amount(refTotalA9)) : '—'}</b>
@@ -789,29 +795,29 @@ export function renderLedgerPage(root) {
 
           <div>
             <div class="row-between" style="margin-bottom:6px;padding:0 2px;">
-              <span class="sw-section-label" style="margin:0;padding:0;">${L('好友通关 8% 返佣', '8% Pass Referral Credits')}</span>
+              <span class="sw-section-label" style="margin:0;padding:0;">${L('好友通关返佣', 'Pass Referral Rewards')}</span>
               <a class="text-link-btn" href="#/team/invite">${L('推广明细', 'Referral')} ›</a>
             </div>
             <div class="sw-menu-group">
               ${!hasTg ? `
                 <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('请在 Telegram 内打开查看返佣记录', 'Open in Telegram to view referral credits')}</span></div></div>
               ` : loading ? `
-                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('正在读取 8% 返佣记录…', 'Loading 8% referral credits…')}</span></div></div>
+                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('正在读取返佣记录…', 'Loading referral rewards…')}</span></div></div>
               ` : refsErr ? `
                 <div class="sw-menu-error" role="alert"><span>${L('读取失败', 'Read failed')}</span><button type="button" class="sw-retry-link" data-ledger-retry="1">${L('重试', 'Retry')}</button></div>
               ` : refItems.length === 0 ? `
-                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('暂无好友通关 8% 返佣记录', 'No 8% pass referral credits yet')}</span></div></div>
+                <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('暂无好友通关返佣记录', 'No pass referral rewards yet')}</span></div></div>
               ` : refItems.slice(0, 8).map((it) => {
-                const commA9 = rawToA9(it.commissionRaw);
+                const amount = formatPromoReward(it, it.commissionRaw);
                 const isCred = String(it.status || '').toUpperCase() === 'CREDITED';
                 return `
                   <div class="sw-menu-row is-static">
                     <div class="sw-menu-left">
                       <span class="sw-menu-title">${L(`第 ${escapeHtml(String(it.roundId ?? '—'))} 轮返佣`, `Round #${escapeHtml(String(it.roundId ?? '—'))} Credit`)} · <span class="mono">${escapeHtml(it.refereeWallet || '—')}</span></span>
-                      <span class="sw-menu-sub">${isCred ? L('已到账', 'Credited') : L('待入账', 'Pending')}</span>
+                      <span class="sw-menu-sub">${it.status === 'PENDING_BIND' ? L('绑定钱包后可认领', 'Link wallet to collect') : isCred ? L('已到账', 'Credited') : L('待入账', 'Pending')}</span>
                     </div>
                     <div class="sw-menu-right">
-                      <span class="sw-menu-amount is-green">${commA9 != null ? `+${formatA9Amount(commA9)}` : '—'}</span>
+                      <span class="sw-menu-amount is-green">${escapeHtml(it.rewardMode === 'QUEST_CARDS' || amount === '—' ? amount : `+${amount}`)}</span>
                     </div>
                   </div>
                 `;

@@ -1,8 +1,10 @@
 # A9mini — A9 Protocol 主项目（v17.0 涨价解锁 + v17.1 宝箱直发 + 冲关卡与集市）
 
-本目录是 A9 Protocol 的唯一主项目，现役主网生产合约采用 **v17.0 涨价解锁（Price-Unlock）极简 4 合约架构**（严格 O(1) 状态、零待决字典、32 位无限轮次、6 个合约源码文件、24H 锁仓〔头矿 6H 5% 止损 / 普通 10% 止损，锁仓期可提前解押退 85% 烧 15%〕→ 12H 冲价 ≥ 8/12 达标、通关退 100% 本金 + 20% 秒提 + 14 天逐秒解锁 + 3 折急提、空轮 100% 滚存零销毁、7 天超时无许可 `AbortRound` 100% 退本，编译产物 SHA-256 已锁定于 `v17/ci/artifacts.sha256`），配合 **v17.1 宝箱商城（0.99–500 GRAM 6 档固定 A9 经 TEP-74 直发买家钱包，保底与额外冲关卡发至金库）**、**5 档十进制冲关卡与 A9 计价二级集市（不含本金的入场额度通行卡、单轮 3 卡槽、11 合 1 仅前 3 档禁 T4/T5、4% 集市手续费归团队钱包、0 项目方 Gas、零改动 v17 合约，详见 `docs/25-A9冲关卡产品方案与实施任务.md`）**与 0 合约推广热钱包（0.06 GRAM 一键领币）。
+本目录是 A9 Protocol 的唯一主项目，现役主网生产合约采用 **v17.0 涨价解锁（Price-Unlock）极简 4 合约架构**（严格 O(1) 状态、零待决字典、32 位无限轮次、6 个合约源码文件、24H 锁仓〔头矿 6H 5% 止损 / 普通 10% 止损，锁仓期可提前解押退 85% 烧 15%〕→ 12H 冲价 ≥ 8/12 达标、通关退 100% 本金 + 20% 秒提 + 14 天逐秒解锁 + 3 折急提、空轮 100% 滚存零销毁、7 天超时无许可 `AbortRound` 100% 退本，编译产物 SHA-256 已锁定于 `v17/ci/artifacts.sha256`）。
 
-小程序唯一运行与发布目录为 `a9-mini-app/`，双端采用「任天堂第一方红白触感界面」统一视觉与交互体系，主导航为 **冲关 / 金库 / 市场 / 战队**。
+小程序主导航为 **冲关 / 金库 / 市场 / 战队**。六档付费宝箱由商城热钱包把固定 A9 直发买家钱包，随箱冲关卡进入金库。推广奖励发冲关卡，旧推广余额与旧单保留只读查询。冲关卡支持 T1 到 T5 的四级阶梯合成和 A9 计价交易。
+
+当前奖励表、合成和迁移规则见 [Worker 说明](worker/README.md)。页面行为和前端测试见 [小程序说明](a9-mini-app/README.md)。这里记录仓库实现，实际主网启用状态按分波次授权核对。
 
 ## 目录结构
 
@@ -11,7 +13,7 @@
 | `v17/` | A9 v17.0 唯一主网 4 合约套件（标准 TEP-74 `JettonMaster` / `JettonWallet` + `RoundController` + `StakeTicket`）、Acton 单测与锁定哈希 `ci/artifacts.sha256` |
 | `v16/` | v16.2 只读归档合约套件（已冻结不改，`ci/artifacts.sha256` 仅作完整性校验） |
 | `ops/` | v17 主网部署包与控制台（`deploy-console/bundle-mainnet-v17.0.json`）、部署与轮次运维脚本（`deploy-v15.mjs --protocol v17` / `round-ops.mjs --protocol v17`）、Bot Webhook 注册（`setup-tg-bot.mjs`）及分波次主网上线手册（`MAINNET_LAUNCH_RUNBOOK.md`） |
-| `worker/` | Cloudflare Worker + D1 后端（`0001..0024` 增量迁移与 `schema.sql`、链上状态缓存、1H K 线落库、Telegram `initData` + `ton_proof` 身份绑定、推广/商城双独立热钱包状态机、5 档冲关卡与二级集市原子引擎、`payout-daemon.mjs` 出账守护进程、6 桶 `550,000,000 A9` 推广熔断账本） |
+| `worker/` | Cloudflare Worker + D1 后端（`0001..0025` 增量迁移与 `schema.sql`、轮次及链上状态、钱包身份绑定、宝箱商城出账、冲关卡发行及交易、私人告警） |
 | `a9-mini-app/` | Telegram Mini App（原生 ES Modules，零构建）、合规条款页（`terms.html` / `privacy.html`）、TEP-64 代币元数据（`a9.json`）及本地开发辅助 Bot（`bot/a9_bot.py`） |
 | `a9-official-web/` | 项目官网（独立 worktree 维护，含 Cloudflare Worker 静态托管配置与红皮书） |
 | `stitch_a9_telegram_mini_app/` | 设计参考，只读 |
@@ -24,17 +26,22 @@
 
 ## 分波次发布与生产总闸矩阵
 
-主网上线按 `ops/MAINNET_LAUNCH_RUNBOOK.md` 严格分波次独立书面授权执行：**波次 1A（生产只读基础设施，`0001..0015` 基础库 + 按环境记录与功能启用条件补齐 `0016..0024`）→ 波次 1B（主网 4 合约部署、`10,000,000,000 A9` 铸币弃权与 `8,200,000,000 A9` 注资）→ 波次 1C（回填主网地址与只读 Worker）→ 波次 2（宝箱商城与推广领币）→ 波次 3（闯关开轮与终局核验放行）**。
+主网上线按 `ops/MAINNET_LAUNCH_RUNBOOK.md` 分波次独立书面授权。波次 1A 建只读基础设施（`0001..0015` 基础库，按环境记录与功能依赖续补 `0016..0025`），波次 1B 部署 4 个合约并完成铸币、弃权和注资，波次 1C 回填主网地址与只读 Worker，波次 2 验收宝箱商城与链下推广发卡，波次 3 验收冲关开轮与终局核验。
 
-未获对应波次单独书面授权前，全部生产总闸（1 项前端总闸 + 7 项 Worker 开关）保持关闭：
-1. 前端实盘签名总闸：`window.__A9_CONFIG__.liveFundsEnabled === false`（`a9-mini-app/js/runtime-config.js`，配合 `config.allowedLiveActions`）
+未获对应波次单独书面授权前，1 项前端总闸与 7 项 Worker 开关保持关闭。
+
+1. 前端实盘签名总闸 `window.__A9_CONFIG__.liveFundsEnabled === false`（`a9-mini-app/js/runtime-config.js`，签发时复验 `config.allowedLiveActions`）
 2. 宝箱商城下单总闸：`A9_PRESALE_OPEN = "0"`（`worker/wrangler.toml`）
-3. 免费开箱与队长创世金库发放总闸：`A9_CHEST_OPEN_ENABLED = "0"`
+3. 免费开箱与队长建队奖励总闸：`A9_CHEST_OPEN_ENABLED = "0"`
 4. Telegram 群/私聊播报总闸：`A9_BROADCAST_ENABLED = "0"`
-5. 冲关卡二级交易开关：`A9_CARD_MARKET_ENABLED = "0"`
-6. 冲关卡 11 合 1 合成开关：`A9_CARD_FUSE_ENABLED = "0"`
-7. 冲关卡官方封顶价购卡开关：`A9_CARD_OFFICIAL_CAP_ENABLED = "0"`
-8. 冲关卡插卡参赛锁仓开关：`A9_CARD_STAKE_ENABLED = "0"`
+5. 冲关卡二级交易开关 `A9_CARD_MARKET_ENABLED = "0"`
+6. 冲关卡阶梯合成开关 `A9_CARD_FUSE_ENABLED = "0"`
+7. 冲关卡官方封顶价购卡开关 `A9_CARD_OFFICIAL_CAP_ENABLED = "0"`
+8. 冲关卡插卡参赛锁仓开关 `A9_CARD_STAKE_ENABLED = "0"`
+
+生产灰度继续使用 `A9_PILOT_MODE = "allowlist"` 与 `A9_PILOT_ALLOWLIST_TG_IDS`，出账心跳守卫保持 `A9_REQUIRE_RUNNER_HEARTBEAT = "1"`。
+
+主网通关返佣和空投写入继续由 `V17_CHAIN_SETTLEMENT_UNAVAILABLE`（HTTP 503）保护，待链上终局核验的运行时入口单独验收。
 
 ## 常用验证命令
 

@@ -27,6 +27,7 @@ import {
 } from './growth-engine.mjs';
 import { PresaleEngine, PresaleError, PRESALE_STATUS, REFERRAL_BPS, RESERVING_STATUSES } from './presale-hotwallet.mjs';
 import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU } from './chest-engine.mjs';
+import { PREDICTION_CARD_REWARDS } from './quest-card-engine.mjs';
 import { D1PromoBudgetLedger } from './promo-budget.mjs';
 import { addressKey, addressAliases } from './ton-address.mjs';
 import { randomHex } from './auth.mjs';
@@ -1048,6 +1049,7 @@ export class D1PredictionEngine {
     maxRewardPerUserRaw = MAX_PRED_REWARD_PER_USER_RAW,
     poolPerBetRaw = PRED_POOL_PER_BET_RAW,
     budgetLedger = null,
+    questCardEngine = null,
   }) {
     if (!db) throw new Error('Cloudflare D1 binding (env.DB) is required');
     this.db = db;
@@ -1057,6 +1059,7 @@ export class D1PredictionEngine {
     this.maxRewardPerUserRaw = parseOptionalBigInt(maxRewardPerUserRaw, MAX_PRED_REWARD_PER_USER_RAW);
     this.poolPerBetRaw = parseOptionalBigInt(poolPerBetRaw, PRED_POOL_PER_BET_RAW);
     this.budgetLedger = budgetLedger;
+    this.questCardEngine = questCardEngine;
   }
 
   async placeBet({ roundId, userId, side, guessSlots = null, referrerId = null }, nowSec = Math.floor(Date.now() / 1000)) {
@@ -1277,7 +1280,7 @@ export class D1PredictionEngine {
     throw new GrowthError('SETTLE_CONFLICT', `concurrent settlement conflict for user ${item.userId}`);
   }
 
-  async settleRoundBets(roundId, passed, actualQualified, poolA9Raw = this.defaultPoolA9Raw, nowMs = Date.now(), { batchSize = 25, budgetLedger = this.budgetLedger } = {}) {
+  async settleRoundBets(roundId, passed, actualQualified, poolA9Raw = this.defaultPoolA9Raw, nowMs = Date.now(), { batchSize = 25, budgetLedger = this.budgetLedger, questCardEngine = this.questCardEngine } = {}) {
     const rId = Number(roundId);
     const already = await this.db
       .prepare('SELECT winning_side FROM prediction_rounds WHERE round_id = ?')
@@ -1295,6 +1298,86 @@ export class D1PredictionEngine {
       .bind(rId)
       .all();
     const bets = betsRes?.results || [];
+
+    if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
+      let winnersCount = 0;
+      let firstLossBonusCount = 0;
+      let mintedCardsCount = 0;
+      for (const b of bets) {
+        const uid = String(b.user_id);
+        if (String(b.status) !== 'OPEN') {
+          if (b.side === winSide) winnersCount += 1;
+          else if (String(b.status) === 'LOST_FIRST_BONUS') firstLossBonusCount += 1;
+          continue;
+        }
+        const isWin = b.side === winSide;
+        let targetStatus = 'LOST';
+        if (isWin) {
+          const res = await questCardEngine.issuePromoCards(
+            {
+              channel: 'PREDICTION',
+              sourceRef: `win:${rId}:${uid}`,
+              recipientUserId: uid,
+              cards: PREDICTION_CARD_REWARDS.win,
+            },
+            nowSec,
+          );
+          if (res?.minted) mintedCardsCount += (res.cards || []).length;
+          targetStatus = 'WON_CARD_ISSUED';
+          winnersCount += 1;
+        } else {
+          const flRef = `first_loss:${uid}`;
+          const prevFl = typeof questCardEngine.getPromoJob === 'function'
+            ? await questCardEngine.getPromoJob('PREDICTION', flRef)
+            : null;
+          if (!prevFl || prevFl.status !== 'COMPLETED') {
+            const res = await questCardEngine.issuePromoCards(
+              {
+                channel: 'PREDICTION',
+                sourceRef: flRef,
+                recipientUserId: uid,
+                cards: PREDICTION_CARD_REWARDS.firstLoss,
+              },
+              nowSec,
+            );
+            if (res?.minted) mintedCardsCount += (res.cards || []).length;
+            targetStatus = 'LOST_FIRST_BONUS';
+            firstLossBonusCount += 1;
+          }
+        }
+        await this._ensureUserStatsRow(uid, nowSec);
+        await this.db.batch([
+          this.db
+            .prepare("UPDATE prediction_bets SET status = ?, reward_raw = '0' WHERE round_id = ? AND user_id = ? AND status = 'OPEN'")
+            .bind(targetStatus, rId, uid),
+          this.db
+            .prepare(
+              `UPDATE prediction_rewards
+               SET total_settled = total_settled + 1,
+                   total_won = total_won + ?,
+                   streak = CASE WHEN ? = 1 THEN streak + 1 ELSE 0 END,
+                   updated_at = ?
+               WHERE user_id = ?`,
+            )
+            .bind(isWin ? 1 : 0, isWin ? 1 : 0, nowSec, uid),
+        ]);
+      }
+      await this.db
+        .prepare('INSERT OR IGNORE INTO prediction_rounds (round_id, winning_side, actual_qualified, settled_at) VALUES (?, ?, ?, ?)')
+        .bind(rId, winSide, Number(actualQualified), nowSec)
+        .run();
+      return {
+        roundId: rId,
+        winSide,
+        winnersCount,
+        effectivePoolRaw: '0',
+        distributedRaw: '0',
+        firstLossBonusCount,
+        firstLossBonusDistributedRaw: '0',
+        mintedCardsCount,
+        rewardMode: 'QUEST_CARDS',
+      };
+    }
     const dynamicCap = this.poolPerBetRaw > 0n ? BigInt(bets.length) * this.poolPerBetRaw : rawPool;
     const effectivePool = rawPool < dynamicCap ? rawPool : dynamicCap;
 
@@ -2356,6 +2439,9 @@ function rowToReservation(r) {
     maxBoostBps: Number(r.max_boost_bps || 0),
     bonusStatus: String(r.bonus_status || 'RESERVED'),
     referralStatus: String(r.referral_status || 'NONE'),
+    promoCardTier: r.promo_card_tier || null,
+    promoCardCount: Number(r.promo_card_count || 0),
+    promoCardStatus: String(r.promo_card_status || 'NONE'),
     status: String(r.status || 'ACTIVE'),
     legacyBackfilled: Number(r.legacy_backfilled || 0) === 1,
     snapshotNetwork: r.snapshot_network || null,
@@ -3141,8 +3227,19 @@ export class D1PresaleRepo {
     const capA9 = split9(capA9Raw);
     const hasUserQuota = userQuotaNano !== null && userQuotaNano !== undefined;
     const newPresaleNeed = BigInt(o.a9AmountRaw) + BigInt(resv.reservedBonusRaw || 0n);
-    const newRefNeed = BigInt(resv.reservedReferralRaw || 0n);
-    const budgetNeed = BigInt(resv.reservedBonusRaw || 0n) + newRefNeed;
+    // 购箱返佣已切冲关卡：不再在 presale_promo 预留现金返佣，也不再检查 promo 热钱包库存
+    const budgetNeed = BigInt(resv.reservedBonusRaw || 0n);
+    const needCardReserve = resv.promoCardStatus === 'RESERVED' && Boolean(resv.promoCardTier) && Number(resv.promoCardCount || 0) > 0;
+    if (needCardReserve) {
+      try {
+        await this.db.prepare('SELECT 1 FROM quest_card_promo_quotas LIMIT 1').first();
+      } catch (e) {
+        if (isMissingTableErr(e)) {
+          return { ok: false, code: 'PROMO_CARD_QUOTA_UNAVAILABLE', message: 'quest_card_promo_quotas 表缺失，请先执行 0025 迁移' };
+        }
+        throw e;
+      }
+    }
 
     const bonusColExpr = `COALESCE(
       CASE WHEN r.bonus_status = 'SETTLED' THEN r.settled_bonus_raw
@@ -3228,52 +3325,6 @@ export class D1PresaleRepo {
         );
       }
 
-      if (newRefNeed > 0n && inventorySnapshot?.promo) {
-        const addRef = split9(newRefNeed);
-        const capPromo = split9(inventorySnapshot.promo.a9Raw);
-        const promoConfirmedGuard = this._confirmedPayoutGuard(inventorySnapshot.promo, 'promo_payouts');
-        whereClause += `
-           AND EXISTS (
-             SELECT 1 FROM (
-               SELECT
-                 (COALESCE(SUM(hi_v), 0) + CAST(? AS INTEGER)
-                   + (COALESCE(SUM(lo_v), 0) + CAST(? AS INTEGER)) / 1000000000) AS tot_hi,
-                 ((COALESCE(SUM(lo_v), 0) + CAST(? AS INTEGER)) % 1000000000) AS tot_lo
-               FROM (
-                 SELECT ${hiExpr('claimable_raw')} AS hi_v, ${loExpr('claimable_raw')} AS lo_v
-                 FROM promo_balances WHERE claimable_raw != '0'
-                 UNION ALL
-                 SELECT ${hiExpr('amount_raw')} AS hi_v, ${loExpr('amount_raw')} AS lo_v
-                 FROM promo_payouts
-                 WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')
-                    ${promoConfirmedGuard.sql}
-                 UNION ALL
-                 SELECT ${hiExpr('c.amount_raw')} AS hi_v, ${loExpr('c.amount_raw')} AS lo_v
-                 FROM promo_claims c
-                 LEFT JOIN promo_payouts p ON p.claim_id = c.claim_id
-                 WHERE c.status IN ('FEE_CONFIRMED', 'PAYOUT_SENT') AND p.claim_id IS NULL
-                 UNION ALL
-                 SELECT ${hiExpr('reserved_referral_raw')} AS hi_v, ${loExpr('reserved_referral_raw')} AS lo_v
-                 FROM presale_order_reservations
-                 WHERE referral_status = 'RESERVED'
-                 UNION ALL
-                 SELECT ${hiExpr('rc.amount_raw')} AS hi_v, ${loExpr('rc.amount_raw')} AS lo_v
-                 FROM presale_referral_credits rc
-                 WHERE rc.status IN ('PENDING', 'CREDITING', 'NEEDS_REVIEW')
-                   AND NOT EXISTS (
-                     SELECT 1 FROM presale_order_reservations r
-                     WHERE r.order_id = rc.order_id AND r.referral_status = 'RESERVED'
-                   )
-               )
-             ) WHERE tot_hi < CAST(? AS INTEGER) OR (tot_hi = CAST(? AS INTEGER) AND tot_lo <= CAST(? AS INTEGER))
-           )`;
-        tailArgs.push(
-          addRef.hi, addRef.lo, addRef.lo,
-          ...promoConfirmedGuard.args,
-          capPromo.hi, capPromo.hi, capPromo.lo,
-        );
-      }
-
       const stmts = [
         this.db
           .prepare(
@@ -3294,15 +3345,17 @@ export class D1PresaleRepo {
           .prepare(
             `INSERT INTO presale_order_reservations
                (order_id, sku_id, base_a9_raw, reserved_bonus_raw, settled_bonus_raw, released_bonus_raw,
-                reserved_referral_raw, referral_bps, max_boost_bps, bonus_status, referral_status, status,
+                reserved_referral_raw, referral_bps, max_boost_bps, bonus_status, referral_status,
+                promo_card_tier, promo_card_count, promo_card_status, status,
                 legacy_backfilled, snapshot_network, snapshot_jetton_master, snapshot_presale_wallet,
                 snapshot_promo_wallet, snapshot_at, created_at, updated_at)
              VALUES (
                ?, ?,
                (SELECT a9_amount_raw FROM presale_orders WHERE order_id = ?),
                ?, '0', '0',
-               ?, ?, ?, ?, ?, 'ACTIVE',
-               0, ?, ?, ?, ?, ?, ?, ?
+               '0', 0, ?, ?, 'NONE',
+               ?, ?, ?, 'ACTIVE',
+               0, ?, ?, ?, NULL, ?, ?, ?
              )`,
           )
           .bind(
@@ -3310,20 +3363,40 @@ export class D1PresaleRepo {
             resv.skuId || null,
             o.orderId,
             BigInt(resv.reservedBonusRaw || 0n).toString(),
-            BigInt(resv.reservedReferralRaw || 0n).toString(),
-            Number(resv.referralBps || 0),
             Number(resv.maxBoostBps || 0),
             resv.bonusStatus,
-            resv.referralStatus,
+            resv.promoCardTier || null,
+            Number(resv.promoCardCount || 0),
+            resv.promoCardStatus || 'NONE',
             resv.snapshotNetwork || null,
             resv.snapshotJettonMaster || null,
             resv.snapshotPresaleWallet || null,
-            resv.snapshotPromoWallet || null,
             resv.snapshotAt ?? null,
             nowSec,
             nowSec,
           ),
       ];
+
+      if (needCardReserve) {
+        const cnt = Number(resv.promoCardCount);
+        stmts.push(
+          this.db
+            .prepare(
+              `UPDATE quest_card_promo_quotas
+               SET reserved_count = reserved_count + ?, updated_at = ?
+               WHERE channel = 'CHEST_REFERRAL' AND tier = ?
+                 AND (reserved_count + minted_count + ?) <= cap_count
+                 AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ?)`,
+            )
+            .bind(cnt, nowSec, resv.promoCardTier, cnt, o.orderId),
+          this.db
+            .prepare(
+              `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+               VALUES (?, NULL, CASE WHEN (SELECT changes()) = 1 THEN 'CHEST_REFERRAL_QUOTA_RESERVE' ELSE NULL END, ?, ?, ?)`,
+            )
+            .bind(`qce_r_${o.orderId}_${attempt}`, o.referrerId || null, JSON.stringify({ orderId: o.orderId, tier: resv.promoCardTier, count: cnt }), nowSec),
+        );
+      }
 
       if (budgetPrep) {
         stmts.push(
@@ -3363,10 +3436,14 @@ export class D1PresaleRepo {
             return { ok: false, code: 'HOT_WALLET_LOW_INVENTORY' };
           }
         }
-        if (newRefNeed > 0n && inventorySnapshot?.promo) {
-          const usedPromo = await this._promoOutstandingA9(inventorySnapshot.promo);
-          if (usedPromo + newRefNeed > inventorySnapshot.promo.a9Raw) {
-            return { ok: false, code: 'PROMO_WALLET_LOW_INVENTORY' };
+        if (needCardReserve) {
+          const qRow = await this.db
+            .prepare("SELECT cap_count, reserved_count, minted_count FROM quest_card_promo_quotas WHERE channel = 'CHEST_REFERRAL' AND tier = ?")
+            .bind(resv.promoCardTier)
+            .first()
+            .catch(() => null);
+          if (!qRow || Number(qRow.reserved_count) + Number(qRow.minted_count) + Number(resv.promoCardCount) > Number(qRow.cap_count)) {
+            return { ok: false, code: 'PROMO_CARD_QUOTA_EXHAUSTED', message: `CHEST_REFERRAL 渠道 ${resv.promoCardTier} 冲关卡额度已耗尽` };
           }
         }
         return { ok: false, code: 'EXCEEDS_POOL' };
@@ -3559,6 +3636,7 @@ export class D1PresaleRepo {
                  SET bonus_status = CASE WHEN bonus_status = 'RESERVED' THEN 'RELEASED' ELSE bonus_status END,
                      released_bonus_raw = CASE WHEN bonus_status = 'RESERVED' THEN reserved_bonus_raw ELSE released_bonus_raw END,
                      referral_status = CASE WHEN referral_status = 'RESERVED' THEN 'RELEASED' ELSE referral_status END,
+                     promo_card_status = CASE WHEN promo_card_status = 'RESERVED' THEN 'RELEASED' ELSE promo_card_status END,
                      status = CASE
                        WHEN status = 'ACTIVE'
                         AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status = 'EXPIRED')
@@ -3577,6 +3655,7 @@ export class D1PresaleRepo {
                  SET bonus_status = CASE WHEN bonus_status = 'RESERVED' THEN 'RELEASED' ELSE bonus_status END,
                      released_bonus_raw = CASE WHEN bonus_status = 'RESERVED' THEN reserved_bonus_raw ELSE released_bonus_raw END,
                      referral_status = CASE WHEN referral_status = 'RESERVED' THEN 'RELEASED' ELSE referral_status END,
+                     promo_card_status = CASE WHEN promo_card_status = 'RESERVED' THEN 'RELEASED' ELSE promo_card_status END,
                      status = CASE
                        WHEN status = 'ACTIVE'
                         AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status IN ('REFUNDED', 'REFUNDED_FREE', 'REFUNDED_MINUS_FEE', 'CANCELLED'))
@@ -3590,6 +3669,19 @@ export class D1PresaleRepo {
                  WHERE order_id = ?`,
               )
               .bind(r.orderId, r.orderId, nowSec, r.orderId),
+          );
+        }
+
+        if (r.promoCardStatus === 'RESERVED' && r.promoCardTier && Number(r.promoCardCount || 0) > 0) {
+          stmts.push(
+            this.db
+              .prepare(
+                `UPDATE quest_card_promo_quotas
+                 SET reserved_count = MAX(0, reserved_count - ?), updated_at = ?
+                 WHERE channel = 'CHEST_REFERRAL' AND tier = ?
+                   AND EXISTS (SELECT 1 FROM presale_order_reservations WHERE order_id = ? AND status = 'RELEASED')`,
+              )
+              .bind(Number(r.promoCardCount), nowSec, r.promoCardTier, r.orderId),
           );
         }
 

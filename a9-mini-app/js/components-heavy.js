@@ -579,8 +579,8 @@ export function renderViralStrip() {
       <div class="row-start">
         <span class="icon-badge amber">${icon('qr', 16)}</span>
         <div>
-          <div style="font-weight:700;font-size:13.5px;">${L('邀请好友 · 邀请奖励 6%', 'Invite Friends · 6% Referral')}</div>
-          <div class="num-xs text-sec">${L('宝箱直推 6% · 一键生成海报', '6% Chest Referral · 1-tap poster')}</div>
+          <div style="font-weight:700;font-size:13.5px;">${L('邀请好友 · 赚冲关卡', 'Invite Friends · Earn Quest Cards')}</div>
+          <div class="num-xs text-sec">${L('好友购箱奖励冲关卡 · 生成海报', 'Chest referral cards · Create poster')}</div>
         </div>
       </div>
       <span class="chip chip-muted">${L('去分享', 'Share')} ${icon('chevronRight', 11)}</span>

@@ -2,7 +2,7 @@ import { peekDemoModule } from '../demo-loader.js';
 /**
  * 战队与推广页（5e 精简重构）
  * - 首屏 ≤ 4 块、全页 ≤ 8 块；无行情条（.sw-battle-strip）、无废按钮（群广播未开放）、无卡片套卡片
- * - 概况卡（含队长创世金库 5,000 A9 进度）+ 唯一邀请主按钮（弹出合并海报与战报的分享面板）
+ * - 概况卡（含队长建队冲关卡发放进度）+ 唯一邀请主按钮（弹出合并海报与战报的分享面板）
  * - 返佣一行汇总（直链 #/rewards 我的奖励）+ 我的排名一行（成员榜默认折叠，无自循环链接）
  */
 
@@ -18,6 +18,7 @@ import {
   fetchPromoBalance,
   fetchMyStakeReferrals,
   formatRoundA9,
+  formatPromoReward,
   rawToA9,
 } from '../data.js';
 import { tonConnect, canonicalWalletKey } from '../tonconnect.js';
@@ -61,9 +62,10 @@ function renderTeamStakeReferralCardHtml({ loading = false, error = null, data =
     body = `<div class="num-xs text-muted">${L('在 Telegram 内绑定钱包后查看返佣。', 'Link a wallet in Telegram to view rebates.')}</div>`;
   } else {
     body = `
+      ${/^\d+$/.test(data.totalCommissionRaw) && BigInt(data.totalCommissionRaw) > 0n ? `
       <div class="check-list" style="margin:6px 0 8px;">
         <div class="check-row">
-          <span class="text-sec">${L('累计返佣', 'Total Credits')}</span>
+          <span class="text-sec">${L('历史 A9 返佣', 'Historical A9 referrals')}</span>
           <b class="mono text-green">${formatRoundA9(data.totalCommissionRaw)}</b>
         </div>
         <div class="check-row">
@@ -75,18 +77,19 @@ function renderTeamStakeReferralCardHtml({ loading = false, error = null, data =
           <b class="mono">${formatRoundA9(data.pendingRaw)}</b>
         </div>
       </div>
+      ` : ''}
       ${items.length === 0
         ? `<div class="num-xs text-muted">${L('暂无记录', 'No rebates yet')}</div>`
         : `<div class="check-list">${items.slice(0, 5).map((it) => {
-            const commissionText = formatRoundA9(it.commissionRaw);
+            const commissionText = formatPromoReward(it, it.commissionRaw);
             const isCred = String(it.status || '').toUpperCase() === 'CREDITED';
             return `
               <div class="check-row">
                 <div style="min-width:0;">
                   <div class="num-xs" style="font-weight:700;">${L(`第 ${escapeHtml(String(it.roundId ?? '—'))} 轮`, `Round #${escapeHtml(String(it.roundId ?? '—'))}`)} · <span class="mono">${escapeHtml(it.refereeWallet || '—')}</span></div>
-                  <div class="num-xs text-muted">${isCred ? L('已到账', 'Credited') : L('待入账', 'Pending')}</div>
+                  <div class="num-xs text-muted">${it.status === 'PENDING_BIND' ? L('绑定钱包后可认领', 'Link wallet to collect') : isCred ? L('已到账', 'Credited') : L('待入账', 'Pending')}</div>
                 </div>
-                <b class="mono text-green">${commissionText === '—' ? '—' : `+${commissionText}`}</b>
+                <b class="mono text-green">${escapeHtml(it.rewardMode === 'QUEST_CARDS' || commissionText === '—' ? commissionText : `+${commissionText}`)}</b>
               </div>
             `;
           }).join('')}</div>`}
@@ -100,7 +103,7 @@ function renderTeamStakeReferralCardHtml({ loading = false, error = null, data =
   return `
     <section class="card" id="team-stake-referral-card">
       <div class="row-between" style="margin-bottom:6px;gap:8px;">
-        <span class="card-title">${icon('team', 15, 'text-gold')} ${L('好友通关 8% 返佣明细', '8% Pass Referral Details')}</span>
+        <span class="card-title">${icon('team', 15, 'text-gold')} ${L('好友通关返佣（冲关卡）明细', 'Pass Referral (Quest Cards) Details')}</span>
         ${actionLinkHtml}
       </div>
       ${body}
@@ -167,7 +170,7 @@ function computeCaptainTodo({ tgMembers, memberCount, verified, rewardPaid }) {
     return {
       conditionMet,
       needsTgAction: true,
-      text: L('群规模与成员数已满足，立即发起群核验解锁 5,000 A9 创世金库', 'Requirements met · verify TG group to unlock 5,000 A9 vault'),
+      text: L('群规模与成员数已满足，立即发起群核验领取 3×T2 建队冲关卡', 'Requirements met · verify TG group to earn 3×T2 Quest Cards'),
       tgActionLabel: L('发起群核验', 'Verify TG Group'),
       done: false,
     };
@@ -176,7 +179,7 @@ function computeCaptainTodo({ tgMembers, memberCount, verified, rewardPaid }) {
     return {
       conditionMet,
       needsTgAction: false,
-      text: rewardPaid === null ? L('核验已通过，创世金库到账待核验', 'Verified · captain vault credit unconfirmed') : L('核验已通过，5,000 A9 创世金库待发放', 'Verified · 5,000 A9 captain vault pending payout'),
+      text: rewardPaid === null ? L('核验已通过，建队冲关卡发放状态待核验', 'Verified · founding card reward unconfirmed') : L('核验已通过，3×T2 建队冲关卡待发放', 'Verified · 3×T2 founding Quest Cards pending'),
       tgActionLabel: L('管理 TG 群', 'Manage TG Group'),
       done: false,
     };
@@ -184,7 +187,7 @@ function computeCaptainTodo({ tgMembers, memberCount, verified, rewardPaid }) {
   return {
     conditionMet,
     needsTgAction: false,
-    text: L('5,000 A9 创世金库已到账，继续邀请好友扩充战队', '5,000 A9 captain vault credited · keep recruiting'),
+    text: L('3×T2 建队冲关卡已发至金库，继续邀请好友扩充战队', '3×T2 founding Quest Cards credited to Vault · keep recruiting'),
     tgActionLabel: L('管理 TG 群', 'Manage TG Group'),
     done: true,
   };
@@ -198,7 +201,7 @@ function renderCommissionSummaryBlock(promoClaimableA9, { loading = false } = {}
         <span class="sw-row-icon is-amber" aria-hidden="true">${icon('trophy', 16)}</span>
         <div class="sw-menu-left">
           <span class="sw-menu-title">${L('返佣汇总', 'Referral Summary')}</span>
-          <span class="sw-menu-sub">${L('商城 6% · 通关 8% · 前往我的奖励领取', '6% Mall · 8% Pass · Claim in My Rewards')}</span>
+          <span class="sw-menu-sub">${L('购箱/通关返佣已升级为冲关卡 · 前往金库查看', 'Mall & Pass referrals grant Quest Cards · View in Vault')}</span>
         </div>
         <div class="sw-menu-right">
           <span class="sw-menu-amount ${Number(promoClaimableA9) > 0 ? 'is-green' : (promoClaimableA9 == null ? 'is-muted' : '')}" style="white-space:nowrap;">${fmtA9OrDash(promoClaimableA9, { loading })}</span>
@@ -209,7 +212,7 @@ function renderCommissionSummaryBlock(promoClaimableA9, { loading = false } = {}
         <span class="sw-row-icon is-red" aria-hidden="true">${icon('qr', 16)}</span>
         <div class="sw-menu-left">
           <span class="sw-menu-title">${L('邀请海报与返佣明细', 'Invite Posters & Referral Log')}</span>
-          <span class="sw-menu-sub">${L('保存高清海报、复制话术与查看 8% 通关记录', 'Download posters, copy pitch & view 8% records')}</span>
+          <span class="sw-menu-sub">${L('保存高清海报、复制话术与查看通关返佣记录', 'Download posters, copy pitch & view pass referral log')}</span>
         </div>
         <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
       </a>
@@ -283,7 +286,7 @@ function renderCaptainHomeHtml({
           <span class="sw-squad-emblem" aria-hidden="true">${icon('squadEmblem', 24)}</span>
           <div class="sw-squad-meta">
             <h2 class="sw-squad-name">${escapeHtml(config.isDemo && squadName === 'A9 冒险战队' ? L('A9 冒险战队', 'A9 Quest Squad') : (squadName || L('我的战队', 'My Squad')))}</h2>
-            <div class="num-xs text-muted">${L('队长 · 5,000 A9 创世金库进度', 'Captain · 5,000 A9 Captain Vault')}</div>
+            <div class="num-xs text-muted">${L('队长 · 3×T2 建队冲关卡进度', 'Captain · 3×T2 Founding Cards')}</div>
           </div>
         </div>
         ${rolePill}
@@ -299,7 +302,7 @@ function renderCaptainHomeHtml({
           <b class="mono ${Number.isFinite(memberCount) && memberCount >= 3 ? 'text-green' : ''}" style="white-space:nowrap;">${escapeHtml(memVal)}</b>
         </div>
         <div class="check-row">
-          <span class="text-sec">${L('创世金库 5,000 A9', '5,000 A9 Vault')}</span>
+          <span class="text-sec">${L('建队奖励 3×T2 冲关卡', '3×T2 Founding Cards')}</span>
           <b class="${rewardPaid ? 'text-green' : 'text-gold'}" style="white-space:nowrap;">${escapeHtml(vaultStageText)}</b>
         </div>
       </div>
@@ -392,12 +395,12 @@ function renderUnjoinedHomeHtml({
           <span class="sw-squad-emblem" aria-hidden="true">${icon('squadEmblem', 24)}</span>
           <div class="sw-squad-meta">
             <h2 class="sw-squad-name">${L('加入战队', 'Join a Squad')}</h2>
-            <div class="num-xs text-muted">${L('免费入队 · 队长享 5,000 A9 创世金库', 'Free to join · 5,000 A9 captain vault')}</div>
+            <div class="num-xs text-muted">${L('免费入队 · 队长享 3×T2 建队冲关卡', 'Free to join · 3×T2 captain Quest Cards')}</div>
           </div>
         </div>
         ${rolePill}
       </div>
-      <div class="num-xs text-sec" style="line-height:1.5;">${L('加入战队后可邀请好友共享 6% 商城直推与 8% 通关返佣，并查看成员贡献排行。', 'Join a squad to earn 6% mall + 8% pass referrals and track member rankings.')}</div>
+      <div class="num-xs text-sec" style="line-height:1.5;">${L('加入战队后可邀请好友共享购箱与通关冲关卡返佣，并查看成员贡献排行。', 'Join a squad to earn Quest Card referrals on mall & pass milestones and track rankings.')}</div>
       ${needsConnect
         ? `<button class="btn btn-primary" id="team-live-connect" type="button">${icon('wallet', 15)} ${L('连接钱包加入战队', 'Connect Wallet to Join')}</button>`
         : `<button class="btn btn-primary" id="btn-team-invite-share" type="button">${icon('send', 15)} ${L('邀请好友（海报 / 战报）', 'Invite Friends (Poster / Report)')}</button>`}
@@ -848,7 +851,7 @@ export function renderTeamHome(root, navigate, _param = null, query = {}) {
           icon: 'qr',
           tone: 'is-red',
           label: L('邀请海报与返佣明细', 'Invite Posters & Referral Log'),
-          sub: L('商城直推 6% · 通关返佣 8%', '6% mall · 8% pass credits'),
+          sub: L('购箱与通关返佣均发放可交易冲关卡', 'Mall & pass referrals grant tradable Quest Cards'),
           onSelect: () => navigate('/team/invite'),
         },
         {
@@ -924,11 +927,11 @@ export function renderTeamProfile(root, navigate, id) {
               </div>
               <div class="check-row">
                 <span class="text-sec">${L('商城直推返佣', 'Mall Direct Referral')}</span>
-                <b class="mono text-green" style="white-space:nowrap;">6%</b>
+                <b class="mono text-green" style="white-space:nowrap;">${L('可交易冲关卡', 'Tradable Cards')}</b>
               </div>
               <div class="check-row">
                 <span class="text-sec">${L('好友通关返佣', 'Pass Referral Credit')}</span>
-                <b class="mono text-green" style="white-space:nowrap;">8%</b>
+                <b class="mono text-green" style="white-space:nowrap;">${L('可交易冲关卡', 'Tradable Cards')}</b>
               </div>
             </div>
             ${error ? `
@@ -1002,7 +1005,7 @@ export function renderTeamProfile(root, navigate, id) {
           </div>
           <div class="check-row">
             <span class="text-sec">${L('商城直推 / 通关返佣', 'Mall / Pass Referral')}</span>
-            <b class="mono text-green" style="white-space:nowrap;">6% / 8%</b>
+            <b class="mono text-green" style="white-space:nowrap;">${L('冲关卡', 'Quest Cards')}</b>
           </div>
         </div>
         <a class="btn btn-primary" href="#/team?invite=${encodeURIComponent(selectedId)}">${L('查看加入选项', 'View join options')}</a>
@@ -1060,7 +1063,7 @@ export function renderBindTgGroup(root) {
               </div>
               <div class="sw-status-step ${isVerified ? 'is-active' : ''}">
                 <small>${L('奖励到账', 'Credited')}</small>
-                <strong>5,000 A9</strong>
+                <strong>3×T2 ${L('冲关卡', 'Cards')}</strong>
               </div>
             </div>
             <div class="num-xs text-sec" id="live-tg-bind-msg" style="line-height:1.5;">${escapeHtml(lastMsg)}</div>
@@ -1093,7 +1096,7 @@ export function renderBindTgGroup(root) {
             <div class="sw-menu-row is-static">
               <div class="sw-menu-left">
                 <span class="sw-menu-title">${L(`2. ${botConfigured ? `@${botHandle}` : '官方 Bot'} 入群且队长为管理员`, `2. ${botConfigured ? `@${botHandle}` : 'Official Bot'} + Captain Admin`)}</span>
-                <span class="sw-menu-sub">${L('群 ≥50 人且战队 ≥3 成员核验通过后发放 5,000 A9（限 1 次）', '50+ TG members & ≥3 squad members earn 5,000 A9 once')}</span>
+                <span class="sw-menu-sub">${L('群 ≥50 人且战队 ≥3 成员核验通过后发放 3 张可交易 T2 冲关卡（限 1 次）', '50+ TG members & ≥3 squad members earn 3 tradable T2 Quest Cards once')}</span>
               </div>
             </div>
             <div class="sw-menu-row is-static">
@@ -1202,7 +1205,7 @@ export function renderBindTgGroup(root) {
             </div>
             <div class="sw-status-step ${isPaid ? 'is-done' : (isVerified ? 'is-active' : '')}">
               <small>${L('奖励到账', 'Credited')}</small>
-              <strong>${isPaid ? L('已到账', 'Paid') : L('5,000 A9', '5,000 A9')}</strong>
+              <strong>${isPaid ? L('已到账', 'Paid') : L('3×T2 冲关卡', '3×T2 Cards')}</strong>
             </div>
           </div>
           <div class="text-sec" style="font-size:12px;">${meta.desc}</div>
@@ -1235,6 +1238,7 @@ export function renderInviteShare(root) {
   let livePromo = null;
   let livePromoErr = null;
   let promoLoading = !config.isDemo && Boolean(user.address);
+  let promoRequestSeq = 0;
 
   const buildScenarioPitch = (tpl) => {
     const r = store.state.round || {};
@@ -1244,11 +1248,11 @@ export function renderInviteShare(root) {
     const amountText = formatRoundA9(r.rewardBudgetRaw);
     const poolLine = amountText === '—' ? '' : L(` 本轮奖池 ${amountText}。`, ` Round reward pool ${amountText}.`);
     const linkLine = inviteLink ? `\n${inviteLink}` : '';
-    const { minStakeA9, passRequired, passTotal, referralPct, immediateUnlockPct, linearVestingDays } = PROTOCOL_SPECS;
+    const { minStakeA9, passRequired, passTotal, immediateUnlockPct, linearVestingDays } = PROTOCOL_SPECS;
     if (tpl === 'chest') {
       return L(
-        `A9 宝箱商城 · 保底与随机加赠合并直发钱包。好友购箱返佣 ${referralPct}%。${linkLine}`,
-        `A9 Chest Mall · Base and random bonus arrive together in your wallet. Earn ${referralPct}% on referred purchases.${linkLine}`
+        `A9 宝箱商城 · 保底与随机加赠合并直发钱包，邀请好友购箱可获对应档位可交易冲关卡。${linkLine}`,
+        `A9 Chest Mall · Base and random bonus arrive together in your wallet; earn tradable Quest Cards on referred purchases.${linkLine}`
       );
     }
     if (tpl === 'win') {
@@ -1272,19 +1276,26 @@ export function renderInviteShare(root) {
     }).catch(() => {});
   }
 
-  const loadLivePromo = async () => {
+  const loadLivePromo = async ({ fresh = false } = {}) => {
     if (config.isDemo) return;
     const wallet = store.state.user.address;
     if (!wallet) return;
+    const seq = ++promoRequestSeq;
+    const isCurrent = () => root.isConnected && seq === promoRequestSeq && wallet === store.state.user.address;
     promoLoading = true;
+    if (fresh) paint();
     try {
-      livePromo = await fetchPromoBalance(wallet);
+      const balance = await fetchPromoBalance(wallet, { fresh });
+      if (!isCurrent()) return;
+      livePromo = balance;
       livePromoErr = null;
-    } catch (e) {
-      livePromoErr = e?.message || L('暂无法读取推广余额', 'Promo balance unavailable');
+    } catch (error) {
+      if (!isCurrent()) return;
+      livePromo = null;
+      livePromoErr = error?.message || L('暂无法读取历史推广余额', 'Historical promo balance unavailable');
     }
     promoLoading = false;
-    if (root.isConnected) paint();
+    paint();
   };
 
   const paint = () => {
@@ -1294,16 +1305,15 @@ export function renderInviteShare(root) {
     root.innerHTML = `
       <div class="col-gap anim-page-enter" id="team-invite-page">
         <section class="card card-hero col-gap">
-          <span class="num-xs text-muted">${L('推广可领余额', 'Claimable referral balance')}</span>
-          <div class="sw-asset-main">${displayClaimable === '—' ? (promoLoading ? '…' : '—') : `${displayClaimable.slice(0, -3)} <span class="sw-asset-main-unit">A9</span>`}</div>
-          <div class="num-xs text-muted team-invite-paid">${L('累计已领', 'Total claimed')} <b class="mono">${displayClaimed}</b></div>
-          ${!config.isDemo && livePromoErr ? `<div class="sw-menu-error" role="alert"><span>${escapeHtml(livePromoErr)}</span><button type="button" class="sw-retry-link" id="btn-promo-retry">${L('重试', 'Retry')}</button></div>` : ''}
-          <a class="sw-menu-row" href="#/rewards" style="padding:10px 0 0;border-top:1px solid var(--card-border);">
-            <div class="sw-menu-left">
-              <span class="sw-menu-title">${L('去金库领取', 'Claim in Vault')}</span>
-            </div>
-            <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
-          </a>
+          <strong>${L('推广返佣发放冲关卡', 'Referrals earn Quest Cards')}</strong>
+          <p class="num-xs text-sec">${L('发放后可在金库查看。可交易卡可用于冲关锁仓，也可在市场卖出。', 'View issued cards in Vault. Tradable cards can be used to stake or sold on the Market.')}</p>
+          <a class="btn btn-secondary" href="#/rewards">${L('去金库查看冲关卡', 'View Quest Cards in Vault')}</a>
+          ${user.address ? `<details class="q-details" id="team-invite-legacy-promo" ${root.querySelector('#team-invite-legacy-promo')?.open ? 'open' : ''}>
+            <summary>${L('历史推广余额（只读）', 'Historical promo balance (read-only)')}</summary>
+            <div class="num-xs text-muted">${L('历史余额', 'Historical balance')} <b class="mono">${promoLoading ? '…' : escapeHtml(displayClaimable)}</b></div>
+            <div class="num-xs text-muted">${L('历史累计已领', 'Historical total claimed')} <b class="mono">${escapeHtml(displayClaimed)}</b></div>
+            ${livePromoErr ? `<div class="sw-menu-error" role="alert"><span>${escapeHtml(livePromoErr)}</span><button type="button" class="sw-retry-link" id="btn-promo-retry">${L('重试', 'Retry')}</button></div>` : ''}
+          </details>` : ''}
         </section>
 
         <div>
@@ -1313,13 +1323,13 @@ export function renderInviteShare(root) {
               <div class="sw-menu-left">
                 <span class="sw-menu-title">${L('好友购箱', 'Chest purchases')}</span>
               </div>
-              <div class="sw-menu-right"><span class="sw-menu-amount is-green">${PROTOCOL_SPECS.referralPct}%</span></div>
+              <div class="sw-menu-right"><span class="sw-menu-amount is-green">${L('可交易冲关卡', 'Tradable Cards')}</span></div>
             </div>
             <div class="sw-menu-row is-static">
               <div class="sw-menu-left">
-                <span class="sw-menu-title">${L('好友通关奖金', 'Pass rewards')}</span>
+                <span class="sw-menu-title">${L('好友通关锁仓', 'Pass stake')}</span>
               </div>
-              <div class="sw-menu-right"><span class="sw-menu-amount is-green">${PROTOCOL_SPECS.stakeReferralPct}%</span></div>
+              <div class="sw-menu-right"><span class="sw-menu-amount is-green">${L('可交易冲关卡', 'Tradable Cards')}</span></div>
             </div>
           </div>
         </div>
@@ -1367,7 +1377,7 @@ export function renderInviteShare(root) {
     `;
 
     const promoRetryBtn = root.querySelector('#btn-promo-retry');
-    if (promoRetryBtn) promoRetryBtn.onclick = () => loadLivePromo();
+    if (promoRetryBtn) promoRetryBtn.onclick = () => loadLivePromo({ fresh: true });
     mountTeamStakeReferrals(root, { inInvitePage: true });
 
     const canvas = root.querySelector('#a9-poster-canvas');

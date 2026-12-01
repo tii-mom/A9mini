@@ -5,8 +5,7 @@
  * Bridges Cloudflare Worker (cf-worker.mjs writing D1) with the on-chain signing environment:
  * - Connects to the SAME persistent D1 ledger via Cloudflare D1 HTTP API (production) or a
  *   persistent local SQLite file (isolated testnet / crash-recovery drills).
- * - Drives both PresalePayoutRunner (A9 payout + GRAM passive/anomaly refund + 6% referral credit)
- *   and PromoPayoutRunner (0.06 GRAM fee verification + recoverable A9 payout).
+ * - Drives PresalePayoutRunner (fixed chest A9, GRAM refunds and card issuance).
  * - Uses cursor-paginated TonCenter v2/v3 inbound scanning and TonCenter v3 downstream transfer verification.
  * - Dry-run by default: real execution requires `--execute` + `OPS_EXECUTE=1` + `OPS_CONFIRM=YES`
  *   (and `OPS_CONFIRM_MAINNET=YES` for mainnet).
@@ -17,15 +16,13 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createD1HttpClient, createSqliteFileD1 } from './d1-http-client.mjs';
 import { TonCenterClient } from './toncenter.mjs';
-import { D1PromoStore } from './d1-promo-store.mjs';
 import { D1PromoBudgetLedger } from './promo-budget.mjs';
-import { resolvePredictionConfig } from './prediction-config.mjs';
 import { D1IdentityStore } from './auth.mjs';
-import { D1SocialStore, D1PredictionEngine, D1PresaleStore } from './d1-growth-store.mjs';
+import { D1SocialStore, D1PresaleStore } from './d1-growth-store.mjs';
 import { D1ChestEngine } from './d1-chest-store.mjs';
+import { D1QuestCardEngine } from './d1-quest-card-store.mjs';
 import { TelegramBroadcaster, D1BroadcastLog } from './tg-broadcaster.mjs';
 import { PresalePayoutRunner } from './presale-runner.mjs';
-import { PromoPayoutRunner } from './promo-runner.mjs';
 import { createActonPromoBroadcaster, createActonGramRefundBroadcaster } from './acton-broadcaster.mjs';
 import { addressKey, parseTonAddress } from './ton-address.mjs';
 
@@ -33,7 +30,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
  * 校验守护进程启动配置（fail-closed）：
- * - 强制要求推广与预售热钱包地址、签名钱包名称严格独立，严禁混用；
+ * - 仅运行宝箱商城，防止过渡配置误用历史推广热钱包；
  * - 真实执行强制校验多道确认门禁。
  */
 export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
@@ -65,11 +62,8 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
 
   const promoAddr = String(env.A9_PROMO_HOT_WALLET_ADDRESS || '').trim() || null;
   const presaleAddr = String(env.A9_PRESALE_HOT_WALLET_ADDRESS || '').trim() || null;
-  if (!promoAddr && !presaleAddr) {
-    throw new Error('At least one of A9_PROMO_HOT_WALLET_ADDRESS or A9_PRESALE_HOT_WALLET_ADDRESS must be configured');
-  }
-  if (promoAddr) assertDaemonAddr('A9_PROMO_HOT_WALLET_ADDRESS', promoAddr);
-  if (presaleAddr) assertDaemonAddr('A9_PRESALE_HOT_WALLET_ADDRESS', presaleAddr);
+  if (!presaleAddr) throw new Error('A9_PRESALE_HOT_WALLET_ADDRESS is required');
+  assertDaemonAddr('A9_PRESALE_HOT_WALLET_ADDRESS', presaleAddr);
   if (promoAddr && presaleAddr && addressKey(promoAddr) === addressKey(presaleAddr)) {
     throw new Error('Hot wallet isolation violated: A9_PRESALE_HOT_WALLET_ADDRESS must be distinct from A9_PROMO_HOT_WALLET_ADDRESS');
   }
@@ -90,9 +84,6 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
     if (!String(env.A9_JETTON_MASTER_ADDRESS || '').trim()) {
       throw new Error('A9_JETTON_MASTER_ADDRESS is required in live execute mode');
     }
-    if (promoAddr && !promoWalletName) {
-      throw new Error('A9_PROMO_HOT_WALLET_NAME is required when promo hot wallet is enabled in execute mode');
-    }
     if (presaleAddr && !presaleWalletName) {
       throw new Error('A9_PRESALE_HOT_WALLET_NAME is required when presale hot wallet is enabled in execute mode');
     }
@@ -104,9 +95,7 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
   return {
     network,
     executeLive,
-    promoAddr,
     presaleAddr,
-    promoWalletName,
     presaleWalletName,
     jettonMasterAddress: String(env.A9_JETTON_MASTER_ADDRESS || '').trim() || null,
     protocolVersion: (() => {
@@ -145,7 +134,6 @@ export function createPayoutDaemon({
   env = process.env,
   executeFlag = false,
   tonCenter = null,
-  promoBroadcaster = null,
   presaleA9Broadcaster = null,
   presaleRefundBroadcaster = null,
   payoutVerifier = null,
@@ -168,20 +156,13 @@ export function createPayoutDaemon({
   });
 
   const budgetLedger = new D1PromoBudgetLedger({ db: ledger });
-  const promoEngine = cfg.promoAddr
-    ? new D1PromoStore({
-        db: ledger,
-        hotWalletAddress: cfg.promoAddr,
-        userFeeNano: env.A9_PROMO_USER_FEE_NANO || '60000000',
-        transferGasNano: env.A9_PROMO_TRANSFER_GAS_NANO || '50000000',
-      })
-    : null;
-  const canPromoteRebind = promoEngine && typeof promoEngine.hasPendingClaim === 'function'
-    ? async ({ fromWalletAddress, nowSec: checkNow }) => !(await promoEngine.hasPendingClaim(fromWalletAddress, checkNow))
-    : null;
-  const identityStore = new D1IdentityStore({ db: ledger, promoEngine, canPromoteRebind, strictAtomicRebind: true });
+  const identityStore = new D1IdentityStore({ db: ledger, strictAtomicRebind: true });
   const socialStore = new D1SocialStore({ db: ledger });
-  const chestEngine = new D1ChestEngine({ db: ledger, budgetLedger });
+  const questCardEngine = new D1QuestCardEngine({
+    db: ledger,
+    teamWalletAddress: env.A9_TEAM_WALLET_ADDRESS || undefined,
+  });
+  const chestEngine = new D1ChestEngine({ db: ledger, budgetLedger, questCardEngine });
   const broadcaster = new TelegramBroadcaster({
     enabled: env.A9_BROADCAST_ENABLED === '1',
     botToken: env.A9_BOT_TOKEN || '',
@@ -195,49 +176,25 @@ export function createPayoutDaemon({
     dedupLog: new D1BroadcastLog({ db: ledger }),
   });
 
-  const predCfg = resolvePredictionConfig(env);
-  const predictionEngine = new D1PredictionEngine({
+  const presaleEngine = new D1PresaleStore({
     db: ledger,
-    defaultPoolA9Raw: predCfg.defaultPoolA9RawStr,
-    firstLossBonusRaw: predCfg.firstLossBonusRaw,
-    firstLossCapRaw: predCfg.firstLossCapRaw,
+    hotWalletAddress: cfg.presaleAddr,
+    rateA9PerTon: BigInt(env.A9_PRESALE_RATE_A9_PER_TON || '2002'),
+    minOrderTon: BigInt(env.A9_PRESALE_MIN_ORDER_TON || '5'),
+    maxOrderTon: BigInt(env.A9_PRESALE_MAX_ORDER_TON || '500'),
+    open: env.A9_PRESALE_OPEN === '1',
+    deliveryFeeNano: env.A9_PRESALE_DELIVERY_FEE_NANO || undefined,
+    refundFeeNano: env.A9_PRESALE_REFUND_FEE_NANO || undefined,
+    userFaultFeeNano: env.A9_PRESALE_USER_FAULT_FEE_NANO || null,
+    socialStore,
+    identityStore,
+    chestEngine,
+    questCardEngine,
     budgetLedger,
+    broadcaster,
   });
 
-  const presaleEngine = cfg.presaleAddr
-    ? new D1PresaleStore({
-        db: ledger,
-        hotWalletAddress: cfg.presaleAddr,
-        rateA9PerTon: BigInt(env.A9_PRESALE_RATE_A9_PER_TON || '2002'),
-        minOrderTon: BigInt(env.A9_PRESALE_MIN_ORDER_TON || '5'),
-        maxOrderTon: BigInt(env.A9_PRESALE_MAX_ORDER_TON || '500'),
-        open: env.A9_PRESALE_OPEN === '1',
-        deliveryFeeNano: env.A9_PRESALE_DELIVERY_FEE_NANO || undefined,
-        refundFeeNano: env.A9_PRESALE_REFUND_FEE_NANO || undefined,
-        userFaultFeeNano: env.A9_PRESALE_USER_FAULT_FEE_NANO || null,
-        promoEngine,
-        socialStore,
-        identityStore,
-        predictionEngine,
-        chestEngine,
-        budgetLedger,
-        broadcaster,
-      })
-    : null;
-
   const projectRoot = resolve(__dirname, `../../${cfg.protocolVersion}`);
-  const resolvedPromoBc = promoBroadcaster || (cfg.executeLive && cfg.promoAddr
-    ? createActonPromoBroadcaster({
-        network: cfg.network,
-        hotWalletName: cfg.promoWalletName,
-        expectedHotWalletAddress: cfg.promoAddr,
-        jettonMasterAddress: cfg.jettonMasterAddress,
-        transferGasNano: env.A9_PROMO_TRANSFER_GAS_NANO || '50000000',
-        projectRoot,
-        baseEnv: env,
-      })
-    : null);
-
   const resolvedPresaleA9Bc = presaleA9Broadcaster || (cfg.executeLive && cfg.presaleAddr
     ? createActonPromoBroadcaster({
         network: cfg.network,
@@ -260,29 +217,15 @@ export function createPayoutDaemon({
       })
     : null);
 
-  const promoRunner = promoEngine
-    ? new PromoPayoutRunner({
-        engine: promoEngine,
-        tonCenter: tc,
-        broadcaster: resolvedPromoBc,
-        payoutVerifier: payoutVerifier || ((p) => tc.verifyOutboundPayout(cfg.promoAddr, p, { jettonMasterAddress: cfg.jettonMasterAddress })),
-        execute: cfg.executeLive && Boolean(resolvedPromoBc),
-        logger,
-      })
-    : null;
-
-  const presaleRunner = presaleEngine
-    ? new PresalePayoutRunner({
-        engine: presaleEngine,
-        tonCenter: tc,
-        a9Broadcaster: resolvedPresaleA9Bc,
-        tonRefundBroadcaster: resolvedRefundBc,
-        payoutVerifier: payoutVerifier || ((p) => tc.verifyOutboundPayout(cfg.presaleAddr, p, { jettonMasterAddress: cfg.jettonMasterAddress })),
-        promoEngine,
-        execute: cfg.executeLive && Boolean(resolvedPresaleA9Bc),
-        logger,
-      })
-    : null;
+  const presaleRunner = new PresalePayoutRunner({
+    engine: presaleEngine,
+    tonCenter: tc,
+    a9Broadcaster: resolvedPresaleA9Bc,
+    tonRefundBroadcaster: resolvedRefundBc,
+    payoutVerifier: payoutVerifier || ((p) => tc.verifyOutboundPayout(cfg.presaleAddr, p, { jettonMasterAddress: cfg.jettonMasterAddress })),
+    execute: cfg.executeLive && Boolean(resolvedPresaleA9Bc),
+    logger,
+  });
 
   const state = {
     startedAt: Math.floor(Date.now() / 1000),
@@ -301,7 +244,6 @@ export function createPayoutDaemon({
 
     const minGramNano = BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000'); // 0.10 GRAM gas floor
     const minPresaleA9Raw = BigInt(env.A9_PRESALE_MIN_A9_RAW || '2500000000000'); // 2,500 A9 (1 Bronze max payout)
-    const minPromoA9Raw = BigInt(env.A9_PROMO_MIN_A9_RAW || '200000000000'); // 200 A9 floor
 
     const sumBigInt = (rows, col) => {
       let acc = 0n;
@@ -433,110 +375,36 @@ export function createPayoutDaemon({
       }
     }
 
-    if (cfg.promoAddr) {
-      try {
-        let reservedA9 = 0n;
-        let confirmedPromoRows = [];
-        try {
-          // 一笔责任只算一次：claimable_raw 已包含 PENDING_FEE 待付费领取，不重复叠加 PENDING_FEE；
-          // 叠加未终局 promo_payouts、已扣余额但尚未生成 payout 的 FEE_CONFIRMED/PAYOUT_SENT 领取，以及商城订单已预留未入账的 6% 返佣。
-          const bRows = (await ledger.prepare("SELECT claimable_raw FROM promo_balances WHERE claimable_raw != '0'").all())?.results || [];
-          reservedA9 += sumBigInt(bRows, 'claimable_raw');
-          const pRows = (await ledger.prepare("SELECT payout_id, amount_raw AS amount, status, tx_hash, updated_at FROM promo_payouts WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW', 'CONFIRMED')").all())?.results || [];
-          for (const r of pRows) {
-            if (r.status === 'CONFIRMED') {
-              confirmedPromoRows.push(r);
-              continue;
-            }
-            const amt = /^\d+$/.test(String(r.amount || '')) ? BigInt(r.amount) : 0n;
-            reservedA9 += amt;
-          }
-          const cRows = (await ledger.prepare("SELECT c.amount_raw FROM promo_claims c LEFT JOIN promo_payouts p ON p.claim_id = c.claim_id WHERE c.status IN ('FEE_CONFIRMED', 'PAYOUT_SENT') AND p.claim_id IS NULL").all())?.results || [];
-          reservedA9 += sumBigInt(cRows, 'amount_raw');
-          try {
-            const rRows = (await ledger.prepare("SELECT reserved_referral_raw FROM presale_order_reservations WHERE referral_status = 'RESERVED'").all())?.results || [];
-            reservedA9 += sumBigInt(rRows, 'reserved_referral_raw');
-            const rcRows = (await ledger.prepare("SELECT rc.amount_raw FROM presale_referral_credits rc WHERE rc.status IN ('PENDING', 'CREDITING', 'NEEDS_REVIEW') AND NOT EXISTS (SELECT 1 FROM presale_order_reservations r WHERE r.order_id = rc.order_id AND r.referral_status = 'RESERVED')").all())?.results || [];
-            reservedA9 += sumBigInt(rcRows, 'amount_raw');
-          } catch (resErr) {
-            if (!/no such table/i.test(String(resErr?.message || resErr))) throw resErr;
-          }
-        } catch (dbErr) {
-          if (!/no such table/i.test(String(dbErr?.message || dbErr))) throw dbErr;
-        }
-        const gramNano = await tc.fetchAccountBalanceNano(cfg.promoAddr);
-        const { a9Raw, jettonWallet, walletLt, uncovered } = await readInventoryState(cfg.promoAddr, prevInv?.promo, confirmedPromoRows);
-        reservedA9 += uncovered;
-        const a9AvailableRaw = a9Raw > reservedA9 ? a9Raw - reservedA9 : 0n;
-        const ok = gramNano >= minGramNano && a9AvailableRaw >= minPromoA9Raw;
-        inventory.promo = {
-          ok,
-          network: cfg.network,
-          jettonMaster: cfg.jettonMasterAddress,
-          walletAddress: cfg.promoAddr,
-          fetchedAt: nowSec,
-          ...(walletLt ? { jettonWallet, walletLt } : {}),
-          gramNano: gramNano.toString(),
-          gramAvailableNano: gramNano.toString(),
-          a9Raw: a9Raw.toString(),
-          a9AvailableRaw: a9AvailableRaw.toString(),
-          reservedA9Raw: reservedA9.toString(),
-          reason: ok ? null : (gramNano < minGramNano ? 'LOW_GRAM_GAS' : 'LOW_A9_INVENTORY'),
-        };
-      } catch (e) {
-        inventory.promo = { ...stableState(prevInv?.promo), ok: false, fetchedAt: nowSec, reason: e?.message || 'INVENTORY_PROBE_FAILED' };
-      }
-    }
-
     return inventory;
   }
 
   async function runOnce(nowSec = Math.floor(Date.now() / 1000)) {
-    const out = { nowSec, executeLive: cfg.executeLive, presale: null, promo: null, inventory: null, errors: [] };
-    if (presaleRunner) {
-      try {
-        out.presale = await presaleRunner.tick(nowSec);
-      } catch (e) {
-        const msg = e?.message || String(e);
-        out.errors.push(`presale: ${msg}`);
-        logger.error('[payout-daemon] presale tick error:', msg);
-      }
+    const out = { nowSec, executeLive: cfg.executeLive, presale: null, inventory: null, errors: [] };
+    try {
+      out.presale = await presaleRunner.tick(nowSec);
+    } catch (e) {
+      const msg = e?.message || String(e);
+      out.errors.push(`presale: ${msg}`);
+      logger.error('[payout-daemon] presale tick error:', msg);
     }
-    if (promoRunner) {
-      try {
-        out.promo = await promoRunner.tick(nowSec);
-      } catch (e) {
-        const msg = e?.message || String(e);
-        out.errors.push(`promo: ${msg}`);
-        logger.error('[payout-daemon] promo tick error:', msg);
-      }
-    }
-    const presaleErrors = (out.presale?.errors?.length || 0) + (out.presale ? 0 : (presaleRunner ? 1 : 0));
-    const promoErrors = (out.promo?.errors?.length || 0) + (out.promo ? 0 : (promoRunner ? 1 : 0));
-    const allSkipped = Boolean(
-      (!presaleRunner || out.presale?.skipped === true)
-      && (!promoRunner || out.promo?.skipped === true)
-      && (presaleRunner || promoRunner),
-    );
-    if (!allSkipped) {
+    const presaleErrors = out.presale?.errors?.length || (out.presale ? 0 : 1);
+    const skipped = out.presale?.skipped === true;
+    if (!skipped) {
       out.inventory = await probeHotWalletInventory(nowSec);
       if (out.inventory?.presale && out.inventory.presale.ok === false) {
         out.errors.push(`presale_inventory: ${out.inventory.presale.reason}`);
       }
-      if (out.inventory?.promo && out.inventory.promo.ok === false) {
-        out.errors.push(`promo_inventory: ${out.inventory.promo.reason}`);
-      }
     }
-    const totalErrors = out.errors.length + presaleErrors + promoErrors;
+    const totalErrors = out.errors.length + presaleErrors;
     state.lastTickAt = nowSec;
     state.ticks += 1;
     state.lastSummary = out;
     state.lastError = out.errors.length
       ? out.errors.join(' | ')
-      : (totalErrors > 0 ? `runner errors (presale=${presaleErrors}, promo=${promoErrors})` : null);
+      : (totalErrors > 0 ? `runner errors (presale=${presaleErrors})` : null);
 
-    // P1-2 防伪造健康心跳：若所有 runner 均处于 skipped（上轮卡死重入），绝不刷新心跳时间戳
-    if (!allSkipped) {
+    // P1-2 防伪造健康心跳：若商城 runner 处于 skipped（上轮卡死重入），绝不刷新心跳时间戳
+    if (!skipped) {
       await recordRunnerHeartbeat(ledger, {
         runnerId: cfg.runnerId,
         role: 'payout_daemon',
@@ -546,7 +414,6 @@ export function createPayoutDaemon({
           status: totalErrors === 0 ? 'ok' : 'degraded',
           executeLive: cfg.executeLive,
           presaleErrors,
-          promoErrors,
           lastError: state.lastError,
           ...(out.inventory ? { inventory: out.inventory } : {}),
         },
@@ -558,9 +425,7 @@ export function createPayoutDaemon({
   return {
     config: cfg,
     ledger,
-    promoEngine,
     presaleEngine,
-    promoRunner,
     presaleRunner,
     state,
     runOnce,

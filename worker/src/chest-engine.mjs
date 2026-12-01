@@ -20,6 +20,11 @@
 import { addressKey } from './ton-address.mjs';
 import { randomHex } from './auth.mjs';
 import { utcDayFromSec } from './growth-engine.mjs';
+import {
+  FREE_CHEST_CARD_REWARDS,
+  CAPTAIN_FOUNDING_CARD_REWARDS,
+  computeWarmupChestCards,
+} from './quest-card-engine.mjs';
 
 export const A9_RAW = 1_000_000_000n;
 export const TON_NANO = 1_000_000_000n;
@@ -449,8 +454,9 @@ export function formatChestRecord(c) {
 }
 
 export class ChestEngine {
-  constructor({ budgetLedger = null } = {}) {
+  constructor({ budgetLedger = null, questCardEngine = null } = {}) {
     this.budgetLedger = budgetLedger;
+    this.questCardEngine = questCardEngine;
     this.chests = new Map(); // chestId -> record
     this.assists = [];       // { chestId, ownerUserId, helperUserId, helperWalletKey, assistDay, boostDeltaRaw, createdAt }
     this.captainBonuses = new Map(); // teamId -> record
@@ -750,7 +756,9 @@ export class ChestEngine {
       teamTgMemberCount = 0,
       promoEngine = null,
       predictionEngine = null,
+      questCardEngine = this.questCardEngine,
       budgetLedger = this.budgetLedger,
+      warmupConfig = null,
       randomFn = null,
     },
     nowSec = Math.floor(Date.now() / 1000),
@@ -771,6 +779,7 @@ export class ChestEngine {
     let critTier = null;
     let isCrit = false;
     let budgetCapped = false;
+    let issuedCards = [];
 
     if (chest.source === 'SHOP_BOOST') {
       if (!walletAddress) {
@@ -785,9 +794,23 @@ export class ChestEngine {
       if (chest.currentAssists < chest.requiredAssists) {
         throw new ChestError('ASSISTS_UNMET', `还需 ${chest.requiredAssists - chest.currentAssists} 位已绑活跃钱包的预热好友方可开启`);
       }
-      rewardRaw = BigInt(chest.baseA9Raw || '0') + BigInt(chest.boostA9Raw || '0');
-      destination = 'PENDING_VAULT';
-      budgetBucket = 'warmup';
+      if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
+        const cardSpecs = computeWarmupChestCards(chest.currentAssists, warmupConfig || { minInvites: chest.requiredAssists });
+        const res = await questCardEngine.issuePromoCards({
+          channel: 'WARMUP_CHEST',
+          sourceRef: chest.chestId,
+          recipientUserId: uid,
+          walletAddress,
+          cards: cardSpecs,
+        }, nowSec);
+        issuedCards = res.cards || [];
+        destination = 'QUEST_CARDS';
+        rewardRaw = 0n;
+      } else {
+        rewardRaw = BigInt(chest.baseA9Raw || '0') + BigInt(chest.boostA9Raw || '0');
+        destination = 'PENDING_VAULT';
+        budgetBucket = 'warmup';
+      }
     } else {
       const spec = findFreeChestSpec(chest.tier, chest.slotIndex);
       if (!spec) throw new ChestError('BAD_STATE', '未知的免费宝箱档位');
@@ -800,16 +823,30 @@ export class ChestEngine {
       if (Number(teamTgMemberCount || 0) < Number(spec.minTgMembers)) {
         throw new ChestError('TG_GROUP_UNMET', `该档位需绑定真实核验 TG 群且群人数不少于 ${spec.minTgMembers} 人`);
       }
-      rewardRaw = BigInt(chest.baseA9Raw || '0');
-      destination = spec.goesToPendingVault ? 'PENDING_VAULT' : 'PROMO_BALANCE';
-      budgetBucket = 'free_chest_captain';
-      if (destination === 'PROMO_BALANCE' && rewardRaw > 0n && !walletAddress) {
-        throw new ChestError('WALLET_REQUIRED', '领取该档位宝箱奖励需绑定钱包地址');
-      }
       nextSpec = nextFreeChestSpec(chest.tier, chest.slotIndex);
+      if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
+        const cardSpecs = FREE_CHEST_CARD_REWARDS[chest.tier] || [];
+        const res = await questCardEngine.issuePromoCards({
+          channel: 'FREE_CHEST',
+          sourceRef: chest.chestId,
+          recipientUserId: uid,
+          walletAddress,
+          cards: cardSpecs,
+        }, nowSec);
+        issuedCards = res.cards || [];
+        destination = 'QUEST_CARDS';
+        rewardRaw = 0n;
+      } else {
+        rewardRaw = BigInt(chest.baseA9Raw || '0');
+        destination = spec.goesToPendingVault ? 'PENDING_VAULT' : 'PROMO_BALANCE';
+        budgetBucket = 'free_chest_captain';
+        if (destination === 'PROMO_BALANCE' && rewardRaw > 0n && !walletAddress) {
+          throw new ChestError('WALLET_REQUIRED', '领取该档位宝箱奖励需绑定钱包地址');
+        }
+      }
     }
 
-    if (rewardRaw > 0n && budgetLedger && typeof budgetLedger.reserve === 'function') {
+    if (destination !== 'QUEST_CARDS' && rewardRaw > 0n && budgetLedger && typeof budgetLedger.reserve === 'function') {
       try {
         await budgetLedger.reserve(budgetBucket, rewardRaw, nowSec);
       } catch (e) {
@@ -841,7 +878,7 @@ export class ChestEngine {
           budgetLedger,
         });
       }
-    } else if (rewardRaw > 0n && promoEngine && walletAddress && typeof promoEngine.creditReward === 'function') {
+    } else if (destination === 'PROMO_BALANCE' && rewardRaw > 0n && promoEngine && walletAddress && typeof promoEngine.creditReward === 'function') {
       await promoEngine.creditReward(walletAddress, rewardRaw, nowSec);
     }
 
@@ -865,6 +902,7 @@ export class ChestEngine {
     return {
       chest: formatChestRecord(chest),
       rewardA9Raw: rewardRaw.toString(),
+      issuedCards,
       destination,
       nextUnlocked,
       critTier,
@@ -969,6 +1007,7 @@ export class ChestEngine {
       tgMemberCount,
       teamMemberCount = null,
       predictionEngine = null,
+      questCardEngine = this.questCardEngine,
       budgetLedger = this.budgetLedger,
     },
     nowSec = Math.floor(Date.now() / 1000),
@@ -978,10 +1017,10 @@ export class ChestEngine {
     const chatId = tgChatId ? String(tgChatId).trim() : null;
     const count = Number(tgMemberCount || 0);
     if (!tId || !cUid || count < CAPTAIN_MIN_TG_MEMBERS) {
-      return { granted: false, reason: 'BELOW_MIN_MEMBERS', amountRaw: '0' };
+      return { granted: false, reason: 'BELOW_MIN_MEMBERS', amountRaw: '0', issuedCards: [] };
     }
     if (teamMemberCount !== null && teamMemberCount !== undefined && Number(teamMemberCount) < CAPTAIN_MIN_TEAM_MEMBERS) {
-      return { granted: false, reason: 'BELOW_MIN_TEAM_MEMBERS', amountRaw: '0' };
+      return { granted: false, reason: 'BELOW_MIN_TEAM_MEMBERS', amountRaw: '0', issuedCards: [] };
     }
     const walletKey = addressKey(captainWallet || cUid);
     if (
@@ -990,7 +1029,31 @@ export class ChestEngine {
       this.captainBonusWallets.has(walletKey) ||
       (chatId && this.captainBonusChatIds.has(chatId))
     ) {
-      return { granted: false, reason: 'ALREADY_GRANTED', amountRaw: '0' };
+      return { granted: false, reason: 'ALREADY_GRANTED', amountRaw: '0', issuedCards: [] };
+    }
+    if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
+      const minted = await questCardEngine.issuePromoCards({
+        channel: 'CAPTAIN_FOUNDING',
+        sourceRef: tId,
+        recipientUserId: cUid,
+        walletAddress: captainWallet || null,
+        cards: CAPTAIN_FOUNDING_CARD_REWARDS,
+      }, nowSec);
+      const rec = {
+        teamId: tId,
+        captainUserId: cUid,
+        captainWalletKey: walletKey,
+        tgChatId: chatId,
+        tgMemberCount: count,
+        amountRaw: '0',
+        status: 'CREDITED_CARDS',
+        createdAt: nowSec,
+      };
+      this.captainBonuses.set(tId, rec);
+      this.captainBonusUsers.add(cUid);
+      this.captainBonusWallets.add(walletKey);
+      if (chatId) this.captainBonusChatIds.add(chatId);
+      return { granted: true, amountRaw: '0', destination: 'QUEST_CARDS', issuedCards: minted.cards || [], bonus: rec };
     }
     if (budgetLedger && typeof budgetLedger.reserve === 'function') {
       await budgetLedger.reserve('free_chest_captain', CAPTAIN_FOUNDING_BONUS_RAW, nowSec);
@@ -1018,7 +1081,7 @@ export class ChestEngine {
         budgetLedger,
       });
     }
-    return { granted: true, amountRaw: rec.amountRaw, bonus: rec };
+    return { granted: true, amountRaw: rec.amountRaw, issuedCards: [], bonus: rec };
   }
 
   /** 只读查询队长 5,000 A9 创世金库真实发放状态（内存态单源真值）。 */
