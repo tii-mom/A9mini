@@ -4353,9 +4353,60 @@ html[data-kb-open="true"] .app-tabbar {
 #q-tickets-card .q-tk-actions { flex-wrap: wrap; }
 #q-tickets-card [data-q-tk-claim] { flex: 1 1 100%; white-space: normal; height: auto; min-height: 44px; }
 #q-tickets-card [data-q-tk-poster] { white-space: normal; }
-.q-team-invite-view > :not(.q-team-hero):not(.q-invite-details) { display: none; }
+.q-team-invite-view > :not(.q-team-hero):not(.q-team-invite-panel):not(.q-invite-details) { display: none; }
 .q-team-invite-view .q-team-rebates { display: none; }
 .q-invite-details code { display: block; padding: 12px; overflow-wrap: anywhere; background: var(--q-surface-2); border-radius: var(--q-r-sm); }
+
+/* Page hierarchy shared by the website and Telegram app. */
+.q-stage-workspace { display: flex; flex-direction: column; gap: 16px; }
+.q-stage-side { display: contents; }
+.q-stage-action-card { order: 0; }
+.q-stage-main { order: 1; min-width: 0; }
+.q-stage-side > #q-pool-card { order: 2; }
+#quest-stage-view[data-stage="charge"] .q-stage-main,
+#quest-stage-view[data-stage="settling"] .q-stage-main { order: -1; }
+.q-stage-main > .q-card + .q-card { margin-top: 16px; }
+.q-stage-action-card .q-hero-divider { display: none; }
+.q-stage-action-card .q-hero-dcell small,
+.q-stage-action-card .q-hero-dcell b,
+.q-stage-action-card .q-hero-dsub { color: var(--q-ink); }
+.q-stage-action-card .q-hero-ctas { margin-top: 12px; }
+.q-stage-action-card .q-btn-white { color: #FFFFFF; background: var(--q-red); }
+.q-stage-action-card .q-hero-finish-meter { background: var(--q-surface-2); color: var(--q-ink); border-color: var(--q-line); }
+.q-stage-action-card .q-fm-title,
+.q-stage-action-card .q-fm-note { color: var(--q-ink); }
+#quest-stage-view > .q-hero { padding: 18px; }
+#quest-stage-view > .q-hero .q-hero-divider,
+#quest-stage-view > .q-hero .q-track,
+#quest-stage-view > .q-hero .q-track-labels { display: none; }
+#quest-stage-view > .q-hero .q-hero-count { font-size: 36px; margin-block: 6px; }
+#quest-stage-view > .q-hero .q-risk-line { font-size: 12px; line-height: 1.5; margin-block: 8px; }
+.q-how-to { font-size: 13px; }
+.q-how-to summary { cursor: pointer; padding-block: 8px; font-weight: 800; }
+.q-how-to .q-simple-flow { margin-top: 8px; }
+.q-vault-overview { padding: 18px; }
+.q-vault-overview .q-vault-lcd { margin-block: 10px; padding: 12px; }
+.q-vault-overview .q-v-strip { margin-block: 8px; }
+.q-vault-overview [data-vault-bucket="claimable"] { display: none; }
+.q-vault-overview .q-v-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.q-vault-overview .q-hero-ctas { margin-top: 10px; }
+.q-legacy-details > summary { font-size: 14px; font-weight: 800; cursor: pointer; padding-block: 6px; }
+.q-legacy-details > .q-card-h { margin-top: 12px; }
+.q-team-invite-panel h3 { margin: 0 0 12px; }
+.q-team-invite-panel .q-team-rebates { color: var(--q-ink); margin-bottom: 14px; }
+.q-team-invite-panel .q-team-rebates > div { background: var(--q-surface-2); border-color: var(--q-line); }
+.q-team-invite-panel .q-team-rebates dd,
+.q-team-invite-panel .q-team-rebates dt { color: var(--q-ink); }
+.q-team-invite-panel .q-btn-white { background: var(--q-red); color: #FFFFFF; }
+.q-team-invite-panel .q-btn-glass { background: var(--q-surface); color: var(--q-ink); border-color: var(--q-stroke); }
+.q-team-invite-panel .q-team-invite-note { color: var(--q-ink-2); }
+.q-team-invite-panel #q-generate-squad-poster { margin-top: 10px; }
+.q-team-hero { padding: 18px; }
+.q-team-hero .q-hero-count { margin-bottom: 0; }
+.q-team-legacy { font-size: 12px; }
+.q-team-legacy summary { cursor: pointer; }
+.q-team-legacy b { display: block; margin-top: 8px; }
+.qc-order-time { display: block; margin-top: 4px; color: var(--q-ink-2); }
 
 @media (min-width: 960px) {
   html[data-surface="browser"] .quest-shell-active .tma-shell {
@@ -4378,14 +4429,11 @@ html[data-kb-open="true"] .app-tabbar {
   html[data-surface="browser"] .app-tabbar .tab-lbl { font-size: 15px; }
   html[data-surface="browser"] .route-view-host > .q-view { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 20px; }
   html[data-surface="browser"] .route-view-host > .q-view > * { min-width: 0; margin-block: 0; }
-  html[data-surface="browser"] #quest-stage-view,
   html[data-surface="browser"] #quest-vault-view,
   html[data-surface="browser"] #quest-team-view { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  html[data-surface="browser"] #quest-stage-view > .q-hero { grid-column: 1; grid-row: 1 / span 2; }
-  html[data-surface="browser"] #q-pool-card { grid-column: 2; grid-row: 1; }
-  html[data-surface="browser"] #quest-stage-view > .q-steps3 { grid-column: 2; grid-row: 2; }
-  html[data-surface="browser"] #quest-stage-view > :not(.q-hero):not(#q-pool-card):not(.q-steps3),
+  html[data-surface="browser"] #quest-stage-view > *,
   html[data-surface="browser"] #quest-vault-view > .q-hero,
+  html[data-surface="browser"] #quest-vault-view > details,
   html[data-surface="browser"] #quest-team-view > .q-hero,
   html[data-surface="browser"] #quest-team-view > .q-sec-t,
   html[data-surface="browser"] #quest-team-view > details { grid-column: 1 / -1; }
@@ -4394,6 +4442,64 @@ html[data-kb-open="true"] .app-tabbar {
   html[data-surface="browser"] .qc-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   html[data-surface="browser"] body.quest-shell-active .modal-root { align-items: center; padding: 32px; }
   html[data-surface="browser"] body.quest-shell-active .modal-sheet { max-width: 520px; }
+  html[data-surface="browser"] body.quest-shell-active .modal-sheet.q-sheet-wide { width: min(100%, 840px); max-width: 840px; }
+  html[data-surface="browser"] .q-purchase-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
+  html[data-surface="browser"] .q-purchase-bill .q-kv { padding-block: 14px; }
+  html[data-surface="browser"] .q-sheet-wide .qc-fuse-confirm-v2 { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 16px 24px; align-items: start; }
+  html[data-surface="browser"] .q-sheet-wide .qc-fuse-confirm-head { grid-column: 1; grid-row: 1 / span 3; }
+  html[data-surface="browser"] .q-sheet-wide .qc-fuse-io-grid,
+  html[data-surface="browser"] .q-sheet-wide .qc-fuse-quota-note,
+  html[data-surface="browser"] .q-sheet-wide .qc-fee-list { grid-column: 2; }
+  html[data-surface="browser"] .q-sheet-wide .q-stake-pane:has(#qc-stake-slots-host) { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); align-items: start; gap: 16px; }
+  html[data-surface="browser"] .q-sheet-wide #qc-stake-slots-host { grid-column: 1; grid-row: 2 / span 4; }
+  html[data-surface="browser"] .q-sheet-wide #q-stake-phase-notice { grid-column: 1 / -1; }
+  html[data-surface="browser"] .q-sheet-wide .q-stake-card-presets,
+  html[data-surface="browser"] .q-sheet-wide .q-amt-summary,
+  html[data-surface="browser"] .q-sheet-wide #q-stake-avail { grid-column: 2; }
+  html[data-surface="browser"] .q-sheet-wide .q-stake-pane[hidden] { display: none; }
+  html[data-surface="browser"] .q-stage-workspace { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); align-items: start; gap: 20px; }
+  html[data-surface="browser"] .q-stage-main { grid-column: 1; grid-row: 1; }
+  html[data-surface="browser"] .q-stage-side { display: flex; flex-direction: column; gap: 20px; grid-column: 2; grid-row: 1; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, .65fr); gap: 8px 24px; padding: 20px 24px; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-top { grid-column: 1; margin: 0; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-count { grid-column: 2; grid-row: 1 / span 2; align-self: center; text-align: right; font-size: 40px; padding-right: 48px; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-slogan { grid-column: 1; grid-row: 2; margin: 0; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-phase-copy { grid-column: 1; grid-row: 3; margin: 0; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-sub { grid-column: 2; grid-row: 3; text-align: right; margin: 0; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-risk-line { grid-column: 1; grid-row: 4; margin: 0; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to { grid-column: 2; grid-row: 4; text-align: right; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-budget { grid-column: 1; grid-row: 5; margin: 0; padding-block: 10px; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-datarow { grid-column: 2; grid-row: 5; }
+  html[data-surface="browser"] .q-race-chart-canvas { height: clamp(300px, 23vw, 360px); aspect-ratio: auto; }
+  html[data-surface="browser"] #q-race-card .q-flags { grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 5px; }
+  html[data-surface="browser"] #q-race-card .q-flag { min-width: 0; min-height: 44px; }
+  html[data-surface="browser"] #q-race-card .q-flag small { font-size: 12px; }
+  html[data-surface="browser"] #quest-vault-view { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+  html[data-surface="browser"] #q-tickets-card { grid-column: 1; }
+  html[data-surface="browser"] #q-vault-quest-cards-card { grid-column: 2; }
+  html[data-surface="browser"] .q-vault-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 12px 24px; }
+  html[data-surface="browser"] .q-vault-overview .q-hero-top { grid-column: 1 / -1; margin: 0; }
+  html[data-surface="browser"] .q-vault-overview .q-hero-ctas { grid-column: 1 / -1; }
+  html[data-surface="browser"] #q-chest-mall-body { display: grid; gap: 20px; }
+  html[data-surface="browser"] .q-mall-hero { padding: 20px; }
+  html[data-surface="browser"] .qc-forge-targets { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  html[data-surface="browser"] .qc-forge-workbench { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px 24px; align-items: start; }
+  html[data-surface="browser"] .qc-forge-workbench > .q-btn-row { grid-column: 1 / -1; }
+  html[data-surface="browser"] .qc-forge-stage { grid-column: 1; grid-row: 2 / span 3; min-height: 280px; }
+  html[data-surface="browser"] .qc-forge-mat-box,
+  html[data-surface="browser"] .qc-forge-fees,
+  html[data-surface="browser"] .qc-forge-cta { grid-column: 2; }
+  html[data-surface="browser"] .qc-vault-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; }
+  html[data-surface="browser"] .qc-order-row { grid-template-columns: minmax(0, 1fr) minmax(180px, .45fr); }
+  html[data-surface="browser"] .qc-order-right { display: flex; align-items: center; justify-content: flex-end; gap: 24px; }
+  html[data-surface="browser"] #quest-team-view { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+  html[data-surface="browser"] #q-team-invite-panel { grid-column: 2; grid-row: 2; }
+  html[data-surface="browser"] #q-captain-tg-card { grid-column: 1; grid-row: 2; }
+  html[data-surface="browser"] #q-free-ladder-card { grid-column: 1; grid-row: 3; }
+  html[data-surface="browser"] #team-commission-summary { grid-column: 2; grid-row: 3; }
+  html[data-surface="browser"] #q-team-round-report-card { grid-column: 1 / -1; }
+  html[data-surface="browser"] #quest-team-view.q-team-invite-view > * { grid-column: 1 / -1; grid-row: auto; }
+
   html[data-surface="browser"] .tma-shell:has(.app-tabbar.hidden) .app-main { grid-column: 1 / -1; }
 }
 @media (min-width: 1440px) {
@@ -4404,4 +4510,20 @@ html[data-kb-open="true"] .app-tabbar {
   html[data-surface="browser"] .app-tabbar { padding: 8px; }
   html[data-surface="browser"] .app-tabbar .tab-item { flex-direction: column; justify-content: center; gap: 6px; padding: 8px 4px; }
   html[data-surface="browser"] .app-tabbar .tab-lbl { font-size: 12px; }
+}
+
+@media (min-width: 1440px) {
+  html[data-surface="browser"] .qc-card-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 639px) {
+  .qc-forge-stage { padding: 12px; min-height: 0; }
+  .qc-forge-stage .qc-detail-cover { width: 90px; min-width: 0; }
+  .qc-forge-stage .qc-mat-stack { transform: scale(.82); transform-origin: center; }
+}
+
+@media (min-width: 960px) and (max-width: 1439px) {
+  html[data-surface="browser"] .q-stage-side #q-pool-card .q-grid2 { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 359px) {
+  #q-pool-card .q-grid2 { grid-template-columns: minmax(0, 1fr); }
 }

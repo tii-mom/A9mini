@@ -322,6 +322,9 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           </div>` : ''}
           <h2 class="q-hero-count">${escapeHtml(teamName)}</h2>
           ${state.teamError ? `<button type="button" class="q-btn q-btn-white is-blue q-btn-sm" id="q-team-retry">${qIcon('refresh', 15)} ${L('重试同步', 'Retry Sync')}</button>` : ''}
+        </section>
+        <section class="q-card q-team-invite-panel" id="q-team-invite-panel">
+          <h3>${L('邀请与海报', 'Invitations and posters')}</h3>
           <dl class="q-team-rebates">
             <div><dt>${L('好友购箱返佣', 'Chest rebate')}</dt><dd class="q-num">${L('冲关卡', 'Cards')}</dd></div>
             <div><dt>${L('好友通关返佣', 'Pass rebate')}</dt><dd class="q-num">${L('冲关卡', 'Cards')}</dd></div>
@@ -371,10 +374,10 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <a class="q-chip q-chip-green" href="#/rewards" style="text-decoration:none;">${L('查看金库', 'View in Vault')} ›</a>
           </div>
           <div class="q-grid2">
-            <div class="q-stat">
-              <small>${L('历史账目（只读）', 'Historical records (read-only)')}</small>
+            <details class="q-stat q-team-legacy">
+              <summary>${L('历史账目（只读）', 'Historical records (read-only)')}</summary>
               <b class="q-num">${escapeHtml(promoDisplay)}</b>
-            </div>
+            </details>
             <div class="q-stat">
               <small>${L('冲关卡返佣记录', 'Quest Card referral records')}</small>
               <b class="q-num">${refCount === null ? '—' : fmtIntOrDash(refCount)}</b>

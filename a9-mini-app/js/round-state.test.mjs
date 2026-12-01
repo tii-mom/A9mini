@@ -295,3 +295,18 @@ test('5b: 脏 nextState=AWAITING_SETTLE 不覆盖已结算终态；charge 缺结
   assert.equal(deriveTicketRoundStatusLabel({ roundState: 'SUCCEEDED' }, null, NOW), '本轮通关');
   assert.equal(deriveTicketRoundStatusLabel('SUCCEEDED', null, NOW), '本轮通关');
 });
+
+
+test('demo price push resets inherited clocks and respects the target corridor', async () => {
+  const { demoFixture, setDemoRoundStage } = await import('./demo-data.js');
+  const { detail } = demoFixture();
+  const ratio = Number(detail.targetPriceUsdE8) / Number(detail.roundBasePriceUsdE8);
+  assert.ok(ratio >= 1.3 && ratio <= 2);
+  assert.equal(ratio, detail.priceMultiplier);
+  const round = { observationEndAt: Math.floor(Date.now() / 1000) + 34 * 3600 };
+  setDemoRoundStage(round, 'observation');
+  assert.equal(round.observationEndAt - round.observationStartAt, 12 * 3600);
+  const remaining = round.observationEndAt - Math.floor(Date.now() / 1000);
+  assert.ok(remaining > 0 && remaining <= 12 * 3600);
+  assert.equal(round.candles.filter(candle => candle.confirmed && candle.bull).length, 6);
+});

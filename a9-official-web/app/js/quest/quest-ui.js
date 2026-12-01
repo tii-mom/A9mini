@@ -131,7 +131,7 @@ export function fmtStageCountdown(countdownMs, fallbackLabel = '') {
 }
 
 /** 打开 Quest 风格底部弹层（内置 2 步横向滑入轨道，支持方案 B 零弹窗嵌套确认）。 */
-export function openQuestSheet(title, bodyHtml, { badgeHtml = '', footHtml = '' } = {}) {
+export function openQuestSheet(title, bodyHtml, { badgeHtml = '', footHtml = '', wide = false } = {}) {
   openModal(`
     <div class="sheet-handle"></div>
     <div class="q-sheet-viewport" id="q-sheet-viewport">
@@ -151,6 +151,9 @@ export function openQuestSheet(title, bodyHtml, { badgeHtml = '', footHtml = '' 
       </div>
     </div>
   `, { quest: true });
+  const modal = document.getElementById('modal-root');
+  const sheet = modal?.querySelector?.('.modal-sheet');
+  if (wide) sheet?.classList?.add('q-sheet-wide');
   const closeBtn = typeof document !== 'undefined' ? document.getElementById('q-sheet-close') : null;
   if (closeBtn) closeBtn.onclick = () => closeModal();
 }

@@ -78,7 +78,7 @@ async function assertMarketNav(page, zh) {
   assert.deepEqual(top.map((x) => x.text), zh ? ['宝箱', '交易', '合成'] : ['Chests', 'Trade', 'Fusion']);
   assert.deepEqual(top.map((x) => x.aria), zh ? ['宝箱', '交易', '合成'] : ['Chests', 'Trade', 'Fusion']);
   assert.equal(top[0].selected, 'true');
-  assert.match(await page.locator('#q-mall-head-card h2').innerText(), zh ? /宝箱商城/ : /Chest Mall/);
+  assert.match(await page.locator('#q-mall-head-card h2').innerText(), zh ? /^宝箱$/ : /^Chests$/);
 }
 
 async function assertTradeNav(page, zh) {

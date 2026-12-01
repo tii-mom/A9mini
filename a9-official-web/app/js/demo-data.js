@@ -21,9 +21,9 @@ export function demoFixture(scene) {
   const detail = {
     roundId: 3,
     state: 'OBSERVING',
-    priceMultiplier: 2,
+    priceMultiplier: 1.45,
     targetPriceUsdE8: '464000',
-    roundBasePriceUsdE8: '371200',
+    roundBasePriceUsdE8: '320000',
     targetLocked: true,
     rewardBudgetRaw: '700000000000000000',
     stakeOpenAt: observationStart - 24 * candleMs,
@@ -1560,7 +1560,13 @@ export function setDemoRoundStage(round, stage) {
     round.stakeCloseAt = round.stakeOpenAt + 24 * 3600;
     round.earlyCloseAt = round.stakeOpenAt + 6 * 3600;
   } else if (inPush) {
-    Object.assign(round, { stakeOpenAt: detail.stakeOpenAt, stakeCloseAt: detail.stakeCloseAt, earlyCloseAt: detail.earlyCloseAt });
+    Object.assign(round, {
+      stakeOpenAt: detail.stakeOpenAt, stakeCloseAt: detail.stakeCloseAt, earlyCloseAt: detail.earlyCloseAt,
+      observationStartAt: Math.floor(detail.observationStart / 1000),
+      observationEndAt: Math.floor(detail.observationEnd / 1000),
+      observationStart: detail.observationStart, observationEnd: detail.observationEnd,
+      priceMultiplier: detail.priceMultiplier,
+    });
   }
 }
 

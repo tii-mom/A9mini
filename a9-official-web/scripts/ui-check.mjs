@@ -7,12 +7,13 @@ import assert from 'node:assert/strict';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const site = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const out = path.resolve(site, '../output/playwright/shared-web');
-const base = 'http://127.0.0.1:4187';
+const out = path.resolve(process.env.A9_UI_CHECK_OUT || path.join(site, '../output/playwright/shared-web'));
+const port = Number(process.env.A9_UI_CHECK_PORT || 4187);
+const base = `http://127.0.0.1:${port}`;
 const walletA = '0:' + 'ab'.repeat(32);
 const results = [];
 await mkdir(out, { recursive: true });
-const server = spawn(process.execPath, [path.join(site, 'scripts/dev-server.mjs'), '--port', '4187']);
+const server = spawn(process.execPath, [path.join(site, 'scripts/dev-server.mjs'), '--port', String(port)]);
 server.stderr.on('data', data => process.stderr.write(data));
 let browser;
 async function check(name, fn) {
@@ -23,7 +24,7 @@ async function contextFor({ session = false, demo = false, language = 'zh-CN', t
   const context = await browser.newContext({ viewport: { width, height } });
   context.setDefaultTimeout(8000);
   await context.addInitScript(({ language, theme }) => {
-    localStorage.setItem('a9_ui_prefs_v1', JSON.stringify({ settings: { language, theme, reducedMotion: true } }));
+    localStorage.setItem('a9_ui_prefs_v1', JSON.stringify({ settings: { language, themeMode: theme, reducedMotion: true } }));
   }, { language, theme });
   if (demo) await context.route('**/js/runtime-config.js', route => route.fulfill({
     contentType: 'application/javascript',
@@ -50,6 +51,17 @@ async function ready(page, hash = '#/round') {
 async function verified(page) {
   await page.waitForFunction(async () => (await import('/app/js/store.js')).store.state.user.walletVerified);
 }
+async function assertDialogLayout(page, width, height) {
+  const sheet = page.locator('.modal-sheet');
+  const box = await sheet.boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= width + 1);
+  assert.ok(box.y >= 0 && box.y + box.height <= height + 1);
+  if (width >= 960) assert.ok(box.width >= 760 && box.width <= 880, 'complex desktop dialog width');
+  const footer = await page.locator('.q-sheet-foot').boundingBox();
+  assert.ok(footer.y >= box.y && footer.y + footer.height <= height + 1, 'footer stays visible');
+  assert.ok(await page.locator('.q-sheet-body').evaluate(e => e.clientHeight > 50), 'scrollable body remains usable');
+}
+
 try {
   for (let attempt = 0; attempt < 60; attempt += 1) {
     try { if ((await fetch(base + '/api/config')).ok) break; } catch {}
@@ -69,6 +81,7 @@ try {
           await ready(page, `#/${route}`);
           await page.locator('#app-main .q-view').waitFor();
           await check(`${route} ${width}x${height} ${language} ${theme}`, async () => {
+            assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'horizontal overflow');
             const shell = await page.locator('#tma-shell').boundingBox();
             assert.ok(width < 960 ? shell.width <= 800 : shell.width >= width - 450);
@@ -81,6 +94,14 @@ try {
               const panel = await page.locator(route.includes('cards') ? '#qc-market-panel' : route.includes('fuse') ? '#qc-fusion-panel' : '#q-chest-mall-body').boundingBox();
               assert.ok(panel.width >= main.width - 4, 'market panel must use its content region');
             }
+            if (route === 'round') {
+              const amountsFit = await page.locator('#q-pool-card .q-stat b').evaluateAll(elements => elements.every(e => {
+                const range = document.createRange();
+                range.selectNodeContents(e);
+                return new Set([...range.getClientRects()].map(r => Math.round(r.top))).size <= 1;
+              }));
+              assert.ok(amountsFit, 'pool amounts must remain on one line');
+            }
             if (route === 'rewards') {
               const claim = page.locator('#q-tickets-card [data-q-tk-claim]').first();
               assert.ok(await claim.evaluate(e => e.scrollWidth <= e.clientWidth + 1), 'clipped claim label');
@@ -92,6 +113,48 @@ try {
           });
           await page.screenshot({ path: path.join(out, `${route.replaceAll(/[^a-z0-9]/gi, '-')}-${width}-${language}-${theme}.png`), fullPage: true });
         }
+        await check(`purchase dialog ${width} ${language} ${theme}`, async () => {
+          await ready(page, '#/market');
+          await page.locator('[data-pick-sku]').first().click();
+          await assertDialogLayout(page, width, height);
+          await page.screenshot({ path: path.join(out, `purchase-${width}-${language}-${theme}.png`) });
+          await page.keyboard.press('Escape');
+        });
+        await check(`fusion dialog ${width} ${language} ${theme}`, async () => {
+          await ready(page, '#/market?tab=fuse');
+          await page.locator('[data-qc-fuse]').first().click();
+          await assertDialogLayout(page, width, height);
+          await page.screenshot({ path: path.join(out, `fusion-confirm-${width}-${language}-${theme}.png`) });
+          await page.keyboard.press('Escape');
+        });
+        await check(`lock dialog ${width} ${language} ${theme}`, async () => {
+          await ready(page);
+          await page.locator('#q-open-stake').click();
+          await assertDialogLayout(page, width, height);
+          await page.locator('#q-stake-next').click();
+          await assertDialogLayout(page, width, height);
+          await page.screenshot({ path: path.join(out, `lock-confirm-${width}-${language}-${theme}.png`) });
+          await page.keyboard.press('Escape');
+        });
+        await check(`12 hourly periods and corrected demo clock ${width} ${language} ${theme}`, async () => {
+          await page.evaluate(async () => {
+            const { store } = await import('/app/js/store.js');
+            const { setDemoRoundStage } = await import('/app/js/demo-data.js');
+            store.update(s => setDemoRoundStage(s.round, 'observation'));
+            await (await import('/app/js/app.js')).renderCurrentRoute();
+          });
+          await page.locator('#quest-stage-view[data-stage="charge"]').waitFor();
+          assert.equal(await page.locator('#q-race-card [data-q-flag-idx]').count(), 12);
+          const ratio = await page.evaluate(async () => { const r = (await import('/app/js/store.js')).store.state.round; return r.targetPrice / r.roundBasePrice; });
+          assert.ok(ratio >= 1.3 && ratio <= 2);
+          const clock = await page.locator('#round-cd').innerText();
+          assert.ok(Number(clock.split(':')[0]) <= 12, clock);
+          await page.locator('#q-race-card [data-q-flag-idx="1"]').click();
+          await page.locator('#q-flag-detail').waitFor();
+          const chart = await page.locator('.q-race-chart-canvas').boundingBox();
+          if (width >= 960) assert.ok(chart.height >= 300 && chart.height <= 360);
+          await page.screenshot({ path: path.join(out, `push-${width}-${language}-${theme}.png`), fullPage: true });
+        });
         await check(`demo scripts ${width} ${language} ${theme}`, () => assert.deepEqual(errors, []));
         await context.close();
       }
