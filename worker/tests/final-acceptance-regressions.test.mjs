@@ -16,6 +16,10 @@ for (const backend of ['memory', 'd1']) {
     const engine = backend === 'memory'
       ? new PresaleHotWalletEngine({ hotWalletAddress: HOT, open: true })
       : new D1PresaleStore({ db: createSqliteD1(FRESH_SCHEMA), hotWalletAddress: HOT, open: true });
+    // Exercise the payout CAS independently of the outer runner lease (legacy mode).
+    engine.repo.acquireRunnerLease = undefined;
+    engine.repo.renewRunnerLease = undefined;
+    engine.repo.releaseRunnerLease = undefined;
     const order = await engine.createOrderIntent(WALLET, null, NOW, { skuId: 'chest_bronze' });
     await engine.ingestInbound({ txHash: 'same-second-in', finality: 'finalized', from: WALLET,
       to: HOT, valueNano: order.payTonNano, memo: order.memo }, NOW + 1);

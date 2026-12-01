@@ -1251,9 +1251,10 @@ export class PresaleEngine {
     const liveNowSec = () => nowSec + Math.floor(Math.max(0, Date.now() - tickStartMs) / 1000);
     const s = { broadcast: 0, confirmed: 0, retry: 0, review: 0, waiting: 0, skipped: false, errors: [] };
     const leaseKey = `presale_payout:${addressKey(this.hotWalletAddress)}`;
-    const leaseOwner = String(leaseOwnerId || this.instanceId || '').trim();
+    const leaseOwner = String(leaseOwnerId || `${this.instanceId}_${randomHex(8)}`).trim();
     let leaseHeld = false;
-    if (typeof this.repo.acquireRunnerLease === 'function') {
+    let leaseTableAvailable = typeof this.repo.acquireRunnerLease === 'function';
+    if (leaseTableAvailable) {
       try {
         leaseHeld = await this.repo.acquireRunnerLease(leaseKey, leaseOwner, leaseTtlSec, nowSec);
       } catch (e) {
@@ -1261,19 +1262,19 @@ export class PresaleEngine {
           if (this.requireRunnerLease) {
             throw new PresaleError('MIGRATION_0028_REQUIRED', 'runner_leases 表缺失，请先执行 0028 迁移', 503);
           }
-          leaseHeld = true;
+          leaseTableAvailable = false;
         } else {
           throw e;
         }
       }
-      if (!leaseHeld) {
+      if (leaseTableAvailable && !leaseHeld) {
         return { ...s, skipped: true };
       }
     }
     try {
       for (const p of await this.repo.listOpenPayouts()) {
         try {
-          if (typeof this.repo.renewRunnerLease === 'function') {
+          if (leaseTableAvailable && leaseHeld && typeof this.repo.renewRunnerLease === 'function') {
             let renewed = false;
             try {
               renewed = Boolean(await this.repo.renewRunnerLease(leaseKey, leaseOwner, leaseTtlSec, liveNowSec()));
@@ -1440,7 +1441,7 @@ export class PresaleEngine {
         }
       }
     } finally {
-      if (leaseHeld && typeof this.repo.releaseRunnerLease === 'function') {
+      if (leaseTableAvailable && leaseHeld && typeof this.repo.releaseRunnerLease === 'function') {
         await this.repo.releaseRunnerLease(leaseKey, leaseOwner).catch(() => {});
       }
     }

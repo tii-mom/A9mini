@@ -548,15 +548,16 @@ export class D1ChestEngine {
             this.db
               .prepare(
                 `INSERT OR IGNORE INTO chest_open_credits (chest_id, recipient_key, destination, amount_raw, open_token, created_at)
-                 VALUES (?, ?, 'QUEST_CARDS', '0', ?, ?)`,
+                 SELECT ?, ?, 'QUEST_CARDS', '0', ?, ?
+                 WHERE EXISTS (SELECT 1 FROM user_chests WHERE chest_id = ? AND status = 'OPENING' AND updated_at = ?)`,
               )
-              .bind(cId, uid, openToken, nowSec),
+              .bind(cId, uid, openToken, nowSec, cId, nowSec),
             this.db
               .prepare(
                 `UPDATE user_chests SET status = 'OPENED', opened_at = ?, updated_at = ?
-                 WHERE chest_id = ? AND status = 'OPENING'`,
+                 WHERE chest_id = ? AND status = 'OPENING' AND updated_at = ?`,
               )
-              .bind(nowSec, nowSec, cId),
+              .bind(nowSec, nowSec, cId, nowSec),
           ];
           if (nextSpec) {
             const nextInitStatus = nextSpec.requiredAssists <= 0 ? 'READY' : 'ACTIVE';
@@ -564,12 +565,16 @@ export class D1ChestEngine {
               this.db
                 .prepare(
                   `UPDATE user_chests SET status = ?, updated_at = ?
-                   WHERE owner_user_id = ? AND source = 'FREE_TIER' AND tier = ? AND slot_index = ? AND status = 'LOCKED'`,
+                   WHERE owner_user_id = ? AND source = 'FREE_TIER' AND tier = ? AND slot_index = ? AND status = 'LOCKED'
+                     AND EXISTS (SELECT 1 FROM user_chests WHERE chest_id = ? AND status = 'OPENED' AND updated_at = ?)`,
                 )
-                .bind(nextInitStatus, nowSec, uid, nextSpec.tier, nextSpec.slotIndex),
+                .bind(nextInitStatus, nowSec, uid, nextSpec.tier, nextSpec.slotIndex, cId, nowSec),
             );
           }
-          await this.db.batch(stmts);
+          const results = await this.db.batch(stmts);
+          if (changes(results[1]) !== 1) {
+            throw new ChestError('CONCURRENT_OPEN', '开箱处理已超时并被接管，请刷新宝箱状态');
+          }
           let nextUnlocked = null;
           if (nextSpec) {
             const nextRow = await this.db
@@ -593,8 +598,8 @@ export class D1ChestEngine {
             ? (chest.currentAssists >= chest.requiredAssists ? 'READY' : 'ACTIVE')
             : chest.status;
           await this.db
-            .prepare("UPDATE user_chests SET status = ?, updated_at = ? WHERE chest_id = ? AND status = 'OPENING'")
-            .bind(rollbackStatus, nowSec, cId)
+            .prepare("UPDATE user_chests SET status = ?, updated_at = ? WHERE chest_id = ? AND status = 'OPENING' AND updated_at = ?")
+            .bind(rollbackStatus, nowSec, cId, nowSec)
             .run()
             .catch(() => {});
           throw err;

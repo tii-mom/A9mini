@@ -27,7 +27,10 @@ function stripLeadingSqlComments(sql) {
 export function isReadOnlySql(sql) {
   const cleaned = stripLeadingSqlComments(sql);
   if (!cleaned) return false;
-  if (!/^(?:SELECT|PRAGMA|EXPLAIN)\b/i.test(cleaned)) return false;
+  // PRAGMA can mutate connection/database state even without "=" (e.g. optimize).
+  // Treat every PRAGMA conservatively; callers must explicitly recover uncertain writes.
+  if (!/^(?:SELECT|EXPLAIN)\b/i.test(cleaned)) return false;
+  if (/\bPRAGMA\b/i.test(cleaned)) return false;
   if (/;\s*\S/.test(cleaned)) return false;
   if (/\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|ATTACH|DETACH|VACUUM|REINDEX)\b/i.test(cleaned)) return false;
   return true;

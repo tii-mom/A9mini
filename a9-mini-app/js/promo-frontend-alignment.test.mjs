@@ -363,6 +363,68 @@ test('invalid live fusion recipes stop new fusion while earlier payments can sti
   assert.match(out.forge, /data-qc-paid-reverify="earlier-fusion"/);
 });
 
+for (const scenario of ['matching', 'unrelated', 'unconfirmed']) {
+  test(`P0-1: fusion paid reverify runtime callback handles ${scenario} pending transaction`, () => {
+    const out = runAlignScenario({ mode: 'live', lang: 'zh', injectedConfig: {
+      mode: 'live', network: 'testnet', apiBase: 'https://api.example.invalid', liveFundsEnabled: false,
+    } }, `
+      const { store } = await import(JS_URL + '/store.js');
+      const { pendingTxManager } = await import(JS_URL + '/tx-ux.js');
+      const { mountQuestCardFusionPanel } = await import(JS_URL + '/quest/quest-cards-ui.js');
+      const { setWalletSession } = await import(JS_URL + '/data.js');
+      setWalletSession({ walletKey: '0:' + '11'.repeat(32), network: 'testnet' });
+      store.update((s) => {
+        s.user.connected = true;
+        s.user.address = '0:' + '11'.repeat(32);
+        s.user.walletVerified = true;
+        s.user.walletVerificationState = 'fresh_proof';
+      });
+      const scenario = ${JSON.stringify(scenario)};
+      const toasts = [];
+      const originalGetById = document.getElementById;
+      document.getElementById = (id) => id === 'toast-container'
+        ? { appendChild: (el) => toasts.push({ html: el.innerHTML, type: el.className }) }
+        : originalGetById(id);
+      globalThis.fetch = async (url, init = {}) => {
+        const path = new URL(String(url)).pathname;
+        fetchCalls.push({ path, method: init.method || 'GET' });
+        const confirming = path === '/api/cards/payment-intents/earlier-fusion/confirm';
+        if (confirming && scenario === 'unconfirmed') {
+          return { ok: false, status: 409, async json() {
+            return { ok: false, error: { code: 'ONCHAIN_TX_PENDING', message: 'payment still pending' } };
+          }};
+        }
+        return { ok: true, status: 200, async json() { return { ok: true, data:
+          confirming ? { status: 'CONFIRMED' }
+          : path === '/api/cards/payment-intents' ? { items: [{ intentId: 'earlier-fusion', tier: 'T1', amountRaw: '5000000000' }] }
+          : { cards: [] }
+        }; }};
+      };
+      pendingTxManager.start({ kind: 'fusion', refId: scenario === 'unrelated' ? 'another-order' : 'earlier-fusion' });
+      const forge = makeRoot();
+      const button = { dataset: { qcPaidReverify: 'earlier-fusion' } };
+      forge.querySelectorAll = (sel) => sel === '[data-qc-paid-reverify]' && forge.innerHTML.includes('data-qc-paid-reverify="earlier-fusion"') ? [button] : [];
+      mountQuestCardFusionPanel(forge);
+      for (let i = 0; i < 20 && typeof button.onclick !== 'function'; i += 1) await new Promise(setImmediate);
+      if (typeof button.onclick !== 'function') throw new Error('paid reverify callback was not mounted');
+      await button.onclick();
+      console.log(JSON.stringify({ active: pendingTxManager.getActive()?.refId || null, toasts, calls: fetchCalls, signatures: sdkCalls.sendTransaction }));
+    `);
+    assert.deepEqual(out.calls.filter((c) => c.method === 'POST'), [{
+      path: '/api/cards/payment-intents/earlier-fusion/confirm', method: 'POST',
+    }]);
+    assert.ok(out.calls.filter((c) => c.path === '/api/cards/mine').length >= 2, 'callback refreshes inventory');
+    assert.equal(out.signatures, 0);
+    assert.equal(out.active, scenario === 'matching' ? null : scenario === 'unrelated' ? 'another-order' : 'earlier-fusion');
+    if (scenario === 'unconfirmed') {
+      assert.ok(out.toasts.some((toast) => toast.type === 'toast error' && /payment still pending/.test(toast.html)));
+    } else {
+      assert.ok(out.toasts.some((toast) => toast.type === 'toast success' && /原单已核验完成/.test(toast.html)));
+      assert.ok(!out.toasts.some((toast) => toast.type === 'toast error'), 'no swallowed ReferenceError');
+    }
+  });
+}
+
 test('Vault looks up an authenticated legacy claim by ID without creating an order or signing', () => {
   const out = runAlignScenario({ mode: 'live', lang: 'zh' }, `
     const claimId = 'abcdef123456';

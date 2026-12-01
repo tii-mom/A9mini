@@ -4,6 +4,8 @@ on:
     branches: [release/a9-rc1]
   pull_request:
     branches: [release/a9-rc1]
+permissions:
+  contents: read
 jobs:
   baseline:
     runs-on: ubuntu-latest
@@ -29,8 +31,14 @@ jobs:
         run: (cd v17 && acton build && acton test && shasum -a 256 -c ci/artifacts.sha256)
       - name: Browser and runtime test tooling
         run: |
-          npm install --prefix "$RUNNER_TEMP/a9-tools" --no-save --no-package-lock playwright@1.65.1 miniflare esbuild
+          npm install --prefix "$RUNNER_TEMP/a9-tools" --no-save --no-package-lock playwright@1.65.1 miniflare@4.20260730.0 esbuild@0.28.2
           "$RUNNER_TEMP/a9-tools/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Official site shared files and SRI
+        working-directory: a9-official-web
+        run: |
+          node scripts/sync-shared.mjs --check
+          node scripts/sync-app.mjs --check
+          node scripts/check-dist.mjs
       - run: node --check worker/src/server.mjs
       - run: node --test --test-concurrency=1 a9-mini-app/js/*.test.mjs worker/tests/*.test.mjs ops/scripts/*.test.mjs ops/scripts/selftest.mjs
         env:
@@ -38,3 +46,15 @@ jobs:
           NODE_PATH: ${{ runner.temp }}/a9-tools/node_modules
       - run: python3 -m unittest a9-mini-app/bot/test_a9_bot.py
       - run: node ops/scripts/d1-backup-drill.mjs
+      - name: Official site browser acceptance
+        working-directory: a9-official-web
+        run: node scripts/ui-check.mjs
+        env:
+          NODE_PATH: ${{ runner.temp }}/a9-tools/node_modules
+      - name: Upload official site screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: official-web-screenshots
+          path: output/playwright/shared-web
+          if-no-files-found: warn

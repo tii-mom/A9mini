@@ -33,10 +33,10 @@
 > **生产写操作红线**：本步中的**远程生产 D1 迁移（`--remote`）**与**生产 Worker Secrets 注入（`wrangler secret put`）**均直接写入生产 Cloudflare 环境，**必须由业主单独书面授权后方可执行**；未获单独授权前仅可进行本地只读预演与静态资产核对。
 
 1. **发布静态前端与元数据（含官网分域对齐）**：若独立官网（`a9-official-web/`）占根域 `https://a9.lat`，推荐 Mini App 部署至 `https://app.a9.lat` 并同步更新 `tonconnect-manifest.json` 的 `url`、`A9_PUBLIC_ORIGIN` 与 `A9_TON_PROOF_DOMAINS`，同时确保根域或静态域上的 `a9.json`、`tonconnect-manifest.json` 与 `assets/token/a9-token-2048.png` 返回 `HTTP 200` 且带 `Access-Control-Allow-Origin: *`（`a9-mini-app/_headers` 已内置）；确认 `window.__A9_CONFIG__.liveFundsEnabled = false`；
-2. **生产 D1 迁移（波次 1A 基础库 `0001..0015`，仓库迁移清单包括 `0001..0030`；写生产库须单独授权）**：
-   - **分波次迁移口径**：
-     - **波次 1A 基础库（`0001..0015`）**：覆盖主网只读基础设施、宝箱商城与 v17.3 涨价解锁 / 宝箱直发核心账本；
-     - **后续增量迁移（`0016..0018`）**：`0016_v17_finality_snapshots.sql`（终局证据快照）、`0017_actuarial_reservations_and_vouchers.sql`（精算订单预留、48H 待激活凭证账本与存量对账表）、`0018_hot_wallet_payout_debits.sql`（热钱包出账扣账缓存）；**按环境 `d1_migrations` 已应用记录顺序补齐**，任何依赖 `0016–0018` 表的 Worker 或 Daemon 必须在对应迁移通过验收后方可启用（缺失 `0017` 时商城下单/开箱/结算返回 `503 MIGRATION_0017_REQUIRED`，缺失 `0018` 时商城新单返回 `503 MIGRATION_0018_REQUIRED`，热钱包扣账核验停止放行）。
+2. **生产 D1 迁移（波次 1A 须取得全量 `0001..0030` 清单的单独书面授权，与 1D 只读验收一致）**：
+   - **全量迁移口径**：当前 Worker 的钱包会话、审计与只读查询依赖完整 `0001..0030`。按环境 `d1_migrations` 已应用记录补齐，不重复应用。以下是结构分组，不是分别可独立上线的范围：
+     - **历史基础库（`0001..0015`）**：覆盖主网只读基础设施、宝箱商城与 v17.3 涨价解锁 / 宝箱直发核心账本；
+     - **终局与精算加固（`0016..0018`）**：`0016_v17_finality_snapshots.sql`（终局证据快照）、`0017_actuarial_reservations_and_vouchers.sql`（精算订单预留、48H 待激活凭证账本与存量对账表）、`0018_hot_wallet_payout_debits.sql`（热钱包出账扣账缓存）；**按环境 `d1_migrations` 已应用记录顺序补齐**，任何依赖 `0016–0018` 表的 Worker 或 Daemon 必须在对应迁移通过验收后方可启用（缺失 `0017` 时商城下单/开箱/结算返回 `503 MIGRATION_0017_REQUIRED`，缺失 `0018` 时商城新单返回 `503 MIGRATION_0018_REQUIRED`，热钱包扣账核验停止放行）。
      - **冲关卡、会话与安全加固（`0019..0030`）**：`0019..0024` 覆盖冲关卡、市场、链上签名及付款核验；`0025_promo_to_quest_cards_v2.sql` 覆盖推广发卡配额、任务与配方快照；`0026_wallet_sessions.sql` 增加钱包证明挑战、钱包会话、6 位邀请码与旧身份映射审计；`0027_admin_audit_logs.sql` 增加管理审计留痕；`0028_payout_and_chest_job_leases.sql` 增加出账与发卡分布式租约、Webhook 去重及写操作幂等键；`0029_query_indexes_and_cleanup.sql` 增加热查询组合索引并清理冗余索引；`0030_market_orders_created_at_indexes.sql` 补齐用户市场订单按 `created_at DESC` 排序组合索引。对待换绑、未绑定与冲突记录先核对审计状态，不把未迁移记录视为完成。仓库有迁移文件不代表任何远端环境已应用。
    - **迁移准备与备份**：记录当前 Worker 版本、D1 绑定与待迁移清单。暂停数据库写入并记下未完成的支付、退款和发奖。检查 D1 存储版本。支持 Time Travel 的库要在迁移前取书签，与 SQL 导出一起登记。
 ```bash
@@ -52,7 +52,7 @@ A9_D1_RESTORE_DIR="$(mktemp -d)"
 wrangler d1 execute a9-restore-check --local --config "${A9_D1_ISOLATED_CONFIG:?set the isolated config path}" \
   --persist-to "$A9_D1_RESTORE_DIR" --file "${A9_D1_BACKUP_FILE:?set the secured SQL backup path}"
 ```
-   - **应用迁移**：在从已验收提交导出的专用目录核对待应用清单。波次 1A 只含 `0001..0015`，后续按环境记录依序补齐。`migrations apply` 会应用该目录全部未应用迁移；仅当清单与授权范围完全一致，且备份恢复演练通过并取得逐文件书面授权后才执行。
+   - **应用迁移**：在从已验收提交导出的专用目录核对全量 `0001..0030` 及环境待应用清单。`migrations apply` 会应用该目录全部未应用迁移；仅当待应用清单与逐文件书面授权完全一致，且备份恢复演练通过后才执行。若仅获 `0001..0015` 等部分授权，必须使用独立迁移目录及指向该目录的专用 Wrangler 配置，禁止直接运行下面仓库全量命令；部分迁移不满足 1D 验收，禁止启用当前 Worker。
 ```bash
 wrangler d1 migrations list a9mini-v15-prod --remote --env production
 wrangler d1 migrations apply a9mini-v15-prod --remote --env production
@@ -83,13 +83,14 @@ export A9_KEEPER_ADDRESS="<mainnet_keeper_addr>"
 export A9_ROUND_OPENER_ADDRESS="<mainnet_opener_addr>"
 export A9_TEAM_WALLET_ADDRESS="<mainnet_team_multisig_addr>"
 export A9_METADATA_URI="https://app.a9.lat/a9.json"
+export A9_SIGNER_MANIFEST="<approved_signer_manifest_path>"
 
 # 1) 只读干跑预检（零链上消息，派生并核对合约地址与钱包余额；主网默认 earlyWindowSeconds=21600 / obsSeconds=43200 / vestingSeconds=1209600）
-node scripts/deploy-v15.mjs --protocol v17 --profile mainnet --strict --dry-run
+node scripts/deploy-v15.mjs --protocol v17 --profile mainnet --strict --signer-manifest "$A9_SIGNER_MANIFEST" --dry-run
 
 # 2) 业主书面授权后执行真实主网铸币、验明实收 10,000,000,000 A9 后再弃权、并注资 8,200,000,000 A9 至 RoundController（部署后暂不开轮）
 OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
-  node scripts/deploy-v15.mjs --protocol v17 --profile mainnet --strict --execute
+  node scripts/deploy-v15.mjs --protocol v17 --profile mainnet --strict --signer-manifest "$A9_SIGNER_MANIFEST" --execute
 ```
 核验输出：
 - `JettonMaster` `totalSupply === 10,000,000,000 A9` 且 `mintable === false`（永久弃权）；
@@ -107,8 +108,8 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
 - `A9_PUBLIC_ORIGIN = "https://app.a9.lat"`
 - `A9_API_ORIGIN = "https://api.a9.lat"`（Telegram 战报卡片 `/c/img/*.png` 必须走 Worker API 域，绝不可误拼静态前端域）
 - `A9_TG_BOT_HANDLE = "<BotUsername>"`
-- `A9_ALLOWED_ORIGINS = "https://app.a9.lat,https://a9.lat"`
-- `A9_TON_PROOF_DOMAINS = "app.a9.lat"`
+- `A9_ALLOWED_ORIGINS = "https://app.a9.lat,https://a9.lat,https://www.a9.lat"`
+- `A9_TON_PROOF_DOMAINS = "app.a9.lat,a9.lat,www.a9.lat"`
 - `A9_REQUIRE_RUNNER_HEARTBEAT = "1"`
 - `A9_BROADCAST_WHALE_MIN_GRAM = "50"`（先保留默认 50，待放量后按需调优）
 - `A9_JETTON_MASTER_ADDRESS` / `A9_ROUND_CONTROLLER_ADDRESS` / `A9_PRESALE_HOT_WALLET_ADDRESS`；如保留 `A9_PROMO_HOT_WALLET_ADDRESS`，必须与商城地址不同。

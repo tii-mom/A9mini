@@ -40,6 +40,13 @@ import { renderOnboardingBanner } from './onboarding.js';
 import { chooseQuestCardsForStake, chooseQuestCardForPreset } from './home-guidance.js';
 import { renderTradeHistory, getTierMarketSummary, formatTradeUtc } from './trade-history.js';
 
+function clearPendingTxIfRef(expectedRefId) {
+  const active = pendingTxManager.getActive();
+  if (active && String(active.refId || '') === String(expectedRefId || '')) {
+    pendingTxManager.clear();
+  }
+}
+
 export const QUEST_CARD_TIER_META = Object.freeze({
   T1: { tier: 'T1', zh: 'T1 白卡', en: 'T1 White', faceA9: '100', faceRaw: '100000000000', cls: 'qc-t1', fusableTo: 'T2', fuseCount: 10, fuseFeeA9: '5', fuseRaw: '5000000000', artPath: 'assets/quest-cards/t1-white.jpg' },
   T2: { tier: 'T2', zh: 'T2 红卡', en: 'T2 Red', faceA9: '1,000', faceRaw: '1000000000000', cls: 'qc-t2', fusableTo: 'T3', fuseCount: 15, fuseFeeA9: '20', fuseRaw: '20000000000', artPath: 'assets/quest-cards/t2-red.jpg' },
@@ -1467,13 +1474,6 @@ export function mountQuestCardMarketPanel(container, {
         </div>
       </div>
     `;
-  };
-
-  const clearPendingTxIfRef = (expectedRefId) => {
-    const active = pendingTxManager.getActive();
-    if (active && String(active.refId || '') === String(expectedRefId || '')) {
-      pendingTxManager.clear();
-    }
   };
 
   /** 仅查询并核验已有原单，绝不重新唤起钱包签名 */
