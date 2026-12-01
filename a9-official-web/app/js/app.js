@@ -177,6 +177,7 @@ export function navigate(path, { replace = false } = {}) {
   if (window.location.hash !== targetHash) {
     if (replace && window.history?.replaceState) {
       window.history.replaceState(null, '', targetHash);
+      renderedLocation = window.location.href;
       renderCurrentRoute();
     } else {
       window.location.hash = targetHash;
@@ -250,7 +251,7 @@ function renderHeader(route) {
       ${isStack ? `<button class="icon-btn" id="hdr-back" type="button" aria-label="${L('返回', 'Back')}">${icon('arrowLeft', 16)}</button>` : ''}
       ${!isStack
         ? `<a class="quest-brand" href="#/profile" aria-label="${L('我的', 'My profile')}"><img class="quest-brand-mark" src="./assets/brand/apple-touch-icon.png" width="34" height="34" alt="" /><span class="quest-brand-copy"><b>A9</b>${stageLabel ? `<small>${escapeHtml(stageLabel)}</small>` : ''}</span></a>`
-        : `<div class="header-title"><span class="header-title-text">${titleText}</span></div>`
+        : `<div class="header-title"><span class="header-title-text">${escapeHtml(titleText)}</span></div>`
       }
     </div>
     <div class="header-right">
@@ -694,7 +695,7 @@ let lastRenderedPath;
 let lastFullHash = '';
 let renderedLocation = '';
 let routeRenderSeq = 0;
-export async function renderCurrentRoute() {
+export async function renderCurrentRoute({ restoreScroll = false } = {}) {
   renderedLocation = window.location.href;
   const seq = ++routeRenderSeq;
   pendingDeferredRender = false;
@@ -713,6 +714,7 @@ export async function renderCurrentRoute() {
     try {
       if (window.history?.replaceState) {
         window.history.replaceState(null, '', resolvedAlias.to);
+        renderedLocation = window.location.href;
       }
     } catch (_) {}
   }
@@ -805,6 +807,7 @@ export async function renderCurrentRoute() {
       renderTarget.animate?.([{opacity:0.7, transform:'translateY(5px)'},{opacity:1, transform:'none'}],{duration:180,easing:'ease-out'});
     }
   }
+  const sameLocation = lastFullHash === currentHash;
   lastRenderedPath = route.path;
   lastFullHash = currentHash;
   bindKineticSurfaces(renderTarget);
@@ -817,7 +820,7 @@ export async function renderCurrentRoute() {
   syncPendingTxBanner();
   const hasHashAnchor = Boolean(String(currentHash || '').split('#')[2]);
   if (!hasHashAnchor) {
-    const restoredY = route.shell === 'tab' && prevPath && prevPath !== route.path ? (scrollMemory.get(currentHash) || 0) : 0;
+    const restoredY = restoreScroll || sameLocation ? (scrollMemory.get(currentHash) || 0) : 0;
     window.scrollTo({ top: restoredY, behavior: 'instant' });
   }
 
@@ -1581,10 +1584,13 @@ function renderOnHistoryChange(event) {
     return;
   }
   if (renderedLocation === window.location.href) return;
-  renderCurrentRoute();
+  renderCurrentRoute({ restoreScroll: event?.type === 'popstate' });
 }
 window.addEventListener('popstate', renderOnHistoryChange);
 window.addEventListener('hashchange', renderOnHistoryChange);
+window.addEventListener('a9:location-synced', () => {
+  renderedLocation = window.location.href;
+});
 window.addEventListener('a9:force-sync', () => syncData({ forceRender: true }));
 store.subscribe(() => renderHeader(matchRoute(window.location.hash).route));
 pendingTxManager.subscribe(() => syncPendingTxBanner());

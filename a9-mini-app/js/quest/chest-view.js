@@ -931,7 +931,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
       `,
       {
         footHtml: `<button class="q-btn q-btn-red q-btn-block" id="q-confirm-buy-chest" type="button" ${blockMsg || state.buying || pendingTxManager.isLocked('presale') ? 'disabled' : ''}>
-          ${qIcon(needsWallet && !blockMsg ? 'wallet' : 'chest', 18)} ${blockMsg ? L('暂不可下单', 'Ordering unavailable') : needsWallet ? L('连接钱包后下单', 'Connect Wallet to Order') : totalText ? L(`支付 ${totalText} GRAM`, `Pay ${totalText} GRAM`) : L('下单', 'Place order')}
+          ${qIcon(needsWallet && !blockMsg ? 'wallet' : 'chest', 18)} ${blockMsg ? L('暂不可下单', 'Ordering unavailable') : needsWallet ? L('连接钱包后下单', 'Connect Wallet to Order') : totalText ? L(`${config.isDemo ? '模拟支付' : '支付'} ${totalText} GRAM`, `${config.isDemo ? 'Simulate payment' : 'Pay'} ${totalText} GRAM`) : L('下单', 'Place order')}
         </button>`,
       }
     );

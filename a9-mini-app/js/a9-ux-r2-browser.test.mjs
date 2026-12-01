@@ -196,7 +196,7 @@ test('Web entry leaves Telegram unloaded, expands desktop with a sidebar, and gu
   const desktop = await shell.boundingBox();
   assert.equal(desktop.width, 1152);
   assert.equal(desktop.x, 24);
-  assert.equal((await page.locator('#app-tabbar').boundingBox()).width, 220);
+  assert.equal((await page.locator('#app-tabbar').boundingBox()).width, 184);
   assert.equal(await page.locator('link[rel="manifest"]').getAttribute('href'), './manifest.webmanifest');
   assert.equal(telegramRequests.length, 0);
 

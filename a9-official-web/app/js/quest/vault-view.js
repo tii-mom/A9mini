@@ -14,7 +14,7 @@ import { loadDemoModule, peekDemoModule } from '../demo-loader.js';
 import { store } from '../store.js';
 import { config } from '../config.js';
 import { A9Haptic } from '../tma.js';
-import { escapeHtml, formatNum, showToast, closeModal } from '../components.js';
+import { escapeHtml, escapeCssAttr, formatNum, showToast, closeModal } from '../components.js';
 import { L } from '../i18n.js';
 import { tonConnect, canonicalWalletKey, LIVE_READONLY_REASON } from '../tonconnect.js';
 import { pendingTxManager } from '../tx-ux.js';
@@ -1183,8 +1183,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         let totalRaw = 0n;
         for (const tk of liveTickets) {
           if (/^\d+$/.test(String(tk.claimableTotalRaw ?? ''))) totalRaw += BigInt(tk.claimableTotalRaw);
-          const tkClaimEl = root.querySelector(`[data-q-tk-claimable="${tk.ticketAddress}"]`);
-          const tkLockEl = root.querySelector(`[data-q-tk-unvested="${tk.ticketAddress}"]`);
+          const tkClaimEl = root.querySelector(`[data-q-tk-claimable="${escapeCssAttr(tk.ticketAddress)}"]`);
+          const tkLockEl = root.querySelector(`[data-q-tk-unvested="${escapeCssAttr(tk.ticketAddress)}"]`);
           if (tkClaimEl) tkClaimEl.textContent = formatRoundA9(tk.claimableTotalRaw);
           if (tkLockEl) tkLockEl.textContent = formatRoundA9(tk.lockedRemainingRaw);
         }

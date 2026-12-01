@@ -3,6 +3,7 @@
  * 严格复用 system.js 导出的 renderRiskAudit 与 renderRiskMatrix，保持既有测试契约 100% 兼容。
  */
 import { L } from '../i18n.js';
+import { escapeHtml } from '../components.js';
 import { icon } from '../icons.js';
 import { config } from '../config.js';
 import { PROTOCOL_SPECS } from '../data.js';
@@ -72,7 +73,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
       ${destinations.map(([route, glyph, tone, title, caption]) => `
         <a class="guide-tile" href="#${route}">
           <span class="guide-tile-icon ${tone}" aria-hidden="true">${icon(glyph, 20)}</span>
-          <strong>${title}</strong><small>${caption}</small>
+          <strong>${escapeHtml(title)}</strong><small>${escapeHtml(caption)}</small>
           <span class="guide-tile-arrow" aria-hidden="true">›</span>
         </a>`).join('')}
     </nav>

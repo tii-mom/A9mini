@@ -282,7 +282,7 @@ export function openChestUnboxingTheater({
            <strong id="ct-res-base">${formatNum(resolvedBaseA9, 0)} A9</strong>
          </div>
          <div class="ct-subcard is-bonus" id="ct-bonus-card">
-           <small>${L('2. 随机加赠（合体）', '2. Random Bonus')}</small>
+           <small>${L('2. 固定 A9 + 冲关卡掉落', '2. Fixed A9 + Quest Card Drops')}</small>
            <strong id="ct-res-bonus">${L('揭晓中…', 'Revealing…')}</strong>
          </div>
        </div>`
@@ -363,7 +363,7 @@ export function openChestUnboxingTheater({
             </div>
             <div class="ct-subline" style="margin-bottom:9px;">
               ${hasPaidSplit
-                ? L('付款已确认，破封立即揭晓本金 + 随机加赠合并直发金额', 'Payment confirmed. Break the seal to reveal base + random bonus.')
+                ? L('付款已确认，破封立即揭晓固定 A9 直发与冲关卡掉落', 'Payment confirmed. Break the seal to reveal fixed A9 and Quest Card drops.')
                 : L('奖励已就绪，点击或长按破封领取本次宝箱奖励', 'Reward ready. Tap or hold to break the seal and claim.')}
             </div>
             <button type="button" id="ct-btn-open" class="ct-action-btn ${spec.btnClass}"></button>
@@ -940,7 +940,7 @@ export function openChestUnboxingTheater({
       elRollTag.className = 'ct-tag';
     } else {
       elRollTag.textContent = hasPaidSplit
-        ? L('保底 + 随机加赠', 'Base + Random Bonus')
+        ? L('固定 A9 + 冲关卡掉落', 'Fixed A9 + Quest Card Drops')
         : L('宝箱奖励已开启', 'Chest Reward Opened');
       elRollTag.className = 'ct-tag';
     }
@@ -1182,8 +1182,8 @@ export function openChestUnboxingTheater({
       A9Haptic.light();
       const linkUrl = buildTmaDeepLink(`market_${getShareRef()}`);
       const copy = L(
-        `手气爆棚！刚在 A9 宝箱商城开出 ${formatNum(roundedTotal, 0)} A9（保底 + 随机加赠合并直发钱包），0.99 GRAM 起试试手气：`,
-        `Lucky roll! Just unboxed ${formatNum(roundedTotal, 0)} A9 in A9 Chest Mall (base + random bonus paid directly to wallet). Try from 0.99 GRAM:`
+        `刚在 A9 宝箱商城开出 ${formatNum(roundedTotal, 0)} A9（固定 A9 直发钱包 + 冲关卡入金库），0.99 GRAM 起开启：`,
+        `Just unboxed ${formatNum(roundedTotal, 0)} A9 in A9 Chest Mall (fixed A9 to wallet + Quest Cards to Vault). Open from 0.99 GRAM:`
       );
       A9TMA.shareInvite(linkUrl, copy);
       showToast(L('已调起 Telegram 分享开箱喜报', 'Opened Telegram unboxing share'));

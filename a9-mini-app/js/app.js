@@ -695,7 +695,7 @@ let lastRenderedPath;
 let lastFullHash = '';
 let renderedLocation = '';
 let routeRenderSeq = 0;
-export async function renderCurrentRoute() {
+export async function renderCurrentRoute({ restoreScroll = false } = {}) {
   renderedLocation = window.location.href;
   const seq = ++routeRenderSeq;
   pendingDeferredRender = false;
@@ -807,6 +807,7 @@ export async function renderCurrentRoute() {
       renderTarget.animate?.([{opacity:0.7, transform:'translateY(5px)'},{opacity:1, transform:'none'}],{duration:180,easing:'ease-out'});
     }
   }
+  const sameLocation = lastFullHash === currentHash;
   lastRenderedPath = route.path;
   lastFullHash = currentHash;
   bindKineticSurfaces(renderTarget);
@@ -819,7 +820,7 @@ export async function renderCurrentRoute() {
   syncPendingTxBanner();
   const hasHashAnchor = Boolean(String(currentHash || '').split('#')[2]);
   if (!hasHashAnchor) {
-    const restoredY = route.shell === 'tab' && prevPath && prevPath !== route.path ? (scrollMemory.get(currentHash) || 0) : 0;
+    const restoredY = restoreScroll || sameLocation ? (scrollMemory.get(currentHash) || 0) : 0;
     window.scrollTo({ top: restoredY, behavior: 'instant' });
   }
 
@@ -1583,7 +1584,7 @@ function renderOnHistoryChange(event) {
     return;
   }
   if (renderedLocation === window.location.href) return;
-  renderCurrentRoute();
+  renderCurrentRoute({ restoreScroll: event?.type === 'popstate' });
 }
 window.addEventListener('popstate', renderOnHistoryChange);
 window.addEventListener('hashchange', renderOnHistoryChange);

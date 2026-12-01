@@ -496,6 +496,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         </div>
       ` : '';
       const summaryRows = `
+        <div class="q-kv q-bill-principal"><span>${L('本次锁仓', 'Lock amount')}</span><b class="q-num">${escapeHtml(formatRoundA9(calc.addition.principalRaw))}</b></div>
         <div class="q-kv"><span>${L('预计每 1 A9 可分', 'Est. reward per 1 A9')}</span><b class="q-num">${escapeHtml(formatEstimatedA9(rewardPerA9))}</b></div>
         <div class="q-kv"><span>${L('提前解押', 'Early exit')}</span><b>${L('封盘前可退 85%', '85% back before close')}</b></div>
         <div class="q-kv"><span>${L('网络 Gas', 'Network gas')}</span><b class="q-num">${PROTOCOL_SPECS.stakeGasGram.toFixed(2)} GRAM</b></div>
@@ -547,7 +548,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           <button type="button" data-card-preset="all" disabled>${L('全部可用', 'All available')}</button>
         </div>`}
 
-        <div class="q-amt-box">
+        <div class="q-amt-box${calculator ? '' : ' q-amt-summary'}">
+          ${calculator ? '' : `<label for="q-stake-input">${L('本次锁仓 · 由所选冲关卡决定', 'Lock amount · Set by selected cards')}</label>`}
           <input id="q-stake-input" ${calculator ? '' : 'readonly'} placeholder="${L('请选择冲关卡', 'Select cards')}" inputmode="decimal" autocomplete="off" value="${!calculator ? '' : escapeHtml(readAmount(defaultVal) === null ? String(defaultVal) : formatAmount(readAmount(defaultVal)))}" aria-label="${L('锁仓数量 A9', 'Lock amount A9')}" />
           <span>A9</span>
         </div>
@@ -572,6 +574,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
 
         </div>
         <div id="q-stake-pane-2" class="q-stake-pane" ${activeStep === 2 ? '' : 'hidden'}>
+        <p class="q-bill-cards" id="q-stake-bill-cards"></p>
         <div id="q-stake-breakdown">${initBill.breakdownHtml}</div>
 
         <div class="q-ocs">
@@ -607,7 +610,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           <div class="q-stake-foot-row">
             <button class="q-btn q-btn-ghost q-grow" id="q-stake-back" type="button" ${activeStep === 2 ? '' : 'hidden'}>${L('上一步 · 改选卡', 'Back · Edit cards')}</button>
             <button class="q-btn q-btn-ghost q-grow" id="q-stake-next" type="button" ${activeStep === 1 ? '' : 'hidden'}>${L('下一步 · 核对账单', 'Next · Review bill')}</button>
-            <button class="q-btn q-btn-red q-grow" id="q-stake-submit" type="button" ${!canFunds || activeStep !== 2 ? 'disabled' : ''} ${activeStep === 2 ? '' : 'hidden'}>${qIcon('lock', 18)} ${canFunds ? L('确认锁仓', 'Confirm Lock') : L('当前只读 · 暂未开放锁仓', 'Read-Only · Locking Disabled')}</button>
+            <button class="q-btn q-btn-red q-grow" id="q-stake-submit" type="button" ${!canFunds || activeStep !== 2 ? 'disabled' : ''} ${activeStep === 2 ? '' : 'hidden'}>${qIcon('lock', 18)} ${canFunds ? (config.isDemo ? L('模拟锁仓', 'Simulate lock') : L('确认锁仓', 'Confirm Lock')) : L('当前只读 · 暂未开放锁仓', 'Read-Only · Locking Disabled')}</button>
           </div>`,
       }
     );
@@ -782,6 +785,10 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         inFirst6h: activeFirst6h,
       });
       const bill = renderBillHtml(calc);
+      const billCards = document.getElementById('q-stake-bill-cards');
+      if (billCards) billCards.textContent = calculator
+        ? L('账单示例', 'Bill preview')
+        : L('所选冲关卡', 'Selected cards') + ' · ' + (selectedCardSlots.map((card) => card.tier).join(' + ') || L('待选卡', 'Select cards'));
       for (const [id, icon, label] of [
         ['q-oc-win-label', 'trophy', bill.hasExisting ? L('通关 · 合计', 'Pass · Combined') : L('本次新增 · 若通关', 'This lock · Pass')],
         ['q-oc-lose-label', 'shield', bill.hasExisting ? L('未通关 · 合计', 'Miss · Combined') : L('本次新增 · 若未通关', 'This lock · Miss')],

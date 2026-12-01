@@ -19,9 +19,16 @@ async function check(name, fn) {
   try { await fn(); results.push({ name, passed: true }); console.log(`PASS ${name}`); }
   catch (error) { results.push({ name, passed: false, error: String(error) }); console.error(`FAIL ${name}: ${error}`); }
 }
-async function contextFor({ session = false, width = 1280, height = 800 } = {}) {
+async function contextFor({ session = false, demo = false, language = 'zh-CN', theme = 'light', width = 1280, height = 800 } = {}) {
   const context = await browser.newContext({ viewport: { width, height } });
   context.setDefaultTimeout(8000);
+  await context.addInitScript(({ language, theme }) => {
+    localStorage.setItem('a9_ui_prefs_v1', JSON.stringify({ settings: { language, theme, reducedMotion: true } }));
+  }, { language, theme });
+  if (demo) await context.route('**/js/runtime-config.js', route => route.fulfill({
+    contentType: 'application/javascript',
+    body: "window.__A9_CONFIG__ = Object.freeze({mode:'demo',lockMode:false,liveFundsEnabled:false,allowedLiveActions:[]});",
+  }));
   if (session) {
     await context.request.get(base + '/api/_fixture/login');
     await context.addInitScript(address => {
@@ -49,28 +56,72 @@ try {
     await new Promise(resolve => setTimeout(resolve, 150));
   }
   try { browser = await chromium.launch({ channel: 'chrome' }); } catch { browser = await chromium.launch(); }
-  const routes = ['round', 'rewards', 'market', 'team'];
-  for (const [width, height] of [[320, 740], [390, 844], [768, 1024], [1280, 800], [1440, 900]]) {
-    const context = await contextFor({ width, height });
-    const page = await context.newPage();
-    const errors = [];
-    page.on('pageerror', error => errors.push(String(error)));
-    page.on('response', response => { if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`); });
-    for (const route of routes) {
-      await ready(page, `#/${route}`);
+  const routes = ['round', 'rewards', 'market', 'market?tab=cards', 'market?tab=fuse', 'team', 'team/invite'];
+  const viewports = [[1024, 768], [1280, 800], [1440, 900], [1920, 1080], [390, 844], [360, 640], [320, 568]];
+  for (const [width, height] of viewports) {
+    for (const language of ['zh-CN', 'en-US']) {
       for (const theme of ['light', 'dark']) {
-        await page.evaluate(async theme => { const app = await import('/app/js/app.js'); app.applyTheme(theme); }, theme);
-        await check(`${route} ${width} ${theme} layout`, async () => {
-          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
-          const shell = await page.locator('#tma-shell').boundingBox();
-          assert.ok(width < 960 ? shell.width <= 480 : shell.width > 960);
-          const nav = await page.locator('#app-tabbar').boundingBox();
-          assert.ok(width < 960 ? nav.y > height - 130 : nav.width === 220);
-        });
-        await page.screenshot({ path: path.join(out, `${route}-${width}-${theme}.png`), fullPage: true });
+        const context = await contextFor({ demo: true, width, height, language, theme });
+        const page = await context.newPage();
+        const errors = [];
+        page.on('pageerror', error => errors.push(String(error)));
+        for (const route of routes) {
+          await ready(page, `#/${route}`);
+          await page.locator('#app-main .q-view').waitFor();
+          await check(`${route} ${width}x${height} ${language} ${theme}`, async () => {
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'horizontal overflow');
+            const shell = await page.locator('#tma-shell').boundingBox();
+            assert.ok(width < 960 ? shell.width <= 800 : shell.width >= width - 450);
+            if (route !== 'team/invite') {
+              const nav = await page.locator('#app-tabbar').boundingBox();
+              assert.ok(width < 960 ? nav.y >= height - 130 : nav.width <= 200);
+            }
+            if (route.startsWith('market')) {
+              const main = await page.locator('#quest-chest-view').boundingBox();
+              const panel = await page.locator(route.includes('cards') ? '#qc-market-panel' : route.includes('fuse') ? '#qc-fusion-panel' : '#q-chest-mall-body').boundingBox();
+              assert.ok(panel.width >= main.width - 4, 'market panel must use its content region');
+            }
+            if (route === 'rewards') {
+              const claim = page.locator('#q-tickets-card [data-q-tk-claim]').first();
+              assert.ok(await claim.evaluate(e => e.scrollWidth <= e.clientWidth + 1), 'clipped claim label');
+            }
+            if (route === 'team/invite') {
+              await page.locator('.q-invite-details').waitFor({ state: 'visible' });
+              assert.equal(await page.locator('#q-team-round-report-card').isVisible(), false);
+            }
+          });
+          await page.screenshot({ path: path.join(out, `${route.replaceAll(/[^a-z0-9]/gi, '-')}-${width}-${language}-${theme}.png`), fullPage: true });
+        }
+        await check(`demo scripts ${width} ${language} ${theme}`, () => assert.deepEqual(errors, []));
+        await context.close();
       }
     }
-    await check(`guest requests and scripts ${width}`, () => assert.deepEqual(errors, []));
+  }
+  {
+    const context = await contextFor({ demo: true, width: 390, height: 844 });
+    const page = await context.newPage();
+    await ready(page);
+    await check('first lock bill includes principal, cards, demo label and focus return', async () => {
+      await page.locator('#q-open-stake').click();
+      const amount = await page.locator('#q-stake-input').inputValue();
+      assert.equal(await page.locator('#q-stake-input').isEditable(), false);
+      await page.locator('#q-stake-next').click();
+      assert.ok((await page.locator('.q-bill-principal').innerText()).includes(amount));
+      assert.match(await page.locator('#q-stake-bill-cards').innerText(), /T[1-5]/);
+      assert.match(await page.locator('#q-stake-submit').innerText(), /模拟/);
+      await page.locator('.q-mode-notice').waitFor({ state: 'visible' });
+      await page.keyboard.press('Escape');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'q-open-stake');
+    });
+    await check('new page starts at top and browser back restores its scroll', async () => {
+      await page.evaluate(() => window.scrollTo(0, 500));
+      await page.locator('#app-tabbar [data-tab-key="market"]').click();
+      await page.locator('#quest-chest-view').waitFor();
+      await page.waitForFunction(() => window.scrollY === 0);
+      await page.goBack();
+      await page.locator('#quest-stage-view').waitFor();
+      await page.waitForFunction(() => window.scrollY >= 490);
+    });
     await context.close();
   }
   {

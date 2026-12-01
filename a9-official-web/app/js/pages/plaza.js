@@ -14,7 +14,7 @@ import { config } from '../config.js';
 import { L } from '../i18n.js';
 import { escapeHtml, formatNum, formatTimer } from '../components.js';
 import { icon } from '../icons.js';
-import { fetchUserPortfolio, fetchPromoBalance, rawToA9, serverNowMs } from '../data.js';
+import { fetchUserPortfolio, fetchPromoBalance, formatRoundA9, rawToA9, serverNowMs } from '../data.js';
 import { deriveRoundUiState } from '../round-state.js';
 import { tonConnect } from '../tonconnect.js';
 
@@ -119,9 +119,9 @@ export function renderCity(root, navigate) {
   const hideHowTo = Boolean(store.state.settings?.hidePlazaHowToPlay);
 
   // 一句状态摘要：简洁直观，不含判定均价灰盒与 12 格印章；奖池金额与 A9 单位严格 nowrap 绝不拆行
-  const hasPool = r.rewardBudgetA9 != null && Number.isFinite(Number(r.rewardBudgetA9));
-  const oneLineStatusHtml = hasPool && !uiState.isTerminal && uiState.stage !== 'unknown'
-    ? `${escapeHtml(uiState.title)} · ${escapeHtml(L('奖池', 'Pool'))} <span class="mono" style="white-space:nowrap;">${escapeHtml(formatNum(r.rewardBudgetA9))} A9</span>`
+  const poolText = formatRoundA9(!r.stale && !r.detailStale ? r.rewardBudgetRaw : null);
+  const oneLineStatusHtml = poolText !== '—' && !uiState.isTerminal && uiState.stage !== 'unknown'
+    ? `${escapeHtml(uiState.title)} · ${escapeHtml(L('奖池', 'Pool'))} <span class="mono" style="white-space:nowrap;">${escapeHtml(poolText)}</span>`
     : escapeHtml(uiState.title);
 
   root.innerHTML = `<div class="col-gap anim-page-enter" id="plaza-home-root">

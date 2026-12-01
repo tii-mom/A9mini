@@ -107,6 +107,10 @@ function formatVolume(raw, amount) {
 }
 
 /** 渲染 Tab 4 · 战队主视图 */
+export function renderTeamInviteView(root, navigate, param = null, query = {}) {
+  return renderTeamView(root, navigate, param, { ...query, inviteOnly: true });
+}
+
 export function renderTeamView(root, _navigate, _param = null, query = {}) {
   const seq = ++teamViewSeq;
   const isLive = !config.isDemo;
@@ -136,6 +140,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
 
   const openBindTgSheet = () => {
     const botHandle = getBotHandle();
+    const safeBotHandle = escapeHtml(botHandle);
     const botConfigured = isBotHandleConfigured();
     const addGroupUrl = buildBotAddGroupUrl();
     openQuestSheet(
@@ -144,13 +149,13 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
         <div class="q-notice ${botConfigured ? 'blue' : 'amber'}" style="margin-bottom:10px;">
           ${qIcon('shield', 16)}
           <span>${botConfigured
-            ? L(`将 @${botHandle} 设为群管理员，再提交群名并发起核验。`, `Add @${botHandle} as a group admin, then submit the handle and verify.`)
+            ? L(`将 @${safeBotHandle} 设为群管理员，再提交群名并发起核验。`, `Add @${safeBotHandle} as a group admin, then submit the handle and verify.`)
             : L('当前环境未配置 Bot，暂无法核验。', 'Group verification requires a configured Bot.')}</span>
         </div>
         ${botConfigured ? `
           <div class="q-sec-t" style="margin:0 0 6px;">${L('第 1 步 · 拉 Bot 进群并设为管理员', 'Step 1 · Add Bot as Group Admin')}</div>
           <div class="q-btn-row" style="margin-bottom:12px;">
-            <button class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-tg-copy-bot" type="button">${L(`复制 @${botHandle}`, `Copy @${botHandle}`)}</button>
+            <button class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-tg-copy-bot" type="button">${L(`复制 @${safeBotHandle}`, `Copy @${safeBotHandle}`)}</button>
             <button class="q-btn q-btn-blue q-btn-sm q-grow" id="q-tg-add-bot" type="button">${L('一键拉 Bot 进群', 'Add Bot to Group')}</button>
           </div>
         ` : ''}
@@ -284,7 +289,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     ];
 
     root.innerHTML = `
-      <div class="q-view" id="quest-team-view" data-team-role="${escapeHtml(role)}">
+      <div class="q-view${query.inviteOnly ? ' q-team-invite-view' : ''}" id="quest-team-view" data-team-role="${escapeHtml(role)}">
         ${state.inviteTeamId && !state.inviteDismissed ? `
           <section class="q-card" id="q-team-invite-card" data-invite-team="${escapeHtml(state.inviteTeamId)}">
             <div class="q-card-h">
@@ -330,6 +335,17 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           ${activeTeamId && !posterReady ? `<p class="q-team-invite-note">${L('获取服务端 6 位邀请短码后即可生成招募海报。', 'A server-issued 6-character invite code is required to create a poster.')}</p>` : ''}
           ${!inviteLink ? `<p class="q-team-invite-note">${L('验证钱包后即可复制专属邀请链接。', 'Verify your wallet to get your invite link.')}</p>` : ''}
         </section>
+
+        ${query.inviteOnly ? `<section class="q-card q-invite-details">
+          <h2>${L('邀请好友加入战队', 'Invite friends to your squad')}</h2>
+          <p>${escapeHtml(teamName)}</p>
+          <h3>${L('邀请链接', 'Invitation link')}</h3>
+          ${inviteLink ? `<code>${escapeHtml(inviteLink)}</code>` : `<p role="status">${L('验证钱包后获取专属邀请链接。', 'Verify your wallet to get your invitation link.')}</p>`}
+          <h3>${L('邀请码', 'Invitation code')}</h3>
+          <p>${posterReady ? escapeHtml(refCode) : L('邀请码待同步', 'Invitation code pending')}</p>
+          ${!posterReady ? `<button class="q-btn q-btn-ghost" id="q-invite-retry" type="button">${L('重新同步', 'Retry sync')}</button>` : ''}
+          <p>${L('上方可复制链接或生成海报，海报可预览并保存。', 'Copy your link or create a poster above to preview and save it.')}</p>
+        </section>` : ''}
 
         <section class="q-card q-report-slim" id="q-team-round-report-card" data-current-round="${escapeHtml(String(finiteOrNull(store.state.round?.currentRound) ?? ''))}">
           <div class="q-row q-grow" style="min-width:0;">
@@ -682,6 +698,9 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
         root.querySelector(`[data-q-tier-tab="${nextIdx}"]`)?.focus?.({ preventScroll: true });
       };
     });
+
+    const inviteRetry = root.querySelector('#q-invite-retry');
+    if (inviteRetry) inviteRetry.onclick = () => void loadAll();
 
     const bindTgBtn = root.querySelector('#q-open-bind-tg');
     if (bindTgBtn) bindTgBtn.onclick = () => {

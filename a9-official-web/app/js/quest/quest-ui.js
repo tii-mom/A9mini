@@ -8,6 +8,7 @@
 import { escapeHtml, formatNum, formatTimer, openModal, closeModal } from '../components.js';
 import { formatNanoTokenAmount } from '../data.js';
 import { L } from '../i18n.js';
+import { config } from '../config.js';
 
 const QUEST_SVG_PATHS = {
   flag: '<path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/>',
@@ -143,7 +144,7 @@ export function openQuestSheet(title, bodyHtml, { badgeHtml = '', footHtml = '' 
               <button class="icon-btn" id="q-sheet-close" type="button" aria-label="${L('关闭', 'Close')}">${qIcon('x', 16)}</button>
             </div>
           </div>
-          <div class="q-sheet-body">${bodyHtml}</div>
+          <div class="q-sheet-body">${config.isDemo ? `<div class="q-mode-notice" role="status">${L('模拟操作 · 使用演示数据', 'Demo operation · Sample data')}</div>` : ''}${bodyHtml}</div>
           ${footHtml ? `<div class="q-sheet-foot">${footHtml}</div>` : ''}
         </div>
         <div class="q-sheet-pane" id="q-sheet-pane-2" aria-hidden="true"></div>
