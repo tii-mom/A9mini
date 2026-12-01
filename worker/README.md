@@ -54,8 +54,11 @@ Cloudflare Worker / D1 提供 v17 轮次读取、`ton_proof` 钱包会话、宝�
 ## D1 迁移与私人告警
 
 - 已有库先核对迁移记录并按顺序补齐。[0025](migrations/0025_promo_to_quest_cards_v2.sql) 增加发卡额度与任务、通关返佣上限、告警状态及合成配方快照字段，并回填切换前已完成订单的待发返佣。[0026](migrations/0026_wallet_sessions.sql) 增加钱包证明挑战、钱包会话、6 位邀请码与旧身份映射审计；待换绑、未绑定及冲突记录需人工核查。已记账或状态不明的旧返佣保留历史记录供核查。
-- 空库按仓库的 `migrations/0001…0026` 清单顺序初始化。本地测试也可用 `schema.sql` 建空库并校验表和触发器一致。远端是否已应用以该环境迁移记录为依据；远程迁移须先备份、演练恢复并获得授权。
+- 空库按仓库的 `migrations/0001…0027` 清单顺序初始化。本地测试也可用 `schema.sql` 建空库并校验表和触发器一致。远端是否已应用以该环境迁移记录为依据；远程迁移须先备份、演练恢复并获得授权。
 - 钱包灰度写操作使用 `A9_PILOT_MODE=allowlist` 和 `A9_PILOT_ALLOWLIST_WALLETS`，地址以逗号分隔。解析规则：按逗号切分、去首尾空白、忽略空项（支持尾随逗号），friendly / raw / testOnly 等同一地址的写法会归一到 `wc:hex64` 后比较。空名单合法但拒绝全部受保护写操作；出现无法解析的非空条目时，运行期对全部写操作失败关闭，部署时 `validateDeployEnv()` 直接返回 `PILOT_ALLOWLIST_INVALID` 并给出条目序号（不回显地址）。生产默认空名单，旧 Telegram ID 名单已退役、不再参与任何放行判断。
+- 迁移 [0027](migrations/0027_admin_audit_logs.sql) 建立 `admin_audit_logs`：记录管理端写操作与鉴权失败（`action/path/method/actor_hint/client_ip/status_code/detail_json/created_at`）。`detail_json` 只按允许字段清单组装，token、Cookie、Authorization、钱包证明与原始请求体一律不落库；审计写入失败不会把已成功的业务动作变成失败响应（接口返回 `audit: AUDIT_TABLE_MISSING` 供运维发现）。
+- 会话接口：`POST /api/auth/logout` 只吊销当前会话；`POST /api/auth/logout-all` 吊销该钱包在当前网络下的全部有效会话（重复调用返回 `alreadyLoggedOut: true`）；`POST /api/admin/sessions/revoke` 使用 `A9_ADMIN_TOKEN` 吊销指定钱包，需 `walletAddress`，可选 `network` 且必须与本部署一致。`GET /api/auth/session` 永远 200，仅回答 `{ authenticated }`，供双端首屏判断登录态而不用 401 试错。
+- 边缘限流为 isolate 内滑动窗口（每实例 2000 桶上限）：过期桶会回收，活跃桶保留计数，容量耗尽时只拒绝新键并返回 `Retry-After`，不整表清空。它只能约束单实例，跨实例总量依赖 Cloudflare 平台侧规则，因此不能当作资金限额。
 - 私人 Telegram 告警使用 `A9_ADMIN_ALERT_TG_ID` 与 `A9_BOT_TOKEN`。未配置目标 ID 时保持静默。Worker 每分钟巡检守护进程是否超过 3 分钟未刷新心跳、商城热钱包可用库存和探测状态、商城订单或发卡任务的 `NEEDS_REVIEW` 队列、活跃轮次是否达到 `stakeCloseAt + observationSeconds`。
 - 库存默认低水位为 `0.10 GRAM` 和 `2,500 A9`，可通过 `A9_HOT_WALLET_MIN_GRAM_NANO` 与 `A9_PRESALE_MIN_A9_RAW` 配置。D1 记录告警状态，同类异常每 30 分钟最多提醒一次，恢复时提醒一次。结算提醒按轮去重，由本地控制台人工发起结算。
 
