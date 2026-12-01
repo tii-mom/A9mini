@@ -28,6 +28,25 @@ export const ORACLE_OPEN_PLAN_VERSION = 'a9-v17-market-open-plan-v1';
 export const USD_E8_SCALE = 100_000_000n;
 export const DEFAULT_MAX_ANCHOR_AGE_SECONDS = 86400; // 起点前锚定样本最大允许陈旧时长（默认 24H）
 export const DEFAULT_MAX_COVERAGE_SEGMENT_SECONDS = 3600; // 单次连续采集覆盖片段最大允许跨度（默认 1H）
+export const DEFAULT_MIN_TRADE_VOLUME_USD_E8 = 10_000_000n; // 默认过滤 < $0.10（及 0 成交额）对倒粉尘成交
+export const DEFAULT_MAX_PRICE_STEP_RATIO = 50n; // 默认拦截单步 > 50× 极端闪崩/拉盘离群毛刺
+
+function parseNonNegativeDecimalE8(rawValue, label = 'volumeUsd') {
+  if (typeof rawValue === 'bigint') {
+    if (rawValue < 0n) throw new Error(`${label} must be >= 0`);
+    return rawValue;
+  }
+  if (typeof rawValue !== 'string') {
+    throw new Error(`${label} must be a non-negative decimal string, got ${typeof rawValue}`);
+  }
+  const trimmed = rawValue.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    throw new Error(`${label} must be a plain decimal string, got "${rawValue}"`);
+  }
+  const [intPart, fracPart = ''] = trimmed.split('.');
+  const frac8 = (fracPart + '00000000').slice(0, 8);
+  return BigInt(intPart) * USD_E8_SCALE + BigInt(frac8);
+}
 
 /**
  * 确定性 JSON 序列化（递归按 key 排序），确保跨进程/重启重放哈希完全一致。
@@ -205,7 +224,7 @@ export function verifyStonfiPoolMetadata(payload, expectedBinding) {
  * GET /api/v2/networks/ton/pools/{pool_address}/trades
  * 严格要求成交中包含 binding.a9JettonMaster，仅取对应的精确十进制 USD 价格字符串。
  */
-export function normalizeGeckoTerminalTrades(payload, expectedBinding) {
+export function normalizeGeckoTerminalTrades(payload, expectedBinding, opts = {}) {
   const binding = validatePoolBinding(expectedBinding);
   if (binding.network !== 'mainnet') {
     throw new Error('GeckoTerminal TON public API only serves TON mainnet pools');
@@ -213,6 +232,9 @@ export function normalizeGeckoTerminalTrades(payload, expectedBinding) {
   if (!payload || !Array.isArray(payload.data)) {
     throw new Error('GeckoTerminal trades payload must contain data array');
   }
+  const minVolumeUsdE8 = opts.minTradeVolumeUsdE8 !== undefined && opts.minTradeVolumeUsdE8 !== null
+    ? BigInt(opts.minTradeVolumeUsdE8)
+    : DEFAULT_MIN_TRADE_VOLUME_USD_E8;
   const samples = [];
   for (let i = 0; i < payload.data.length; i += 1) {
     const item = payload.data[i];
@@ -234,6 +256,15 @@ export function normalizeGeckoTerminalTrades(payload, expectedBinding) {
       );
     }
     const priceUsdE8 = parseDecimalToUsdE8(String(priceStr ?? ''), `trade[${i}].priceUsd`);
+    // 过滤明确标明了极小/零成交额（如 < $0.10）的刷量粉尘成交
+    if (attrs.volume_in_usd !== undefined && attrs.volume_in_usd !== null && String(attrs.volume_in_usd).trim() !== '') {
+      const volumeUsdE8 = parseNonNegativeDecimalE8(String(attrs.volume_in_usd), `trade[${i}].volume_in_usd`);
+      if (minVolumeUsdE8 > 0n && volumeUsdE8 < minVolumeUsdE8) {
+        continue;
+      }
+    } else if (opts.requireVolumeUsd) {
+      throw new Error(`GeckoTerminal trade[${i}] missing volume_in_usd`);
+    }
     const txHash = String(attrs.tx_hash || item?.id || '').trim() || null;
     samples.push({
       ts,
@@ -246,9 +277,9 @@ export function normalizeGeckoTerminalTrades(payload, expectedBinding) {
 }
 
 /**
- * 校验并规范化观察样本序列（排序、去重、检测同一时刻价格冲突与同一 txHash 冲突）。
+ * 校验并规范化观察样本序列（排序、去重、检测同一时刻价格冲突、同一 txHash 冲突与极端离群毛刺）。
  */
-export function normalizePriceSamples(rawSamples) {
+export function normalizePriceSamples(rawSamples, opts = {}) {
   if (!Array.isArray(rawSamples) || rawSamples.length === 0) {
     throw new Error('at least one price observation sample is required');
   }
@@ -291,6 +322,14 @@ export function normalizePriceSamples(rawSamples) {
         );
       }
       continue;
+    }
+    const maxStepRatio = opts.maxPriceStepRatio !== undefined ? BigInt(opts.maxPriceStepRatio || 0) : DEFAULT_MAX_PRICE_STEP_RATIO;
+    if (last && maxStepRatio > 1n) {
+      if (item.priceUsdE8 > last.priceUsdE8 * maxStepRatio || last.priceUsdE8 > item.priceUsdE8 * maxStepRatio) {
+        throw new Error(
+          `OUTLIER_PRICE_SPIKE_DETECTED at ${item.ts}: jump from ${last.priceUsdE8} to ${item.priceUsdE8} exceeds ${maxStepRatio}x`,
+        );
+      }
     }
     deduped.push(item);
   }
@@ -1061,12 +1100,11 @@ export async function fetchJsonWithRetry(url, opts = {}) {
  * 注意：GeckoTerminal 公开 /trades 接口仅保留最近窗口内成交，若未能覆盖完整 12H/24H，
  * computeWindowTwapUsdE8 会因缺锚定或覆盖不足自动 fail-closed 拒绝，必须配合归档采样器使用。
  */
-// Older feed history is retained in raw evidence, but irrelevant prices must not
-// introduce false same-second conflicts outside the requested interval.
+// Retain anchor at or before window start plus samples across (start, end] so exact segment boundary ticks are never dropped.
 function relevantWindowSamples(samples, start, end) {
   const older = samples.filter(s => s.ts <= start);
   const anchorTs = older.length ? Math.max(...older.map(s => s.ts)) : null;
-  return samples.filter(s => (s.ts === anchorTs) || (s.ts > start && s.ts < end));
+  return samples.filter(s => (s.ts === anchorTs) || (s.ts > start && s.ts <= end));
 }
 
 export const RECENT_TRADES_CAPTURE_VERSION = 'geckoterminal-ton-recent-v1';

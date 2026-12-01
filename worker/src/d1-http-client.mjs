@@ -5,6 +5,34 @@
 
 import { DatabaseSync } from 'node:sqlite';
 
+function stripLeadingSqlComments(sql) {
+  let s = String(sql || '');
+  while (true) {
+    s = s.trimStart();
+    if (s.startsWith('--')) {
+      const nl = s.indexOf('\n');
+      s = nl >= 0 ? s.slice(nl + 1) : '';
+      continue;
+    }
+    if (s.startsWith('/*')) {
+      const end = s.indexOf('*/');
+      s = end >= 0 ? s.slice(end + 2) : '';
+      continue;
+    }
+    break;
+  }
+  return s;
+}
+
+export function isReadOnlySql(sql) {
+  const cleaned = stripLeadingSqlComments(sql);
+  if (!cleaned) return false;
+  if (!/^(?:SELECT|PRAGMA|EXPLAIN)\b/i.test(cleaned)) return false;
+  if (/;\s*\S/.test(cleaned)) return false;
+  if (/\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|ATTACH|DETACH|VACUUM|REINDEX)\b/i.test(cleaned)) return false;
+  return true;
+}
+
 /**
  * Create a Cloudflare D1-compatible client backed by Cloudflare's D1 HTTP REST API.
  * Credentials are strictly injected via environment variables (never stored in repo).
@@ -16,6 +44,7 @@ export function createD1HttpClient({
   apiBase = 'https://api.cloudflare.com/client/v4',
   fetchImpl = globalThis.fetch,
   timeoutMs = 15000,
+  maxRetries = 3,
 } = {}) {
   if (!accountId || !databaseId || !apiToken) {
     throw new Error('CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_D1_DATABASE_ID, and CLOUDFLARE_API_TOKEN are required');
@@ -26,40 +55,62 @@ export function createD1HttpClient({
     : fetchImpl;
 
   async function execStatements(items) {
-    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-      ? AbortSignal.timeout(timeoutMs)
-      : undefined;
-    // Cloudflare D1 /query accepts single { sql, params } or batch payload depending on endpoint;
-    // when multiple statements are passed, send sequential or atomic batch array via /query.
+    const canRetry = Array.isArray(items) && items.length > 0 && items.every((x) => isReadOnlySql(x?.sql));
     const payload = items.length === 1
       ? { sql: items[0].sql, params: items[0].params }
       : { batch: items.map((x) => ({ sql: x.sql, params: x.params })) };
-    const res = await doFetch(baseUrl, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${apiToken}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-      ...(signal ? { signal } : {}),
-    });
-    const body = await res.json().catch(() => null);
-    if (!res.ok || !body?.success || !Array.isArray(body.result)) {
-      const msg = body?.errors?.map((e) => e.message).join('; ') || `D1 HTTP ${res.status}`;
-      throw new Error(`D1 HTTP query failed: ${msg}`);
-    }
-    return body.result.map((entry) => {
-      if (entry?.success === false) {
-        throw new Error(entry.error || 'D1 statement failed');
+    const retries = canRetry ? Math.max(0, Math.min(5, Math.floor(Number(maxRetries) || 0))) : 0;
+
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined;
+      let res;
+      try {
+        res = await doFetch(baseUrl, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${apiToken}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+          ...(signal ? { signal } : {}),
+        });
+      } catch (e) {
+        // 写请求以及任何超时或中止错误均表明远端可能已提交事务，严禁静默重放，必须交给调用方查状态恢复
+        const isTimeout = e?.name === 'TimeoutError' || e?.name === 'AbortError' || /timeout|aborted/i.test(String(e?.message || ''));
+        if (canRetry && !isTimeout && attempt < retries) {
+          await new Promise((r) => setTimeout(r, 200 * (2 ** attempt)));
+          continue;
+        }
+        throw e;
       }
-      return {
-        results: Array.isArray(entry?.results) ? entry.results : [],
-        meta: {
-          changes: Number(entry?.meta?.changes ?? 0),
-          last_row_id: entry?.meta?.last_row_id ?? null,
-        },
-      };
-    });
+
+      if (canRetry && (res.status === 429 || res.status >= 500) && attempt < retries) {
+        try { res.body?.cancel?.(); } catch {}
+        await new Promise((r) => setTimeout(r, 200 * (2 ** attempt)));
+        continue;
+      }
+
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.success || !Array.isArray(body.result)) {
+        const msg = body?.errors?.map((e) => e.message).join('; ') || `D1 HTTP ${res.status}`;
+        throw new Error(`D1 HTTP query failed: ${msg}`);
+      }
+      return body.result.map((entry) => {
+        if (entry?.success === false) {
+          throw new Error(entry.error || 'D1 statement failed');
+        }
+        return {
+          results: Array.isArray(entry?.results) ? entry.results : [],
+          meta: {
+            changes: Number(entry?.meta?.changes ?? 0),
+            last_row_id: entry?.meta?.last_row_id ?? null,
+          },
+        };
+      });
+    }
+    throw new Error('D1 HTTP query failed after retries');
   }
 
   function makeStmt(sql, params = []) {
@@ -108,8 +159,11 @@ export function createSqliteFileD1(filePath) {
   const makeStmt = (sql, args = []) => {
     const run = () => {
       const s = db.prepare(sql);
-      if (/^\s*(SELECT|PRAGMA|WITH)/i.test(sql)) {
-        return { results: s.all(...args).map(plain), meta: { changes: 0 } };
+      const isReadQuery = /^\s*(SELECT|PRAGMA|WITH)/i.test(sql);
+      const hasReturning = /\bRETURNING\b/i.test(sql);
+      if (isReadQuery || hasReturning) {
+        const rows = s.all(...args).map(plain);
+        return { results: rows, meta: { changes: isReadQuery ? 0 : rows.length } };
       }
       const r = s.run(...args);
       return { results: [], meta: { changes: Number(r.changes || 0), last_row_id: Number(r.lastInsertRowid || 0) } };

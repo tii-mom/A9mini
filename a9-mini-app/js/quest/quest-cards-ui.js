@@ -11,6 +11,7 @@ import { config } from '../config.js';
 import { store } from '../store.js';
 import { A9Haptic, isReducedMotion } from '../tma.js';
 import { escapeHtml, showToast, closeModal } from '../components.js';
+import { pendingTxManager } from '../tx-ux.js';
 import { L } from '../i18n.js';
 import { LIVE_READONLY_REASON, tonConnect } from '../tonconnect.js';
 import {
@@ -1456,6 +1457,13 @@ export function mountQuestCardMarketPanel(container, {
     `;
   };
 
+  const clearPendingTxIfRef = (expectedRefId) => {
+    const active = pendingTxManager.getActive();
+    if (active && String(active.refId || '') === String(expectedRefId || '')) {
+      pendingTxManager.clear();
+    }
+  };
+
   /** 仅查询并核验已有原单，绝不重新唤起钱包签名 */
   const reverifyExistingOrder = async (order) => {
     if (!order || busyId) return;
@@ -1475,6 +1483,7 @@ export function mountQuestCardMarketPanel(container, {
       );
       pendingRecoveryOrder = null;
       lastVerifyError = null;
+      clearPendingTxIfRef(lid);
       A9Haptic.success();
       showToast(L('原单已确认到账，冲关卡已过户', 'Order verified; Quest Card transferred'));
       await load();
@@ -1829,6 +1838,10 @@ export function mountQuestCardMarketPanel(container, {
 
   const buyListing = async (listing) => {
     if (!listing || busyId) return;
+    if (!config.isDemo && pendingTxManager.isLocked('market')) {
+      showToast(L('当前已有链上交易确认中，请勿重复签名', 'Another on-chain transaction is confirming; do not sign again'), 'amber');
+      return;
+    }
     const lid = listing.listingId;
     const expectedAskRaw = String(listing.askA9Raw || '');
     const reuseLock = Boolean(lockedOrderForDetail && lockedOrderForDetail.listingId === lid && lockedOrderForDetail.res);
@@ -1915,6 +1928,16 @@ export function mountQuestCardMarketPanel(container, {
           expiresAt: preparation.expiresAt,
           userAddress: walletAddress(),
         });
+        pendingTxManager.start({
+          kind: 'market',
+          title: L('冲关卡购卡付款确认', 'Quest Card Purchase'),
+          titleEn: 'Quest Card Purchase',
+          amountText: totalPayA9,
+          explorerAddress: seller.to,
+          refId: lid,
+          targetRoute: '#/market?tab=cards&sub=orders',
+          maxAttempts: 12,
+        });
         const recoveryCtx = { listingId: lid, orderMemo: plan.memo, role: 'buyer', status: 'LOCKED', paymentSubmitted: true };
         try {
           await retryOnchainPending(
@@ -1930,13 +1953,19 @@ export function mountQuestCardMarketPanel(container, {
             { onPending: (n, max) => showToast(L(`链上确认中…（${n}/${max}）`, `Confirming on-chain... (${n}/${max})`), 'info') },
           );
           pendingRecoveryOrder = null;
+          pendingTxManager.clear();
           showToast(L('支付已确认，冲关卡已过户', 'Payment confirmed; Quest Card transferred'));
         } catch (confirmErr) {
           if (confirmErr?.code === 'ONCHAIN_TX_PENDING') {
             pendingRecoveryOrder = recoveryCtx;
+            pendingTxManager.setStatus('timeout', {
+              detail: '冲关卡购卡已提交，请前往「订单」点击「核验原单」，切勿重复付款。',
+              detailEn: 'Purchase submitted; open Orders and tap Verify Order. Do not pay again.',
+            });
             showToast(L('链上仍在确认中，请稍后点击「核验原单」，切勿重复付款', 'Still confirming on-chain. Tap Verify Order later — do not pay again.'), 'amber');
             return;
           }
+          pendingTxManager.clear();
           throw confirmErr;
         }
       }
@@ -2360,9 +2389,14 @@ export function mountQuestCardFusionPanel(container, {
     container.querySelectorAll('[data-qc-official-cap]').forEach((button) => {
       button.onclick = async () => {
         if (busyTier) return;
+        if (pendingTxManager.isLocked('official_cap')) {
+          showToast(L('当前已有链上交易确认中，请勿重复签名', 'Another on-chain transaction is confirming; do not sign again'), 'amber');
+          return;
+        }
         const tier = button.dataset.qcOfficialCap;
         busyTier = tier;
         paint();
+        let startedTrack = false;
         try {
           const wallet = store.state.user.address || null;
           const portfolio = await fetchUserPortfolio(wallet, { fresh: true });
@@ -2385,9 +2419,29 @@ export function mountQuestCardFusionPanel(container, {
             expiresAt: payment.expiresAt,
             userAddress: wallet,
           });
+          startedTrack = true;
+          pendingTxManager.start({
+            kind: 'official_cap',
+            title: L(`官方封顶购卡 · ${tier}`, `Official Cap Card · ${tier}`),
+            titleEn: `Official Cap Card · ${tier}`,
+            amountText: formatRoundA9(payment.amountRaw),
+            explorerAddress: payment.recipient,
+            refId: payment.intentId,
+            targetRoute: '#/market?tab=fuse',
+            maxAttempts: 12,
+          });
           await retryOnchainPending(() => confirmCardPaymentIntent(payment.intentId, wallet));
+          pendingTxManager.clear();
           showToast(L('付款已核验', 'Payment verified'));
         } catch (error) {
+          if (startedTrack && error?.code === 'ONCHAIN_TX_PENDING') {
+            pendingTxManager.setStatus('timeout', {
+              detail: '官方封顶购卡已提交，请点击「核验原单」继续核验，切勿重复付款。',
+              detailEn: 'Official cap payment submitted; tap Verify Order later without paying again.',
+            });
+          } else if (startedTrack) {
+            pendingTxManager.clear();
+          }
           showToast(error.message, 'error');
         } finally {
           busyTier = null;
@@ -2404,6 +2458,7 @@ export function mountQuestCardFusionPanel(container, {
         paint();
         try {
           const res = await confirmCardPaymentIntent(intentId, store.state.user.address || null);
+          clearPendingTxIfRef(intentId);
           A9Haptic.success();
           showToast(L('原单已核验完成，成品已发至金库', 'Order verified; card delivered to Vault'));
           await load();
@@ -2434,10 +2489,15 @@ export function mountQuestCardFusionPanel(container, {
 
     const runFusion = async (recipe, candidates) => {
       if (busyTier || !isCardFeatureEnabled('fuseEnabled')) return;
+      if (!config.isDemo && pendingTxManager.isLocked('fusion')) {
+        showToast(L('当前已有链上交易确认中，请勿重复签名', 'Another on-chain transaction is confirming; do not sign again'), 'amber');
+        return;
+      }
       const { from, to, inputCount, feeA9Raw: feeRaw } = recipe;
       const wallet = store.state.user.address || null;
       busyTier = from;
       paint();
+      let startedFusionTx = false;
       try {
         let paymentIntent = null;
         if (!config.isDemo) {
@@ -2498,6 +2558,17 @@ export function mountQuestCardFusionPanel(container, {
             expiresAt: paymentIntent.expiresAt,
             userAddress: wallet,
           });
+          startedFusionTx = true;
+          pendingTxManager.start({
+            kind: 'fusion',
+            title: L(`${from}→${to} 冲关卡合成确认`, `${from}->${to} Fusion`),
+            titleEn: `${from}->${to} Fusion`,
+            amountText: formatRoundA9(feeRaw),
+            explorerAddress: teamWalletAddr,
+            refId: paymentIntent.intentId,
+            targetRoute: '#/market?tab=fuse',
+            maxAttempts: 12,
+          });
         }
         const res = await retryOnchainPending(
           () => paymentIntent
@@ -2505,6 +2576,7 @@ export function mountQuestCardFusionPanel(container, {
             : fuseQuestCards({ cardIds: candidates }),
           { onPending: (n, max) => showToast(L(`链上确认中…（${n}/${max}）`, `Confirming on-chain... (${n}/${max})`), 'info') },
         );
+        if (startedFusionTx) pendingTxManager.clear();
         if (!res?.outputCard || res.outputCard.tier !== to) {
           throw new Error(L('成品状态待核验，请刷新后查看金库。', 'The result is pending verification. Refresh and check Vault.'));
         }
@@ -2518,6 +2590,14 @@ export function mountQuestCardFusionPanel(container, {
         });
       } catch (e) {
         A9Haptic.error();
+        if (startedFusionTx && e?.code === 'ONCHAIN_TX_PENDING') {
+          pendingTxManager.setStatus('timeout', {
+            detail: '合成手续费已提交，请回到合成台点击「核验原单」，切勿重复付款。',
+            detailEn: 'Fusion fee submitted; return to the Forge and tap Verify Order without paying again.',
+          });
+        } else if (startedFusionTx) {
+          pendingTxManager.clear();
+        }
         showToast(e?.code === 'ONCHAIN_TX_PENDING'
           ? L('支付已提交，请回到合成台点击「核验原单」；切勿重复签名。', 'Payment submitted. Return to the Forge and tap Verify Order; do not sign again.')
           : (e?.message || L('合成失败，请重试', 'Fusion failed')), e?.code === 'ONCHAIN_TX_PENDING' ? 'amber' : 'error');

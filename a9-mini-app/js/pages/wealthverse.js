@@ -6,7 +6,7 @@ import { store } from '../store.js';
 import { icon } from '../icons.js';
 import { A9Haptic } from '../tma.js';
 import { A9Audio } from '../audio.js';
-import { escapeHtml, formatNum, showToast } from '../components.js';
+import { escapeHtml, escapeCssAttr, formatNum, showToast } from '../components.js';
 import { burstParticles } from '../components-heavy.js';
 
 import { canonicalWalletKey } from '../tonconnect.js';
@@ -259,7 +259,7 @@ function bindHandbookStampEvents(root, navigate) {
         showToast(L(`已盖章 · +${res?.expAwarded || 0} EXP（集章成长数据）`, `Stamped · +${res?.expAwarded || 0} EXP`));
         if (root.isConnected) {
           repaintHandbookCard(root, navigate);
-          const stampedBtn = root.querySelector(`[data-stamp-task="${taskKey}"]`);
+          const stampedBtn = root.querySelector(`[data-stamp-task="${escapeCssAttr(taskKey)}"]`);
           if (stampedBtn) {
             stampedBtn.classList.add('anim-slot-confirmed');
             setTimeout(() => stampedBtn.classList.remove('anim-slot-confirmed'), 260);

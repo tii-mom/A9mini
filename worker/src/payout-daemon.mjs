@@ -100,9 +100,8 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
     jettonMasterAddress: String(env.A9_JETTON_MASTER_ADDRESS || '').trim() || null,
     protocolVersion: (() => {
       const raw = String(env.A9_PROTOCOL_VERSION ?? '').trim().toLowerCase();
-      if (!raw) return 'v17';
-      if (raw === 'v17' || raw === 'v16') return raw;
-      throw new Error(`Unsupported A9_PROTOCOL_VERSION: "${env.A9_PROTOCOL_VERSION}" (expected "v17" or "v16")`);
+      if (!raw || raw === 'v17') return 'v17';
+      throw new Error(`Unsupported A9_PROTOCOL_VERSION: "${env.A9_PROTOCOL_VERSION}" (expected "v17")`);
     })(),
     runnerId: String(env.A9_RUNNER_ID || `daemon-${network}-${process.pid}`),
     intervalMs: Math.max(2000, Number(env.A9_DAEMON_INTERVAL_MS || 10000)),
@@ -192,9 +191,10 @@ export function createPayoutDaemon({
     questCardEngine,
     budgetLedger,
     broadcaster,
+    requireRunnerLease: true,
   });
 
-  const projectRoot = resolve(__dirname, `../../${cfg.protocolVersion}`);
+  const projectRoot = resolve(__dirname, '../../v17');
   const resolvedPresaleA9Bc = presaleA9Broadcaster || (cfg.executeLive && cfg.presaleAddr
     ? createActonPromoBroadcaster({
         network: cfg.network,
@@ -254,12 +254,20 @@ export function createPayoutDaemon({
       return acc;
     };
 
-    const readInventoryState = async (owner, previous, confirmedRows) => {
+    const readInventoryState = async (owner, previous) => {
       if (typeof tc.fetchHotWalletInventoryState !== 'function') {
-        // Legacy adapters can report a balance but cannot prove which debits it includes.
+        // 仅支持旧版余额接口时退回查询近期未确认或已确认出账（避免无边界扫描）
         const jw = await tc.fetchUserJettonWallet(cfg.jettonMasterAddress, owner);
         if (!jw?.balanceAvailable || jw.a9BalanceRaw === null) throw new Error('Hot wallet A9 balance unavailable');
-        return { a9Raw: BigInt(jw.a9BalanceRaw), uncovered: sumBigInt(confirmedRows, 'amount') };
+        let legacyConfirmed = [];
+        try {
+          legacyConfirmed = (await ledger.prepare(
+            "SELECT amount FROM presale_payouts WHERE kind = 'A9' AND status = 'CONFIRMED' ORDER BY updated_at DESC LIMIT 500",
+          ).all())?.results || [];
+        } catch (dbErr) {
+          if (!/no such table/i.test(String(dbErr?.message || dbErr))) throw dbErr;
+        }
+        return { a9Raw: BigInt(jw.a9BalanceRaw), uncovered: sumBigInt(legacyConfirmed, 'amount') };
       }
 
       const jw = await tc.fetchHotWalletInventoryState(cfg.jettonMasterAddress, owner);
@@ -273,12 +281,32 @@ export function createPayoutDaemon({
       }
 
       const scope = [cfg.network, addressKey(cfg.jettonMasterAddress), addressKey(jettonWallet)];
-      const cached = (await ledger.prepare(
-        'SELECT tx_hash, debit_lt FROM hot_wallet_payout_debits WHERE network = ? AND jetton_master = ? AND jetton_wallet = ?',
-      ).bind(...scope).all())?.results || [];
-      const debits = new Map(cached.map((row) => [row.tx_hash, BigInt(row.debit_lt)]));
-      const missing = confirmedRows.filter((row) => row.tx_hash && !debits.has(row.tx_hash));
-      // Bound RPC work per tick. Rotate through unresolved entries so one missing receipt cannot starve later ones.
+      const head = BigInt(walletLt);
+      const headStr = head.toString();
+      // 增量联合查询：仅提取尚未写入 debit_lt 缓存或 debit_lt 高于当前链上 walletLt 的已确认 A9 出账（每轮上限 200 条）
+      let pendingDebitRows = [];
+      try {
+        pendingDebitRows = (await ledger.prepare(
+          `SELECT p.payout_id, p.amount, p.tx_hash, d.debit_lt
+             FROM presale_payouts p
+             LEFT JOIN hot_wallet_payout_debits d
+               ON d.network = ? AND d.jetton_master = ? AND d.jetton_wallet = ? AND d.tx_hash = p.tx_hash
+            WHERE p.kind = 'A9' AND p.status = 'CONFIRMED'
+              AND (
+                p.tx_hash IS NULL OR p.tx_hash = '' OR d.debit_lt IS NULL
+                OR LENGTH(d.debit_lt) > LENGTH(?)
+                OR (LENGTH(d.debit_lt) = LENGTH(?) AND d.debit_lt > ?)
+              )
+            ORDER BY p.updated_at DESC
+            LIMIT 200`,
+        ).bind(...scope, headStr, headStr, headStr).all())?.results || [];
+      } catch (dbErr) {
+        if (!/no such table/i.test(String(dbErr?.message || dbErr))) throw dbErr;
+      }
+
+      const resolvedLtByTx = new Map();
+      const missing = pendingDebitRows.filter((row) => row.tx_hash && !row.debit_lt);
+      // 每轮限额 8 笔向链上补齐缺失回执，避免单笔卡住整批推进
       const batchSize = 8;
       const offset = (state.ticks * batchSize) % (missing.length || 1);
       const toCheck = missing.slice(offset, offset + batchSize);
@@ -295,10 +323,16 @@ export function createPayoutDaemon({
           `INSERT OR IGNORE INTO hot_wallet_payout_debits
            (network, jetton_master, jetton_wallet, tx_hash, debit_lt) VALUES (?, ?, ?, ?, ?)`,
         ).bind(...scope, hash, debitLt).run();
-        debits.set(hash, BigInt(debitLt));
+        resolvedLtByTx.set(hash, BigInt(debitLt));
       }
-      const head = BigInt(walletLt);
-      const uncovered = sumBigInt(confirmedRows.filter(({ tx_hash: hash }) => !debits.has(hash) || debits.get(hash) > head), 'amount');
+
+      const uncoveredRows = pendingDebitRows.filter((row) => {
+        if (!row.tx_hash) return true;
+        if (row.debit_lt) return BigInt(row.debit_lt) > head;
+        const resolved = resolvedLtByTx.get(row.tx_hash);
+        return resolved === undefined || resolved > head;
+      });
+      const uncovered = sumBigInt(uncoveredRows, 'amount');
       return { a9Raw: BigInt(jw.a9BalanceRaw), jettonWallet, walletLt, uncovered };
     };
 
@@ -320,15 +354,10 @@ export function createPayoutDaemon({
       try {
         let reservedA9 = 0n;
         let reservedGram = 0n;
-        let confirmedA9Rows = [];
         try {
-          const pRows = (await ledger.prepare("SELECT payout_id, kind, amount, status, tx_hash, updated_at FROM presale_payouts WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW', 'CONFIRMED')").all())?.results || [];
+          const pRows = (await ledger.prepare("SELECT payout_id, kind, amount, status, tx_hash, updated_at FROM presale_payouts WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')").all())?.results || [];
           for (const r of pRows) {
             const amt = /^\d+$/.test(String(r.amount || '')) ? BigInt(r.amount) : 0n;
-            if (r.status === 'CONFIRMED') {
-              if (r.kind === 'A9') confirmedA9Rows.push(r);
-              continue;
-            }
             if (r.kind === 'A9') reservedA9 += amt;
             else if (r.kind === 'REFUND') reservedGram += amt;
           }
@@ -350,7 +379,7 @@ export function createPayoutDaemon({
           if (!/no such table/i.test(String(dbErr?.message || dbErr))) throw dbErr;
         }
         const gramNano = await tc.fetchAccountBalanceNano(cfg.presaleAddr);
-        const { a9Raw, jettonWallet, walletLt, uncovered } = await readInventoryState(cfg.presaleAddr, prevInv?.presale, confirmedA9Rows);
+        const { a9Raw, jettonWallet, walletLt, uncovered } = await readInventoryState(cfg.presaleAddr, prevInv?.presale);
         reservedA9 += uncovered;
         const gramAvailableNano = gramNano > reservedGram ? gramNano - reservedGram : 0n;
         const a9AvailableRaw = a9Raw > reservedA9 ? a9Raw - reservedA9 : 0n;

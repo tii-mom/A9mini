@@ -1122,6 +1122,7 @@ await test('Batch 3 Recovery: voucher freeze & cross-round confirm, paymentSubmi
 
   // Partial payment detection on B -> sets reconcileStatus='PARTIAL_PAYMENT', card not transferred
   const lkB2 = await qce.lockListingForBuy({ listingId: lB.listingId, buyerUserId: '3002', buyerWalletAddress: W_BUYER1, currentRoundId: 7 }, 30600);
+  await qce.prepareListingPayment({ listingId: lB.listingId, buyerUserId: '3002', walletAddress: W_BUYER1, memo: lkB2.dualTransferPlan.memo }, 30605);
   chainState = 'partial';
   await assert.rejects(
     () => qce.confirmListingTrade({ listingId: lB.listingId, buyerUserId: '3002', memo: lkB2.dualTransferPlan.memo, paymentSubmitted: true }, 30610),

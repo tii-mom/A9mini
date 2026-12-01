@@ -77,7 +77,7 @@ export function mapV15RoundDetail(roundId, round, candles = [], nowSec = Math.fl
     totalAcceptedStakeRaw: totalStakeRaw,
     earlyStakeRaw,
     totalWeightRaw: String(round.totalWeightRaw ?? totalStakeRaw),
-    rewardBudgetRaw: String(round.rewardBudgetRaw ?? '0'),
+    rewardBudgetRaw: round.rewardBudgetRaw == null ? null : String(round.rewardBudgetRaw),
     candlesSeen: candles.length,
     qualifiedCandles: qualified,
     candles,
@@ -114,7 +114,7 @@ export function resolveProtocolVersion(rawValue, defaultVersion = 'v17') {
 }
 
 /**
- * 1:1 镜像 RoundController.tolk v17.0（涨价解锁）：
+ * 1:1 镜像 RoundController.tolk v17.3（涨价解锁）：
  * - ACTIVE（仅限 nowSec < stakeCloseAt 24H 锁仓期内）：支持提前解押（退 85% 本金 / 扣 15% 销毁）
  * - FAILED：头矿退 95% / 普通退 90%（分段精确核算）
  * - ABORTED：100% 无损退本
@@ -385,7 +385,7 @@ export function buildV15ConfigPayload(env = {}, protocolState = null) {
     earlyExitBurnBps: 1500,
     instantDiscountBps: 3000,
     referralRebateBps: null,
-    roundRewardRaw: String(700_000_000n * A9),
+    roundRewardRaw: proto === 'v16' ? String(700_000_000n * A9) : null,
     teamRoundRaw: String(120_000_000n * A9),
     minStakeRaw: String(100n * A9),
     token: { symbol: 'A9', decimals: 9 },

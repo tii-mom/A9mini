@@ -29,6 +29,7 @@ import {
 } from './quest-card-engine.mjs';
 
 const changes = (r) => Number(r?.meta?.changes ?? r?.changes ?? 0);
+const CHEST_OPENING_LEASE_TTL_SEC = 60;
 
 function rowToChest(r) {
   if (!r) return null;
@@ -496,6 +497,8 @@ export class D1ChestEngine {
       if (chest.ownerUserId !== uid) throw new ChestError('FORBIDDEN', '只能开启自己的宝箱');
       if (chest.status === 'LOCKED') throw new ChestError('CHEST_LOCKED', '请先开启上一个宝箱后再激活当前宝箱');
       if (chest.status === 'OPENED') throw new ChestError('ALREADY_OPENED', '该宝箱已开启');
+      const openingFresh = chest.status === 'OPENING' && (nowSec - Number(chest.updatedAt || 0)) < CHEST_OPENING_LEASE_TTL_SEC;
+      if (openingFresh) throw new ChestError('CONCURRENT_OPEN', '宝箱正在开启处理中，请勿重复提交');
       if (chest.source === 'WARMUP_ROUND' || chest.source === 'FREE_TIER') {
         let channel = 'FREE_CHEST';
         let cardSpecs = [];
@@ -521,58 +524,81 @@ export class D1ChestEngine {
           cardSpecs = FREE_CHEST_CARD_REWARDS[chest.tier] || [];
           nextSpec = nextFreeChestSpec(chest.tier, chest.slotIndex);
         }
-        const minted = await questCardEngine.issuePromoCards({
-          channel,
-          sourceRef: chest.chestId,
-          recipientUserId: uid,
-          walletAddress: walletAddress || null,
-          cards: cardSpecs,
-        }, nowSec);
-        const openToken = `op_${randomHex(8)}`;
-        const stmts = [
-          this.db
-            .prepare(
-              `INSERT OR IGNORE INTO chest_open_credits (chest_id, recipient_key, destination, amount_raw, open_token, created_at)
-               VALUES (?, ?, 'QUEST_CARDS', '0', ?, ?)`,
-            )
-            .bind(cId, uid, openToken, nowSec),
-          this.db
-            .prepare(
-              `UPDATE user_chests SET status = 'OPENED', opened_at = ?, updated_at = ?
-               WHERE chest_id = ? AND status IN ('ACTIVE', 'READY')`,
-            )
-            .bind(nowSec, nowSec, cId),
-        ];
-        if (nextSpec) {
-          const nextInitStatus = nextSpec.requiredAssists <= 0 ? 'READY' : 'ACTIVE';
-          stmts.push(
+        // 原子抢占 OPENING 状态（允许接管已超过 60s 的孤儿 OPENING 记录，依托 issuePromoCards 幂等键防重发）
+        const staleBefore = nowSec - CHEST_OPENING_LEASE_TTL_SEC;
+        const claimRes = await this.db
+          .prepare("UPDATE user_chests SET status = 'OPENING', updated_at = ? WHERE chest_id = ? AND owner_user_id = ? AND (status IN ('ACTIVE', 'READY') OR (status = 'OPENING' AND updated_at <= ?))")
+          .bind(nowSec, cId, uid, staleBefore)
+          .run();
+        if (changes(claimRes) !== 1) {
+          const latest = await this.getChest(cId);
+          if (!latest || latest.status === 'OPENED') throw new ChestError('ALREADY_OPENED', '该宝箱已开启');
+          throw new ChestError('CONCURRENT_OPEN', '宝箱正在开启处理中，请勿重复提交');
+        }
+        try {
+          const minted = await questCardEngine.issuePromoCards({
+            channel,
+            sourceRef: chest.chestId,
+            recipientUserId: uid,
+            walletAddress: walletAddress || null,
+            cards: cardSpecs,
+          }, nowSec);
+          const openToken = `op_${randomHex(8)}`;
+          const stmts = [
             this.db
               .prepare(
-                `UPDATE user_chests SET status = ?, updated_at = ?
-                 WHERE owner_user_id = ? AND source = 'FREE_TIER' AND tier = ? AND slot_index = ? AND status = 'LOCKED'`,
+                `INSERT OR IGNORE INTO chest_open_credits (chest_id, recipient_key, destination, amount_raw, open_token, created_at)
+                 VALUES (?, ?, 'QUEST_CARDS', '0', ?, ?)`,
               )
-              .bind(nextInitStatus, nowSec, uid, nextSpec.tier, nextSpec.slotIndex),
-          );
+              .bind(cId, uid, openToken, nowSec),
+            this.db
+              .prepare(
+                `UPDATE user_chests SET status = 'OPENED', opened_at = ?, updated_at = ?
+                 WHERE chest_id = ? AND status = 'OPENING'`,
+              )
+              .bind(nowSec, nowSec, cId),
+          ];
+          if (nextSpec) {
+            const nextInitStatus = nextSpec.requiredAssists <= 0 ? 'READY' : 'ACTIVE';
+            stmts.push(
+              this.db
+                .prepare(
+                  `UPDATE user_chests SET status = ?, updated_at = ?
+                   WHERE owner_user_id = ? AND source = 'FREE_TIER' AND tier = ? AND slot_index = ? AND status = 'LOCKED'`,
+                )
+                .bind(nextInitStatus, nowSec, uid, nextSpec.tier, nextSpec.slotIndex),
+            );
+          }
+          await this.db.batch(stmts);
+          let nextUnlocked = null;
+          if (nextSpec) {
+            const nextRow = await this.db
+              .prepare("SELECT * FROM user_chests WHERE owner_user_id = ? AND source = 'FREE_TIER' AND tier = ? AND slot_index = ? LIMIT 1")
+              .bind(uid, nextSpec.tier, nextSpec.slotIndex)
+              .first();
+            nextUnlocked = rowToChest(nextRow);
+          }
+          return {
+            chest: await this.getChest(cId),
+            rewardA9Raw: '0',
+            issuedCards: minted.cards || [],
+            destination: 'QUEST_CARDS',
+            nextUnlocked,
+            critTier: null,
+            isCrit: false,
+            budgetCapped: false,
+          };
+        } catch (err) {
+          const rollbackStatus = chest.status === 'OPENING'
+            ? (chest.currentAssists >= chest.requiredAssists ? 'READY' : 'ACTIVE')
+            : chest.status;
+          await this.db
+            .prepare("UPDATE user_chests SET status = ?, updated_at = ? WHERE chest_id = ? AND status = 'OPENING'")
+            .bind(rollbackStatus, nowSec, cId)
+            .run()
+            .catch(() => {});
+          throw err;
         }
-        await this.db.batch(stmts);
-        let nextUnlocked = null;
-        if (nextSpec) {
-          const nextRow = await this.db
-            .prepare("SELECT * FROM user_chests WHERE owner_user_id = ? AND source = 'FREE_TIER' AND tier = ? AND slot_index = ? LIMIT 1")
-            .bind(uid, nextSpec.tier, nextSpec.slotIndex)
-            .first();
-          nextUnlocked = rowToChest(nextRow);
-        }
-        return {
-          chest: await this.getChest(cId),
-          rewardA9Raw: '0',
-          issuedCards: minted.cards || [],
-          destination: 'QUEST_CARDS',
-          nextUnlocked,
-          critTier: null,
-          isCrit: false,
-          budgetCapped: false,
-        };
       }
     }
 

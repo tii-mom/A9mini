@@ -24,7 +24,55 @@ import re
 import urllib.parse
 import urllib.request
 
+BOT_TOKEN_RE = re.compile(r"(?:bot)?\d{6,}:[A-Za-z0-9_-]{16,}")
+
+
+class TokenRedactFormatter(logging.Formatter):
+    """对完整渲染后的日志正文、异常堆栈与 stack_info 统一执行 Telegram Bot Token 脱敏，严防密钥落盘。"""
+
+    @staticmethod
+    def _redact(val):
+        return BOT_TOKEN_RE.sub("bot<REDACTED>", val) if isinstance(val, str) else val
+
+    def format(self, record):
+        return self._redact(super().format(record))
+
+
+class TokenRedactFilter(logging.Filter):
+    """兼容显式挂载至外部 Handler 的过滤接口，同时脱敏消息正文与已格式化或待格式化的异常堆栈且不破坏百分号。"""
+
+    _exc_formatter = logging.Formatter()
+
+    @staticmethod
+    def _redact(val):
+        return BOT_TOKEN_RE.sub("bot<REDACTED>", val) if isinstance(val, str) else val
+
+    def filter(self, record):
+        try:
+            rendered = record.getMessage()
+            record.msg = self._redact(rendered)
+            record.args = None
+        except Exception:
+            if isinstance(record.msg, str):
+                record.msg = self._redact(record.msg)
+        if record.exc_text:
+            record.exc_text = self._redact(record.exc_text)
+        elif record.exc_info:
+            try:
+                record.exc_text = self._redact(self._exc_formatter.formatException(record.exc_info))
+            except Exception:
+                pass
+        if isinstance(record.stack_info, str):
+            record.stack_info = self._redact(record.stack_info)
+        return True
+
+
 logging.basicConfig(level=logging.INFO, format="[a9-bot] %(asctime)s %(levelname)s %(message)s")
+_redact_formatter = TokenRedactFormatter("[a9-bot] %(asctime)s %(levelname)s %(message)s")
+for _h in logging.getLogger().handlers:
+    _h.setFormatter(_redact_formatter)
+for _noisy_logger in ("httpx", "httpcore", "urllib3", "telegram"):
+    logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
 logger = logging.getLogger("a9_bot")
 
 BOT_TOKEN = os.getenv("A9_BOT_TOKEN", "")
@@ -204,9 +252,9 @@ async def render_start():
         return (
             "<b>A9</b>\n"
             "首轮涨价解锁蓄水筹备中，免费青铜宝箱与宝箱商城入口已就绪。\n\n"
-            "• 免费宝箱：0 成本秒开 200 A9 青铜新手箱，进阶 5 阶梯队最高可领 200,000 A9（好友购箱 1 抵 3 助力加速）\n"
-            "• 宝箱商城：0.99–500 GRAM 共 6 档纯区间随机开箱，保底 + 随机加赠合并直发钱包（最高 1,300,000 A9）\n"
-            "• 战队与返佣：好友锁仓通关享 8% 返佣 · 每轮空投，商城直推 6% 返佣，绑定 ≥50 人真实 TG 群且满 3 名已绑定成员享 5,000 A9 创世金库\n\n"
+            "• 免费宝箱：0 成本领取 20 张新手 T1 冲关卡，另有 5 阶任务与好友助力推进金库进度\n"
+            "• 宝箱商城：0.99–500 GRAM 共 6 档固定 A9 直发买家钱包，保底冲关卡与额外掉卡直入金库\n"
+            "• 战队与返佣：好友购箱与通关按档直发冲关卡至金库，绑定 ≥50 人真实 TG 群且满 3 名已绑定成员享队长 3×T2 创世冲关卡\n\n"
             "点击下方按钮打开小程序。参与有风险，一切规则与结果以链上及协议公示为准。"
         )
     if s["status"] == "unavailable":
@@ -217,7 +265,7 @@ async def render_start():
         )
     return (
         "<b>A9</b>\n"
-        "基于 TON 区块链智能合约（v17.0 涨价解锁）。以下数据来自协议接口，缺失时显示“待核验”。\n\n"
+        "基于 TON 区块链智能合约（v17.3 涨价解锁）。以下数据来自协议接口，缺失时显示“待核验”。\n\n"
         f"• 当前轮次：<code>{_esc(s['round'])}</code>（{_esc(s['state'])}）\n"
         f"• 目标价：<code>{_esc(s['target'])}</code>\n"
         f"• {_esc(s.get('twap_label', '1H 均价'))}：<code>{_esc(s['twap'])}</code>\n\n"

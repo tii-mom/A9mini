@@ -1,4 +1,5 @@
-// A9 Protocol v15/v16 — Off-chain Promo Hot-Wallet Polling & Recoverable Payout Runner.
+// [RETIRED / READ-ONLY FREEZER] A9 Protocol v15/v16 — Off-chain Promo Hot-Wallet Polling & Recoverable Payout Runner.
+// 推广热钱包直接出账与旧领币签名已在 v17.3 退役；本模块仅保留作历史账本只读兼容与回归测试依赖，禁止在生产启用。
 //
 // Safe by default: `execute` defaults to false (strictly read-only DRY-RUN, zero DB/balance writes).
 // When backed by D1PromoStore (persistent promo_payouts + chain_scan_cursors), drives a full

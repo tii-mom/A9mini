@@ -1,4 +1,4 @@
-// Read-only operator entry point for the isolated v17 candidate.
+// Historical evidence verifier for the retired v17 candidate.
 import { readFileSync } from 'node:fs';
 import { TonCenterClient } from '../../worker/src/toncenter.mjs';
 import { parseBoc } from '../../worker/src/ton-cell.mjs';
@@ -31,16 +31,6 @@ function validateCandidateAction(input) {
   }
 }
 
-async function prepareCandidateW5(file) {
-  const input = readCandidateInput(file);
-  validateCandidateAction(input);
-  const stack = await client.runGetMethod(input.signerAddress, 'seqno');
-  const value = TonCenterClient.parseStrictNum(stack[0], { allowNegative: false });
-  if (value === null || value > 0xffffffffn) throw new Error('Invalid chain seqno');
-  const nowSec = Math.floor(Date.now() / 1000);
-  return prepareExternalW5Package({ ...input, nowSec, seqno: Number(value), validUntil: nowSec + 300 });
-}
-
 async function checkW5(file) {
   const input = readCandidateInput(file);
   validateCandidateAction(input);
@@ -60,13 +50,13 @@ async function checkW5(file) {
 
 try {
   const [action, value, ...extra] = process.argv.slice(2);
-  if (!value || extra.length) throw new Error('Usage: candidate-chain-check.mjs round ROUND_ID | prepare-w5 INPUT.json | w5 PACKAGE.json');
+  if (!value || extra.length) throw new Error('Usage: candidate-chain-check.mjs round ROUND_ID | w5 PACKAGE.json');
   let result;
   if (action === 'round' && /^[1-9]\d*$/.test(value) && Number(value) <= 0xffffffff) {
     result = await buildVerifiedRoundFinalitySnapshot({ network: 'testnet', roundController: controller,
       roundId: Number(value), chainReader: createTonCenterV17ChainReader({ tonCenter: client }) });
   } else if (action === 'prepare-w5') {
-    result = await prepareCandidateW5(value);
+    throw new Error('Legacy candidate archived; preparing new W5 packages is disabled');
   } else if (action === 'w5') {
     result = await checkW5(value);
   } else {

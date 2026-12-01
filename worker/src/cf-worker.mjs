@@ -454,7 +454,7 @@ export const validateDeployEnv = validateCandidateEnv;
 
 // Per-isolate lightweight sliding-window rate limiter for D1 write endpoints & OG image misses.
 const RATE_LIMIT_BUCKETS = new Map();
-const RATE_LIMIT_MAX_BUCKETS = 2000;
+const RATE_LIMIT_MAX_BUCKETS = 8000;
 const RATE_LIMIT_RULES = Object.freeze([
   { method: 'POST', prefix: '/api/auth/ton-proof/payload', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/auth/ton-proof/verify', limit: 20, windowSec: 60 },
@@ -503,10 +503,20 @@ export function checkEdgeRateLimit(method, pathname, clientIp, nowSec, env = {})
   const key = `${rule.method}:${rule.prefix}:${clientIp}`;
   const known = RATE_LIMIT_BUCKETS.get(key);
   if (!known && RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS) {
-    // 先回收已过期桶；仍有活桶占满容量时，对「新键」做有界拒绝。
-    // 绝不整表 clear()：否则攻击者只要轮换成千上万的新 IP 就能把旧计数逐出、绕过限流。
+    // 1) 先清理全部已过期桶；
     for (const [k, rec] of RATE_LIMIT_BUCKETS) {
       if (rec.resetAt <= nowSec) RATE_LIMIT_BUCKETS.delete(k);
+    }
+    // 2) 若仍触顶（如大量一次性新 IP 轮换），仅淘汰最老的 count <= 1 低频桶，严禁清除高频/已封禁桶。
+    if (RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS) {
+      let evicted = 0;
+      for (const [k, rec] of RATE_LIMIT_BUCKETS) {
+        if (rec.count <= 1) {
+          RATE_LIMIT_BUCKETS.delete(k);
+          evicted += 1;
+          if (RATE_LIMIT_BUCKETS.size < RATE_LIMIT_MAX_BUCKETS && evicted >= 64) break;
+        }
+      }
     }
     if (RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS) {
       return { allowed: false, retryAfter: Math.max(1, Math.min(rule.windowSec, 60)), reason: 'BUCKET_CAPACITY' };
@@ -538,27 +548,33 @@ export default {
   async fetch(request, env = {}, ctx = null) {
     const corsOrigin = resolveCorsOrigin(request, env);
     const url = new URL(request.url);
-    // 边缘层提前拒绝的请求也必须留痕（审计库缺失时静默降级，不改变响应）。
-    const edgeAudit = env.DB ? new AuditLog({ db: env.DB }) : null;
-    const auditEdge = async (action, statusCode, detail = null) => {
-      if (!edgeAudit) return;
-      await edgeAudit.record({
-        action, path: url.pathname, method: request.method, statusCode,
-        actorHint: null, clientIp: clientIpFromHeaders(request.headers), detail,
-      });
+    // 边缘层 403/429/503 拦截改走结构化无阻塞日志，禁止在未鉴权异常路径同步写 D1 造成写放大
+    const logEdgeReject = (action, statusCode, detail = null) => {
+      try {
+        console.warn(JSON.stringify({
+          level: 'warn',
+          source: 'a9mini-edge',
+          action,
+          path: url.pathname,
+          method: request.method,
+          statusCode,
+          clientIp: clientIpFromHeaders(request.headers),
+          detail,
+        }));
+      } catch {}
     };
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders('application/json; charset=utf-8', {}, corsOrigin) });
     }
     if (!['GET', 'HEAD'].includes(request.method) && url.pathname.startsWith('/api/') &&
         !url.pathname.startsWith('/api/admin/') && url.pathname !== '/api/telegram/webhook' && !corsOrigin) {
-      await auditEdge('edge.origin_forbidden', 403, { code: 'ORIGIN_FORBIDDEN' });
+      logEdgeReject('edge.origin_forbidden', 403, { code: 'ORIGIN_FORBIDDEN' });
       return new Response(JSON.stringify({ ok: false, error: { code: 'ORIGIN_FORBIDDEN', message: 'request origin is not allowed' } }),
         { status: 403, headers: corsHeaders(undefined, { 'cache-control': 'no-store' }, corsOrigin) });
     }
     const candCheck = validateDeployEnv(env);
     if (!candCheck.ok) {
-      await auditEdge('edge.config_rejected', 503, { code: candCheck.code || 'CANDIDATE_CONFIG_INCOMPLETE' });
+      logEdgeReject('edge.config_rejected', 503, { code: candCheck.code || 'CANDIDATE_CONFIG_INCOMPLETE' });
       return new Response(
         JSON.stringify({
           ok: false,
@@ -585,7 +601,7 @@ export default {
     }
     const rl = checkEdgeRateLimit(request.method, url.pathname, extractClientIp(request), nowSecPre, env);
     if (!rl.allowed) {
-      await auditEdge('edge.rate_limited', 429, { code: 'RATE_LIMITED', retryAfter: rl.retryAfter });
+      logEdgeReject('edge.rate_limited', 429, { code: 'RATE_LIMITED', retryAfter: rl.retryAfter, reason: rl.reason || null });
       return new Response(
         JSON.stringify({
           ok: false,
@@ -914,7 +930,6 @@ export default {
       userReader,
       identityStore,
       walletSessions: hasD1 ? undefined : memWalletSessions,
-      ...(edgeAudit ? { auditLog: edgeAudit } : {}),
       publicKeyResolver: tc ? (addr) => tc.fetchWalletPublicKey(addr) : null,
       walletStateResolver: tc ? (addr) => tc.fetchWalletAccountState(addr) : null,
       broadcaster,
@@ -962,13 +977,20 @@ export default {
   async scheduled(_controller, env = {}) {
     if (env.DB) {
       const now = Math.floor(Date.now() / 1000);
-      try {
-        await env.DB.batch([
-          env.DB.prepare('DELETE FROM auth_wallet_proof_payloads WHERE expires_at <= ?').bind(now),
-          env.DB.prepare('DELETE FROM auth_wallet_sessions WHERE expires_at <= ? OR revoked_at IS NOT NULL').bind(now),
-        ]);
-      } catch (error) {
-        console.error('[a9-worker] wallet session cleanup failed:', error.message);
+      for (const [sql, cutoff] of [
+        ['DELETE FROM auth_wallet_proof_payloads WHERE expires_at <= ?', now],
+        ['DELETE FROM auth_wallet_sessions WHERE expires_at <= ? OR revoked_at IS NOT NULL', now],
+        ['DELETE FROM auth_ton_proof_payloads WHERE expires_at < ?', now - 86400],
+        ['DELETE FROM api_idempotency_keys WHERE expires_at < ?', now - 86400],
+        ['DELETE FROM telegram_webhook_updates WHERE received_at < ?', now - 7 * 86400],
+      ]) {
+        try {
+          await env.DB.prepare(sql).bind(cutoff).run();
+        } catch (cleanupErr) {
+          if (!/no such table/i.test(String(cleanupErr?.message || cleanupErr))) {
+            console.error('[a9-worker] scheduled cleanup failed:', cleanupErr?.message || cleanupErr);
+          }
+        }
       }
     }
     const candCheck = validateCandidateEnv(env);
@@ -1000,7 +1022,8 @@ export default {
         console.error('[a9mini-worker] card payment reconciliation failed:', error?.message || error);
       }
     }
-    if (hasD1 && env.A9_CARD_MARKET_ENABLED === '1' && env.A9_TEAM_WALLET_ADDRESS && env.A9_JETTON_MASTER_ADDRESS) {
+    // 即便二级市场关闭期间，定时任务也继续核验并释放存量过期锁单
+    if (hasD1 && env.A9_TEAM_WALLET_ADDRESS && env.A9_JETTON_MASTER_ADDRESS) {
       const questCards = new D1QuestCardEngine({
         db: env.DB,
         teamWalletAddress: env.A9_TEAM_WALLET_ADDRESS,
@@ -1127,17 +1150,6 @@ export default {
         }
       } catch (reclaimErr) {
         console.error('[a9mini-v15-worker] expired voucher reclaim error:', reclaimErr?.message || reclaimErr);
-      }
-      // 定期清理过期超过 24 小时的 ton_proof 挑战记录，防止 D1 存储被恶意刷爆
-      if (hasD1) {
-        try {
-          await env.DB
-            .prepare('DELETE FROM auth_ton_proof_payloads WHERE expires_at < ?')
-            .bind(nowSec - 86400)
-            .run();
-        } catch (cleanupErr) {
-          console.error('[a9mini-v15-worker] auth payload cleanup error:', cleanupErr?.message || cleanupErr);
-        }
       }
     }
   },

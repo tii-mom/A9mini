@@ -4,7 +4,7 @@
 - BAM（`/Users/yu1/Desktop/BAM`）是**只读迁移来源**。不得在 BAM 中提交任何实现改动；BAM 历史未跟踪文件一律不碰。
 - `a9-official-web/` 由独立官网 worktree `codex/a9-official-web` 并行开发，非明确授权不得修改或提交该目录。
 - 所有小程序、Worker、Bot、Ops 与生产合约实现、配置、文档、测试落在 `/Users/yu1/Desktop/A9mini`。
-- `stitch_a9_telegram_mini_app/` 只作视觉参考。本地预览目录由 `.gitignore` 忽略。
+- 本地预览与测试产物目录由 `.gitignore` 忽略。
 - **分支纪律**：小程序/后端/运维集成统一在 `release/a9-rc1`；未经业主明确验收通过与书面授权，不得合并 `main` 或执行生产发布。
 - 官网 Web 与 Telegram 小程序的钱包身份会话使用 `ton_proof` 验证及 Worker 签发的 `__Host-a9_session` HttpOnly Cookie；钱包使用 6 位邀请码进行归因。Telegram SDK 按需加载，微信/QQ 内置浏览器提供外跳引导；四套裂变海报为 `1080×1920` Canvas 图片，二维码由前端本地绘制。
 
@@ -34,17 +34,17 @@
 ## 数据契约与后端存储
 - `js/data.js` 是唯一前端读取层，复用统一 `ENDPOINTS` 与 `ApiResponse<T>` 信封（`{ok, data, ts}` / `{ok:false,error}`），并以 `PROTOCOL_SPECS` 作为前端参数单源真值。
 - 服务端状态与时间驱动轮次阶段、倒计时、目标价、判定均价与达标时段；缺值用 `null` 并在 UI 显示明确状态（严防 `Number(null) === 0`），**绝不把 0 当成真实价格，也不把演示数字当真实余额**。
-- Worker D1 完整迁移清单为 **`worker/migrations/0001..0026`**。波次 1A 基础库为 `0001..0015`，`0016..0018` 为终局快照、精算预留及出账保护，`0019..0024` 为冲关卡与市场、链上签名及付款核验，`0025_promo_to_quest_cards_v2.sql` 为推广发卡配额、任务、配方快照、告警与旧单回填，`0026_wallet_sessions.sql` 为钱包证明挑战、HttpOnly 钱包会话、6 位邀请码及旧身份映射审计。各环境按其已应用记录补齐；仓库存在迁移文件不代表远端已应用。依赖对应表的 Worker 或 Daemon 在迁移验收后启用。缺失必需表时资金路径明确拒绝。新变更追加新编号，`worker/schema.sql` 同步维护并通过空库一致性测试。
+- Worker D1 完整迁移清单为 **`worker/migrations/0001..0030`**。波次 1A 基础库为 `0001..0015`，`0016..0018` 为终局快照、精算预留及出账保护，`0019..0024` 为冲关卡与市场、链上签名及付款核验，`0025_promo_to_quest_cards_v2.sql` 为推广发卡配额、任务、配方快照、告警与旧单回填，`0026_wallet_sessions.sql` 为钱包证明挑战、HttpOnly 钱包会话、6 位邀请码及旧身份映射审计，`0027_admin_audit_logs.sql` 为管理审计留痕，`0028_payout_and_chest_job_leases.sql` 为出账/发卡分布式租约、Webhook 去重与写操作幂等键，`0029_query_indexes_and_cleanup.sql` 为查询组合索引与冗余索引清理，`0030_market_orders_created_at_indexes.sql` 为用户市场订单按 `created_at DESC` 排序的组合索引。各环境按其已应用记录补齐；仓库存在迁移文件不代表远端已应用。依赖对应表的 Worker 或 Daemon 在迁移验收后启用。缺失必需表时资金路径明确拒绝。新变更追加新编号，`worker/schema.sql` 同步维护并通过空库一致性与备份恢复演练（`node ops/scripts/d1-backup-drill.mjs`）测试。
 
-## v17.0 涨价解锁（Price-Unlock）+ v17.1 宝箱直发唯一主网架构
-- **4 合约极简架构**（`A9mini/v17/` 为全项目唯一维护与生产合约套件，`ci/artifacts.sha256` 4/4 已锁定，`v16/` 只读存档未改；严格 O(1) 零待决字典、32 位无限轮次、仅 6 个源码文件）：标准零魔改 TEP-74 `JettonMaster` + `JettonWallet`（`10,000,000,000 A9` 一次铸完验明即永久弃权）、极简 `RoundController`（4 态状态机，单笔 `SettleRound`，附带 >= 0.06 GRAM 的无效入金即时原路退回）、极简 `StakeTicket`（单用户单轮，头矿/普通分账记账）。
-- **奖池分完为止（无固定 10 轮上限、无第 10 轮 $0.50 底线）**：总奖励池 `7,000,000,000 A9`（每轮基础 `700,000,000 A9` + `carryRaw` 滚存）+ 团队池 `1,200,000,000 A9`（每轮基础 `120,000,000 A9` + `teamCarryRaw` 按实发比例释放），主网部署由 `treasury` 一次性注资 `8,200,000,000 A9` 至 `RoundController`。
-- **链上核心玩法（v17.0 涨价解锁 · 全币圈母语版）**：
+## v17.3 涨价解锁（Price-Unlock）+ 宝箱直发唯一主网架构
+- **4 合约极简架构**（`A9mini/v17/` 为全项目唯一维护与生产合约套件，`17.3.0` 版本，`ci/artifacts.sha256` 4/4 已锁定；严格 O(1) 零待决字典、32 位无限轮次）：标准零魔改 TEP-74 `JettonMaster` + `JettonWallet`（`10,000,000,000 A9` 一次铸完验明即永久弃权）、极简 `RoundController`（4 态状态机，单笔 `SettleRound`，含出账 bounce 恢复队列与无许可重试、锁仓期急停与两步角色交接时锁，附带 >= 0.06 GRAM 的无效入金即时原路退回）、极简 `StakeTicket`（单用户单轮，头矿/普通分账记账）。
+- **奖池分完为止（无固定 10 轮上限、无第 10 轮 $0.50 底线）**：总奖励池 `7,000,000,000 A9`（每轮基础 `700,000,000 A9` + `carryRaw` 滚存）+ 团队池 `1,200,000,000 A9`（按 10% 同步递减及按实发比例释放），主网部署由 `treasury` 一次性注资 `8,200,000,000 A9` 至 `RoundController`。
+- **链上核心玩法（v17.3 涨价解锁 · 全币圈母语版）**：
   - 目标价走廊 `[1.30×, 2.00×]`；最低锁仓 `100 A9`；全员 `1 A9 = 1 份` 公平分奖；单轮奖金封顶 `5×`（超额 100% 滚存下轮）。
   - 单轮节奏：`24H` 锁仓（前 `6H = 21,600s` 为「头矿 6H · 5% 止损」，之后为「10% 止损」，同地址按 `earlyAmountRaw / lateAmountRaw` 分账防追加白嫖）→ 封盘禁进禁出 → `12H` 冲价（`12` 根 1H K 线，`≥ 8/12` 达标通关）。
   - 提前解押（`OP_TICKET_EARLY_EXIT = 0x52540306`，附 `0.34 GRAM` 双动作 Gas）：仅限 `24H` 锁仓期内（`now < stakeCloseAt`）可执行，退 `85%` 本金、扣 `15%` 销毁；进入 `12H` 冲价期自动拒绝（`Errors.LockClosed = 225`）。
   - 通关与 3 折急提：退 `100%` 本金 + `20%` 秒提（`0.22 GRAM` Gas），余下 `80%` 分 `14` 天（`1,209,600s`）逐秒解锁（每日 `5.71%`，永久不倒扣）；支持随时对**尚未解锁的未来余额**走 `3 折急提`（`instantDiscount = true`，`0.34 GRAM` 双动作 Gas：`30%` 秒提 + `70%` 直接销毁；满 14 天后误传零销毁 100% 实发）。
-  - 未通关（永不爆仓 · 自动止损）：头矿 6H 自动退 `95%` 本金（烧 `5%`）、普通自动退 `90%` 本金（烧 `10%`），另烧向上取整一半奖池与一半团队结转；零锁仓空轮无论胜负 100% 滚存零销毁；7 天超时 `AbortRound` 无许可 `100%` 无损退本；事件 `EvEarlyExited = 0x52540109`、`EvInstantCashout = 0x5254010A`。
+  - 未通关（永不爆仓 · 自动止损）：头矿 6H 自动退 `95%` 本金（烧 `5%`）、普通自动退 `90%` 本金（烧 `10%`），另烧向上取整一半奖池与一半团队结转；零锁仓空轮无论胜负 100% 滚存零销毁且不放大后续轮次预算；7 天超时 `AbortRound` 无许可 `100%` 无损退本；事件 `EvEarlyExited = 0x52540109`、`EvInstantCashout = 0x5254010A`。
 - **v17.1 宝箱商城与链下推广发卡**：
   - **宝箱商城（6 档固定 A9 · 冲关卡入金库）**：`0.99–500 GRAM` 共 6 档纯整数 SKU（含 500 GRAM 传说宝箱、不限个人购箱上限），固定 A9 经 TEP-74 直发买家钱包，保底冲关卡与抽中的额外卡发至金库；冲关卡仅提供入场额度，参赛须自备等额 A9 和 GRAM；下单仅收一次 `+0.06 GRAM` 配送 Gas，逾期/异常退款扣除 `0.03 GRAM` Gas；配 6 档任天堂开箱剧场（`js/chest-theater.js`）。
   - 免费箱、商城与通关返佣、队长奖励、预热和活动奖品发冲关卡，直接入金库。每渠道按卡档限额。商城买家掉卡与邀请人发卡独立落盘，后台可幂等补发。
@@ -56,7 +56,7 @@
   - **严禁出现旧术语与违规文案**（已由 `a9-mini-app/js/batch-a-live-guard.test.mjs` 全局强断言守卫）：`十城`、`军饷`、`攻城令`、`主城`、`商会`、`背包`、`主城商行`、`A9 兑换屋`、`暴击`、`早鸟`、`Early Bird`、`链上质押`、`自动连闯`、`Auto-Continue`、`1 GRAM = 2,002 A9`、`24H 预言/观测盘/竞猜`、`16/24`、`15x`、`No Liq`、`200M`、`700M`。
 
 ## 仍然有效的安全边界（业主重申）
-- 未经业主授权不得修改已锁定哈希的 `v17`（与存档 `v16`）合约及其编译产物、主网部署包 `ops/deploy-console/bundle-mainnet-v17.0.json` 与既有 D1 迁移脚本。
+- 未经业主授权不得修改已锁定哈希的 `v17`（`17.3.0`）合约及其编译产物、主网部署包 `ops/deploy-console/bundle-mainnet-v17.json` 与既有 D1 迁移脚本（`0001..0027`）。
 - 未经波次单独授权，前端总闸和 7 项 Worker 生产开关必须保持关闭。生产心跳守卫保持开启。
 - 不得混用演示数据与真实数据，不得伪造资产、收益、支付、绑定、分享或用户人数。
 - 未经业主明确通知验收通过，不进入下一阶段、不合并生产分支 `main`。
@@ -68,7 +68,8 @@
 ## 验收与必跑基线
 - 视口 `390×844` 及更窄；检查底栏遮挡、倒计时/按钮溢出折行、长金额完整展示、暗夜主题对比度、多语言、Telegram 安全区与弹层。
 - 提交前运行全栈基线。
-  - `node --test --test-concurrency=1 a9-mini-app/js/*.test.mjs worker/tests/*.test.mjs ops/scripts/selftest.mjs`
+  - `node --test --test-concurrency=1 a9-mini-app/js/*.test.mjs worker/tests/*.test.mjs ops/scripts/*.test.mjs ops/scripts/selftest.mjs`
   - `python3 -m unittest a9-mini-app/bot/test_a9_bot.py`
-  - `(cd v17 && shasum -a 256 -c ci/artifacts.sha256) && (cd v16 && shasum -a 256 -c ci/artifacts.sha256)`
+  - `(cd v17 && PATH="$HOME/.acton/bin:$PATH" acton test && shasum -a 256 -c ci/artifacts.sha256)`
+  - `node --check worker/src/server.mjs && node ops/scripts/d1-backup-drill.mjs`
 - 区分「原有失败」与「迁移引入失败」，不得把演示环境结果写成链上实测。

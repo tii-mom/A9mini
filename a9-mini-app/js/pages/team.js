@@ -367,6 +367,7 @@ function renderUnjoinedHomeHtml({
   squads = [],
   promoClaimableA9 = null,
   loading = false,
+  draftGuild = null,
 }) {
   const needsConnect = isLive && !hasWallet;
   const overviewCard = inviteContext ? `
@@ -413,7 +414,7 @@ function renderUnjoinedHomeHtml({
       <form class="card col-gap" id="live-join-team-form">
         <div class="card-title">${icon('team', 15, 'text-gold')} ${L('输入战队编号加入', 'Join by Squad ID')}</div>
         <label class="num-xs text-sec">${L('战队编号', 'Squad ID')}
-          <input name="guild" class="input-box" style="width:100%;margin-top:4px;padding:8px 10px;" required maxlength="64" placeholder="TM-0001" value="${escapeHtml(inviteContext?.teamId || '')}">
+          <input name="guild" class="input-box" style="width:100%;margin-top:4px;padding:8px 10px;" required maxlength="64" placeholder="TM-0001" value="${escapeHtml(draftGuild !== null ? draftGuild : (inviteContext?.teamId || ''))}">
         </label>
         <button class="btn btn-secondary" type="submit">${L('申请加入', 'Join Squad')}</button>
         <output class="num-xs text-red"></output>
@@ -636,6 +637,8 @@ export function renderTeamHome(root, navigate, _param = null, query = {}) {
     const addr = store.state.user.address || null;
     const refId = store.state.referral?.referrerId || null;
     const inviteContext = refId ? { referrer: refId, teamId: refId.startsWith('TM-') ? refId : null } : null;
+    let joinTeamDraft = inviteContext?.teamId || '';
+    let joinErrorMsg = '';
 
     const paintLive = ({ portfolio = null, promoClaimableA9 = null, loading = false, error = false } = {}) => {
       if (seq !== teamRenderSeq || !root.isConnected) return;
@@ -655,6 +658,7 @@ export function renderTeamHome(root, navigate, _param = null, query = {}) {
           hasWallet: Boolean(addr),
           promoClaimableA9,
           loading,
+          draftGuild: joinTeamDraft,
         });
       } else if (isCaptain) {
         const tgCount = teamData.tgMemberCount ?? null;
@@ -707,8 +711,21 @@ export function renderTeamHome(root, navigate, _param = null, query = {}) {
 
       const form = root.querySelector('#live-join-team-form');
       if (form) {
+        const outEl = form.querySelector('output');
+        if (outEl && joinErrorMsg) outEl.textContent = joinErrorMsg;
+        form.oninput = () => {
+          joinTeamDraft = form.elements.guild.value;
+          joinErrorMsg = '';
+        };
         form.onsubmit = async (event) => {
           event.preventDefault();
+          joinTeamDraft = form.elements.guild.value;
+          const teamIdVal = joinTeamDraft.trim();
+          if (!teamIdVal) {
+            joinErrorMsg = L('请输入战队编号后再提交', 'Enter a Squad ID before submitting');
+            if (outEl) outEl.textContent = joinErrorMsg;
+            return;
+          }
           const wallet = store.state.user.address;
           if (!wallet) {
             tonConnect.openConnectModal(() => renderTeamHome(root, navigate));
@@ -718,14 +735,16 @@ export function renderTeamHome(root, navigate, _param = null, query = {}) {
           button.disabled = true;
           try {
             await joinTeam({
-              teamId: form.elements.guild.value.trim(),
+              teamId: teamIdVal,
               walletAddress: wallet,
               userId: getEffectiveUserId(store.state.user),
               referrerId: store.state.referral.referrerId,
             });
+            joinErrorMsg = '';
             renderTeamHome(root, navigate);
           } catch {
-            form.querySelector('output').textContent = L('加入失败，请核对战队编号后重试', 'Join failed. Check the squad ID and retry.');
+            joinErrorMsg = L('加入失败，请核对战队编号后重试', 'Join failed. Check the squad ID and retry.');
+            if (outEl) outEl.textContent = joinErrorMsg;
             button.disabled = false;
           }
         };
@@ -1070,7 +1089,7 @@ export function renderBindTgGroup(root) {
             <div class="num-xs text-sec" id="live-tg-bind-msg" style="line-height:1.5;">${escapeHtml(lastMsg)}</div>
             ${botConfigured ? `
               <div class="grid-2" style="margin-top:2px;">
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-live-copy-bot">${icon('copy', 13)} ${L(`复制 @${botHandle}`, `Copy @${botHandle}`)}</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-live-copy-bot">${icon('copy', 13)} ${escapeHtml(L(`复制 @${botHandle}`, `Copy @${botHandle}`))}</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-live-add-bot">${icon('send', 13)} ${L('拉 Bot 进群', 'Add Bot to Group')}</button>
               </div>
             ` : ''}
@@ -1096,7 +1115,7 @@ export function renderBindTgGroup(root) {
             </div>
             <div class="sw-menu-row is-static">
               <div class="sw-menu-left">
-                <span class="sw-menu-title">${L(`2. ${botConfigured ? `@${botHandle}` : '官方 Bot'} 入群且队长为管理员`, `2. ${botConfigured ? `@${botHandle}` : 'Official Bot'} + Captain Admin`)}</span>
+                <span class="sw-menu-title">${escapeHtml(L(`2. ${botConfigured ? `@${botHandle}` : '官方 Bot'} 入群且队长为管理员`, `2. ${botConfigured ? `@${botHandle}` : 'Official Bot'} + Captain Admin`))}</span>
                 <span class="sw-menu-sub">${L('群 ≥50 人且战队 ≥3 成员核验通过后发放 3 张可交易 T2 冲关卡（限 1 次）', '50+ TG members & ≥3 squad members earn 3 tradable T2 Quest Cards once')}</span>
               </div>
             </div>
@@ -1133,7 +1152,12 @@ export function renderBindTgGroup(root) {
           paintLive();
           return;
         }
-        if (!handle) return;
+        if (!handle) {
+          lastMsg = L('请填写有效的 Telegram 群用户名（如 @your_guild_group）', 'Enter a valid Telegram group @handle (e.g. @your_guild_group)');
+          showToast(lastMsg, 'amber');
+          paintLive();
+          return;
+        }
         const submitBtn = root.querySelector('#btn-live-submit-tg');
         submitBtn.disabled = true;
         try {

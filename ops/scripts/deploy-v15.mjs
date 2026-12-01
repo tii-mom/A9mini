@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A9 Protocol v15 — Minimalist 4-contract deployment CLI (default dry-run).
 import { spawnSync } from 'node:child_process';
-import { withActonNetworkKeyEnv } from './lib/v15-core.mjs';
+import { withActonNetworkKeyEnv, V17_POOL_FUNDING_TRANSFER_NANOGRAM } from './lib/v15-core.mjs';
 import { readFileSync } from 'node:fs';
 import { checkDeploymentReadiness } from './lib/deploy-readiness.mjs';
 
@@ -28,6 +28,9 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv.slice(2));
+if (args.execute && args.protocol !== 'v17') {
+  throw new Error('Legacy contract deployments are archived; execution requires the v17.3 contract suite');
+}
 let signerManifest = null;
 try {
   if (args.signerManifestPath) signerManifest = JSON.parse(readFileSync(args.signerManifestPath, 'utf8'));
@@ -63,25 +66,24 @@ const env = {
   A9_TEAM_POOL_RAW: p.supply.teamPoolRaw,
   A9_RC_FUNDING_RAW: p.supply.rcFundingRaw,
   A9_P0_USD_E8: p.econ.p0UsdE8,
-  A9_ROUND_REWARD_RAW: p.econ.roundRewardRaw,
-  A9_TEAM_ROUND_RAW: p.econ.teamRoundRaw,
   A9_MIN_STAKE_RAW: p.econ.minStakeRaw,
   A9_STAKE_SECONDS: String(p.timing.stakeDurationSeconds),
   A9_EARLY_WINDOW_SECONDS: String(p.timing.earlyWindowSeconds || 21600),
   A9_OBS_SECONDS: String(p.timing.observationSeconds),
   A9_CANDLE_COUNT: String(p.timing.candleCount),
   A9_MIN_QUALIFIED: String(p.timing.minQualifiedCandles),
+  A9_ROLE_TIMELOCK_SECONDS: String(p.timing.roleTimelockSeconds),
   A9_ABORT_TIMEOUT_SECONDS: String(p.timing.abortTimeoutSeconds),
   A9_VESTING_SECONDS: String(p.timing.vestingSeconds),
   A9_TON_MASTER: p.deployTon.jettonMaster,
   A9_TON_MINT_TOTAL: p.deployTon.mintTotal,
   A9_TON_MINT_FORWARD: p.deployTon.mintForward,
   A9_TON_RC: p.deployTon.roundController,
-  A9_TON_FUNDING: p.deployTon.fundingTransfer,
+  A9_TON_FUNDING: V17_POOL_FUNDING_TRANSFER_NANOGRAM,
   OPS_EXECUTE: 'true',
 };
 
-const deployScript = args.protocol === 'v16' ? '../ops/tolk/deploy_v16.tolk' : '../ops/tolk/deploy_v17.tolk';
+const deployScript = '../ops/tolk/deploy_v17.tolk';
 const res = spawnSync('acton', ['script', '--net', p.network, deployScript], {
   cwd: protocolRoot,
   env,

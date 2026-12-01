@@ -2,7 +2,9 @@
 // A9 Protocol v15 — Minimalist round operations CLI (default dry-run).
 // Actions: open-round | settle-round | abort-round | retry-payouts
 // --export-multisig emits unsigned JSON on stdout. Amount is in nanoGRAM, payloadBoc is base64.
-import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import {
   loadParams,
@@ -13,7 +15,7 @@ import {
   withActonNetworkKeyEnv,
 } from './lib/v15-core.mjs';
 import {
-  ORACLE_BUNDLE_VERSION,
+  ORACLE_BUNDLE_VERSION, parseDecimalToUsdE8,
   assertRealCaptureEvidence,
   verifySettlementInputBundle,
 } from './lib/market-oracle.mjs';
@@ -31,6 +33,16 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--action') out.action = argv[++i];
+    else if (a === '--market-price-usd') out.marketPrice = argv[++i] ?? '';
+    else if (a === '--auto-market-price') out.autoMarket = true;
+    else if (a === '--force-price-override') out.override = true;
+    else if (a === '--keeper') out.keeper = argv[++i];
+    else if (a === '--round-opener') out.opener = argv[++i];
+    else if (a === '--team-wallet') out.team = argv[++i];
+    else if (a === '--funder') out.funder = argv[++i];
+    else if (a === '--payout-id') out.payoutId = argv[++i];
+    else if (a === '--reward-add-raw') out.reward = argv[++i];
+    else if (a === '--team-add-raw') out.teamAdd = argv[++i];
     else if (a === '--profile' || a === '--network') out.profile = argv[++i];
     else if (a === '--protocol') out.protocol = argv[++i];
     else if (a === '--round') out.round = Number(argv[++i]);
@@ -53,6 +65,13 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv.slice(2));
+if (args.execute && args.protocol !== 'v17') {
+  throw new Error('Legacy contract operations are archived; execution requires v17.3');
+}
+if (args.action === 'open') args.action = 'open-round';
+const guardrail = ['cancel-empty', 'emergency-abort', 'propose-role', 'accept-role', 'execute-role', 'cancel-role', 'retry-user-payout', 'top-up-pool'].includes(args.action);
+if (guardrail && !args.exportMultisig) throw new Error('guardrail actions require --export-multisig');
+const details = {};
 if (!args.action) {
   console.error('Usage: node scripts/round-ops.mjs --action <open-round|settle-round|abort-round|retry-payouts> [options]');
   process.exit(1);
@@ -62,8 +81,8 @@ if (args.exportMultisig) {
   if (args.offline || process.argv.includes('--execute') || args.signer !== undefined) {
     throw new Error('--export-multisig requires a read-only chain check; incompatible with --offline, --execute and --signer');
   }
-  if (args.protocol !== 'v17' || !['open-round', 'settle-round'].includes(args.action)) {
-    throw new Error('--export-multisig supports v17 open-round and settle-round');
+  if (args.protocol !== 'v17' || (!guardrail && !['open-round', 'settle-round'].includes(args.action))) {
+    throw new Error('unsupported v17 multisig action or protocol');
   }
   if (!/^\d+$/.test(args.queryId) || BigInt(args.queryId) >= (1n << 64n)) throw new Error('expected uint64 --query-id');
 }
@@ -80,6 +99,7 @@ const env = {
   A9_OP_ACTION: args.action,
   A9_QUERY_ID: args.queryId,
   A9_EXPORT_MULTISIG: String(args.exportMultisig),
+  A9_REQUIRE_V17_2: String(args.protocol === 'v17'),
 };
 
 if (args.action === 'open-round') {
@@ -92,6 +112,27 @@ if (args.action === 'open-round') {
   if (!target) throw new Error('--target <usd_e8> is required');
   const check = assertTargetInCorridor(roundId, twap, target, p.econ.p0UsdE8);
   log(`[round-ops] OpenRound #${roundId} corridor OK: base=${check.base}, target=${check.target} in [${check.minTarget}, ${check.maxTarget}]`);
+  details.targetUsd = (check.target / 100000000n) + '.' + String(check.target % 100000000n).padStart(8, '0');
+  details.targetMultiple = (Number(check.target) / Number(check.base)).toFixed(6);
+  if (args.autoMarket) {
+    if (args.marketPrice !== undefined) throw new Error('choose one market price source');
+    const endpoint = new URL(process.env.A9_DEX_QUOTE_URL);
+    if (endpoint.protocol !== 'https:') throw new Error('DEX quote URL requires HTTPS');
+    const response = await fetch(endpoint, {signal: AbortSignal.timeout(10000), redirect: 'error'});
+    if (!response.ok) throw new Error('DEX quote request failed');
+    const quote = await response.json();
+    const age = Date.now() / 1000 - quote.timestamp;
+    if (!Number.isInteger(quote.timestamp) || age < 0 || age > 60 || typeof quote.priceUsd !== 'string') throw new Error('missing or stale DEX quote');
+    args.marketPrice = quote.priceUsd;
+  }
+  if (args.marketPrice !== undefined) {
+    const spot = parseDecimalToUsdE8(args.marketPrice);
+    const diff = check.base > spot ? check.base - spot : spot - check.base;
+    if (diff * 100n > spot * 5n && !args.override) throw new Error('opening base price differs from market price by more than 5%');
+    details.marketPriceUsd = args.marketPrice;
+    details.priceOverride = Boolean(args.override);
+  }
+  log(`Open price: target USD ${details.targetUsd}, ${details.targetMultiple}x base`);
   env.A9_EXPECTED_ROUND_ID = String(roundId);
   env.A9_TWAP_24H_USD_E8 = String(twap);
   env.A9_TARGET_PRICE_USD_E8 = String(target);
@@ -164,6 +205,29 @@ if (args.action === 'open-round') {
       ...(canEnforceObs ? { observationSeconds: p.timing.observationSeconds } : {}),
       ...(args.stakeCloseAt !== undefined ? { stakeCloseAt: args.stakeCloseAt } : {}),
     });
+    const archive = resolve(process.env.A9_CANDLE_ARCHIVE_DIR || 'output/candle-archive', p.network);
+    mkdirSync(archive, {recursive: true});
+    const file = resolve(archive, agg.candleHashHex + '.json');
+    const evidence = JSON.stringify({roundId: args.round, targetPriceUsdE8: String(args.target),
+      candleHash: agg.candleHashHex, candles}, null, 2) + '\n';
+    const temp = file + '.' + randomUUID();
+    writeFileSync(temp, evidence, {flag: 'wx'});
+    try {
+      linkSync(temp, file);
+    } catch (error) {
+      if (error.code !== 'EEXIST' || readFileSync(file, 'utf8') !== evidence) throw error;
+    } finally {
+      unlinkSync(temp);
+    }
+    if (p.network === 'mainnet') {
+      // Preserve the verified evidence required to re-export a mainnet settlement.
+      const fullPath = file + '.evidence';
+      const tempPath = fullPath + '.' + randomUUID();
+      writeFileSync(tempPath, JSON.stringify(parsedCandlesFile), {flag:'wx', mode:0o600});
+      try { linkSync(tempPath, fullPath); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+      finally { unlinkSync(tempPath); }
+    }
     qualified = agg.qualifiedCandles;
     candleHashDec = agg.candleHashDec;
     log(`[round-ops] Aggregated ${p.timing.candleCount} candles: qualified=${qualified}/${p.timing.candleCount}, window=[${agg.windowStart}..${agg.windowEnd}], hash=${agg.candleHashHex}`);
@@ -194,6 +258,33 @@ if (args.action === 'open-round') {
   env.A9_QUALIFIED_CANDLES = String(qualified);
   env.A9_CANDLE_HASH = candleHashDec;
   env.A9_SIGNER_WALLET = args.signer || process.env.A9_KEEPER_WALLET || 'keeper';
+} else if (guardrail) {
+  function address(value) {
+    const parsed = parseTonAddressForOps(value);
+    if (!parsed || parsed.workchain !== 0 || (p.network === 'mainnet' && parsed.testOnly)) throw new Error('expected a basechain role address');
+    return value;
+  }
+  if (args.action === 'propose-role') {
+    env.A9_NEW_KEEPER = details.keeper = address(args.keeper);
+    env.A9_NEW_OPENER = details.roundOpener = address(args.opener);
+    env.A9_NEW_TEAM = details.teamWallet = address(args.team);
+  }
+  if (args.action === 'retry-user-payout') {
+    if (!/^[1-9]\d{0,9}$/.test(String(args.payoutId || '')) || Number(args.payoutId) > 0xffffffff) {
+      throw new Error('expected positive uint32 --payout-id');
+    }
+    env.A9_PAYOUT_ID = details.payoutId = String(args.payoutId);
+  }
+  if (args.action === 'top-up-pool') {
+    const funder = args.funder || args.opener || env.A9_FUNDER_ADDRESS || env.A9_ROUND_OPENER_ADDRESS;
+    env.A9_ROUND_OPENER_ADDRESS = details.roundOpener = address(funder);
+    env.A9_FUNDER_ADDRESS = details.funder = env.A9_ROUND_OPENER_ADDRESS;
+    if (![args.reward, args.teamAdd].every(v => /^\d+$/.test(v))) throw new Error('expected unsigned raw pool amounts');
+    const total = BigInt(args.reward) + BigInt(args.teamAdd);
+    if (total <= 0n || total >= 1n << 120n) throw new Error('invalid Jetton amount');
+    env.A9_REWARD_ADD_RAW = details.rewardAddRaw = args.reward;
+    env.A9_TEAM_ADD_RAW = details.teamAddRaw = args.teamAdd;
+  }
 } else if (args.action === 'abort-round' || args.action === 'retry-payouts') {
   env.A9_SIGNER_WALLET = args.signer || process.env.A9_KEEPER_WALLET || 'keeper';
 } else {
@@ -217,18 +308,30 @@ if (args.exportMultisig) {
   delete env.A9_SIGNER_WALLET;
   env.A9_OBS_SECONDS = String(p.timing.observationSeconds);
   // Forked emulation resolves the current contract state without a broadcasting backend.
-  const result = spawnSync('acton', ['script', '--fork-net', p.network, '../ops/tolk/round_ops_v16.tolk'], {
+  const result = spawnSync('acton', ['script', '--fork-net', p.network, guardrail ? '../ops/tolk/guardrail_proposal_v17.tolk' : '../ops/tolk/round_ops_v17.tolk'], {
     cwd: protocolRoot, env, timeout: 60000, encoding: 'utf8',
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(result.stderr || result.stdout || 'Acton proposal check failed');
+  if (guardrail) {
+    const matches = [...result.stdout.matchAll(/^A9_GUARDRAIL (\S+)(?: \([^()\r\n]*\))? (\d+) ((?:[0-9a-f]{2})+)$/gmi)];
+    if (matches.length !== 1) throw new Error('expected exactly one guardrail proposal');
+    const [, address, amount, hex] = matches[0];
+    console.log(JSON.stringify({message: {address, amount, bounce: true, payloadBoc: Buffer.from(hex, 'hex').toString('base64')},
+      summary: {network: p.network, action: args.action, queryId: args.queryId, roundController: rcAddr, ...details}}, null, 2));
+    process.exit(0);
+  }
   const records = [...result.stdout.matchAll(/^A9_MULTISIG (\d+) ((?:[0-9a-f]{2})+)$/gmi)];
   if (records.length !== 1) throw new Error('Expected exactly one Acton proposal');
   const [, amount, hex] = records[0];
-  const summary = { network: p.network, action: args.action, round: args.round, queryId: args.queryId };
+  const summary = { ...details, network: p.network, action: args.action, round: args.round, queryId: args.queryId };
   if (args.action === 'open-round') {
     summary.twap24hUsdE8 = env.A9_TWAP_24H_USD_E8;
     summary.targetPriceUsdE8 = env.A9_TARGET_PRICE_USD_E8;
+    const budget = [...result.stdout.matchAll(/^A9_ROUND_BUDGET (\d+) (\d+)$/gm)];
+    if (budget.length !== 1) throw new Error('Expected exactly one on-chain reward budget preview');
+    const [, baseRaw, carryRaw] = budget[0];
+    summary.rewardBudget = { baseRaw, carryRaw, totalRaw: String(BigInt(baseRaw) + BigInt(carryRaw)) };
   } else {
     summary.targetPriceUsdE8 = args.target;
     summary.stakeCloseAt = args.stakeCloseAt;
@@ -245,7 +348,7 @@ if (args.exportMultisig) {
 if (!args.execute) {
   if (!args.offline && rcAddr) {
     env.OPS_EXECUTE = 'false';
-    const dryRes = spawnSync('acton', ['script', '--net', p.network, '../ops/tolk/round_ops_v16.tolk'], {
+    const dryRes = spawnSync('acton', ['script', '--net', p.network, '../ops/tolk/round_ops_v17.tolk'], {
       cwd: protocolRoot,
       env,
       stdio: 'inherit',
@@ -275,7 +378,7 @@ if (p.network === 'mainnet' && process.env.OPS_CONFIRM_MAINNET !== 'YES') {
 }
 
 env.OPS_EXECUTE = 'true';
-const res = spawnSync('acton', ['script', '--net', p.network, '../ops/tolk/round_ops_v16.tolk'], {
+const res = spawnSync('acton', ['script', '--net', p.network, '../ops/tolk/round_ops_v17.tolk'], {
   cwd: protocolRoot,
   env,
   stdio: 'inherit',

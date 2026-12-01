@@ -9,12 +9,10 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const OPS_ROOT = resolve(__dirname, '../..');
-export const V16_ROOT = resolve(OPS_ROOT, '../v16');
 export const V17_ROOT = resolve(OPS_ROOT, '../v17');
 export function resolveProtocolRoot(protocolVersion = 'v17') {
   if (protocolVersion === 'v17') return V17_ROOT;
-  if (protocolVersion === 'v16') return V16_ROOT;
-  throw new Error(`--protocol must be v17 or v16, got ${protocolVersion}`);
+  throw new Error(`--protocol must be v17, got ${protocolVersion}`);
 }
 
 
@@ -34,11 +32,11 @@ const SHARED_SUPPLY = {
 
 const SHARED_ECON = {
   p0UsdE8: '116000',
-  roundRewardRaw: String(700_000_000n * A9),
-  teamRoundRaw: String(120_000_000n * A9),
   minStakeRaw: String(100n * A9),
   maxRewardMultiplier: 5,
 };
+
+export const V17_POOL_FUNDING_TRANSFER_NANOGRAM = '400000000';
 
 const PROD_TIMING = {
   stakeDurationSeconds: 86400,    // 24H 锁仓
@@ -46,13 +44,14 @@ const PROD_TIMING = {
   observationSeconds: 43200,      // 12H 冲价
   candleCount: 12,
   minQualifiedCandles: 8,
+  roleTimelockSeconds: 172800,
   abortTimeoutSeconds: 604800,
   vestingSeconds: 1209600,        // 14 天逐秒解锁（80% / 14d）
 };
 
 export const PROFILES = {
   testnet: {
-    version: '17.0.0',
+    version: '17.3.0',
     network: 'testnet',
     profile: 'testnet',
     supply: SHARED_SUPPLY,
@@ -68,7 +67,7 @@ export const PROFILES = {
     promoHotWallet: { userFeeTon: '0.06', transferGasTon: '0.05' },
   },
   'testnet-fast': {
-    version: '17.0.0',
+    version: '17.3.0',
     network: 'testnet',
     profile: 'testnet-fast',
     supply: SHARED_SUPPLY,
@@ -79,6 +78,7 @@ export const PROFILES = {
       observationSeconds: 60,
       candleCount: 12,
       minQualifiedCandles: 8,
+      roleTimelockSeconds: 60,
       abortTimeoutSeconds: 120,
       vestingSeconds: 600,
     },
@@ -92,7 +92,7 @@ export const PROFILES = {
     promoHotWallet: { userFeeTon: '0.06', transferGasTon: '0.05' },
   },
   mainnet: {
-    version: '17.0.0',
+    version: '17.3.0',
     network: 'mainnet',
     profile: 'mainnet',
     supply: SHARED_SUPPLY,
@@ -109,15 +109,21 @@ export const PROFILES = {
   },
 };
 
-export function loadParams(profileName = 'testnet') {
-  const data = PROFILES[profileName];
-  if (!data) throw new Error(`unknown profile: ${profileName} (expected: ${Object.keys(PROFILES).join(', ')})`);
+export function loadParams(profileName = 'testnet', overrides = {}) {
+  const profile = PROFILES[profileName];
+  if (!profile) throw new Error(`unknown profile: ${profileName} (expected: ${Object.keys(PROFILES).join(', ')})`);
+  const data = { ...profile, supply: { ...profile.supply } };
+  for (const [field, key] of Object.entries({rewardPoolRaw: "A9_REWARD_POOL_RAW", teamPoolRaw: "A9_TEAM_POOL_RAW", rcFundingRaw: "A9_RC_FUNDING_RAW"})) {
+    if (overrides[key] === undefined) continue;
+    if (!/^\d+$/.test(overrides[key])) throw new Error(`expected an unsigned integer for ${key}`);
+    data.supply[field] = overrides[key];
+  }
   validateParams(data);
   return { profile: profileName, data };
 }
 
 export function validateParams(p) {
-  if (p.version !== '17.0.0') throw new Error(`unexpected version: ${p.version}`);
+  if (p.version !== '17.3.0') throw new Error(`unexpected version: ${p.version}`);
   if (p.network !== 'testnet' && p.network !== 'mainnet') {
     throw new Error(`network must be testnet or mainnet, got ${p.network}`);
   }
@@ -127,10 +133,17 @@ export function validateParams(p) {
   const funding = BigInt(p.supply.rcFundingRaw);
   if (total !== 10_000_000_000_000_000_000n) throw new Error('totalSupplyRaw must be 10B * 1e9');
   if (reward + team !== funding) throw new Error('rewardPoolRaw + teamPoolRaw must equal rcFundingRaw');
-  if (funding > total) throw new Error('rcFundingRaw exceeds totalSupplyRaw');
+  if (reward < 0n || reward > BigInt(SHARED_SUPPLY.rewardPoolRaw)
+    || team < 0n || team > BigInt(SHARED_SUPPLY.teamPoolRaw)) throw new Error('invalid initial pool funding');
   if (BigInt(p.econ.minStakeRaw) <= 0n) throw new Error('minStakeRaw must be positive');
   if (p.timing.minQualifiedCandles > p.timing.candleCount || p.timing.candleCount <= 0) {
     throw new Error('invalid candleCount / minQualifiedCandles');
+  }
+  if (p.timing.roleTimelockSeconds < 60) {
+    throw new Error('roleTimelockSeconds too short');
+  }
+  if (p.network === 'mainnet' && p.timing.roleTimelockSeconds < 172800) {
+    throw new Error('mainnet roleTimelockSeconds too short');
   }
   if (p.network === 'mainnet' && p.timing.stakeDurationSeconds < 3600) {
     throw new Error('mainnet stakeDurationSeconds too short');
@@ -138,8 +151,8 @@ export function validateParams(p) {
   return true;
 }
 
-export function verifyV15Artifacts(protocolRoot = V17_ROOT) {
-  const manifestPath = resolve(protocolRoot, 'ci/artifacts.sha256');
+function verifyChecksums(root, manifestFile) {
+  const manifestPath = resolve(root, manifestFile);
   const lines = readFileSync(manifestPath, 'utf8')
     .split('\n')
     .map((l) => l.trim())
@@ -147,13 +160,18 @@ export function verifyV15Artifacts(protocolRoot = V17_ROOT) {
   const results = [];
   for (const line of lines) {
     const [expectedHash, relPath] = line.split(/\s+/);
-    const fullPath = resolve(protocolRoot, relPath);
+    const fullPath = resolve(root, relPath);
     const actualHash = createHash('sha256').update(readFileSync(fullPath)).digest('hex');
     if (actualHash !== expectedHash) {
       throw new Error(`artifact hash mismatch for ${relPath}: expected ${expectedHash}, got ${actualHash}`);
     }
     results.push({ relPath, sha256: actualHash });
   }
+  return results;
+}
+
+export function verifyV15Artifacts(protocolRoot = V17_ROOT) {
+  const results = verifyChecksums(protocolRoot, 'ci/artifacts.sha256');
   if (results.length !== 4) throw new Error(`expected 4 contract artifacts, found ${results.length}`);
   return results;
 }
@@ -284,7 +302,7 @@ export function aggregateCandles(roundId, targetPriceUsdE8, candles, expectedCou
   };
 }
 
-// Mirror of RoundController.tolk v17.0 win settlement math (constant 20% immediate + 80% 14-day linear vesting, 5x cap)
+// Mirror of RoundController.tolk v17.3 win settlement math (constant 20% immediate + 80% 14-day linear vesting, 5x cap)
 export function previewWinSettlement({ budgetRaw, totalStakeRaw, teamBudgetRaw, vestingSeconds = 1209600 }) {
   const budget = BigInt(budgetRaw);
   const stake = BigInt(totalStakeRaw);
@@ -467,7 +485,7 @@ export function withActonNetworkKeyEnv(network, baseEnv = process.env) {
 }
 
 /**
- * Invoke the exact deployment script (`ops/tolk/deploy_v15.tolk` or `ops/tolk/deploy_v16.tolk`)
+ * Invoke the v17 deployment script (`ops/tolk/deploy_v17.tolk`)
  * with OPS_EXECUTE=false so Acton itself resolves A9_DEPLOY_WALLET and A9_TREASURY_WALLET via
  * `scripts.wallet(...)` in read-only mode without broadcasting any on-chain message.
  */
@@ -487,26 +505,25 @@ export function verifyActonWalletsReadOnly({
     A9_TEAM_POOL_RAW: params.supply.teamPoolRaw,
     A9_RC_FUNDING_RAW: params.supply.rcFundingRaw,
     A9_P0_USD_E8: params.econ.p0UsdE8,
-    A9_ROUND_REWARD_RAW: params.econ.roundRewardRaw,
-    A9_TEAM_ROUND_RAW: params.econ.teamRoundRaw,
     A9_MIN_STAKE_RAW: params.econ.minStakeRaw,
     A9_STAKE_SECONDS: String(params.timing.stakeDurationSeconds),
     A9_EARLY_WINDOW_SECONDS: String(params.timing.earlyWindowSeconds || 21600),
     A9_OBS_SECONDS: String(params.timing.observationSeconds),
     A9_CANDLE_COUNT: String(params.timing.candleCount),
     A9_MIN_QUALIFIED: String(params.timing.minQualifiedCandles),
+    A9_ROLE_TIMELOCK_SECONDS: String(params.timing.roleTimelockSeconds),
     A9_ABORT_TIMEOUT_SECONDS: String(params.timing.abortTimeoutSeconds),
     A9_VESTING_SECONDS: String(params.timing.vestingSeconds),
     A9_TON_MASTER: params.deployTon.jettonMaster,
     A9_TON_MINT_TOTAL: params.deployTon.mintTotal,
     A9_TON_MINT_FORWARD: params.deployTon.mintForward,
     A9_TON_RC: params.deployTon.roundController,
-    A9_TON_FUNDING: params.deployTon.fundingTransfer,
+    A9_TON_FUNDING: V17_POOL_FUNDING_TRANSFER_NANOGRAM,
     OPS_EXECUTE: 'false',
     OPS_CONFIRM: '',
     OPS_CONFIRM_MAINNET: '',
   };
-  const deployScript = protocol === 'v16' ? '../ops/tolk/deploy_v16.tolk' : '../ops/tolk/deploy_v17.tolk';
+  const deployScript = '../ops/tolk/deploy_v17.tolk';
   const res = spawnImpl('acton', ['script', '--net', params.network, deployScript], {
     cwd: protocolRoot,
     env: dryEnv,
@@ -557,7 +574,7 @@ export function validateDeployPreflight({
   resolveWallets = true,
   requireDeployWalletNames = true,
 } = {}) {
-  const { profile: resolvedProfile, data: params } = loadParams(profile);
+  const { profile: resolvedProfile, data: params } = loadParams(profile, protocol === "v17" ? env : {});
   const protocolRoot = resolveProtocolRoot(protocol);
   const artifacts = verifyV15Artifacts(protocolRoot);
 

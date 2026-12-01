@@ -71,6 +71,13 @@ export function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+/** 安全转义 CSS 属性选择器插值，兼容无 CSS.escape 的节点测试环境 */
+export function escapeCssAttr(val) {
+  const s = String(val ?? '');
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(s);
+  return s.replace(/["\\\]\r\n]/g, '\\$&');
+}
+
 export function formatNum(n, decimals = 0) {
   const num = Number(n);
   if (n === null || n === undefined || n === '' || !Number.isFinite(num)) return '—';
@@ -218,15 +225,17 @@ export function openModal(html, { quest = false } = {}) {
     modalPrevFocus = active && active !== document.body && active !== document.documentElement ? active : null;
     setModalScrollLock(true);
   }
-  root.innerHTML = `<div class="modal-sheet${quest ? ' modal-sheet--quest' : ''}" tabindex="-1">${html}</div>`;
+  root.innerHTML = `<div class="modal-sheet${quest ? ' modal-sheet--quest' : ''}" role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;
   const sheet = typeof root.querySelector === 'function' ? root.querySelector('.modal-sheet') : null;
   const titleEl = typeof sheet?.querySelector === 'function' ? sheet.querySelector('.card-title, h1, h2, h3') : null;
   if (titleEl) {
     if (!titleEl.id) titleEl.id = 'a9-modal-title';
     root.setAttribute?.('aria-labelledby', titleEl.id);
+    sheet?.setAttribute?.('aria-labelledby', titleEl.id);
   } else {
     root.removeAttribute?.('aria-labelledby');
   }
+  root.setAttribute?.('aria-hidden', 'false');
   root.classList.remove('hidden');
   root.onclick = (e) => {
     if (e.target === root) closeModal();
@@ -276,6 +285,7 @@ export function closeModal() {
   if (!root) return;
   const wasOpen = isModalOpen(root) || Boolean(root.innerHTML);
   root.classList.add('hidden');
+  root.setAttribute?.('aria-hidden', 'true');
   root.removeAttribute?.('aria-labelledby');
   root.innerHTML = '';
   if (modalScrollLocked) setModalScrollLock(false);

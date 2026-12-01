@@ -118,7 +118,7 @@ export function renderSettingsPage(root) {
             <span class="sw-row-icon is-blue" aria-hidden="true">${icon('clock', 16)}</span>
             <div class="sw-menu-left">
               <span class="sw-menu-title">${L('整点冲价', 'Hourly Price Check')}</span>
-              <span class="sw-menu-sub">${hourlySubText}</span>
+              <span class="sw-menu-sub">${escapeHtml(hourlySubText)}</span>
             </div>
             <div class="sw-menu-right">
               ${isDemo
@@ -130,7 +130,7 @@ export function renderSettingsPage(root) {
             <span class="sw-row-icon is-amber" aria-hidden="true">${icon('bell', 16)}</span>
             <div class="sw-menu-left">
               <span class="sw-menu-title">${L('结算与领取', 'Settlement & Claims')}</span>
-              <span class="sw-menu-sub" id="set-settlement-push-sub">${settleSubText}</span>
+              <span class="sw-menu-sub" id="set-settlement-push-sub">${escapeHtml(settleSubText)}</span>
             </div>
             <div class="sw-menu-right">
               ${isDemo
@@ -573,11 +573,11 @@ export function renderRiskMatrix(root) {
             <div class="sheet-handle"></div>
             <div class="row-between">
               <span class="chip chip-red">CIRCUIT BREAKER ARMED</span>
-              <span class="num-xs text-muted">${item.code}</span>
+              <span class="num-xs text-muted">${escapeHtml(item.code)}</span>
             </div>
-            <div class="row-start" style="font-size:16px;font-weight:700;">${icon('shieldAlert', 18, 'text-red')} ${title}</div>
-            <div class="text-sec" style="font-size:12px;">${desc}</div>
-            <button class="btn btn-primary" id="modal-resolve-btn" type="button">${icon('bolt', 15)} ${action}</button>
+            <div class="row-start" style="font-size:16px;font-weight:700;">${icon('shieldAlert', 18, 'text-red')} ${escapeHtml(title)}</div>
+            <div class="text-sec" style="font-size:12px;">${escapeHtml(desc)}</div>
+            <button class="btn btn-primary" id="modal-resolve-btn" type="button">${icon('bolt', 15)} ${escapeHtml(action)}</button>
             <button class="btn btn-secondary" id="modal-close-btn" type="button">${L('关闭模拟弹窗', 'Close Simulation')}</button>
           `);
           document.getElementById('modal-resolve-btn').onclick = () => {
@@ -621,10 +621,11 @@ export function renderRiskAudit(root) {
     ? L('演示数据', 'Demo Sandbox')
     : formatSyncTime(round?.lastSyncedAt || round?.updatedAt || round?.syncedAt || cfg?.syncedAt || null);
 
+  const versionLabel = cfg.protocolVersion ? ` · ${escapeHtml(cfg.protocolVersion)}` : '';
   const badgeHtml = isDemo
-    ? `<span class="chip chip-muted">DEMO · v17.0</span>`
+    ? `<span class="chip chip-muted">DEMO · v17.3</span>`
     : verifiedOnchain
-      ? `<span class="chip chip-green">${escapeHtml(String(network || 'mainnet').toUpperCase())} · v17.0</span>`
+      ? `<span class="chip chip-green">${escapeHtml(String(network).toUpperCase())}${versionLabel}</span>`
       : `<span class="chip chip-amber">${L('待核验', 'Pending Verification')}</span>`;
 
   const adminHtml = isDemo || adminRenounced === true
@@ -707,8 +708,8 @@ export function renderRiskAudit(root) {
             <span class="chip ${hasContractAddr ? 'chip-muted' : 'chip-amber'}">${hasContractAddr ? L('链上同步中', 'SYNCING') : L('待部署核验', 'PENDING DEPLOY')}</span>
           </div>
           <p class="num-xs text-sec" style="margin:0;line-height:1.5;">${hasContractAddr
-            ? L('每小时 1H TWAP 定盘与轮次结算哈希将在链上出块后自动归档展示；上方 v17.0 合约地址与不可变安全参数可在 Tonviewer 直查核验。', 'Hourly TWAP seals and round settlement hashes archive here as blocks finalize; verify live contract state directly on Tonviewer above.')
-            : L('主网合约地址尚未注入，上方仅展示 v17.0 协议设计规格；主网部署并注入合约地址后即可直查链上不变量与事件流。', 'Mainnet contract addresses are not yet configured. Above reflects v17.0 protocol specifications; live invariants and event streams activate once contracts are deployed.')}</p>
+            ? L('链上确认的轮次结算哈希可在 Tonviewer 查询。', 'View confirmed round settlement hashes on Tonviewer.')
+            : L('合约地址待配置。配置完成后可查询链上状态和结算记录。', 'Contract addresses are pending. Once configured, you can check on-chain state and settlement history.')}</p>
         </section>
         <div class="sw-menu-group">
           <a class="sw-menu-row" href="#/round">
@@ -728,8 +729,8 @@ export function renderRiskAudit(root) {
 
   const events = [
     { time: '12:00 UTC', target: L('第 12 时段收盘定盘', 'Slot #12 hourly seal'), detail: L('多源 1H TWAP 加权均价 · 0.12%', 'Multi-Source 1H TWAP · 0.12%'), result: 'VERIFIED', cls: 'chip-green' },
-    { time: '08:00 UTC', target: L('奖池合约余额校验', 'Reward pool balance check'), detail: '700,000,000 A9 · 100%', result: 'PASS', cls: 'chip-green' },
-    { time: '00:00 UTC', target: L('v17.0 结算逻辑验真', 'v17.0 settlement verification'), detail: 'RoundController · TVM · addr_none', result: 'AUDITED', cls: 'chip-blue' },
+    { time: '08:00 UTC', target: L('奖池合约余额校验', 'Reward pool balance check'), detail: poolRemaining, result: 'PASS', cls: 'chip-green' },
+    { time: '00:00 UTC', target: L('v17.3 结算逻辑验真', 'v17.3 settlement verification'), detail: 'RoundController · TVM · addr_none', result: 'AUDITED', cls: 'chip-blue' },
   ];
   root.innerHTML = `
     <div class="col-gap anim-page-enter">

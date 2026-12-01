@@ -695,9 +695,6 @@ CREATE INDEX IF NOT EXISTS idx_quest_card_listings_market
 CREATE INDEX IF NOT EXISTS idx_quest_card_listings_lock
   ON quest_card_listings(status, lock_until);
 
-CREATE INDEX IF NOT EXISTS idx_quest_card_listings_open_tier_price
-  ON quest_card_listings(status, tier, CAST(ask_a9_raw AS INTEGER), created_at);
-
 CREATE INDEX IF NOT EXISTS idx_quest_card_listings_seller_status
   ON quest_card_listings(seller_user_id, status, created_at DESC);
 
@@ -815,12 +812,19 @@ CREATE TABLE IF NOT EXISTS quest_card_chest_jobs (
   order_id TEXT NOT NULL PRIMARY KEY REFERENCES presale_orders(order_id),
   completed_at INTEGER NOT NULL,
   next_attempt_at INTEGER NOT NULL,
-  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'DONE', 'NEEDS_REVIEW')),
-  last_error TEXT
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'DONE', 'NEEDS_REVIEW', 'DEAD_LETTER')),
+  last_error TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  lease_owner TEXT,
+  lease_until INTEGER,
+  dead_lettered_at INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_quest_card_chest_jobs_due
   ON quest_card_chest_jobs(status, next_attempt_at, order_id);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_chest_jobs_lease
+  ON quest_card_chest_jobs(status, lease_until, order_id);
 
 CREATE TRIGGER IF NOT EXISTS enqueue_quest_card_chest_job
 AFTER UPDATE OF status ON presale_orders
@@ -1038,3 +1042,62 @@ CREATE TABLE IF NOT EXISTS admin_audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created_at ON admin_audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_action ON admin_audit_logs(action, created_at DESC);
+
+-- 付费开箱与出账单活租约、Telegram Webhook 去重与写接口幂等键（迁移 0028）。
+CREATE TABLE IF NOT EXISTS runner_leases (
+  lease_key TEXT PRIMARY KEY NOT NULL,
+  owner_id TEXT NOT NULL,
+  lease_until INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS telegram_webhook_updates (
+  update_id INTEGER PRIMARY KEY NOT NULL,
+  received_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS api_idempotency_keys (
+  scope TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  response_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (scope, user_id, idempotency_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_idempotency_expiry
+  ON api_idempotency_keys(expires_at);
+
+-- 阶段二查询性能复合索引（迁移 0029）。
+CREATE INDEX IF NOT EXISTS idx_presale_orders_wallet_status_expires
+  ON presale_orders(wallet_key, status, expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_presale_payouts_kind_status_updated
+  ON presale_payouts(kind, status, updated_at);
+
+CREATE INDEX IF NOT EXISTS idx_hot_wallet_payout_debits_tx
+  ON hot_wallet_payout_debits(tx_hash);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_status_lock_reconcile
+  ON quest_card_listings(status, lock_until, payment_submitted, reconcile_status);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_seller_updated
+  ON quest_card_listings(seller_user_id, updated_at DESC, listing_id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_buyer_updated
+  ON quest_card_listings(buyer_user_id, updated_at DESC, listing_id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_seller_created
+  ON quest_card_listings(seller_user_id, created_at DESC, listing_id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_buyer_created
+  ON quest_card_listings(buyer_user_id, created_at DESC, listing_id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_auth_wallet_sessions_wallet_net_active
+  ON auth_wallet_sessions(wallet_key, network, revoked_at, expires_at);
+
+CREATE INDEX IF NOT EXISTS idx_quest_cards_source_ref
+  ON quest_cards(source_kind, source_ref, created_at);

@@ -633,9 +633,9 @@ test('A-09 反例复现：行情覆盖证明必须绑定可重放原始回包与
     const testnetCompatRes = spawnSync(
       'node',
       ['ops/scripts/round-ops.mjs', '--profile', 'testnet', '--action', 'settle-round', '--round', '1', '--target', '174000', '--stake-close-at', String(stakeCloseAt), '--candles-file', rawCandlesPath, '--offline'],
-      { encoding: 'utf8', env: { PATH: process.env.PATH } },
+      { encoding: 'utf8', env: { PATH: process.env.PATH, A9_CANDLE_ARCHIVE_DIR: join(dir, 'archive') } },
     );
-    assert.equal(testnetCompatRes.status, 0);
+    assert.equal(testnetCompatRes.status, 0, testnetCompatRes.stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

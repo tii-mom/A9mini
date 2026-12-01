@@ -1,11 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { queryLiveDeployStatusOnce, parseStackAddress, loadLockedCodeHashes, parseConsoleBoc } from '../deploy-console/server.mjs';
+import { createConsoleServer, queryLiveDeployStatusOnce, parseStackAddress, loadLockedCodeHashes, parseConsoleBoc } from '../deploy-console/server.mjs';
 import { cellFromBits, serializeBoc } from '../../worker/src/ton-cell.mjs';
 import { parseTonAddress } from '../../a9-mini-app/js/v15-tx.js';
 
-const bundle = JSON.parse(readFileSync(new URL('../deploy-console/bundle-mainnet-v17.0.json', import.meta.url)));
+const bundle = JSON.parse(readFileSync(new URL('../deploy-console/bundle-mainnet-v17.json', import.meta.url)));
+await assert.rejects(loadLockedCodeHashes({
+  ...bundle,
+  artifactsSha256: bundle.artifactsSha256.map((a) =>
+    a.relPath === 'build/RoundController.json' ? { ...a, sha256: '0'.repeat(64) } : a),
+}), /LOCKED_ARTIFACT_MISMATCH/);
 const hashes = await loadLockedCodeHashes(bundle);
 const total = '10000000000000000000';
 const funding = '8200000000000000000';
@@ -45,7 +50,7 @@ async function fixture({ stage = 0 } = {}) {
     const { address, method } = JSON.parse(opts.body);
     return getters.get(method === 'get_jetton_data' ? method : key(address));
   };
-  return { accounts, getters, fetchJson, read: () => queryLiveDeployStatusOnce({ deployBundle: bundle, fetchJson }) };
+  return { accounts, getters, fetchJson, read: () => queryLiveDeployStatusOnce({ lockedCodeHashes: hashes, deployBundle: bundle, fetchJson }) };
 }
 const blocked = (r) => {
   assert.equal(r.verified, false);
@@ -53,6 +58,27 @@ const blocked = (r) => {
   assert.ok(r.errors.length);
   for (const s of Object.values(r.steps)) assert.equal(s.unlocked, false);
 };
+
+test('only v17.3 operations are served and archived deployment routes cannot expose a signing package', async () => {
+  const server = createConsoleServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    for (const path of ['/api/bundle', '/api/status?force=1', '/bundle-mainnet-v17.json']) {
+      const response = await fetch(origin + path);
+      assert.equal(response.status, 410);
+      assert.deepEqual(await response.json(), { ok: false, error: '部署包接口已禁用，请使用 v17.3 轮次运维或 CLI' });
+    }
+    const response = await fetch(origin + '/');
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    assert.match(html, /v17\.3 轮次运维/);
+    assert.doesNotMatch(html, /五步部署|主网 5 步部署/);
+    assert.equal((await fetch(origin + '/api/ops/defaults')).status, 200);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
 
 test('Deployment console: all five stages unlock only their verified next action', async () => {
   for (let stage = 0; stage <= 5; stage++) {
@@ -71,7 +97,7 @@ test('Deployment console: all five stages unlock only their verified next action
 
 test('Deployment console: absent account list, missing address, duplicate, invalid balance, and RPC failure fail closed', async () => {
   for (const response of [{}, null, { accounts: [] }, { ok: false, accounts: [] }]) {
-    blocked(await queryLiveDeployStatusOnce({ fetchJson: async () => response }));
+    blocked(await queryLiveDeployStatusOnce({ lockedCodeHashes: hashes, fetchJson: async () => response }));
   }
   for (const mutate of [
     (f) => f.accounts.pop(),
@@ -80,7 +106,7 @@ test('Deployment console: absent account list, missing address, duplicate, inval
     (f) => { f.accounts[0].balance = '-1'; },
     (f) => { f.accounts[0].status = 'frozen'; },
   ]) { const f = await fixture(); mutate(f); blocked(await f.read()); }
-  blocked(await queryLiveDeployStatusOnce({ fetchJson: async () => { throw new Error('HTTP 403: private upstream content'); } }));
+  blocked(await queryLiveDeployStatusOnce({ lockedCodeHashes: hashes, fetchJson: async () => { throw new Error('HTTP 403: private upstream content'); } }));
 });
 
 test('Deployment console: missing/failed getter cannot re-enable MintOnce after deployment', async () => {

@@ -1,4 +1,4 @@
-// A9 协议 v17.0 — 涨价解锁（Price-Unlock）测试环境与辅助函数 (Acton 1.1.0)
+// A9 协议 v17.3 — 涨价解锁（Price-Unlock）测试环境与辅助函数 (Acton 1.1.0)
 import "@stdlib/strings"
 import "@acton/build"
 import "@acton/emulation/network"
@@ -40,8 +40,8 @@ const A9: coins = 1000000000;                    // 1 A9
 const REWARD_POOL: uint128 = 7000000000000000000; // 7B A9
 const TEAM_POOL: uint128 = 1200000000000000000;   // 1.2B A9
 const RC_FUNDING: coins = 8200000000000000000;    // 8.2B A9
-const ROUND_REWARD: uint128 = 700000000000000000; // 700M A9
-const TEAM_ROUND: uint128 = 120000000000000000;   // 120M A9
+const ROUND_REWARD: uint128 = 700000000000000000; // 700M A9（首轮 10%）
+const TEAM_ROUND: uint128 = 120000000000000000;   // 120M A9（首轮 10%）
 const MIN_STAKE: uint128 = 100000000000;          // 100 A9
 const P0: uint128 = 116000;                       // $0.00116
 const STAKE_WINDOW: uint32 = 86400;               // 24H 锁仓
@@ -66,6 +66,10 @@ struct Env {
 
 fun emptyPayload(): slice {
     return beginCell().storeUint(0, 1).toSlice();
+}
+
+fun topUpPayload(reward: uint128, team: uint128): slice {
+    return beginCell().storeUint(1, 1).storeRef(buildTopUpPoolPayload(reward, team)).toSlice();
 }
 
 fun walletOf(master: address, owner: address): address {
@@ -111,7 +115,7 @@ fun deployMaster(admin: address): address {
     return addr;
 }
 
-fun setup(): Env {
+fun setup(reward: uint128 = REWARD_POOL, teamBudget: uint128 = TEAM_POOL): Env {
     testing.setNow(T0);
     val treasury = testing.treasury("v17-treasury");
     val keeper = testing.treasury("v17-keeper");
@@ -147,8 +151,6 @@ fun setup(): Env {
         econ: ProtocolEcon {
             teamWallet: team.address,
             p0UsdE8: P0,
-            roundRewardRaw: ROUND_REWARD,
-            teamRoundRaw: TEAM_ROUND,
             minStakeRaw: MIN_STAKE,
         }.toCell(),
         timing: ProtocolTiming {
@@ -170,14 +172,15 @@ fun setup(): Env {
         rounds: [],
         currentRoundId: 0,
         successCount: 0,
-        poolRemainingRaw: REWARD_POOL,
+        poolRemainingRaw: 0,
         carryRaw: 0,
-        teamPoolRemainingRaw: TEAM_POOL,
+        teamPoolRemainingRaw: 0,
         teamCarryRaw: 0,
         lastSuccessAt: 0,
         endAt: 0,
         pendingTeamReleaseRaw: 0,
         pendingBurnRaw: 0,
+        aux: initialProtocolAux(treasury.address).toCell(),
     };
 
     val deployer = testing.treasury("v17-rc-deployer");
@@ -198,8 +201,13 @@ fun setup(): Env {
     };
     expect(net.runGetMethod<address>(rc, "get_jetton_wallet_address")).toEqual(env.rcWallet);
 
-    transfer(treasury.address, env.treasuryWallet, rc, RC_FUNDING, 0, emptyPayload(), ton("0.2"));
-    expect(balanceOf(env, rc)).toEqual(RC_FUNDING);
+    if (reward + teamBudget > 0) {
+        transfer(treasury.address, env.treasuryWallet, rc, (reward + teamBudget) as coins, ton("0.15"),
+            topUpPayload(reward, teamBudget), ton("0.4"));
+    }
+    expect(balanceOf(env, rc)).toEqual((reward + teamBudget) as coins);
+    expect(pstate(env).poolRemainingRaw).toEqual(reward);
+    expect(pstate(env).teamPoolRemainingRaw).toEqual(teamBudget);
     return env;
 }
 
@@ -298,4 +306,12 @@ fun round(env: Env, roundId: uint32): RoundView {
 
 fun preview(env: Env, roundId: uint32, stakeAmt: uint128): RewardPreview {
     return net.runGetMethod<RewardPreview>(env.rc, "get_reward_preview", [roundId, stakeAmt]);
+}
+
+fun govConfig(env: Env): GovernanceConfigView {
+    return net.runGetMethod<GovernanceConfigView>(env.rc, "get_governance_config");
+}
+
+fun failedPayout(env: Env, payoutId: uint32): UserPayoutRecord? {
+    return net.runGetMethod<UserPayoutRecord?>(env.rc, "get_failed_payout", [payoutId]);
 }

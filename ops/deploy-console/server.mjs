@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * A9 v16.2 本地零私钥「手机 W5 钱包扫码」主网 5 步部署控制台服务
+ * A9 v17.3 本地零私钥轮次运维控制台服务
  *
  * - 仅监听 127.0.0.1:8799，绝不读取/存储任何私钥或助记词
- * - 通过 TonCenter v3 Mainnet API 批量单次查询全部 6 个地址状态，串行节流调用只读 getMethod，
- *   即使在零 API Key 的公共限速（1 RPS）下也可稳定实时核验余额与 5 步链上真实进度
+ * - 当前 HTTP 路由仅提供 v17.3 轮次运维，历史静态部署包不通过 HTTP 暴露
  */
+import { profiles, roundStatus, listArchives, buildProposal } from './round-api.mjs';
 import http from 'node:http';
 import { createHash } from 'node:crypto';
 import { parseBoc, parseStateInit } from '../../worker/src/ton-cell.mjs';
@@ -16,7 +16,7 @@ import { parseTonAddress } from '../../a9-mini-app/js/v15-tx.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '../..');
-const BUNDLE_PATH = resolve(__dirname, 'bundle-mainnet-v17.0.json');
+const BUNDLE_PATH = resolve(__dirname, 'bundle-mainnet-v17.json');
 const PORT = Number(process.env.A9_DEPLOY_CONSOLE_PORT || 8799);
 const TONCENTER_V3_BASE = (process.env.TONCENTER_V3_BASE || 'https://toncenter.com/api/v3').replace(/\/+$/, '');
 const TONCENTER_KEY = (process.env.TONCENTER_API_KEY || process.env.TONCENTER_MAINNET_API_KEY || '').trim();
@@ -127,11 +127,11 @@ function canonicalHash(value) {
   return bytes.toString('hex');
 }
 
-export async function loadLockedCodeHashes(deployBundle = bundle) {
+export async function loadLockedCodeHashes(deployBundle = bundle, readArtifact = readFileSync) {
   const hashes = {};
   for (const name of ['JettonMaster', 'JettonWallet', 'RoundController', 'StakeTicket']) {
     const relPath = `build/${name}.json`;
-    const file = readFileSync(resolve(REPO_ROOT, 'v17', relPath));
+    const file = readArtifact(resolve(REPO_ROOT, 'v17', relPath));
     const locked = deployBundle.artifactsSha256.find((a) => a.relPath === relPath)?.sha256;
     if (!locked || createHash('sha256').update(file).digest('hex') !== locked) fail('LOCKED_ARTIFACT_MISMATCH');
     hashes[name] = await parseConsoleBoc(JSON.parse(file).code_boc64).hashHex();
@@ -144,7 +144,7 @@ export async function loadLockedCodeHashes(deployBundle = bundle) {
   return hashes;
 }
 
-// Injection is for deterministic RPC regression tests; production always uses tcV3Fetch.
+// Offline bundle verification helper (not exposed as an HTTP route).
 export async function queryLiveDeployStatusOnce({ deployBundle = bundle, fetchJson = tcV3Fetch, lockedCodeHashes = null } = {}) {
   const now = Date.now(), { roles, contracts } = deployBundle;
   const unknown = () => ({ ok: false, state: 'unknown', balanceNano: null, balanceGram: null });
@@ -231,21 +231,6 @@ export async function queryLiveDeployStatusOnce({ deployBundle = bundle, fetchJs
   return data;
 }
 
-let statusCache = { ts: 0, data: null };
-let inFlight = null;
-
-async function fetchLiveDeployStatus(force = false) {
-  if (!force && statusCache.data && Date.now() - statusCache.ts < 6000) {
-    return statusCache.data;
-  }
-  if (!inFlight) {
-    inFlight = queryLiveDeployStatusOnce().finally(() => {
-      inFlight = null;
-    });
-  }
-  return inFlight;
-}
-
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -253,21 +238,47 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
 };
 
-const server = http.createServer(async (req, res) => {
+export function createConsoleServer({build = buildProposal, status = roundStatus} = {}) {
+ return http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
   const p = url.pathname;
   try {
-    if (p === '/api/bundle') {
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(JSON.stringify(bundle));
-      return;
+    const host = req.headers.host;
+    const json = (code, value) => {
+      res.writeHead(code, {'content-type':'application/json', 'cache-control':'no-store'});
+      res.end(JSON.stringify(value));
+    };
+    if (!/^(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(host || '') ||
+        (req.method === 'POST' && req.headers.origin !== 'http://' + host)) {
+      return json(403, {ok:false,error:'仅接受本机同源请求'});
     }
-    if (p === '/api/status') {
-      const force = url.searchParams.get('force') === '1';
-      const data = await fetchLiveDeployStatus(force);
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(JSON.stringify({ ok: true, data }));
-      return;
+    res.setHeader('X-Frame-Options','DENY');
+    if (p === '/api/ops/build-proposal' || p === '/api/ops/check-settlement') {
+      if (req.method !== 'POST') return json(405,{ok:false,error:'需要 POST'});
+      if (req.headers['content-type']?.split(';')[0] !== 'application/json') return json(415,{ok:false,error:'需要 JSON'});
+      let size = 0;
+      const chunks = [];
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 4 * 1024 * 1024) return json(413,{ok:false,error:'文件超过 4 MiB'});
+        chunks.push(chunk);
+      }
+      try {
+        const input = JSON.parse(Buffer.concat(chunks).toString());
+        const allowed = ['profile','controller','action','roundId','queryId','nextRound','base','target','market','override','reward','team','funder','payoutId','keeper','opener','teamWallet','archive','evidence'];
+        if (!input || Object.keys(input).some(k => !allowed.includes(k))) throw new Error('不支持的表单字段');
+        if (p.endsWith('/check-settlement') && input.action !== 'settle-round') throw new Error('仅接受结算操作');
+        const built = await build(input);
+        return json(200,{ok:true,data:p.endsWith('/check-settlement') ? built.candlePreview : built});
+      } catch (e) { return json(400,{ok:false,error:e instanceof SyntaxError ? 'JSON 格式错误' : e.message}); }
+    }
+    if (req.method !== 'GET') return json(405,{ok:false,error:'需要 GET'});
+    if (p === '/api/ops/defaults') return json(200,{ok:true,data:Object.fromEntries(profiles.map(profile =>
+      [profile, process.env['A9_' + profile.toUpperCase().replace('-', '_') + '_ROUND_CONTROLLER_ADDRESS'] || '']))});
+    if (p === '/api/ops/status') return json(200,{ok:true,data:await status(url.searchParams.get('profile'),url.searchParams.get('controller'))});
+    if (p === '/api/ops/archives') return json(200,{ok:true,data:await listArchives(url.searchParams.get('profile'))});
+    if (['/api/bundle', '/api/status', '/bundle-mainnet-v17.0.json', '/bundle-mainnet-v17.json'].includes(p)) {
+      return json(410, {ok:false,error:'部署包接口已禁用，请使用 v17.3 轮次运维或 CLI'});
     }
     if (p === '/vendor/tonconnect-ui.min.js') {
       const vendorPath = resolve(REPO_ROOT, 'a9-mini-app/js/vendor/tonconnect-ui.min.js');
@@ -283,7 +294,7 @@ const server = http.createServer(async (req, res) => {
     }
     const rel = p === '/' ? 'index.html' : p.replace(/^\/+/, '');
     const file = resolve(__dirname, rel);
-    if (!file.startsWith(__dirname) || !existsSync(file)) {
+    if (!['index.html','console.js','round-ui.js','round.css'].includes(rel) || !existsSync(file)) {
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
       res.end('Not found');
       return;
@@ -296,8 +307,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  server.listen(PORT, '127.0.0.1', () => {
-    console.log(`A9 v17.0 Zero-Key Mainnet Deploy Console listening on http://127.0.0.1:${PORT}`);
+  createConsoleServer().listen(PORT, '127.0.0.1', () => {
+    console.log(`A9 v17.2 轮次运维 http://127.0.0.1:${PORT}`);
   });
 }

@@ -88,11 +88,12 @@ await test('API router serves /api/health, /api/config, /api/rounds/:id, and aut
   const promoEngine = new PromoHotWalletEngine({ hotWalletAddress: HOT });
   promoEngine.creditReward(USER, '12000000000000');
 
+  const round = { status: 1, targetPriceUsdE8: '232000', twap24hUsdE8: '116000', stakeOpenAt: 1000, stakeCloseAt: 5000, rewardBudgetRaw: '1130000000000000001' };
   const stateStore = {
     getTiming: () => ({ observationSeconds: 86400 }),
     getProtocolState: () => ({ currentRoundId: 1, successCount: 0, poolRemainingRaw: '6300000000000000000', carryRaw: '0' }),
-    listRounds: () => [{ roundId: 1, round: { status: 1, targetPriceUsdE8: '232000', twap24hUsdE8: '116000', stakeOpenAt: 1000, stakeCloseAt: 5000, rewardBudgetRaw: '700000000000000000' }, candles: [] }],
-    getRound: (id) => (id === 1 ? { roundId: 1, round: { status: 1, targetPriceUsdE8: '232000', twap24hUsdE8: '116000', stakeOpenAt: 1000, stakeCloseAt: 5000, rewardBudgetRaw: '700000000000000000' }, candles: [] } : null),
+    listRounds: () => [{ roundId: 1, round, candles: [] }],
+    getRound: (id) => (id === 1 ? { roundId: 1, round, candles: [] } : null),
   };
   const identityStore = new MemoryIdentityStore();
   await identityStore.bindWallet('501', USER, 1000);
@@ -105,10 +106,16 @@ await test('API router serves /api/health, /api/config, /api/rounds/:id, and aut
   const cfg = await route({ method: 'GET', pathname: '/api/config' });
   assert.equal(cfg.body.data.protocolVersion, 'v17');
   assert.equal(cfg.body.data.openEnded, true);
+  assert.equal(cfg.body.data.roundRewardRaw, null);
   assert.deepEqual(cfg.body.data.promoHotWallet, { enabled: false, address: null, userFeeNano: null, userFeeTon: null });
 
   const r1 = await route({ method: 'GET', pathname: '/api/rounds/1', nowSec: 2000 });
   assert.equal(r1.body.data.state, 'STAKING_OPEN');
+  assert.equal(r1.body.data.rewardBudgetRaw, '1130000000000000001');
+  const rounds = await route({ method: 'GET', pathname: '/api/rounds', nowSec: 2000 });
+  assert.equal(rounds.body.data[0].rewardBudgetRaw, r1.body.data.rewardBudgetRaw);
+  assert.equal(mapV15RoundDetail(1, { ...round, rewardBudgetRaw: undefined }).rewardBudgetRaw, null);
+  assert.equal(mapV15RoundDetail(1, { ...round, rewardBudgetRaw: '0' }).rewardBudgetRaw, '0');
 
   // Without a verified wallet session the private promo intent is refused (was: open to anyone).
   const anon = await route({ method: 'POST', pathname: '/api/promo/intent', body: { walletAddress: USER }, headers: { origin: TEST_APP_ORIGIN }, nowSec: 2000 });
@@ -1018,6 +1025,7 @@ await test('Batch 2: v16 candidate config, round #256 mapping, and uint128 activ
   const cfgV16 = buildV15ConfigPayload({ A9_PROTOCOL_VERSION: 'v16', A9_NETWORK: 'testnet', A9_TG_BOT_HANDLE: 'A9ProtocolBot' }, ps);
   assert.equal(cfgV16.protocolVersion, 'v16');
   assert.equal(cfgV16.stakeProtocolVersion, 'v16');
+  assert.equal(cfgV16.roundRewardRaw, '700000000000000000');
   assert.equal(cfgV16.maxRoundId, 4294967295);
   assert.equal(cfgV16.poolState.currentRoundId, 256);
   assert.equal(cfgV16.poolState.activeLockedRoundsRaw, packed128.toString());
@@ -1121,7 +1129,7 @@ await test('W1-1: POST /api/prediction/bet enforces on-chain round status and st
     getRound: (id) => (round && Number(id) === currentRoundId ? { roundId: currentRoundId, round, candles: [] } : null),
   });
   const sessions = new WalletSessions();
-  const mkRouter = (ss) => createApiRouter({ env: { ...walletEnv, A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore: ss, predictionEngine: pred, walletSessions: sessions });
+  const mkRouter = (ss) => createApiRouter({ env: { ...walletEnv, A9_PILOT_MODE: 'public', A9_BOT_TOKEN: TEST_BOT_TOKEN }, stateStore: ss, predictionEngine: pred, walletSessions: sessions });
   const h = await proveWalletSession(mkRouter(makeStateStore()), await makeV5R1Wallet(), { nowSec: 1500 });
 
   // 1) Chain state unavailable -> 503
@@ -2584,7 +2592,7 @@ await test('Audit hardening: /api/user/:wallet max 10 rounds (default 8), /api/h
   });
   const h = await router({ method: 'GET', pathname: '/api/health', nowSec: 1000 });
   assert.equal(h.status, 200);
-  assert.equal(h.body.data.version, '17.0.0');
+  assert.equal(h.body.data.version, '17.3.0');
 
   const defRange = await router({
     method: 'GET',
@@ -2835,12 +2843,18 @@ await test('Batch B: claim preview, payout-daemon budget/rebind, Masterchain & p
   assert.equal(uRes.body.data.lockedRaw, '2000000000000');
   assert.equal(uRes.body.data.tickets[0].canClaim, true);
 
-  // /api/health redacts sensitive internal errors for public callers, reveals full checks for admin
+  // /api/health always redacts sensitive internal errors (even when an admin token is sent); detailed diagnostics require audited /api/admin/health
   const pubH = await router({ method: 'GET', pathname: '/api/health', nowSec: 3100 });
   assert.equal(pubH.body.data.checks.db.error, undefined);
   assert.equal(pubH.body.data.checks.runnerHeartbeats[0].meta.lastError, undefined);
   assert.equal(pubH.body.data.checks.runnerHeartbeats[0].meta.status, 'ok');
-  const admH = await router({ method: 'GET', pathname: '/api/health', headers: { 'x-a9-admin-token': 'adm_secret_1' }, nowSec: 3100 });
+  const admPublicH = await router({ method: 'GET', pathname: '/api/health', headers: { 'x-a9-admin-token': 'adm_secret_1' }, nowSec: 3100 });
+  assert.equal(admPublicH.body.data.checks.db.error, undefined);
+  assert.equal(admPublicH.body.data.checks.runnerHeartbeats[0].meta.lastError, undefined);
+  const admAnon = await router({ method: 'GET', pathname: '/api/admin/health', nowSec: 3100 });
+  assert.equal(admAnon.status, 401);
+  const admH = await router({ method: 'GET', pathname: '/api/admin/health', headers: { 'x-a9-admin-token': 'adm_secret_1' }, nowSec: 3100 });
+  assert.equal(admH.status, 200);
   assert.equal(admH.body.data.checks.db.error, 'internal-secret-err');
   assert.equal(admH.body.data.checks.runnerHeartbeats[0].meta.lastError, 'secret-stack');
 

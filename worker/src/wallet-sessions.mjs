@@ -35,7 +35,7 @@ export function allowedBrowserOrigin(value, env = {}) {
     const url = new URL(value);
     if (value !== url.origin || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)))) return null;
     const allowed = [env.A9_PUBLIC_ORIGIN, ...String(env.A9_ALLOWED_ORIGINS ?? '').split(',')];
-    if ((url.protocol === 'https:' && url.host === 'app.a9.lat') || allowed.some((origin) => origin?.trim().replace(/\/$/, '') === value)) return value;
+    if (allowed.some((origin) => origin?.trim().replace(/\/$/, '') === value)) return value;
   } catch { /* invalid origin */ }
   return null;
 }

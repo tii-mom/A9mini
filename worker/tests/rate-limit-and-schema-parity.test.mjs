@@ -28,9 +28,9 @@ await test('rate limiter prunes expired buckets instead of clearing the table', 
   assert.equal(blocked.allowed, false);
   assert.equal(blocked.reason, 'LIMIT_REACHED');
   assert.ok(blocked.retryAfter >= 1);
-  // 键轮换攻击：大量新 IP 不得把旧计数挤掉
-  for (let i = 0; i < 2500; i += 1) checkEdgeRateLimit('POST', PATHNAME, `10.1.${i >> 8}.${i & 255}`, 1001, env);
-  assert.ok(edgeRateLimitBucketCount() <= 2000, 'bucket count must stay bounded');
+  // 键轮换攻击：大量一次性（count=1）新 IP 不得把旧高频/已封禁计数挤掉
+  for (let i = 0; i < 8500; i += 1) checkEdgeRateLimit('POST', PATHNAME, `10.1.${i >> 8}.${i & 255}`, 1001, env);
+  assert.ok(edgeRateLimitBucketCount() <= 8000, 'bucket count must stay bounded');
   const stillBlocked = checkEdgeRateLimit('POST', PATHNAME, '10.0.0.1', 1002, env);
   assert.equal(stillBlocked.allowed, false, 'the original client must still be limited after a key-rotation flood');
   // 时间前进到窗口之后，过期桶被回收，新键重新可用
@@ -42,8 +42,13 @@ await test('rate limiter prunes expired buckets instead of clearing the table', 
 await test('bucket-capacity rejections are explicit and bounded', () => {
   resetEdgeRateLimitBuckets();
   const env = {};
-  for (let i = 0; i < 2000; i += 1) checkEdgeRateLimit('POST', PATHNAME, `172.16.${i >> 8}.${i & 255}`, 5000, env);
-  assert.equal(edgeRateLimitBucketCount(), 2000);
+  // 全部桶均为活跃多请求客户端（count > 1），无法通过淘汰一次性低频桶释放时触发明确 CAPACITY 保护
+  for (let i = 0; i < 8000; i += 1) {
+    const ip = `172.${16 + ((i >> 12) & 0x0f)}.${(i >> 8) & 0xff}.${i & 0xff}`;
+    checkEdgeRateLimit('POST', PATHNAME, ip, 5000, env);
+    checkEdgeRateLimit('POST', PATHNAME, ip, 5000, env);
+  }
+  assert.equal(edgeRateLimitBucketCount(), 8000);
   const reject = checkEdgeRateLimit('POST', PATHNAME, '172.31.0.1', 5000, env);
   assert.equal(reject.allowed, false);
   assert.equal(reject.reason, 'BUCKET_CAPACITY');

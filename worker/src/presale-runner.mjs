@@ -113,6 +113,7 @@ export class PresalePayoutRunner {
         verifier: this.payoutVerifier,
         logger: this.logger,
       });
+      if (ps.skipped) summary.skipped = true;
       summary.paid = ps.broadcast;
       summary.retry = ps.retry;
       summary.review = ps.review;
@@ -127,15 +128,6 @@ export class PresalePayoutRunner {
         }).catch((e) => {
           summary.errors.push({ code: e?.code || 'CHEST_JOB_ERR', message: e?.message || String(e) });
         });
-        if (typeof this.engine.questCardEngine.processPendingPromoJobs === 'function') {
-          await this.engine.questCardEngine.processPendingPromoJobs({
-            nowSec,
-            identityStore: this.engine.identityStore || null,
-            broadcaster: this.engine.broadcaster || null,
-          }).catch((e) => {
-            summary.errors.push({ code: e?.code || 'PROMO_JOB_ERR', message: e?.message || String(e) });
-          });
-        }
       }
       const cs = await this.engine.processReferralCredits(nowSec, {
         identityStore: this.engine.identityStore || null,
