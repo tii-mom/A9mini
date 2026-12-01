@@ -1,7 +1,7 @@
 // 市场页：宝箱 / 交易（买卡·卖卡·订单）/ 合成。
 import { t } from '../i18n.js';
 import { formatA9, formatGram, formatTime, escapeHtml, shortAddress } from '../format.js';
-import { badge, card, emptyBlock, errorBlock, kv, loadingBlock, sectionHead, table } from '../ui.js';
+import { badge, card, emptyBlock, errorBlock, errorText, kv, loadingBlock, sectionHead, table } from '../ui.js';
 import { closedAction, closedReasonLine, guestBlock } from './shared.js';
 
 const TABS = ['chests', 'trade', 'fusion'];
@@ -61,7 +61,7 @@ function tradePanel(ctx, sub) {
     const rows = Array.isArray(data?.listings) ? data.listings : [];
     return `${sectionHead(t('listings'))}
       ${listings === null ? loadingBlock()
-        : listings?.error && !listings?.data ? errorBlock(listings.error.message, 'retry-market')
+        : listings?.error && !listings?.data ? errorBlock(errorText(listings.error, lang), 'retry-market')
           : (rows.length ? table([t('cardTier'), t('listingPrice'), t('cardFace'), t('colSeller'), t('orderCreated')], listingRows(rows, lang))
             : emptyBlock(t('listingsEmpty')))}
       ${closedAction(t('buyAction'), t('reasonLiveFundsOff'))}
@@ -86,7 +86,7 @@ function tradePanel(ctx, sub) {
   return `${sectionHead(t('subOrders'))}
     ${wallet.status !== 'verified' ? guestBlock()
       : orders === null ? loadingBlock()
-        : orders?.error && !orders?.data ? errorBlock(orders.error.message, 'retry-orders')
+        : orders?.error && !orders?.data ? errorBlock(errorText(orders.error, lang), 'retry-orders')
           : (rows.length ? table([t('orderSku'), t('cardTier'), t('listingPrice'), t('orderStatus')], rows.slice(0, 20).map((o) => [
             `<span class="mono">${escapeHtml(shortAddress(o.orderId || o.listingId || '', { head: 8, tail: 4 }))}</span>`,
             `<span class="mono">${escapeHtml(o.tier || '—')}</span>`,

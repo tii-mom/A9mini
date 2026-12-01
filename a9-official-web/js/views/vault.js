@@ -1,7 +1,7 @@
 // 金库页：冲关卡、锁仓与解锁记录、商城订单入口。
 import { t } from '../i18n.js';
 import { formatA9, formatGram, formatTime, escapeHtml, shortAddress } from '../format.js';
-import { badge, card, emptyBlock, errorBlock, kv, loadingBlock, sectionHead, table } from '../ui.js';
+import { badge, card, emptyBlock, errorBlock, errorText, kv, loadingBlock, sectionHead, table } from '../ui.js';
 import { closedAction, closedReasonLine, guestBlock, phaseBadge } from './shared.js';
 
 const TIERS = ['T1', 'T2', 'T3', 'T4', 'T5'];
@@ -104,7 +104,7 @@ export function renderVault(ctx) {
 
   const cardsCard = card(`${sectionHead(t('questCards'), null, `<span class="a9-stale">${escapeHtml(t('updatedAt'))}</span>`)}
     ${cards === null ? loadingBlock()
-      : cards?.error && !cards?.data ? errorBlock(cards.error.message, 'retry-vault')
+      : cards?.error && !cards?.data ? errorBlock(errorText(cards.error, lang), 'retry-vault')
         : `<h3 class="a9-subhead">${escapeHtml(t('tierSummary'))}</h3>
            ${tierSummary(cardData?.summaryByTier)}
            ${cardList.length ? `<h3 class="a9-subhead">${escapeHtml(t('cardDetail'))}</h3>
@@ -113,13 +113,13 @@ export function renderVault(ctx) {
 
   const unlockCard = card(`${sectionHead(t('unlockRecords'), t('vesting'))}
     ${portfolio === null ? loadingBlock()
-      : portfolio?.error && !portfolio?.data ? errorBlock(portfolio.error.message, 'retry-vault')
+      : portfolio?.error && !portfolio?.data ? errorBlock(errorText(portfolio.error, lang), 'retry-vault')
         : (unlockRows.length ? table([t('colRound'), t('claimable'), t('lockedTotal'), t('cardStatus')], unlockRows) : emptyBlock(t('unlockEmpty')))}`,
   { className: 'a9-unlock-card' });
 
   const ordersCard = card(`${sectionHead(t('ordersEntry'))}
     ${orders === null ? loadingBlock()
-      : orders?.error && !orders?.data ? errorBlock(orders.error.message, 'retry-orders')
+      : orders?.error && !orders?.data ? errorBlock(errorText(orders.error, lang), 'retry-orders')
         : (orderList.length ? table([t('ordersEntry'), t('chestSku'), t('orderAmount'), t('orderStatus'), t('orderCreated')], orderRows(orderList, lang), { className: 'a9-table-compact', hideOnMobile: [1, 4] }) : emptyBlock(t('ordersEmpty')))}`,
   { className: 'a9-orders-card' });
 

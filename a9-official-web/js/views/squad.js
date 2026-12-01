@@ -1,7 +1,7 @@
 // 战队页：战队信息、6 位邀请码、邀请链接与海报入口。
 import { t, both } from '../i18n.js';
 import { escapeHtml, formatTime, shortAddress } from '../format.js';
-import { badge, card, emptyBlock, errorBlock, kv, loadingBlock, sectionHead, table } from '../ui.js';
+import { badge, card, emptyBlock, errorBlock, errorText, kv, loadingBlock, sectionHead, table } from '../ui.js';
 import { closedAction, closedReasonLine, guestBlock } from './shared.js';
 
 function inviteBlock(ctx, code) {
@@ -49,7 +49,7 @@ export function renderSquad(ctx) {
 
   const teamCard = card(`${sectionHead(t('myTeam'))}
     ${team === null ? loadingBlock()
-      : team?.error && !team?.data ? errorBlock(team.error.message, 'retry-squad')
+      : team?.error && !team?.data ? errorBlock(errorText(team.error, lang), 'retry-squad')
         : (teamData
           ? `<p class="a9-team-name">${escapeHtml(teamData.name || '—')}</p>
              <dl class="a9-kpi-grid">

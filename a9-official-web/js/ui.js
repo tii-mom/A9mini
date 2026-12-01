@@ -2,6 +2,7 @@
 // 只生成 DOM 结构，不绑定业务逻辑；交互统一由 app.js 的事件委托处理。
 import { escapeHtml } from './format.js';
 import { t } from './i18n.js';
+import { messageFor } from './api.js';
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
@@ -32,6 +33,12 @@ export function emptyBlock(message = null) {
 
 export function errorBlock(message, retryAction = 'retry') {
   return stateBlock('error', { message, action: { name: retryAction, label: t('retry') } });
+}
+
+/** 错误一律按 code 本地化，不直接展示底层英文文案。 */
+export function errorText(err, lang) {
+  if (!err) return messageFor('API_ERROR', lang);
+  return messageFor(err, lang);
 }
 
 export function sectionHead(title, sub = null, aside = null) {

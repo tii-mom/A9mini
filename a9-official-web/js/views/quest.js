@@ -1,7 +1,7 @@
 // 冲关页：当前轮、12 根 1H 判定、历史轮次与个人参与状态。
 import { t } from '../i18n.js';
 import { formatA9, formatCount, formatDuration, formatTime, formatUsdE8, escapeHtml } from '../format.js';
-import { badge, card, emptyBlock, errorBlock, kv, loadingBlock, sectionHead, table } from '../ui.js';
+import { badge, card, emptyBlock, errorBlock, errorText, kv, loadingBlock, sectionHead, table } from '../ui.js';
 import { closedAction, closedReasonLine, guestBlock, phaseBadge } from './shared.js';
 
 function candleChart(round, lang) {
@@ -67,7 +67,7 @@ function ticketRows(tickets, lang) {
 
 export function renderQuest(ctx) {
   const { lang, wallet, config, rounds, portfolio } = ctx;
-  if (rounds?.error && !rounds?.data) return errorBlock(rounds.error.message || String(rounds.error));
+  if (rounds?.error && !rounds?.data) return errorBlock(errorText(rounds.error, lang));
   if (!rounds) return loadingBlock();
 
   const list = Array.isArray(rounds.data) ? rounds.data : [];
@@ -111,7 +111,7 @@ export function renderQuest(ctx) {
   const personal = verified
     ? card(`${sectionHead(t('participate'), null, `<span class="a9-stale">${escapeHtml(t('updatedAt'))}</span>`)}
         ${portfolio === null ? loadingBlock()
-          : portfolio?.error && !portfolio?.data ? errorBlock(portfolio.error.message)
+          : portfolio?.error && !portfolio?.data ? errorBlock(errorText(portfolio.error, lang))
             : (() => {
               const tickets = Array.isArray(portfolio?.data?.tickets) ? portfolio.data.tickets : [];
               if (!tickets.length) return emptyBlock(t('noTickets'));

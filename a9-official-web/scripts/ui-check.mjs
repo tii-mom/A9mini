@@ -283,6 +283,20 @@ async function runChecks(browser) {
     await context.close();
   }
 
+  // 8c) API 完全不可用：只显示异常态与重试，绝不回填样例数据
+  {
+    const { context, page } = await newPage(browser, desktop);
+    await context.route('**/api/**', (route) => route.abort());
+    await page.goto(`${BASE}/#/quest`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('.a9-state.is-error', { timeout: 15000 });
+    const text = await page.locator('#a9-view').innerText();
+    record('API outage shows a localized error with retry',
+      text.includes('重试') && /网络连接失败|请求超时|服务端/.test(text), text.slice(0, 60).replace(/\n/g, ' '));
+    record('API outage never backfills sample numbers',
+      !/700,000,000 A9|\$0\.0312|第 7 轮/.test(text), '');
+    await context.close();
+  }
+
   // 9) 弹层焦点与 Tab 键盘
   {
     const { context, page } = await newPage(browser, desktop);
