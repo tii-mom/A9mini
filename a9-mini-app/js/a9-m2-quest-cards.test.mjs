@@ -349,6 +349,7 @@ async function withLiveBrowser(t, run) {
     window.fixture = fixture;
     store.update((s) => {
       s.user.connected = true;
+      s.user.walletVerified = true;
       s.user.address = wallet;
       Object.assign(s.round, {
         currentRound: 7, rawState: 'STAKING_OPEN', stakeOpenAt: now - 60,

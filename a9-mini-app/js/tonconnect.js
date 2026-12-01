@@ -242,7 +242,7 @@ class A9TonConnect {
         if (!this.sdkLoad) this.lastError = null;
         this.sdkLoad ||= new Promise((resolve, reject) => {
           const script = document.createElement('script');
-          script.src = './js/vendor/tonconnect-ui.min.js';
+          script.src = new URL('./vendor/tonconnect-ui.min.js', import.meta.url).href;
           script.integrity = 'sha384-ej0rYqvkb978ljOWDi1iAt5spb5B7sRdf1g8Hii30vS72XLjxoCPCmx5seE7s05g';
           script.crossOrigin = 'anonymous';
           script.onload = resolve;
@@ -517,6 +517,7 @@ class A9TonConnect {
           <div class="col-gap" style="gap:8px;">
             ${primaryBtnHtml}
             ${isConnected ? `<button class="btn btn-secondary" id="tc-switch-wallet" type="button">${icon('refresh', 15)} ${L('更换钱包', 'Switch Wallet')}</button>` : ''}
+            ${isConnected && !canSandbox ? `<button class="btn btn-secondary" id="tc-logout-all" type="button">${L('退出全部会话', 'Log out all sessions')}</button>` : ''}
             <button class="btn btn-secondary" id="tc-close" type="button">${L('关闭', 'Close')}</button>
           </div>
 
@@ -620,17 +621,32 @@ class A9TonConnect {
       if (switchBtn) switchBtn.onclick = () => launchWithProof({ reconnect: true });
 
       const discBtn = document.getElementById('tc-disconnect');
+      const logoutAllBtn = document.getElementById('tc-logout-all');
+      if (logoutAllBtn) logoutAllBtn.onclick = async () => {
+        logoutAllBtn.disabled = true;
+        try {
+          await logoutWalletSession({ all: true });
+          try { await this.ui?.disconnect(); } catch { /* server sessions have already been revoked */ }
+          store.update(state => { state.user.connected = false; state.user.address = null; state.user.shortAddress = null; state.user.walletChain = null; });
+          closeModal();
+          showToast(L('已退出全部会话', 'All sessions logged out'));
+        } catch (error) {
+          showToast(L('退出未完成，请重试', 'Logout did not complete. Please retry.'), 'error');
+        } finally {
+          logoutAllBtn.disabled = false;
+          this._onChanged?.();
+        }
+      };
       if (discBtn) {
         discBtn.onclick = async () => {
-          closeModal();
-          if (this.sdkReady && this.ui) {
-            try {
-              await this.ui.disconnect();
-              await this._walletStatusTask;
-            } catch (_) {
-              await logoutWalletSession().catch(() => {});
-            }
+          try {
+            if (!canSandbox) await logoutWalletSession();
+          } catch (error) {
+            showToast(L('退出未完成，请重试', 'Logout did not complete. Please retry.'), 'error');
+            return;
           }
+          closeModal();
+          try { await this.ui?.disconnect(); await this._walletStatusTask; } catch { /* server logout succeeded */ }
           A9Haptic.warning();
           store.update(s => {
             s.user.connected = false;

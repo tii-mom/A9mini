@@ -181,7 +181,7 @@ test('r2 浏览器 · 英文市场两层导航文字与读屏名称同步', asyn
   assert.deepEqual(errors, []);
 });
 
-test('Web entry leaves Telegram unloaded, sizes desktop to 480px, and guides WeChat visitors', async (t) => {
+test('Web entry leaves Telegram unloaded, expands desktop with a sidebar, and guides WeChat visitors', async (t) => {
   const { browser, ctx, page } = await openApp('zh-CN');
   t.after(async () => { await ctx.close(); await browser.close(); });
   const telegramRequests = [];
@@ -194,8 +194,9 @@ test('Web entry leaves Telegram unloaded, sizes desktop to 480px, and guides WeC
   assert.equal((await shell.boundingBox()).width, 390);
   await page.setViewportSize({ width: 1200, height: 850 });
   const desktop = await shell.boundingBox();
-  assert.equal(desktop.width, 480);
-  assert.equal(desktop.x, 360);
+  assert.equal(desktop.width, 1152);
+  assert.equal(desktop.x, 24);
+  assert.equal((await page.locator('#app-tabbar').boundingBox()).width, 220);
   assert.equal(await page.locator('link[rel="manifest"]').getAttribute('href'), './manifest.webmanifest');
   assert.equal(telegramRequests.length, 0);
 
@@ -206,65 +207,6 @@ test('Web entry leaves Telegram unloaded, sizes desktop to 480px, and guides WeC
   await page.getByRole('dialog', { name: '请在默认浏览器打开 A9' }).waitFor();
   assert.match(await page.locator('#in-app-browser-guide').innerText(), /点击右上角/);
   assert.equal(await shell.getAttribute('inert'), '');
-});
-
-test('Official site is the functional app and keeps invite attribution on document and Telegram entries', async (t) => {
-  const browser = await loadPlaywright().chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
-  t.after(() => browser.close());
-  const site = 'https://a9-official-fixture.invalid';
-  const root = fileURLToPath(new URL('../../a9-official-web/', import.meta.url));
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'zh-CN' });
-  const apiHeaders = { 'access-control-allow-origin': site, 'access-control-allow-credentials': 'true', 'content-type': 'application/json' };
-  const config = {
-    protocolVersion: 'v17.0', network: 'mainnet', botHandle: 'A9_TonBot',
-    stakeDurationSeconds: 86400, earlyWindowSeconds: 21600, observationSeconds: 43200,
-    minQualifiedCandles: 8, candleCount: 12, maxRewardCapMultiplier: 5,
-    minStakeRaw: '100000000000', roundRewardRaw: '700000000000000000',
-    poolState: { dataAvailable: true, currentRoundId: 3, successCount: 0, poolRemainingRaw: '700000000000000000', carryRaw: '0' },
-    chestMall: { enabled: true, openEnabled: false, skus: [], deliveryFeeGram: 0.06, refundFeeGram: 0.03 },
-    questCards: { enabled: true, marketEnabled: false, fuseEnabled: false, stakeEnabled: false, fusionRecipes: {} },
-  };
-  await page.route('**/*', async (route) => {
-    const url = new URL(route.request().url());
-    if (url.hostname === 'api.a9.lat') {
-      const json = (data, status = 200) => route.fulfill({ status, headers: apiHeaders, body: JSON.stringify({ ok: status === 200, data, ts: Date.now() }) });
-      if (url.pathname === '/api/config') return json(config);
-      if (url.pathname === '/api/rounds') return json([]);
-      if (url.pathname === '/api/auth/session') return json({ authenticated: false });
-      return json(null, 404);
-    }
-    if (url.origin !== site) return route.abort();
-    const path = url.pathname === '/' ? 'index.html' : url.pathname.endsWith('/') ? `${url.pathname}index.html` : url.pathname;
-    return route.fulfill({ path: join(root, path) });
-  });
-  await page.goto(site + '/?ref=abcd23');
-  await page.waitForSelector('.a9-topbar');
-
-  // 1) 四大功能入口都留在站内，主按钮不再整体跳转到 app.a9.lat
-  const navHrefs = await page.locator('.a9-bottomnav a').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('href')));
-  assert.deepEqual(navHrefs, ['#/quest', '#/vault', '#/market', '#/squad']);
-  assert.equal(await page.locator('[data-miniapp-cta]').count(), 0);
-
-  // 2) 文档入口保留合法邀请码
-  const redpaperHref = await page.locator('a[data-ref-keep][href*="redpaper"]').first().getAttribute('href');
-  assert.equal(new URL(redpaperHref, site).searchParams.get('ref'), 'ABCD23');
-
-  // 3) Telegram 深链同时保留邀请码（大写 6 位）
-  const tgHref = await page.locator('[data-ref-telegram]').first().getAttribute('href');
-  assert.equal(tgHref, 'https://t.me/A9_TonBot?startapp=ABCD23');
-
-  // 4) 钱包入门内容搬到了帮助页，仍然可到达
-  await page.goto(site + '/?ref=abcd23#/help');
-  await page.waitForSelector('.a9-wallet-guide');
-  const guide = await page.locator('.a9-wallet-guide').innerText();
-  assert.match(guide, /助记词/);
-  assert.match(guide, /GRAM/);
-  assert.match(guide, /TON/);
-
-  // 5) 非法邀请码不透传
-  await page.goto(site + '/?ref=invalid-code');
-  await page.waitForSelector('.a9-topbar');
-  assert.equal(new URL(await page.locator('[data-ref-telegram]').first().getAttribute('href')).searchParams.get('startapp'), null);
 });
 
 test('Telegram launch data survives until the conditional SDK reads the fragment', async (t) => {

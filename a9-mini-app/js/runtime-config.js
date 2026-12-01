@@ -1,5 +1,5 @@
 /** 生产域名默认只读配置注入（在 app.js 之前同步执行）。 */
-if (window.location.origin === 'https://app.a9.lat') {
+if (['https://app.a9.lat', 'https://a9.lat', 'https://www.a9.lat'].includes(window.location.origin)) {
   window.__A9_CONFIG__ = {
     ...window.__A9_CONFIG__,
     mode: 'live',

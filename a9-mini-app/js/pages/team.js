@@ -1026,6 +1026,7 @@ export function renderBindTgGroup(root) {
   const botConfigured = isBotHandleConfigured();
   const addGroupUrl = buildBotAddGroupUrl();
   if (!config.isDemo) {
+    const draft = { teamId: team.id || '', tgGroupHandle: team.tgGroupHandle || '' };
     let liveStatus = 'unbound';
     let lastMsg = botConfigured
       ? L(
@@ -1075,10 +1076,10 @@ export function renderBindTgGroup(root) {
             ` : ''}
             <form id="live-tg-bind-form" class="col-gap">
               <label class="num-xs text-sec">${L('战队编号（填新编号即自动建队，格式：TM-XXXX）', 'Squad ID (enter a new ID to create, e.g. TM-XXXX)')}
-                <input name="teamId" class="input-box" style="width:100%;margin-top:4px;padding:8px 10px;" placeholder="TM-0001" required maxlength="48" value="${escapeHtml(team.id || '')}" ${botConfigured ? '' : 'disabled'}>
+                <input name="teamId" class="input-box" style="width:100%;margin-top:4px;padding:8px 10px;" placeholder="TM-0001" required maxlength="48" value="${escapeHtml(draft.teamId)}" ${botConfigured ? '' : 'disabled'}>
               </label>
               <label class="num-xs text-sec">${L('Telegram 群组 @用户名', 'Telegram Group @handle')}
-                <input name="tgGroupHandle" class="input-box" style="width:100%;margin-top:4px;padding:8px 10px;" placeholder="@your_guild_group" required maxlength="64" value="${escapeHtml(team.tgGroupHandle || '')}" ${botConfigured ? '' : 'disabled'}>
+                <input name="tgGroupHandle" class="input-box" style="width:100%;margin-top:4px;padding:8px 10px;" placeholder="@your_guild_group" required maxlength="64" value="${escapeHtml(draft.tgGroupHandle)}" ${botConfigured ? '' : 'disabled'}>
               </label>
               <div class="grid-2" style="margin-top:4px;">
                 <button type="submit" class="btn btn-secondary" id="btn-live-submit-tg" ${botConfigured ? '' : 'disabled'}>${L('1. 提交进入核验中', '1. Submit Handle')}</button>
@@ -1117,6 +1118,10 @@ export function renderBindTgGroup(root) {
       const addBotBtn = root.querySelector('#btn-live-add-bot');
       if (addBotBtn && addGroupUrl) addBotBtn.onclick = () => A9TMA.openExternalLink(addGroupUrl);
       const form = root.querySelector('#live-tg-bind-form');
+      form.oninput = () => {
+        draft.teamId = form.elements.teamId.value;
+        draft.tgGroupHandle = form.elements.tgGroupHandle.value;
+      };
       form.onsubmit = async (ev) => {
         ev.preventDefault();
         if (!botConfigured) return;

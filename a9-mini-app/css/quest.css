@@ -4331,3 +4331,78 @@ html[data-kb-open="true"] .app-tabbar {
   margin: 0 0 12px;
   font-size: 1.25rem;
 }
+
+.web-document-links {
+  display: flex;
+  justify-content: flex-end;
+  gap: 20px;
+  padding: 10px 16px 0;
+  font-size: 12px;
+  color: var(--q-ink-2);
+}
+.web-document-links a { color: inherit; text-underline-offset: 4px; }
+.web-fixture-notice { padding: 8px 16px; margin: 0; color: var(--q-red); font-size: 12px; }
+
+@media (min-width: 960px) {
+  html[data-surface="browser"] .quest-shell-active .tma-shell {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+    width: calc(100% - 48px);
+    max-width: 1200px;
+    column-gap: 24px;
+  }
+  html[data-surface="browser"] .app-header { grid-area: 1 / 1 / 2 / 3; }
+  html[data-surface="browser"] .web-document-links { grid-area: 2 / 2 / 3 / 3; }
+  html[data-surface="browser"] .quest-shell-active .app-main {
+    grid-area: 3 / 2 / 4 / 3;
+    min-width: 0;
+    padding: 20px 0 48px;
+  }
+  html[data-surface="browser"] .app-tabbar {
+    grid-area: 2 / 1 / 4 / 2;
+    position: sticky;
+    inset: auto;
+    top: 100px;
+    transform: none;
+    align-self: start;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: none;
+    width: 100%;
+    margin: 24px 0;
+    padding: 12px;
+    border: 1px solid var(--q-line);
+    border-radius: 20px;
+  }
+  html[data-surface="browser"] .app-tabbar .tab-item {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 14px;
+    min-height: 52px;
+    padding: 12px 16px;
+  }
+  html[data-surface="browser"] .app-tabbar .tab-lbl { font-size: 15px; }
+  html[data-surface="browser"] .route-view-host > .q-view {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 20px;
+  }
+  html[data-surface="browser"] .route-view-host > .q-view > * { min-width: 0; }
+  html[data-surface="browser"] .route-view-host > .q-view > :first-child,
+  html[data-surface="browser"] .route-view-host > .q-view > details,
+  html[data-surface="browser"] .route-view-host > .q-view > .qc-panel,
+  html[data-surface="browser"] #q-view-current-round { grid-column: 1 / -1; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero { grid-column: 1; grid-row: 1 / span 2; }
+  html[data-surface="browser"] #quest-stage-view > #q-pool-card { grid-column: 2; grid-row: 1; }
+  html[data-surface="browser"] #quest-stage-view > .q-steps3 { grid-column: 2; grid-row: 2; }
+  html[data-surface="browser"] #q-race-card,
+  html[data-surface="browser"] #qc-stage-newbie-host { grid-column: 1 / -1; }
+  html[data-surface="browser"] .q-chest-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  html[data-surface="browser"] .qc-card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  html[data-surface="browser"] body.quest-shell-active .modal-root { align-items: center; padding: 32px; }
+  html[data-surface="browser"] body.quest-shell-active .modal-sheet { max-width: 520px; }
+  html[data-surface="browser"] .tma-shell:has(.app-tabbar.hidden) .app-main { grid-column: 1 / -1; }
+}
