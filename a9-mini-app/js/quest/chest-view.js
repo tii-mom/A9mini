@@ -540,7 +540,9 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
   let fusionSelectedTarget = /^T[2-5]$/.test(String(query?.target || '').toUpperCase())
     ? String(query.target).toUpperCase()
     : null;
-  let fusionReturnTarget = null;
+  let fusionReturnTarget = /^T[2-5]$/.test(String(query?.returnTarget || '').toUpperCase())
+    ? String(query.returnTarget).toUpperCase()
+    : null;
   const goBackToStake = () => {
     A9Haptic.light();
     if (typeof navigate === 'function') navigate('/round?action=stake');
@@ -1599,6 +1601,10 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     const buildMarketHash = (tab, { tier = null, target = null } = {}) => {
       const currentHash = typeof window !== 'undefined' && window.location ? String(window.location.hash || '') : '';
       const params = new URLSearchParams(currentHash.includes('?') ? currentHash.slice(currentHash.indexOf('?') + 1) : '');
+      if (tab === 'cards') params.set('sub', tradeSub);
+      else params.delete('sub');
+      if (tab === 'cards' && fusionReturnTarget) params.set('returnTarget', fusionReturnTarget);
+      else params.delete('returnTarget');
       if (tab === 'mall') {
         params.delete('tab');
         params.delete('tier');
@@ -1627,12 +1633,12 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
       activeSubTab = nextTab;
       A9Haptic.light();
       // 三级入口写入 hash 历史：浏览器返回可回到上一级入口；规范路径统一为 #/market?tab=...
-      if (typeof window !== 'undefined' && window.location && window.history?.pushState) {
+      if (typeof window !== 'undefined' && window.location) {
         const currentHash = String(window.location.hash || '');
         const resolvedTarget = target || fusionSelectedTarget || null;
         const targetHash = buildMarketHash(nextTab, { tier, target: resolvedTarget });
         if (currentHash !== targetHash) {
-          window.history.pushState({ a9MarketTab: nextTab, tier: nextTab === 'cards' ? tier : null, target: nextTab === 'fuse' ? resolvedTarget : null }, '', targetHash);
+          window.location.hash = targetHash;
         }
       }
       paint();
@@ -1655,7 +1661,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           const params = new URLSearchParams(window.location.hash.split('?')[1] || '');
           params.set('tab', 'cards');
           params.set('sub', tradeSub);
-          window.history.pushState(null, '', `#/market?${params}`);
+          window.location.hash = `#/market?${params}`;
         },
         initialTier: marketInitialTier,
         onTierChange: (nextTier) => {
@@ -1679,6 +1685,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         },
         onGoMall: () => switchSubTab('mall'),
         onFindMaterials: (tier, targetTier) => {
+          tradeSub = 'buy';
           fusionSelectedTarget = targetTier || fusionSelectedTarget;
           fusionReturnTarget = targetTier || fusionSelectedTarget;
           syncHashQuery({ target: fusionSelectedTarget });

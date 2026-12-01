@@ -71,7 +71,7 @@ test('r2-1 · 底栏与市场三级入口命名、图标、读屏标签与项目
   assert.match(chest, /data-chest-tab="mall"[\s\S]{0,260}qIcon\('chest'[\s\S]{0,120}L\('宝箱', 'Chests'\)/);
   assert.match(chest, /data-chest-tab="cards"[\s\S]{0,260}qIcon\('store'[\s\S]{0,120}L\('交易', 'Trade'\)/);
   assert.match(chest, /data-chest-tab="fuse"[\s\S]{0,260}qIcon\('bolt'[\s\S]{0,120}L\('合成', 'Fusion'\)/);
-  assert.match(chest, /window\.history\.pushState\(\{ a9MarketTab: nextTab\b/);
+  assert.match(chest, /window\.location\.hash = targetHash/);
   const ui = read('a9-mini-app/js/quest/quest-cards-ui.js');
   assert.match(ui, /data-qc-trade-tab="hall"[\s\S]{0,220}L\('买卡', 'Buy'\)/);
   assert.match(ui, /data-qc-trade-tab="list"[\s\S]{0,220}L\('卖卡', 'Sell'\)/);
