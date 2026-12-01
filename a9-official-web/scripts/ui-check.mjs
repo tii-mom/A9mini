@@ -29,7 +29,7 @@ async function check(name, fn) {
   try { await fn(); results.push({ name, passed: true }); console.log(`PASS ${name}`); }
   catch (error) { results.push({ name, passed: false, error: String(error) }); console.error(`FAIL ${name}: ${error}`); }
 }
-async function contextFor({ session = false, demo = false, language = 'zh-CN', theme = 'light', width = 1280, height = 800 } = {}) {
+async function contextFor({ session = false, demo = false, telegram = false, language = 'zh-CN', theme = 'light', width = 1280, height = 800 } = {}) {
   const ownedBrowser = singleProcessMode ? await launchBrowser() : null;
   const hostBrowser = ownedBrowser || browser;
   const context = await hostBrowser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' });
@@ -41,6 +41,10 @@ async function contextFor({ session = false, demo = false, language = 'zh-CN', t
   await context.addInitScript(({ language, theme }) => {
     localStorage.setItem('a9_ui_prefs_v1', JSON.stringify({ settings: { language, themeMode: theme, reducedMotion: true } }));
   }, { language, theme });
+  if (telegram) await context.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 Telegram' });
+    window.Telegram = { WebApp: { initData: 'local-demo-fixture', ready() {}, expand() {} } };
+  });
   if (demo) await context.route('**/js/runtime-config.js', route => route.fulfill({
     contentType: 'application/javascript',
     body: "window.__A9_CONFIG__ = Object.freeze({mode:'demo',lockMode:false,liveFundsEnabled:false,allowedLiveActions:[]});",
@@ -75,6 +79,40 @@ async function assertDialogLayout(page, width, height) {
   const footer = await page.locator('.q-sheet-foot').boundingBox();
   assert.ok(footer.y >= box.y && footer.y + footer.height <= height + 1, 'footer stays visible');
   assert.ok(await page.locator('.q-sheet-body').evaluate(e => e.clientHeight > 50), 'scrollable body remains usable');
+}
+async function assertVaultInventory(page) {
+  const cards = await page.locator('#q-vault-quest-cards-card .qc-group-row').evaluateAll(rows => rows.map(row => {
+    const info = row.firstElementChild;
+    const face = info.querySelector('.qc-cart-face');
+    const title = info.querySelector('.qc-cart-tier');
+    const textRects = element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return [...range.getClientRects()].filter(rect => rect.width > 0);
+    };
+    const infoBox = info.getBoundingClientRect();
+    const faceRects = textRects(face);
+    return {
+      amount: face.innerText,
+      infoWidth: infoBox.width,
+      amountLines: new Set(faceRects.map(rect => Math.round(rect.top))).size,
+      titleLines: new Set(textRects(title).map(rect => Math.round(rect.top))).size,
+      amountFits: faceRects.every(rect => rect.left >= infoBox.left - 1 && rect.right <= infoBox.right + 1),
+    };
+  }));
+  assert.ok(cards.length > 0, 'vault fixture must contain inventory');
+  for (const card of cards) {
+    assert.equal(card.amountLines, 1, `vault amount wraps: ${JSON.stringify(card)}`);
+    assert.ok(card.infoWidth >= 140 && card.amountFits && card.titleLines <= 2, `vault information is squeezed: ${JSON.stringify(card)}`);
+  }
+}
+async function assertChestAuditSeparated(page) {
+  const audit = await page.locator('#q-mall-head-card a[href="#/rules#audit"]').boundingBox();
+  const art = await page.locator('#q-mall-head-card .q-art').boundingBox();
+  assert.ok(audit && art, 'chest audit and art must be present');
+  assert.ok(audit.x + audit.width <= art.x + 1 || art.x + art.width <= audit.x + 1
+    || audit.y + audit.height <= art.y + 1 || art.y + art.height <= audit.y + 1,
+  `chest audit overlaps art: ${JSON.stringify({ audit, art })}`);
 }
 
 try {
@@ -146,14 +184,14 @@ try {
               assert.ok(panel.width >= main.width - 4, 'market panel must use its content region');
             }
             if (route === 'market') {
-              const auditBox = await page.locator('#q-mall-head-card a[href="#/rules#audit"]').boundingBox();
-              const artBox = await page.locator('#q-mall-head-card .q-art').boundingBox();
-              assert.ok(auditBox && artBox, 'chest hero audit pill and chest art must be visible');
-              const separated = (auditBox.x + auditBox.width <= artBox.x + 1)
-                || (artBox.x + artBox.width <= auditBox.x + 1)
-                || (auditBox.y + auditBox.height <= artBox.y + 1)
-                || (artBox.y + artBox.height <= auditBox.y + 1);
-              assert.ok(separated, `chest hero audit pill overlaps chest art: audit=${JSON.stringify(auditBox)} art=${JSON.stringify(artBox)}`);
+              await assertChestAuditSeparated(page);
+              if (width >= 960) {
+                assert.equal(await page.locator('.q-chest-grid').evaluate(e => getComputedStyle(e).gridTemplateColumns.split(' ').length), 3);
+                assert.equal(await page.locator('.q-chest-grid > *').count(), 6);
+              }
+            }
+            if (route === 'market?tab=cards' && width >= 1440) {
+              assert.equal(await page.locator('#qc-card-grid').evaluate(e => getComputedStyle(e).gridTemplateColumns.split(' ').length), 4);
             }
             const headerControls = await page.locator('.app-header button, .app-header a').evaluateAll(elements => elements.filter(e => {
               const r = e.getBoundingClientRect();
@@ -169,6 +207,12 @@ try {
             const clipped = await page.locator('.q-btn, .qc-subtab, .qc-tier-tab, .qc-sum-pill').evaluateAll(elements => elements.filter(e => e.checkVisibility() && e.getClientRects().length && e.scrollWidth > e.clientWidth + 1).map(e => e.innerText));
             assert.deepEqual(clipped, [], 'clipped control labels');
             if (route === 'round') {
+              if (width < 960) {
+                assert.equal(await page.locator('#qc-stage-goto-records-desktop').isVisible(), false);
+                assert.equal(await page.locator('#quest-stage-view > #qc-stage-slot-summary #qc-stage-goto-records').isVisible(), true);
+                assert.equal(await page.locator('#q-stage-action-card > h3').count(), 1);
+                if (height <= 700) assert.equal(await page.locator('#quest-stage-view > .q-hero .q-hero-count').evaluate(e => getComputedStyle(e).fontSize), '30px');
+              }
               if (width < 640 && height <= 700) {
                 const action = await page.locator('#q-open-stake').boundingBox();
                 const dock = await page.locator('#app-tabbar').boundingBox();
@@ -185,6 +229,7 @@ try {
               const claim = page.locator('#q-tickets-card [data-q-tk-claim]').first();
               assert.ok(await claim.evaluate(e => e.scrollWidth <= e.clientWidth + 1), 'clipped claim label');
               if (width >= 960) {
+                await assertVaultInventory(page);
                 const viewBox = await page.locator('#quest-vault-view').boundingBox();
                 const curveBox = await page.locator('#q-instant-curve-card').boundingBox();
                 assert.ok(curveBox.width >= viewBox.width - 6, `vault bottom instant-curve card half-column void: card=${curveBox.width} view=${viewBox.width}`);
@@ -286,6 +331,61 @@ try {
         await context.close();
       }
     }
+  }
+  for (const width of [960, 1199, 1200]) {
+    for (const language of ['zh-CN', 'en-US']) {
+      for (const theme of ['light', 'dark']) {
+        const context = await contextFor({ demo: true, width, height: 900, language, theme });
+        const page = await context.newPage();
+        await ready(page, '#/rewards');
+        await check(`vault inventory readable at boundary ${width} ${language} ${theme}`, () => assertVaultInventory(page));
+        await page.screenshot({ path: path.join(out, `vault-boundary-${width}-${language}-${theme}.png`), fullPage: true });
+        await context.close();
+      }
+    }
+  }
+  for (const [width, height] of [[390, 844], [320, 568], [1440, 900]]) {
+    for (const language of ['zh-CN', 'en-US']) {
+      for (const theme of ['light', 'dark']) {
+        const context = await contextFor({ demo: true, telegram: true, width, height, language, theme });
+        const page = await context.newPage();
+        await check(`Telegram keeps compact layout ${width} ${language} ${theme}`, async () => {
+          await ready(page);
+          assert.equal(await page.locator('html').getAttribute('data-surface'), 'telegram');
+          assert.equal(await page.locator('#web-nav-column').count(), 0);
+          assert.equal(await page.locator('#qc-stage-goto-records-desktop').isVisible(), false);
+          assert.equal(await page.locator('#quest-stage-view > #qc-stage-slot-summary #qc-stage-goto-records').isVisible(), true);
+          if (width === 320) assert.equal(await page.locator('#quest-stage-view > .q-hero .q-hero-count').evaluate(e => getComputedStyle(e).fontSize), '30px');
+          const dock = await page.locator('#app-tabbar').boundingBox();
+          assert.ok(dock.y >= height - 130 && dock.width <= 416);
+          await page.screenshot({ path: path.join(out, `telegram-round-${width}-${language}-${theme}.png`), fullPage: true });
+          await ready(page, '#/market');
+          await assertChestAuditSeparated(page);
+          assert.equal(await page.locator('#app-main + .web-document-links .web-redpaper-link').isVisible(), true);
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        });
+        await context.close();
+      }
+    }
+  }
+  {
+    const context = await contextFor({ demo: true });
+    const page = await context.newPage();
+    await ready(page);
+    await check('stage records switch position across desktop breakpoint and preserve back history', async () => {
+      assert.equal(await page.locator('#qc-stage-goto-records-desktop').isVisible(), true);
+      assert.equal(await page.locator('#qc-stage-goto-records').isVisible(), false);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('#qc-stage-goto-records').waitFor({ state: 'visible' });
+      assert.equal(await page.locator('#qc-stage-goto-records-desktop').isVisible(), false);
+      await page.setViewportSize({ width: 960, height: 900 });
+      await page.locator('#qc-stage-goto-records-desktop').click();
+      await page.waitForURL('**/#/records');
+      await page.goBack();
+      await page.locator('#q-stage-action-card').waitFor();
+      assert.equal(await page.locator('#qc-stage-goto-records-desktop').isVisible(), true);
+    });
+    await context.close();
   }
   {
     const context = await contextFor({ demo: true, width: 390, height: 844 });

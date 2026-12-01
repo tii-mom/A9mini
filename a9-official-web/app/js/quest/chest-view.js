@@ -1534,7 +1534,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         <section class="q-mall-hero" id="q-mall-head-card">
           <div class="q-mall-hero-top">
             <span class="q-chip q-chip-ink">${hasCatalog ? (hasVariableA9Sku ? L(`${skus.length} 档直发`, `${skus.length} TIERS`) : L(`${skus.length} 档固定直发`, `${skus.length} FIXED TIERS`)) : L('待同步', 'Pending sync')}</span>
-            <a class="q-chip" href="#/rules#audit" style="text-decoration:none;">${qIcon('info', 13)} ${L('链上核验', 'On-chain audit')}</a>
+            <a class="q-chip q-mall-audit-link" href="#/rules#audit" style="text-decoration:none;">${qIcon('info', 13)} ${L('链上核验', 'On-chain audit')}</a>
           </div>
           <h2>${L('宝箱', 'Chests')}</h2>
           <p>${!hasCatalog
