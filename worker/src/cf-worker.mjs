@@ -19,6 +19,8 @@ import { D1V17RewardEngine, V17RewardEngine } from './v17-rewards.mjs';
 import { D1IdentityStore, MemoryIdentityStore } from './auth.mjs';
 import { TelegramBroadcaster, D1BroadcastLog, MemoryBroadcastLog } from './tg-broadcaster.mjs';
 import { addressKey, parseTonAddress } from './ton-address.mjs';
+import { PILOT_ALLOWLIST_VAR, validatePilotAllowlistConfig } from './pilot-allowlist.mjs';
+import { AuditLog, clientIpFromHeaders } from './audit-log.mjs';
 
 function timingSafeEqualStr(a, b) {
   const x = String(a || '');
@@ -44,6 +46,9 @@ function corsHeaders(contentType = 'application/json; charset=utf-8', extra = {}
     'content-type': contentType,
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
+    // HSTS：仅声明当前主机。includeSubDomains 需要先确认所有子域（含候选域、内部运维域）
+    // 都已强制 HTTPS 才能开启，否则会让纯 HTTP 子域直接不可访问。
+    'strict-transport-security': 'max-age=31536000',
     ...(origin ? { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true' } : {}),
     'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
     'access-control-allow-headers': 'content-type, authorization, x-a9-admin-token, x-telegram-init-data, x-idempotency-key',
@@ -313,6 +318,12 @@ const CANDIDATE_REQUIRED_TIMING_VARS = [
 ];
 
 export function validateCandidateEnv(env = {}) {
+  // 灰度白名单语法校验：非空非法条目属于部署配置错误，必须在入口直接拦截（fail-closed）。
+  // 空白名单是合法配置（表示暂不放行任何写操作），因此这里只校验条目可解析性。
+  const allowlistCheck = validatePilotAllowlistConfig(env);
+  if (!allowlistCheck.ok) {
+    return { ok: false, missing: [`${PILOT_ALLOWLIST_VAR}:invalid_entry@${allowlistCheck.invalid.join(',')}`], code: allowlistCheck.code };
+  }
   // 预言奖池与首败配置合法性校验：明确区分缺省与非法值，非法配置 fail-closed
   try {
     resolvePredictionConfig(env);
@@ -489,39 +500,65 @@ export function checkEdgeRateLimit(method, pathname, clientIp, nowSec, env = {})
   if (env.A9_RATE_LIMIT_DISABLED === '1') return { allowed: true };
   const rule = RATE_LIMIT_RULES.find((r) => r.method === method && (r.prefix.endsWith('/') ? pathname.startsWith(r.prefix) : pathname === r.prefix));
   if (!rule) return { allowed: true };
-  if (RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS) {
+  const key = `${rule.method}:${rule.prefix}:${clientIp}`;
+  const known = RATE_LIMIT_BUCKETS.get(key);
+  if (!known && RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS) {
+    // 先回收已过期桶；仍有活桶占满容量时，对「新键」做有界拒绝。
+    // 绝不整表 clear()：否则攻击者只要轮换成千上万的新 IP 就能把旧计数逐出、绕过限流。
     for (const [k, rec] of RATE_LIMIT_BUCKETS) {
       if (rec.resetAt <= nowSec) RATE_LIMIT_BUCKETS.delete(k);
     }
-    if (RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS) RATE_LIMIT_BUCKETS.clear();
+    if (RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS) {
+      return { allowed: false, retryAfter: Math.max(1, Math.min(rule.windowSec, 60)), reason: 'BUCKET_CAPACITY' };
+    }
   }
-  const key = `${rule.method}:${rule.prefix}:${clientIp}`;
   const cur = RATE_LIMIT_BUCKETS.get(key);
   if (!cur || cur.resetAt <= nowSec) {
     RATE_LIMIT_BUCKETS.set(key, { count: 1, resetAt: nowSec + rule.windowSec });
     return { allowed: true };
   }
   if (cur.count >= rule.limit) {
-    return { allowed: false, retryAfter: Math.max(1, cur.resetAt - nowSec) };
+    return { allowed: false, retryAfter: Math.max(1, cur.resetAt - nowSec), reason: 'LIMIT_REACHED' };
   }
   cur.count += 1;
   return { allowed: true };
+}
+
+/** 测试与运维自检用：清空进程内限流桶（isolate 局部状态）。 */
+export function resetEdgeRateLimitBuckets() {
+  RATE_LIMIT_BUCKETS.clear();
+}
+
+/** 当前 isolate 内活跃桶数量，用于验证容量上限行为。 */
+export function edgeRateLimitBucketCount() {
+  return RATE_LIMIT_BUCKETS.size;
 }
 
 export default {
   async fetch(request, env = {}, ctx = null) {
     const corsOrigin = resolveCorsOrigin(request, env);
     const url = new URL(request.url);
+    // 边缘层提前拒绝的请求也必须留痕（审计库缺失时静默降级，不改变响应）。
+    const edgeAudit = env.DB ? new AuditLog({ db: env.DB }) : null;
+    const auditEdge = async (action, statusCode, detail = null) => {
+      if (!edgeAudit) return;
+      await edgeAudit.record({
+        action, path: url.pathname, method: request.method, statusCode,
+        actorHint: null, clientIp: clientIpFromHeaders(request.headers), detail,
+      });
+    };
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders('application/json; charset=utf-8', {}, corsOrigin) });
     }
     if (!['GET', 'HEAD'].includes(request.method) && url.pathname.startsWith('/api/') &&
         !url.pathname.startsWith('/api/admin/') && url.pathname !== '/api/telegram/webhook' && !corsOrigin) {
+      await auditEdge('edge.origin_forbidden', 403, { code: 'ORIGIN_FORBIDDEN' });
       return new Response(JSON.stringify({ ok: false, error: { code: 'ORIGIN_FORBIDDEN', message: 'request origin is not allowed' } }),
         { status: 403, headers: corsHeaders(undefined, { 'cache-control': 'no-store' }, corsOrigin) });
     }
     const candCheck = validateDeployEnv(env);
     if (!candCheck.ok) {
+      await auditEdge('edge.config_rejected', 503, { code: candCheck.code || 'CANDIDATE_CONFIG_INCOMPLETE' });
       return new Response(
         JSON.stringify({
           ok: false,
@@ -548,6 +585,7 @@ export default {
     }
     const rl = checkEdgeRateLimit(request.method, url.pathname, extractClientIp(request), nowSecPre, env);
     if (!rl.allowed) {
+      await auditEdge('edge.rate_limited', 429, { code: 'RATE_LIMITED', retryAfter: rl.retryAfter });
       return new Response(
         JSON.stringify({
           ok: false,
@@ -876,6 +914,7 @@ export default {
       userReader,
       identityStore,
       walletSessions: hasD1 ? undefined : memWalletSessions,
+      ...(edgeAudit ? { auditLog: edgeAudit } : {}),
       publicKeyResolver: tc ? (addr) => tc.fetchWalletPublicKey(addr) : null,
       walletStateResolver: tc ? (addr) => tc.fetchWalletAccountState(addr) : null,
       broadcaster,

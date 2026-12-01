@@ -115,6 +115,29 @@ export class WalletSessions {
     else this.sessions.delete(hash);
   }
 
+  /**
+   * 吊销某钱包在某条链上的全部有效会话（与身份键 wallet_key + network 对齐）。
+   * 返回实际吊销数量；吊销后下一次请求即失效（get() 同时校验 revoked_at）。
+   */
+  async revokeAll(walletKey, network, now) {
+    const key = addressKey(walletKey);
+    if (!key || !network) return 0;
+    if (this.db) {
+      const result = await this.db.prepare(
+        'UPDATE auth_wallet_sessions SET revoked_at = ? WHERE wallet_key = ? AND network = ? AND revoked_at IS NULL AND expires_at > ?',
+      ).bind(now, key, network, now).run();
+      return changes(result);
+    }
+    let revoked = 0;
+    for (const row of this.sessions.values()) {
+      if (row.wallet_key === key && row.network === network && row.revoked_at === null && row.expires_at > now) {
+        row.revoked_at = now;
+        revoked += 1;
+      }
+    }
+    return revoked;
+  }
+
   async referralCode(wallet, network, now) {
     const key = network + ':' + wallet.walletKey;
     for (let attempt = 0; attempt < 12; attempt++) {

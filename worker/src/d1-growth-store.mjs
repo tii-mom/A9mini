@@ -2928,11 +2928,17 @@ export class D1PresaleRepo {
     return rowToPayout(await this.db.prepare('SELECT * FROM presale_payouts WHERE payout_id = ?').bind(id).first());
   }
 
-  async claimPayout(id, fromStatuses, patch) {
+  /**
+   * 原子领取出账任务。
+   * expectUpdatedAt：把「到期/冷却判定」锁进同一条 UPDATE —— 只有状态与快照版本都匹配才领取成功，
+   * 因此另一个 runner 在冷却窗口内改写过该行时，本 runner 的陈旧快照不会再次广播。
+   */
+  async claimPayout(id, fromStatuses, patch, { expectUpdatedAt = null } = {}) {
     const set = buildSet(patch, PAYOUT_COLS);
+    const hasExpect = expectUpdatedAt !== null && expectUpdatedAt !== undefined;
     const res = await this.db
-      .prepare(`UPDATE presale_payouts SET ${set.sql} WHERE payout_id = ? AND status IN (${fromStatuses.map(() => '?').join(', ')})`)
-      .bind(...set.vals, id, ...fromStatuses)
+      .prepare(`UPDATE presale_payouts SET ${set.sql} WHERE payout_id = ? AND status IN (${fromStatuses.map(() => '?').join(', ')})${hasExpect ? ' AND updated_at = ?' : ''}`)
+      .bind(...set.vals, id, ...fromStatuses, ...(hasExpect ? [Number(expectUpdatedAt)] : []))
       .run();
     return changes(res) === 1;
   }
