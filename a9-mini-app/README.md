@@ -10,7 +10,7 @@ Telegram Mini App 静态前端，采用**纯正任天堂第一方触感 UI**（�
   - **金库（`#/rewards`，别名 `#/claim`）**：轮次可领取金额、票据解锁与冲关卡分开显示。推广卡发放后在「我的冲关卡」查看。旧推广余额及已知编号的历史单保留只读查询，可用 `#/claim?claimId=<旧单编号>` 打开。
   - **市场（`#/market`，别名 `#/internal/market`）**含宝箱 / Chests、交易 / Trade（`?tab=cards`）与合成 / Fusion（`?tab=fuse`）。交易分为买卡 / Buy、卖卡 / Sell、订单 / Orders，卖卡动作称「寄售」。六档付费宝箱（0.99–500 GRAM）固定 A9 到钱包，随箱冲关卡到金库。服务端目录待同步时显示重试。
   - **战队（`#/team`）**：邀请分享（`#/team/invite`）、好友购箱与通关冲关卡返佣、认证群、五阶免费任务宝箱与空投公示。可交易卡可用于锁仓或在市场卖出。
-- **历史形象系统说明**：原 Boxheads 角色头像、等级解锁、装备与图鉴展示已于现役前端退役；历史 `#/gallery`、`#/gallery/:id` 与 `startapp=gallery_*` 链接继续兼容并导向简洁历史说明页；`assets/boxheads/`（36 张素材与清单）按项目约定保留归档。
+- 历史 `#/gallery`、`#/gallery/:id` 与 `startapp=gallery_*` 继续导向 `#/profile`。按项目约定保留 `assets/boxheads/` 的 37 个文件。
 - **严格模式隔离**：默认开启本地演示模式（按需懒加载 `demo-data.js`）；`?mode=live` 为真实只读模式，不混用任何演示金额、演示凭证或假哈希。
 
 ## 合成与奖励显示
@@ -41,4 +41,4 @@ node --test a9-mini-app/js/*.test.mjs
 | `css/game.css` | 宝箱商城货架、购箱小票、SBT 收藏凭证、设置主题预览与开箱演出样式 |
 | `js/paper-art.js` | 任天堂第一方多色粗描边功能图标与奖池宝箱矢量图 |
 | `js/chest-art.js` | 6 档分层矢量宝箱资产库（青铜 / 白银 / 黄金 / 白金 / 钻石 / 传说） |
-| `assets/boxheads/` | 历史归档素材（36 张角色与卡背素材按规范保留，现役前端已退役形象系统） |
+| `assets/boxheads/` | 按项目约定保留的角色、卡背与素材清单 |

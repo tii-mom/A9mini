@@ -2,12 +2,11 @@
 //
 // Design invariants (Zero changes to locked TON v17.0 contracts):
 //   - Quest Cards are non-principal entry-pass cards (user brings own A9 principal + self-paid GRAM gas).
-//   - 5 decimal tiers (10x steps): T1 (100), T2 (1,000), T3 (10,000 MAX FUSION), T4 (100,000), T5 (1,000,000).
-//   - Per-round 3-slot limit per wallet/user; newbie free white cards (20x T1) are non-tradable, non-fusable,
-//     bound to Telegram user_id, and capped at 1 slot per round.
-//   - 11-to-1 fusion: 11 tradable same-tier cards + small A9 fusion fee (to teamWallet) -> 1 next-tier card.
-//     ONLY T1->T2 and T2->T3 are fusable; T4 and T5 are NEVER fusable.
-//   - Secondary market: A9-priced P2P exchange inside Chest tab. 4% fee (2% with 3-slot discount voucher)
+//   - 5 decimal tiers: T1 (100), T2 (1,000), T3 (10,000), T4 (100,000), T5 (1,000,000).
+//   - Per-round 3-slot limit per user. Free newbie T1 cards are limited to one slot and fuse into bound T2.
+//   - Fusion takes 10, 15, 20, or 25 cards of the same tier and an A9 fee for the next tier.
+//     Existing payment orders retain their original recipe.
+//   - Secondary market: A9-priced P2P exchange. 4% fee (2% with 3-slot discount voucher)
 //     paid directly to teamWallet in a single dual-message TON Connect tx (0 project Gas).
 //   - Pessimistic 3-minute backend lock (frontend shows 2-minute countdown for 60s broadcast buffer).
 //   - Hardened replay protection (quest_card_used_tx_hashes), voucher freeze on lock, payment-submitted

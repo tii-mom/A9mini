@@ -11,4 +11,4 @@
     node --test --test-concurrency=1 a9-mini-app/js/*.test.mjs worker/tests/*.test.mjs ops/scripts/selftest.mjs
     python3 -m unittest a9-mini-app/bot/test_a9_bot.py
 
-原工作区完整截图与日志归档于 output/acceptance/product-review-20261129；三份产品审查截图位于 docs/ux-screens/product-review-2026-11-29。design-concepts 为本地设计原型，官网另用独立工作树。预览、依赖和测试输出保留在本地。
+原始工作区的测试结果记录在本地。产品审查截图可在清理历史资料之前的 Git 提交中查阅。

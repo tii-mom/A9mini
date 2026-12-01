@@ -295,7 +295,7 @@ function demoProgressionInitSnapshot(uid, roundId) {
   };
 }
 
-// 历史 gallery 已迁出至 js/pages/_retired/gallery.js；#/gallery 与 #/gallery/:id 由 ROUTE_ALIASES 统一收敛至 #/profile。
+// 历史 #/gallery 与 #/gallery/:id 由 ROUTE_ALIASES 导向 #/profile。
 
 /**
  * 我的奖励页（#/rewards，已合并原 #/claim）：

@@ -1,8 +1,8 @@
 /**
  * A9 冲关卡阶段 M2 前端专属回归测试
  * - 验证 3 卡槽额度汇总与新人免费白卡单轮限插 1 张规则；
- * - 验证 Demo 模式下领 20 张新人免费白卡、11 合 1 合成（T1→T2 / T2→T3，禁 T3→T4）、冲关卡交易挂单/购入闭环；
- * - 验证宝箱页 #/market?tab=cards 与 #/market?tab=fuse 双子页渲染且默认 mall 不破坏既有宝箱商城。
+ * - 验证 Demo 新人白卡、阶梯合成、绑定 T2 和冲关卡交易；
+ * - 验证市场的宝箱、交易和合成入口及浏览器回归。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';

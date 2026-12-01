@@ -1,4 +1,4 @@
-// A9 Protocol — Cloudflare D1 / SQLite Atomic Store for Quest Cards & Secondary Market (Migrations 0019 + 0020).
+// A9 Protocol — Cloudflare D1 / SQLite Atomic Store for Quest Cards and Secondary Market.
 // Guarantees single-batch SQLite/D1 atomicity (all-or-nothing rollback via NOT NULL guard assertions),
 // PK-enforced txHash replay prevention, voucher freeze on lock, payment-submitted protection,
 // persistent chest drop plans, stake intent TTL/cancel, and SQL-indexed market pagination.
@@ -10,7 +10,6 @@ import {
   QUEST_CARD_TIERS,
   TIER_ORDER,
   DEFAULT_ROUND_SUPPLY_CAPS,
-  DEFAULT_TEAM_WALLET,
   NEWBIE_FREE_CARD_COUNT,
   MAX_SLOTS_PER_ROUND,
   MAX_NEWBIE_FREE_SLOTS_PER_ROUND,

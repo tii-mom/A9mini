@@ -2,9 +2,9 @@
 
 本目录是 A9 Protocol 的唯一主项目，现役主网生产合约采用 **v17.0 涨价解锁（Price-Unlock）极简 4 合约架构**（严格 O(1) 状态、零待决字典、32 位无限轮次、6 个合约源码文件、24H 锁仓〔头矿 6H 5% 止损 / 普通 10% 止损，锁仓期可提前解押退 85% 烧 15%〕→ 12H 冲价 ≥ 8/12 达标、通关退 100% 本金 + 20% 秒提 + 14 天逐秒解锁 + 3 折急提、空轮 100% 滚存零销毁、7 天超时无许可 `AbortRound` 100% 退本，编译产物 SHA-256 已锁定于 `v17/ci/artifacts.sha256`）。
 
-小程序主导航为 **冲关 / 金库 / 市场 / 战队**。六档付费宝箱由商城热钱包把固定 A9 直发买家钱包，随箱冲关卡进入金库。推广奖励发冲关卡，旧推广余额与旧单保留只读查询。冲关卡支持 T1 到 T5 的四级阶梯合成和 A9 计价交易。
+小程序主导航为 **冲关 / 金库 / 市场 / 战队**。六档付费宝箱由商城热钱包把固定 A9 直发买家钱包，随箱冲关卡进入金库。邀请返佣、免费宝箱、队长奖励、预热和活动奖励按渠道配额发卡。冲关卡支持 T1 到 T5 的四级阶梯合成和 A9 计价交易。
 
-当前奖励表、合成和迁移规则见 [Worker 说明](worker/README.md)。页面行为和前端测试见 [小程序说明](a9-mini-app/README.md)。这里记录仓库实现，实际主网启用状态按分波次授权核对。
+推广热钱包出账与旧推广领币签名入口已退役。原绑定钱包可查询历史推广余额与旧单，新发推广奖励直入金库。商城出账、退款和发卡重试由 Worker 与 `payout-daemon.mjs` 负责。奖励明细和页面入口见 [Worker 说明](worker/README.md)、[小程序说明](a9-mini-app/README.md) 和 [现役文档索引](docs/00-文档索引与冻结清单.md)。
 
 ## 目录结构
 
@@ -13,16 +13,18 @@
 | `v17/` | A9 v17.0 唯一主网 4 合约套件（标准 TEP-74 `JettonMaster` / `JettonWallet` + `RoundController` + `StakeTicket`）、Acton 单测与锁定哈希 `ci/artifacts.sha256` |
 | `v16/` | v16.2 只读归档合约套件（已冻结不改，`ci/artifacts.sha256` 仅作完整性校验） |
 | `ops/` | v17 主网部署包与控制台（`deploy-console/bundle-mainnet-v17.0.json`）、部署与轮次运维脚本（`deploy-v15.mjs --protocol v17` / `round-ops.mjs --protocol v17`）、Bot Webhook 注册（`setup-tg-bot.mjs`）及分波次主网上线手册（`MAINNET_LAUNCH_RUNBOOK.md`） |
-| `worker/` | Cloudflare Worker + D1 后端（`0001..0025` 增量迁移与 `schema.sql`、轮次及链上状态、钱包身份绑定、宝箱商城出账、冲关卡发行及交易、私人告警） |
+| `worker/` | Cloudflare Worker + D1 后端（`0001..0025` 增量迁移与 `schema.sql`、轮次状态、Telegram `initData` + `ton_proof`、商城出账、冲关卡及私人告警） |
 | `a9-mini-app/` | Telegram Mini App（原生 ES Modules，零构建）、合规条款页（`terms.html` / `privacy.html`）、TEP-64 代币元数据（`a9.json`）及本地开发辅助 Bot（`bot/a9_bot.py`） |
 | `a9-official-web/` | 项目官网（独立 worktree 维护，含 Cloudflare Worker 静态托管配置与红皮书） |
 | `stitch_a9_telegram_mini_app/` | 设计参考，只读 |
-| `docs/` | 现役权威方案（索引见 `docs/00-文档索引与冻结清单.md`）、验收手册与已冻结历史归档文档 |
+| `docs/` | 现役索引、[冲关卡产品方案](docs/25-A9冲关卡产品方案与实施任务.md)与[用户指南](docs/a9-user-guide.html)。历史过程资料保存在 Git 记录中 |
+
+D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、精算预留和出账保护，`0019..0024` 增加冲关卡及支付核验，`0025_promo_to_quest_cards_v2.sql` 增加推广发卡配额、任务、配方快照、告警及旧单回填。已有环境按实际记录顺序追加，空库以迁移和 `worker/schema.sql` 的一致性测试为准。
 
 ## Telegram Bot 入口与 Token 边界
 
-- **生产唯一入口（Webhook）**：生产环境由 Cloudflare Worker `POST /api/telegram/webhook`（`worker/src/api.mjs`）统一承载，使用 `ops/scripts/setup-tg-bot.mjs` 注册 Webhook 与菜单按钮，密钥通过 `wrangler secret put A9_BOT_TOKEN` 与 `A9_TG_WEBHOOK_SECRET` 注入，严禁入库。
-- **本地开发脚本（Polling）**：`a9-mini-app/bot/a9_bot.py` 采用 `run_polling()`，仅用于本地/测试 Bot 调试。**严禁使用同一个生产 `A9_BOT_TOKEN` 同时运行 `a9_bot.py` 与 Worker Webhook**（Telegram `getUpdates` 会顶掉已注册的 Webhook 导致生产 Bot 失联）。
+- **生产 Webhook** 由 Cloudflare Worker `POST /api/telegram/webhook` 承载。Webhook 与菜单按钮由 `ops/scripts/setup-tg-bot.mjs` 注册。`A9_BOT_TOKEN` 与 `A9_TG_WEBHOOK_SECRET` 由部署环境注入，严禁入库。
+- **本地轮询** 使用 `a9-mini-app/bot/a9_bot.py` 的 `run_polling()` 和独立测试 Bot。生产 `A9_BOT_TOKEN` 专用于 Worker Webhook。
 
 ## 分波次发布与生产总闸矩阵
 
@@ -31,9 +33,9 @@
 未获对应波次单独书面授权前，1 项前端总闸与 7 项 Worker 开关保持关闭。
 
 1. 前端实盘签名总闸 `window.__A9_CONFIG__.liveFundsEnabled === false`（`a9-mini-app/js/runtime-config.js`，签发时复验 `config.allowedLiveActions`）
-2. 宝箱商城下单总闸：`A9_PRESALE_OPEN = "0"`（`worker/wrangler.toml`）
-3. 免费开箱与队长建队奖励总闸：`A9_CHEST_OPEN_ENABLED = "0"`
-4. Telegram 群/私聊播报总闸：`A9_BROADCAST_ENABLED = "0"`
+2. 宝箱商城下单开关 `A9_PRESALE_OPEN = "0"`（`worker/wrangler.toml` 的生产段）
+3. 免费开箱与队长创世金库发卡开关 `A9_CHEST_OPEN_ENABLED = "0"`
+4. Telegram 群和私聊播报开关 `A9_BROADCAST_ENABLED = "0"`
 5. 冲关卡二级交易开关 `A9_CARD_MARKET_ENABLED = "0"`
 6. 冲关卡阶梯合成开关 `A9_CARD_FUSE_ENABLED = "0"`
 7. 冲关卡官方封顶价购卡开关 `A9_CARD_OFFICIAL_CAP_ENABLED = "0"`
@@ -45,7 +47,7 @@
 
 ## 常用验证命令
 
-以下命令默认在仓库根目录执行（干净检出后需先运行 `acton build` 生成编译产物再校验 `ci/artifacts.sha256`，详见 `ops/qa/product-review/README.md`）：
+以下命令在仓库根目录执行。干净检出需先用仓库指定的 Acton 版本生成构建产物。主网严格干跑由运维准备部署配置与 TonCenter 凭证，并将 `A9_SIGNER_MANIFEST_PATH` 指向已核验的签名来源清单。
 
 ```bash
 # 1. 合约构建与编译产物 SHA-256 锁定校验（v17 主网 + v16 归档）
@@ -63,7 +65,7 @@ node --test --test-concurrency=1 a9-mini-app/js/*.test.mjs worker/tests/*.test.m
 python3 -m unittest a9-mini-app/bot/test_a9_bot.py
 
 # 5. 主网部署只读干跑预检（零链上消息）
-(cd ops && node scripts/deploy-v15.mjs --protocol v17 --profile mainnet --strict --dry-run)
+(cd ops && node scripts/deploy-v15.mjs --protocol v17 --profile mainnet --strict --dry-run --signer-manifest "$A9_SIGNER_MANIFEST_PATH")
 
 # 6. 本地启动 Mini App 前端开发服务
 (cd a9-mini-app && node dev-server.mjs)
