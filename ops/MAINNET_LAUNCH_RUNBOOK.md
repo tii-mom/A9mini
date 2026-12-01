@@ -33,11 +33,11 @@
 > **生产写操作红线**：本步中的**远程生产 D1 迁移（`--remote`）**与**生产 Worker Secrets 注入（`wrangler secret put`）**均直接写入生产 Cloudflare 环境，**必须由业主单独书面授权后方可执行**；未获单独授权前仅可进行本地只读预演与静态资产核对。
 
 1. **发布静态前端与元数据（含官网分域对齐）**：若独立官网（`a9-official-web/`）占根域 `https://a9.lat`，推荐 Mini App 部署至 `https://app.a9.lat` 并同步更新 `tonconnect-manifest.json` 的 `url`、`A9_PUBLIC_ORIGIN` 与 `A9_TON_PROOF_DOMAINS`，同时确保根域或静态域上的 `a9.json`、`tonconnect-manifest.json` 与 `assets/token/a9-token-2048.png` 返回 `HTTP 200` 且带 `Access-Control-Allow-Origin: *`（`a9-mini-app/_headers` 已内置）；确认 `window.__A9_CONFIG__.liveFundsEnabled = false`；
-2. **生产 D1 迁移（波次 1A 基础库 `0001..0015`，仓库迁移清单包括 `0001..0029`；写生产库须单独授权）**：
+2. **生产 D1 迁移（波次 1A 基础库 `0001..0015`，仓库迁移清单包括 `0001..0030`；写生产库须单独授权）**：
    - **分波次迁移口径**：
      - **波次 1A 基础库（`0001..0015`）**：覆盖主网只读基础设施、宝箱商城与 v17.3 涨价解锁 / 宝箱直发核心账本；
      - **后续增量迁移（`0016..0018`）**：`0016_v17_finality_snapshots.sql`（终局证据快照）、`0017_actuarial_reservations_and_vouchers.sql`（精算订单预留、48H 待激活凭证账本与存量对账表）、`0018_hot_wallet_payout_debits.sql`（热钱包出账扣账缓存）；**按环境 `d1_migrations` 已应用记录顺序补齐**，任何依赖 `0016–0018` 表的 Worker 或 Daemon 必须在对应迁移通过验收后方可启用（缺失 `0017` 时商城下单/开箱/结算返回 `503 MIGRATION_0017_REQUIRED`，缺失 `0018` 时商城新单返回 `503 MIGRATION_0018_REQUIRED`，热钱包扣账核验停止放行）。
-     - **冲关卡、会话与安全加固（`0019..0029`）**：`0019..0024` 覆盖冲关卡、市场、链上签名及付款核验；`0025_promo_to_quest_cards_v2.sql` 覆盖推广发卡配额、任务与配方快照；`0026_wallet_sessions.sql` 增加钱包证明挑战、钱包会话、6 位邀请码与旧身份映射审计；`0027_admin_audit_logs.sql` 增加管理审计留痕；`0028_payout_and_chest_job_leases.sql` 增加出账与发卡分布式租约、Webhook 去重及写操作幂等键；`0029_query_indexes_and_cleanup.sql` 增加热查询组合索引并清理冗余索引。对待换绑、未绑定与冲突记录先核对审计状态，不把未迁移记录视为完成。仓库有迁移文件不代表任何远端环境已应用。
+     - **冲关卡、会话与安全加固（`0019..0030`）**：`0019..0024` 覆盖冲关卡、市场、链上签名及付款核验；`0025_promo_to_quest_cards_v2.sql` 覆盖推广发卡配额、任务与配方快照；`0026_wallet_sessions.sql` 增加钱包证明挑战、钱包会话、6 位邀请码与旧身份映射审计；`0027_admin_audit_logs.sql` 增加管理审计留痕；`0028_payout_and_chest_job_leases.sql` 增加出账与发卡分布式租约、Webhook 去重及写操作幂等键；`0029_query_indexes_and_cleanup.sql` 增加热查询组合索引并清理冗余索引；`0030_market_orders_created_at_indexes.sql` 补齐用户市场订单按 `created_at DESC` 排序组合索引。对待换绑、未绑定与冲突记录先核对审计状态，不把未迁移记录视为完成。仓库有迁移文件不代表任何远端环境已应用。
    - **迁移准备与备份**：记录当前 Worker 版本、D1 绑定与待迁移清单。暂停数据库写入并记下未完成的支付、退款和发奖。检查 D1 存储版本。支持 Time Travel 的库要在迁移前取书签，与 SQL 导出一起登记。
 ```bash
 wrangler d1 info a9mini-v15-prod --env production
@@ -62,7 +62,7 @@ wrangler d1 migrations apply a9mini-v15-prod --remote --env production
 wrangler d1 time-travel restore a9mini-v15-prod --env production \
   --bookmark "${A9_D1_PRE_MIGRATION_BOOKMARK:?set the approved pre-migration bookmark}"
 ```
-   验收项：先备份存量库再按序执行对应波次迁移，确认关键表与索引、迁移记录和账实对账结果；完成 `0026..0029` 后核查 `auth_wallet_proof_payloads`、`auth_wallet_sessions`、`referral_short_codes`、`wallet_identity_migration_audit`、`admin_audit_logs`、分布式租约/幂等表与组合索引。本地可通过 `node ops/scripts/d1-backup-drill.mjs` 执行全量迁移对齐与备份完整性演练，并在恢复演练环境确认 `PRAGMA integrity_check = ok`。
+   验收项：先备份存量库再按序执行对应波次迁移，确认关键表与索引、迁移记录和账实对账结果；完成 `0026..0030` 后核查 `auth_wallet_proof_payloads`、`auth_wallet_sessions`、`referral_short_codes`、`wallet_identity_migration_audit`、`admin_audit_logs`、分布式租约/幂等表与组合索引。本地可通过 `node ops/scripts/d1-backup-drill.mjs` 执行全量迁移对齐与备份完整性演练，并在恢复演练环境确认 `PRAGMA integrity_check = ok`。
 3. **注入生产 Worker Secrets（写生产环境 · 须单独授权，严禁写入 wrangler.toml）**：
 ```bash
 cd /Users/yu1/Desktop/A9mini/worker
@@ -219,7 +219,8 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
 若发现任何异常（RPC 持续抖动、余额对账偏差、`NEEDS_REVIEW` 积压）：
 1. **关停资金入口**：将前端 `liveFundsEnabled` 和七项 Worker 资金及播报开关全部关闭，保持 `A9_REQUIRE_RUNNER_HEARTBEAT = "1"`；按事故授权流程发布关闭配置；
 2. **保留 `payout-daemon.mjs` 在线或切回只读**：已支付未完成的订单会通过唯一 `queryId` 与 TonCenter v3 终局核验安全收尾或进入 `NEEDS_REVIEW`（绝不重复发币）；
-3. **人工核账后解锁**：通过带 `A9_ADMIN_TOKEN` 的管理接口核查异常记录与 `runner_heartbeats`，确认链上与 D1 完全对平后再恢复开放。
+3. **人工核账后解锁**：通过带 `A9_ADMIN_TOKEN` 的管理接口核查异常记录与 `runner_heartbeats`，确认链上与 D1 完全对平后再恢复开放；
+4. **v17.3 主控合约出账运维巡检**：定期监听链上 `EvClaimPayoutBounced` 事件，排查 `RoundController` 中是否存在长期滞留未核销的 `inFlightPayouts`，并核对 `RoundController` JettonWallet 实际 A9 余额与协议预期池余额是否吻合；若出现第二跳 bounce 退回或队列积压，先走无许可重试（`retry-user-payout` / `retry-payouts`）再结合链上回执人工对账。
 
 ## 5. 隔离候选环境准备（测试网）
 

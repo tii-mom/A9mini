@@ -19,7 +19,7 @@
 | `a9-official-web/` | 项目官网（独立 worktree 维护，含 Cloudflare Worker 静态托管配置与红皮书） |
 | `docs/` | 现役索引、[冲关卡产品方案](docs/25-A9冲关卡产品方案与实施任务.md)与[用户指南](docs/a9-user-guide.html)。历史过程资料保存在 Git 记录中 |
 
-D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、精算预留和出账保护，`0019..0024` 增加冲关卡及支付核验，`0025_promo_to_quest_cards_v2.sql` 增加推广发卡配额、任务、配方快照、告警及旧单回填，`0026_wallet_sessions.sql` 增加钱包证明挑战、服务端钱包会话、6 位邀请码和旧身份映射审计，`0027_admin_audit_logs.sql` 增加管理审计留痕，`0028_payout_and_chest_job_leases.sql` 增加分布式出账/发卡租约、Webhook 去重与写操作幂等键，`0029_query_indexes_and_cleanup.sql` 增加组合索引与冗余索引清理。各环境是否已应用以各自 D1 迁移记录为准；空库以迁移和 `worker/schema.sql` 的一致性及 `d1-backup-drill.mjs` 测试为准。
+D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、精算预留和出账保护，`0019..0024` 增加冲关卡及支付核验，`0025_promo_to_quest_cards_v2.sql` 增加推广发卡配额、任务、配方快照、告警及旧单回填，`0026_wallet_sessions.sql` 增加钱包证明挑战、服务端钱包会话、6 位邀请码和旧身份映射审计，`0027_admin_audit_logs.sql` 增加管理审计留痕，`0028_payout_and_chest_job_leases.sql` 增加分布式出账/发卡租约、Webhook 去重与写操作幂等键，`0029_query_indexes_and_cleanup.sql` 增加组合索引与冗余索引清理，`0030_market_orders_created_at_indexes.sql` 补齐用户市场订单按创建时间排序组合索引。各环境是否已应用以各自 D1 迁移记录为准；空库以迁移和 `worker/schema.sql` 的一致性及 `d1-backup-drill.mjs` 测试为准。
 
 ## Telegram Bot 入口与 Token 边界
 
@@ -28,7 +28,7 @@ D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、�
 
 ## 分波次发布与生产总闸矩阵
 
-主网上线按 `ops/MAINNET_LAUNCH_RUNBOOK.md` 分波次独立书面授权。波次 1A 建只读基础设施（`0001..0015` 基础库，按环境记录与功能依赖续补 `0016..0029`），波次 1B 部署 4 个合约并完成铸币、弃权和注资，波次 1C 回填主网地址与只读 Worker，波次 2 验收宝箱商城与链下推广发卡，波次 3 验收冲关开轮与终局核验。
+主网上线按 `ops/MAINNET_LAUNCH_RUNBOOK.md` 分波次独立书面授权。波次 1A 建只读基础设施（`0001..0015` 基础库，按环境记录与功能依赖续补 `0016..0030`），波次 1B 部署 4 个合约并完成铸币、弃权和注资，波次 1C 回填主网地址与只读 Worker，波次 2 验收宝箱商城与链下推广发卡，波次 3 验收冲关开轮与终局核验。
 
 未获对应波次单独书面授权前，1 项前端总闸与 7 项 Worker 开关保持关闭。
 
@@ -66,9 +66,9 @@ node --check worker/src/server.mjs && node ops/scripts/d1-backup-drill.mjs
 # 5. Telegram Bot 单元测试
 python3 -m unittest a9-mini-app/bot/test_a9_bot.py
 
-# 5. 主网部署只读干跑预检（零链上消息）
+# 6. 主网部署只读干跑预检（零链上消息）
 (cd ops && node scripts/deploy-v15.mjs --protocol v17 --profile mainnet --strict --dry-run --signer-manifest "$A9_SIGNER_MANIFEST_PATH")
 
-# 6. 本地启动 Mini App 前端开发服务
+# 7. 本地启动 Mini App 前端开发服务
 (cd a9-mini-app && node dev-server.mjs)
 ```

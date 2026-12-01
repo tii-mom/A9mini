@@ -15,27 +15,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Setup Acton
+        uses: ton-blockchain/setup-acton@v1
+        with:
+          version: '1.1.0'
+          platform: 'linux'
+          architecture: 'x86_64'
+      - name: Build and verify v17 contracts
+        run: (cd v17 && acton build && acton test && shasum -a 256 -c ci/artifacts.sha256)
       - name: Browser test tooling
         run: |
           npm install --prefix "$RUNNER_TEMP/a9-tools" --no-save --no-package-lock playwright@1.65.1
           "$RUNNER_TEMP/a9-tools/node_modules/.bin/playwright" install --with-deps chromium
       - run: node --check worker/src/server.mjs
-      # round-ops-multisig.test.mjs 与 v17 acton test 依赖本地 Acton 工具链，在本地发版前基线执行
-      - run: >
-          node --test --test-concurrency=1
-          a9-mini-app/js/*.test.mjs
-          worker/tests/*.test.mjs
-          ops/scripts/candidate-chain-check.test.mjs
-          ops/scripts/candidate-pages-config.test.mjs
-          ops/scripts/deploy-console.test.mjs
-          ops/scripts/deploy-readiness.test.mjs
-          ops/scripts/external-w5-signer.test.mjs
-          ops/scripts/local-v17-candidate.test.mjs
-          ops/scripts/market-collector.test.mjs
-          ops/scripts/market-oracle.test.mjs
-          ops/scripts/selftest.mjs
+      - run: node --test --test-concurrency=1 a9-mini-app/js/*.test.mjs worker/tests/*.test.mjs ops/scripts/*.test.mjs ops/scripts/selftest.mjs
         env:
           A9_PLAYWRIGHT_MODULE: ${{ runner.temp }}/a9-tools/node_modules/playwright
       - run: python3 -m unittest a9-mini-app/bot/test_a9_bot.py
       - run: node ops/scripts/d1-backup-drill.mjs
-      - run: (cd v17 && shasum -a 256 -c ci/artifacts.sha256)
