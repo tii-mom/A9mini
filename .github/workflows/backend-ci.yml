@@ -1,0 +1,28 @@
+name: A9 backend and shared app
+on:
+  push:
+    branches: [release/a9-rc1]
+  pull_request:
+    branches: [release/a9-rc1]
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Browser test tooling
+        run: |
+          npm install --prefix "$RUNNER_TEMP/a9-tools" --no-save --no-package-lock playwright@1.65.1
+          "$RUNNER_TEMP/a9-tools/node_modules/.bin/playwright" install --with-deps chromium
+      - run: node --test --test-concurrency=1 a9-mini-app/js/*.test.mjs worker/tests/*.test.mjs ops/scripts/selftest.mjs
+        env:
+          A9_PLAYWRIGHT_MODULE: ${{ runner.temp }}/a9-tools/node_modules/playwright
+      - run: python3 -m unittest a9-mini-app/bot/test_a9_bot.py
+      - run: |
+          (cd v17 && shasum -a 256 -c ci/artifacts.sha256)
+          (cd v16 && shasum -a 256 -c ci/artifacts.sha256)

@@ -522,6 +522,10 @@ function openPriceSheet({
 /** 1. 新人 20 张冲关卡匣领取横幅（明确说明：20 张 T1，每张提供 100 A9 入场额度，每轮最多使用 1 张新人卡，参赛需自备 A9 和 GRAM） */
 export function mountNewbieCardPackBanner(container, { onClaimed = null, navigate = null, showClaimed = false, onShowGuide = null } = {}) {
   if (!container) return;
+  if (!config.isDemo && !store.state.user.walletVerified) {
+    container.innerHTML = `<div class="q-notice blue">${L('连接并验证钱包后查看冲关卡与新人资格', 'Connect and verify your wallet to view cards and eligibility')}</div>`;
+    return;
+  }
   let claiming = false;
   let claimedJustNow = showClaimed;
   let loadError = null;
@@ -979,13 +983,15 @@ export function mountStakeCardSlots(container, {
 /** 3. 市场 Tab 第二子页：冲关卡交易（先看卡，再看价 · 买卡 / 卖卡 / 订单） */
 export function mountQuestCardMarketPanel(container, {
   navigate = null,
+  initialTradeTab = 'hall',
+  onTradeTabChange = null,
   initialTier = null,
   onTierChange = null,
   returnToFusionTarget = null,
   onReturnToFusion = null,
 } = {}) {
   if (!container) return;
-  let activeTradeTab = 'hall';
+  let activeTradeTab = ['hall', 'list', 'orders'].includes(initialTradeTab) ? initialTradeTab : 'hall';
   let activeTier = QUEST_CARD_TIERS_LIST.includes(initialTier) ? initialTier : null;
   let sortBy = 'price_asc';
   let marketData = null;
@@ -1601,6 +1607,7 @@ export function mountQuestCardMarketPanel(container, {
         detailConflict = null;
         lockedOrderForDetail = null;
         activeTradeTab = next;
+        onTradeTabChange?.(next);
         void load();
       };
     });

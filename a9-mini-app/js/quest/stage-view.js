@@ -2279,6 +2279,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         ` : ''}
         <div id="qc-stage-newbie-host">${renderOnboardingBanner({ isLive, fundsEnabled: store.fundsEnabled, state: 'loading' })}</div>
         ${(() => {
+          if (isLive && !store.state.user.walletVerified) return '';
           if (local.cardsError) {
             return `
               <div class="q-notice red" id="qc-stage-slot-error">
@@ -2499,7 +2500,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const tasks = [
       (isLive && reqWallet) ? fetchUserPortfolio(reqWallet) : Promise.resolve(null),
       needWarmup ? fetchWarmupCurrent(null) : Promise.resolve(null),
-      fetchMyQuestCards(),
+      (!isLive || store.state.user.walletVerified) ? fetchMyQuestCards() : Promise.resolve(null),
     ];
     const [pfRes, wuRes, cardsRes] = await Promise.allSettled(tasks);
     const curWallet = store.state.user.connected ? store.state.user.address : null;

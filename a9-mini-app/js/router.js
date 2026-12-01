@@ -15,6 +15,17 @@ const CSS_FULL = [CSS_GAME, CSS_WEALTHVERSE, CSS_ANIM];
 
 /** 仅包含旧路由别名（规范路径本身绝不出现于此表，防止重定向自循环）。 */
 export const ROUTE_ALIASES = Object.freeze({
+  'top':                 Object.freeze({ target: '/round' }),
+  'observatory':         Object.freeze({ target: '/round' }),
+  'unlock':              Object.freeze({ target: '/rules' }),
+  'allocation':          Object.freeze({ target: '/rules' }),
+  'ecosystem':           Object.freeze({ target: '/rules' }),
+  'sandbox':             Object.freeze({ target: '/rules' }),
+  'wallet-guide':        Object.freeze({ target: '/rules' }),
+  '/quest':               Object.freeze({ target: '/round' }),
+  '/vault':               Object.freeze({ target: '/rewards' }),
+  '/squad':               Object.freeze({ target: '/team' }),
+  '/help':                Object.freeze({ target: '/rules' }),
   '/challenge':           Object.freeze({ target: '/round' }),
   '/claim':               Object.freeze({ target: '/rewards' }),
   '/renew':               Object.freeze({ target: '/settings' }),

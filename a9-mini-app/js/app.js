@@ -1450,6 +1450,14 @@ if (startParsed && (startParsed.type === 'bet' || startParsed.type === 'round' |
 }
 
 const submittedInvites = new Set();
+window.addEventListener('a9:wallet-session-changed', () => {
+  if (config.isDemo) return;
+  syncSeq += 1;
+  lastDataKey = '';
+  store.clearPrivateData();
+  closeModal();
+  renderCurrentRoute();
+});
 tonConnect.restoreOnStartup(renderCurrentRoute, () => {
   const session = getWalletSession();
   if (config.isDemo || !session || (!inviteCode && !startParsed?.ref) || submittedInvites.has(session.walletKey)) return;

@@ -173,3 +173,18 @@ test('ENDPOINTS.userProfile builds fresh=1 query and vault-view retries/confirma
   assert.ok(vaultSrc.includes('if (promoRetryBtn) promoRetryBtn.onclick = () => loadAll({ fresh: true });'));
   assert.ok(vaultSrc.includes('onConfirmed: () => { if (root.isConnected) void loadAll({ fresh: true }); }'));
 });
+
+
+test('session changes notify the shell and reject an old private response', async () => {
+  const events = [];
+  window.dispatchEvent = event => events.push(event.type);
+  setWalletSession({ walletKey: 'wallet-A', network: '-3' });
+  let resolveResponse;
+  globalThis.fetch = () => new Promise(resolve => { resolveResponse = resolve; });
+  const oldRead = fetchUserPortfolio('wallet-A', { fresh: true });
+  setWalletSession(null);
+  resolveResponse({ status: 200, json: async () => ({ ok: true, data: { a9BalanceRaw: '100' } }) });
+  await assert.rejects(oldRead, { code: 'SESSION_CHANGED' });
+  assert.deepEqual(events, ['a9:wallet-session-changed', 'a9:wallet-session-changed']);
+  delete window.dispatchEvent;
+});

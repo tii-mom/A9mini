@@ -325,7 +325,7 @@ export function createApiRouter({
   runnerHeartbeatReader = null,
   candleWriter = null,
 }) {
-  return async function handleRequest({ method, pathname, query = {}, body = null, headers = {}, origin = '', nowSec = Math.floor(Date.now() / 1000) }) {
+  const handleRequest = async function ({ method, pathname, query = {}, body = null, headers = {}, origin = '', nowSec = Math.floor(Date.now() / 1000) }) {
     const auth = createRequestAuth({ env, headers, walletSessions, nowSec });
     async function walletAccount(claimedWallet = null) {
       const wallet = await auth.wallet(claimedWallet);
@@ -2347,5 +2347,21 @@ export function createApiRouter({
       console.error('[a9-api] unhandled internal error:', e?.stack || e?.message || e);
       return err('INTERNAL_ERROR', 'internal server error', 500);
     }
+  };
+  return async function auditedRequest(request) {
+    const result = await handleRequest(request);
+    const { pathname, method, headers = {}, nowSec = Math.floor(Date.now() / 1000) } = request;
+    const adminRequest = pathname.startsWith('/api/admin/');
+    const auditRequired = !['GET', 'HEAD', 'OPTIONS'].includes(method) || result.status === 401;
+    // 会话吊销端点同时返回审计结果，已在该端点记录。其余管理操作统一在返回前记录。
+    if (adminRequest && auditRequired && pathname !== '/api/admin/sessions/revoke') {
+      await auditLog.record({
+        action: 'admin.request', path: pathname, method, statusCode: result.status,
+        actorHint: result.status === 401 ? null : 'admin',
+        clientIp: clientIpFromHeaders(headers), createdAt: nowSec,
+        detail: { code: result.body?.error?.code || null },
+      });
+    }
+    return result;
   };
 }

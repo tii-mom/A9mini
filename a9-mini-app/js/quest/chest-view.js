@@ -532,7 +532,8 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
   const fromStake = String(query?.from || '').trim().toLowerCase() === 'stake';
   const rawTab = String(query?.tab || '').trim().toLowerCase();
   const initialSkuId = String(query?.sku || query?.skuId || '').trim();
-  let activeSubTab = rawTab === 'cards' ? 'cards' : rawTab === 'fuse' ? 'fuse' : 'mall';
+  let activeSubTab = ['cards', 'trade'].includes(rawTab) ? 'cards' : ['fuse', 'fusion'].includes(rawTab) ? 'fuse' : 'mall';
+  let tradeSub = ['buy', 'sell', 'orders'].includes(query.sub) ? query.sub : 'buy';
   let marketInitialTier = /^T[1-5]$/.test(String(query?.tier || '').toUpperCase())
     ? String(query.tier).toUpperCase()
     : null;
@@ -1648,6 +1649,14 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     if (subtabHost && activeSubTab === 'cards') {
       void mountQuestCardMarketPanel(subtabHost, {
         navigate,
+        initialTradeTab: { buy: 'hall', sell: 'list', orders: 'orders' }[tradeSub],
+        onTradeTabChange: (nextTab) => {
+          tradeSub = { hall: 'buy', list: 'sell', orders: 'orders' }[nextTab];
+          const params = new URLSearchParams(window.location.hash.split('?')[1] || '');
+          params.set('tab', 'cards');
+          params.set('sub', tradeSub);
+          window.history.pushState(null, '', `#/market?${params}`);
+        },
         initialTier: marketInitialTier,
         onTierChange: (nextTier) => {
           marketInitialTier = nextTier || null;

@@ -2031,7 +2031,7 @@ test('C-return-3: SDK loader keeps SRI + crossorigin and funds gates are untouch
   const src = readFileSync(join(JS_DIR, 'tonconnect.js'), 'utf8');
   assert.match(src, /script\.integrity = 'sha384-ej0rYqvkb978ljOWDi1iAt5spb5B7sRdf1g8Hii30vS72XLjxoCPCmx5seE7s05g'/);
   assert.match(src, /script\.crossOrigin = 'anonymous'/);
-  assert.match(src, /script\.src = '\.\/js\/vendor\/tonconnect-ui\.min\.js'/);
+  assert.match(src, /script\.src = new URL\('\.\/vendor\/tonconnect-ui\.min\.js', import\.meta\.url\)\.href/);
   // 回跳入口必须带 startapp=tonconnect，才会打开 Main Mini App 而不是 Bot 聊天页
   assert.match(src, /https:\/\/t\.me\/\$\{handle\}\?startapp=tonconnect/);
   // 签名瞬间守卫与 _dispatch 防重入口保持原样

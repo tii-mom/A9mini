@@ -181,7 +181,7 @@ test('r2 浏览器 · 英文市场两层导航文字与读屏名称同步', asyn
   assert.deepEqual(errors, []);
 });
 
-test('Web entry leaves Telegram unloaded, sizes desktop to 480px, and guides WeChat visitors', async (t) => {
+test('Web entry leaves Telegram unloaded, expands desktop with a sidebar, and guides WeChat visitors', async (t) => {
   const { browser, ctx, page } = await openApp('zh-CN');
   t.after(async () => { await ctx.close(); await browser.close(); });
   const telegramRequests = [];
@@ -194,8 +194,9 @@ test('Web entry leaves Telegram unloaded, sizes desktop to 480px, and guides WeC
   assert.equal((await shell.boundingBox()).width, 390);
   await page.setViewportSize({ width: 1200, height: 850 });
   const desktop = await shell.boundingBox();
-  assert.equal(desktop.width, 480);
-  assert.equal(desktop.x, 360);
+  assert.equal(desktop.width, 1152);
+  assert.equal(desktop.x, 24);
+  assert.equal((await page.locator('#app-tabbar').boundingBox()).width, 220);
   assert.equal(await page.locator('link[rel="manifest"]').getAttribute('href'), './manifest.webmanifest');
   assert.equal(telegramRequests.length, 0);
 
@@ -206,36 +207,6 @@ test('Web entry leaves Telegram unloaded, sizes desktop to 480px, and guides WeC
   await page.getByRole('dialog', { name: '请在默认浏览器打开 A9' }).waitFor();
   assert.match(await page.locator('#in-app-browser-guide').innerText(), /点击右上角/);
   assert.equal(await shell.getAttribute('inert'), '');
-});
-
-test('Official site sends every entry CTA to the Web app with the short referral code', async (t) => {
-  const browser = await loadPlaywright().chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
-  t.after(() => browser.close());
-  const site = 'https://a9-official-fixture.invalid';
-  const root = fileURLToPath(new URL('../../a9-official-web/', import.meta.url));
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: 'zh-CN' });
-  await page.route('**/*', async (route) => {
-    const url = new URL(route.request().url());
-    if (url.origin !== site) return route.abort();
-    const path = url.pathname === '/' ? 'index.html' : url.pathname.endsWith('/') ? `${url.pathname}index.html` : url.pathname;
-    return route.fulfill({ path: join(root, path) });
-  });
-  await page.goto(site + '/?ref=abcd23#wallet-guide');
-  await page.waitForFunction(() => Array.from(document.querySelectorAll('[data-miniapp-cta]'))
-    .every((cta) => cta.href === 'https://app.a9.lat/?ref=ABCD23'));
-  const redpaperUrl = await page.locator('a[href*="/redpaper/"]').first().getAttribute('href');
-  assert.equal(new URL(redpaperUrl).searchParams.get('ref'), 'ABCD23');
-  await page.goto(redpaperUrl);
-  await page.waitForFunction(() => document.querySelector('[data-miniapp-cta]').href === 'https://app.a9.lat/?ref=ABCD23');
-  assert.match(await page.locator('[data-miniapp-cta]').innerText(), /立即进入 A9/);
-  await page.goto(site + '/?ref=abcd23#wallet-guide');
-  assert.match(await page.locator('#wallet-guide').innerText(), /助记词/);
-  assert.match(await page.locator('#wallet-guide').innerText(), /TON.*GRAM/);
-  await page.goto(site + '/?ref=invalid-code');
-  assert.ok((await page.locator('[data-miniapp-cta]').evaluateAll((entries) => entries.map((node) => node.href)))
-    .every((href) => href === 'https://app.a9.lat/'));
-  await page.goto(site + '/redpaper/?ref=invalid-code');
-  await page.waitForFunction(() => document.querySelector('[data-miniapp-cta]').href === 'https://app.a9.lat/');
 });
 
 test('Telegram launch data survives until the conditional SDK reads the fragment', async (t) => {

@@ -310,6 +310,20 @@ class A9Store {
     try { sessionStorage.setItem(REF_SESSION_KEY, clean); } catch (_) {}
   }
 
+  clearPrivateData() {
+    this.update(state => {
+      const { connected, address, shortAddress, walletChain, profileMode, autoRenew } = state.user;
+      Object.assign(state.user, structuredClone(DEFAULT_STATE.user), { connected, address, shortAddress, walletChain, profileMode, autoRenew });
+      state.user.serverBoundWallet = null;
+      state.user.referralCode = null;
+      state.round.myStakeTon = null;
+      state.round.myWeight = null;
+      for (const key of ['certificates', 'ledger', 'market', 'team', 'prediction', 'progression']) {
+        state[key] = structuredClone(DEFAULT_STATE[key]);
+      }
+    });
+  }
+
   reset() {
     const lang = this.state.settings.language;
     const ref = this.state.referral.referrerId;

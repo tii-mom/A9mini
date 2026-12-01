@@ -1277,7 +1277,11 @@ export class PresaleEngine {
             updatedAt: nowSec,
             ...(nextAttempt > 1 ? { queryId: nextQueryId, txHash: null } : {}),
           };
-          const claimed = await this.repo.claimPayout(p.payoutId, [PAYOUT_STATUS.PENDING, PAYOUT_STATUS.RETRY], claimPatch, { expectUpdatedAt: p.updatedAt });
+          const claimed = await this.repo.claimPayout(p.payoutId, [p.status], claimPatch, {
+            expectUpdatedAt: p.updatedAt,
+            expectAttempts: Number(p.attempts || 0),
+            expectAmbiguous: Boolean(p.ambiguous),
+          });
           if (!claimed) continue;
           p.attempts = nextAttempt;
           p.status = PAYOUT_STATUS.BROADCASTING;
@@ -1817,10 +1821,12 @@ export class MemoryPresaleRepo {
 
   async getPayout(id) { return clone(this.payouts.get(id)); }
 
-  async claimPayout(id, fromStatuses, patch, { expectUpdatedAt = null } = {}) {
+  async claimPayout(id, fromStatuses, patch, { expectUpdatedAt = null, expectAttempts = null, expectAmbiguous = null } = {}) {
     const p = this.payouts.get(id);
     if (!p || !fromStatuses.includes(p.status)) return false;
     if (expectUpdatedAt !== null && expectUpdatedAt !== undefined && Number(p.updatedAt) !== Number(expectUpdatedAt)) return false;
+    if (expectAttempts !== null && Number(p.attempts || 0) !== expectAttempts) return false;
+    if (expectAmbiguous !== null && Boolean(p.ambiguous) !== expectAmbiguous) return false;
     Object.assign(p, patch);
     return true;
   }

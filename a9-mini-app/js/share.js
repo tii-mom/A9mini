@@ -40,6 +40,7 @@ export function resolveWebShareOrigin(network, href) {
 }
 
 export function webShareOrigin() {
+  if (typeof document !== 'undefined' && document.documentElement?.dataset?.entry === 'official' && config.network === 'mainnet') return 'https://a9.lat';
   return resolveWebShareOrigin(config.network, window.location.href);
 }
 

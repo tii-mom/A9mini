@@ -98,6 +98,7 @@ export const ENDPOINTS = Object.freeze({
   tonProofVerify: '/api/auth/ton-proof/verify',
   authSession: '/api/auth/session',
   logout: '/api/auth/logout',
+  logoutAll: '/api/auth/logout-all',
   cardsClaimNewbie: '/api/cards/claim-newbie',
   cardsMine: '/api/cards/mine',
   cardsFuse: '/api/cards/fuse',
@@ -212,6 +213,7 @@ export function setWalletSession(session) {
   sessionEpoch += 1;
   shortReadCache.clear();
   inflightRequests.clear();
+  if (typeof window.dispatchEvent === 'function') window.dispatchEvent(new Event('a9:wallet-session-changed'));
 }
 
 function requireWalletSession() {
@@ -939,9 +941,9 @@ export async function submitTonProof({ address, network, publicKey, walletStateI
   return request(ENDPOINTS.tonProofVerify, { method: 'POST', body: { address, network, publicKey, walletStateInit, proof } });
 }
 
-export async function logoutWalletSession() {
+export async function logoutWalletSession({ all = false } = {}) {
   setWalletSession(null);
-  if (!config.isDemo) await request(ENDPOINTS.logout, { method: 'POST', body: {} });
+  if (!config.isDemo) await request(all ? ENDPOINTS.logoutAll : ENDPOINTS.logout, { method: 'POST', body: {} });
 }
 
 /** 读取旧活动账户及通用待激活奖励余额（保留历史履约）。 */
@@ -1607,6 +1609,7 @@ export async function fetchMyQuestCards() {
     const demo = await loadDemoModule();
     return demo.demoQuestCardsMine();
   }
+  requireWalletSession();
   const mine = await request(ENDPOINTS.cardsMine, { fresh: true });
   if (!Array.isArray(mine?.cards)) throw new Error(L('卡片库存数据不完整，请重试', 'Incomplete card inventory; please retry'));
   return mine;
@@ -1741,6 +1744,7 @@ export function normalizeMarketOrder(o) {
 
 /** 冲关卡交易：我的买单/卖单（Demo/Live 统一契约）。 */
 export async function listMarketUserOrders({ status = null, limit = 50, offset = 0 } = {}) {
+  if (!config.isDemo) requireWalletSession();
   let raw;
   if (config.isDemo) {
     const demo = await loadDemoModule();

@@ -67,7 +67,7 @@ export function ensureStylesheet(rawHref) {
     const isNew = !existing;
     if (isNew) {
       link.rel = 'stylesheet';
-      link.href = href;
+      link.href = new URL(href, new URL('../', import.meta.url)).href;
     }
 
     const cleanup = () => {

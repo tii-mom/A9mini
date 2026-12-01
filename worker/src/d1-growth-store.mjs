@@ -2930,15 +2930,19 @@ export class D1PresaleRepo {
 
   /**
    * 原子领取出账任务。
-   * expectUpdatedAt：把「到期/冷却判定」锁进同一条 UPDATE —— 只有状态与快照版本都匹配才领取成功，
-   * 因此另一个 runner 在冷却窗口内改写过该行时，本 runner 的陈旧快照不会再次广播。
+   * 比较状态、尝试次数及不确定标记，防止同一秒内失败回写 RETRY 后旧快照再次领取。
    */
-  async claimPayout(id, fromStatuses, patch, { expectUpdatedAt = null } = {}) {
+  async claimPayout(id, fromStatuses, patch, { expectUpdatedAt = null, expectAttempts = null, expectAmbiguous = null } = {}) {
     const set = buildSet(patch, PAYOUT_COLS);
-    const hasExpect = expectUpdatedAt !== null && expectUpdatedAt !== undefined;
+    const expected = [
+      ['updated_at', expectUpdatedAt],
+      ['attempts', expectAttempts],
+      ['ambiguous', expectAmbiguous === null ? null : Number(expectAmbiguous)],
+    ].filter(([, value]) => value !== null && value !== undefined);
+    const snapshotConditions = expected.map(([column]) => ` AND ${column} = ?`).join('');
     const res = await this.db
-      .prepare(`UPDATE presale_payouts SET ${set.sql} WHERE payout_id = ? AND status IN (${fromStatuses.map(() => '?').join(', ')})${hasExpect ? ' AND updated_at = ?' : ''}`)
-      .bind(...set.vals, id, ...fromStatuses, ...(hasExpect ? [Number(expectUpdatedAt)] : []))
+      .prepare(`UPDATE presale_payouts SET ${set.sql} WHERE payout_id = ? AND status IN (${fromStatuses.map(() => '?').join(', ')})${snapshotConditions}`)
+      .bind(...set.vals, id, ...fromStatuses, ...expected.map(([, value]) => value))
       .run();
     return changes(res) === 1;
   }
