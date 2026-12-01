@@ -31,7 +31,7 @@ function makeStateStore() {
 }
 
 function buildBackend(kind) {
-  const env = { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_ADMIN_TOKEN: ADMIN_TOKEN, A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN };
+  const env = { A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_ADMIN_TOKEN: ADMIN_TOKEN, A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_PILOT_MODE: 'public' };
   if (kind === 'd1') {
     const db = createSqliteD1(MIGRATIONS);
     const budgetLedger = new D1PromoBudgetLedger({ db });

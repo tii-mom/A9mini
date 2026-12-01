@@ -113,6 +113,7 @@ export class PresalePayoutRunner {
         verifier: this.payoutVerifier,
         logger: this.logger,
       });
+      if (ps.skipped) summary.skipped = true;
       summary.paid = ps.broadcast;
       summary.retry = ps.retry;
       summary.review = ps.review;

@@ -136,6 +136,8 @@ test('D1 migration matches fresh schema and keeps pending rebind rows for review
   const { readFileSync } = await import('node:fs');
   upgraded.exec(readFileSync(new URL('../migrations/0026_wallet_sessions.sql', import.meta.url),'utf8'));
   upgraded.exec(readFileSync(new URL('../migrations/0027_admin_audit_logs.sql', import.meta.url),'utf8'));
+  upgraded.exec(readFileSync(new URL('../migrations/0028_payout_and_chest_job_leases.sql', import.meta.url),'utf8'));
+  upgraded.exec(readFileSync(new URL('../migrations/0029_query_indexes_and_cleanup.sql', import.meta.url),'utf8'));
   const schemaQuery = "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name";
   const entries = (await fresh.prepare(schemaQuery).all()).results;
   assert.deepEqual((await upgraded.prepare(schemaQuery).all()).results, entries);

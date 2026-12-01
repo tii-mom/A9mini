@@ -1,0 +1,328 @@
+// A9 Protocol v17.3 — /api/admin/* 管理与运维只读/写端路由模块。
+import { validateAdminPredictionPoolOverride } from '../prediction-config.mjs';
+import { expectedChainId } from '../auth.mjs';
+import { clientIpFromHeaders } from '../audit-log.mjs';
+import { addressKey, normalizeTonAddress } from '../ton-address.mjs';
+
+export async function handleAdminRoutes(ctx) {
+  const {
+    method, pathname, query, body, headers, nowSec,
+    env, stateStore, promoEngine, presaleEngine, socialStore, predictionEngine,
+    questCardEngine, budgetLedger, v17RewardEngine, identityStore, walletSessions,
+    auditLog, healthChecker, candleWriter,
+    ok, err, safeDecodeParam, authorizeAdmin,
+    extractAdminToken, timingSafeEqualStr, resolveUpcomingWarmupRoundId,
+  } = ctx;
+  if (!pathname.startsWith('/api/admin/')) return null;
+
+  if (method === 'GET' && pathname === '/api/admin/health') {
+    const adm = authorizeAdmin(headers, env, { allowReadOnly: true });
+    if (!adm.authorized) {
+      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
+    }
+    if (typeof healthChecker === 'function') {
+      const checks = await healthChecker({ nowSec });
+      const healthy = checks?.ok !== false;
+      return ok(
+        {
+          service: 'a9mini-v15-worker',
+          status: healthy ? 'ok' : 'degraded',
+          version: '17.3.0',
+          checks,
+        },
+        healthy ? 200 : 503,
+      );
+    }
+    return ok({ service: 'a9mini-v15-worker', status: 'ok', version: '17.3.0', checks: null });
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/sessions/revoke') {
+    // 管理端吊销某钱包的全部会话。沿用既有 admin token 鉴权；普通用户会话无法调用。
+    const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
+    const providedToken = extractAdminToken(headers);
+    const adminClientIp = clientIpFromHeaders(headers);
+    const auditAdmin = (statusCode, detail) => auditLog.record({
+      action: 'admin.sessions.revoke', path: pathname, method, statusCode,
+      actorHint: 'admin', clientIp: adminClientIp, createdAt: nowSec, detail,
+    });
+    if (!timingSafeEqualStr(providedToken, expectedToken)) {
+      await auditAdmin(401, { code: 'UNAUTHORIZED', reason: 'admin token rejected' });
+      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
+    }
+    const targetWallet = normalizeTonAddress(body?.walletAddress || body?.walletKey || null);
+    if (!targetWallet) {
+      await auditAdmin(400, { code: 'BAD_WALLET', reason: 'wallet address required' });
+      return err('BAD_REQUEST', 'a valid TON walletAddress is required', 400);
+    }
+    const adminNetwork = expectedChainId(env);
+    if (!adminNetwork) {
+      await auditAdmin(503, { code: 'AUTH_NETWORK_NOT_CONFIGURED' });
+      return err('AUTH_NETWORK_NOT_CONFIGURED', 'wallet proof network is not configured', 503);
+    }
+    if (body?.network) {
+      const requested = String(body.network).trim().toLowerCase();
+      const requestedChain = expectedChainId({ A9_NETWORK: requested }) || (/^-\d+$/.test(requested) ? requested : null);
+      if (requestedChain !== adminNetwork) {
+        await auditAdmin(409, { code: 'NETWORK_MISMATCH', network: requested });
+        return err('NETWORK_MISMATCH', 'requested network does not match this deployment', 409);
+      }
+    }
+    const revoked = await walletSessions.revokeAll(targetWallet, adminNetwork, nowSec);
+    const audit = await auditAdmin(200, { walletKey: targetWallet, network: adminNetwork, revokedCount: revoked, target: 'wallet' });
+    return ok({ walletKey: targetWallet, network: adminNetwork, revoked, audit: audit.ok ? 'recorded' : audit.code });
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/v17/stake-referral/settle') {
+    const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
+    const providedToken = extractAdminToken(headers);
+    if (!timingSafeEqualStr(providedToken, expectedToken)) {
+      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
+    }
+    // Mainnet / production must not credit admin-supplied reward amounts before the
+    // chain-finality/allocation verifier is implemented and independently accepted.
+    // No URL/config toggle can bypass this temporary fail-closed guard.
+    const settleNet = String(env.A9_NETWORK || '').trim().toLowerCase();
+    const settleEnv = String(env.A9_ENVIRONMENT || '').trim().toLowerCase();
+    if (settleNet === 'mainnet' || settleEnv === 'production') {
+      return err('V17_CHAIN_SETTLEMENT_UNAVAILABLE', 'Mainnet reward settlement requires verified chain finality and allocation evidence', 503);
+    }
+    if (!v17RewardEngine) return err('V17_REWARD_DISABLED', 'v17 reward engine not configured', 503);
+    if (!questCardEngine && !promoEngine) return err('PROMO_DISABLED', 'quest card / promo engine not configured', 503);
+    const roundId = Number(body?.roundId);
+    if (!Number.isInteger(roundId) || roundId < 1) {
+      return err('BAD_REQUEST', 'roundId (>=1) is required', 400);
+    }
+    if (Array.isArray(body?.entries)) {
+      const results = [];
+      for (const entry of body.entries) {
+        results.push(
+          await v17RewardEngine.settleStakeReferral(
+            {
+              roundId,
+              referrerWallet: entry?.referrerWallet,
+              refereeWallet: entry?.refereeWallet,
+              refereeRewardRaw: entry?.refereeRewardRaw,
+              stakeRaw: entry?.stakeRaw ?? entry?.refereeStakeRaw ?? null,
+              promoEngine,
+              budgetLedger,
+              questCardEngine,
+              identityStore,
+            },
+            nowSec,
+          ),
+        );
+      }
+      return ok({ roundId, count: results.length, results });
+    }
+    return ok(
+      await v17RewardEngine.settleStakeReferral(
+        {
+          roundId,
+          referrerWallet: body?.referrerWallet,
+          refereeWallet: body?.refereeWallet,
+          refereeRewardRaw: body?.refereeRewardRaw,
+          stakeRaw: body?.stakeRaw ?? body?.refereeStakeRaw ?? null,
+          promoEngine,
+          budgetLedger,
+          questCardEngine,
+          identityStore,
+        },
+        nowSec,
+      ),
+    );
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/v17/airdrop/draw') {
+    const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
+    const providedToken = extractAdminToken(headers);
+    if (!timingSafeEqualStr(providedToken, expectedToken)) {
+      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
+    }
+    const drawNet = String(env.A9_NETWORK || '').trim().toLowerCase();
+    const drawEnv = String(env.A9_ENVIRONMENT || '').trim().toLowerCase();
+    if (drawNet === 'mainnet' || drawEnv === 'production') {
+      return err('V17_CHAIN_SETTLEMENT_UNAVAILABLE', 'Mainnet airdrop requires verified chain finality and participant/seed evidence', 503);
+    }
+    if (!v17RewardEngine) return err('V17_REWARD_DISABLED', 'v17 reward engine not configured', 503);
+    if (!questCardEngine && !promoEngine) return err('PROMO_DISABLED', 'quest card / promo engine not configured', 503);
+    return ok(
+      await v17RewardEngine.drawRoundAirdrop(
+        {
+          roundId: body?.roundId,
+          participants: body?.participants,
+          seedHash: body?.seedHash,
+          prizeRaw: body?.prizeRaw,
+          isJackpot: Boolean(body?.isJackpot),
+          airdropTier: body?.airdropTier || 'normal',
+          promoEngine,
+          budgetLedger,
+          questCardEngine,
+          identityStore,
+        },
+        nowSec,
+      ),
+    );
+  }
+
+  // Admin: anomalous inbound transfers (no valid order / wrong sender / amount mismatch ...)
+  if (pathname === '/api/admin/presale/anomalies' || pathname.startsWith('/api/admin/presale/anomalies/')) {
+    const adm = authorizeAdmin(headers, env, { allowReadOnly: method === 'GET' });
+    if (!adm.authorized) {
+      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
+    }
+    if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
+    if (method === 'GET' && pathname === '/api/admin/presale/anomalies') {
+      const list = await presaleEngine.listAnomalies(query.status || 'OPEN');
+      return ok(list);
+    }
+    const m = method === 'POST' && pathname.match(/^\/api\/admin\/presale\/anomalies\/([^/]+)\/resolve$/);
+    if (m) {
+      return ok(await presaleEngine.resolveAnomaly(safeDecodeParam(m[1], 'anomalyId'), {
+        decision: body?.decision, faultParty: body?.faultParty, operator: body?.operator, note: body?.note,
+      }, nowSec));
+    }
+    return err('NOT_FOUND', 'route not found', 404);
+  }
+
+  // Admin endpoint for ops/Cron to settle a prediction round explicitly
+  if (method === 'POST' && pathname === '/api/admin/prediction/settle') {
+    const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
+    const providedToken = extractAdminToken(headers);
+    if (!timingSafeEqualStr(providedToken, expectedToken)) {
+      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
+    }
+    if (!predictionEngine) return err('PREDICTION_DISABLED', 'prediction engine not configured', 503);
+    const roundId = Number(body?.roundId);
+    const actualQualified = Number(body?.actualQualified);
+    if (!Number.isInteger(roundId) || roundId < 1 || typeof body?.passed !== 'boolean' || !Number.isInteger(actualQualified) || actualQualified < 0 || actualQualified > 12) {
+      return err('BAD_REQUEST', 'roundId (>=1), passed (boolean), and actualQualified (0..12) are required', 400);
+    }
+    const chainItem = stateStore?.getRound?.(roundId) || null;
+    const ps = stateStore?.getProtocolState?.() || null;
+    if (chainItem?.round) {
+      const st = Number(chainItem.round.status);
+      if (st !== 2 && st !== 3) {
+        return err('ROUND_NOT_FINALIZED', `round #${roundId} is not finalized on-chain (status=${st})`, 409);
+      }
+      const chainPassed = st === 2;
+      const chainQualified = chainItem.round.qualifiedCandles !== undefined && chainItem.round.qualifiedCandles !== null
+        ? Number(chainItem.round.qualifiedCandles)
+        : actualQualified;
+      if (body.passed !== chainPassed || actualQualified !== chainQualified) {
+        return err('CHAIN_OUTCOME_MISMATCH', `supplied outcome (${body.passed}/${actualQualified}) mismatches finalized chain round (${chainPassed}/${chainQualified})`, 409);
+      }
+    } else {
+      // 链上状态不可用时强制 fail-closed（主网/生产或明确 dataAvailable=false 一律拒绝凭请求体结算）
+      const net = String(env.A9_NETWORK || '').trim().toLowerCase();
+      const appEnv = String(env.A9_ENVIRONMENT || '').trim().toLowerCase();
+      const mustRequireChain = net === 'mainnet' || appEnv === 'production';
+      if (mustRequireChain || !ps || ps.dataAvailable === false) {
+        return err('CHAIN_STATE_UNAVAILABLE', 'on-chain state unavailable to verify round finality', 503);
+      }
+      if (ps.dataAvailable === true) {
+        return err('ROUND_NOT_FINALIZED', `round #${roundId} is not available as a finalized on-chain round`, 409);
+      }
+    }
+    const poolArg = validateAdminPredictionPoolOverride(body?.poolA9Raw, predictionEngine.defaultPoolA9Raw);
+    return ok(
+      await predictionEngine.settleRoundBets(roundId, body.passed, actualQualified, poolArg, nowSec * 1000, { budgetLedger, questCardEngine }),
+    );
+  }
+
+  // Admin: Pre-Round Warm-Up funnel summary & round schedule config
+  if (pathname === '/api/admin/warmup/summary' || pathname === '/api/admin/warmup/round') {
+    const adm = authorizeAdmin(headers, env, { allowReadOnly: method === 'GET' });
+    if (!adm.authorized) {
+      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
+    }
+    if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
+    if (method === 'GET' && pathname === '/api/admin/warmup/summary') {
+      const roundId = query.roundId ? Number(query.roundId) : resolveUpcomingWarmupRoundId();
+      if (!Number.isInteger(roundId) || roundId < 1) {
+        return err('BAD_REQUEST', 'roundId must be a positive integer', 400);
+      }
+      const chainRound = stateStore?.getRound?.(roundId) || null;
+      const actualOnchainStakers = chainRound?.round ? Number(chainRound.round.stakeCount || 0) : null;
+      let readyWalletSet = null;
+      if (presaleEngine && typeof presaleEngine.hasCompletedPurchase === 'function') {
+        try {
+          const completed = typeof presaleEngine.repo?.listOrdersByStatus === 'function'
+            ? await presaleEngine.repo.listOrdersByStatus('COMPLETED')
+            : [];
+          readyWalletSet = new Set(completed.map((o) => o.walletKey || addressKey(o.walletAddress)));
+        } catch (_) {
+          readyWalletSet = null;
+        }
+      }
+      return ok(await socialStore.getWarmupAdminSummary(roundId, { readyWalletSet, actualOnchainStakers }));
+    }
+    if (method === 'POST' && pathname === '/api/admin/warmup/round') {
+      const roundId = Number(body?.roundId || resolveUpcomingWarmupRoundId());
+      return ok(await socialStore.upsertWarmupRoundConfig({
+        roundId,
+        status: body?.status,
+        plannedOpenAt: body?.plannedOpenAt,
+        targetUsers: body?.targetUsers,
+        chestBaseA9Raw: body?.chestBaseA9Raw,
+        chestStepA9Raw: body?.chestStepA9Raw,
+        chestMinInvites: body?.chestMinInvites,
+        chestMaxInvites: body?.chestMaxInvites,
+      }, nowSec));
+    }
+    return err('NOT_FOUND', 'route not found', 404);
+  }
+
+  // Admin: Idempotent 1H TWAP candle upsert into round_candles (used by Keeper/Oracle pipeline)
+  const adminCandlesMatch = method === 'POST' && pathname.match(/^\/api\/admin\/rounds\/(\d+)\/candles$/);
+  if (adminCandlesMatch) {
+    const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
+    const providedToken = extractAdminToken(headers);
+    if (!timingSafeEqualStr(providedToken, expectedToken)) {
+      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
+    }
+    if (typeof candleWriter !== 'function') {
+      return err('CANDLE_WRITER_UNAVAILABLE', 'round candle writer not configured', 503);
+    }
+    const roundId = Number(adminCandlesMatch[1]);
+    if (!Number.isInteger(roundId) || roundId < 1) {
+      return err('BAD_REQUEST', 'roundId must be a positive integer', 400);
+    }
+    const rawCandles = Array.isArray(body?.candles) ? body.candles : null;
+    if (!rawCandles || rawCandles.length < 1 || rawCandles.length > 12) {
+      return err('BAD_REQUEST', 'candles array (1..12 items) is required', 400);
+    }
+    const seenIdx = new Set();
+    const normalized = [];
+    for (const item of rawCandles) {
+      const idx = Number(item?.candleIndex);
+      const pStart = Number(item?.periodStart);
+      const pEnd = Number(item?.periodEnd);
+      const twapStr = String(item?.twapPriceUsdE8 ?? '').trim();
+      const qualRaw = item?.qualified;
+      const qualValid = typeof qualRaw === 'boolean' || qualRaw === 0 || qualRaw === 1;
+      if (
+        !Number.isInteger(idx) || idx < 0 || idx > 11 ||
+        seenIdx.has(idx) ||
+        !Number.isInteger(pStart) || pStart <= 0 ||
+        !Number.isInteger(pEnd) || pEnd <= pStart ||
+        !/^\d+$/.test(twapStr) ||
+        !qualValid
+      ) {
+        return err('BAD_REQUEST', 'invalid candle item (require unique candleIndex 0..11, periodEnd > periodStart > 0, integer twapPriceUsdE8, boolean qualified)', 400);
+      }
+      seenIdx.add(idx);
+      normalized.push({
+        candleIndex: idx,
+        periodStart: pStart,
+        periodEnd: pEnd,
+        twapPriceUsdE8: twapStr,
+        qualified: Boolean(qualRaw),
+      });
+    }
+    normalized.sort((a, b) => a.candleIndex - b.candleIndex);
+    await candleWriter(roundId, normalized, nowSec);
+    return ok({ roundId, upsertedCount: normalized.length, candles: normalized });
+  }
+
+  return null;
+}

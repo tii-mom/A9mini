@@ -1,7 +1,7 @@
-import { allowedBrowserOrigin } from './wallet-sessions.mjs';
 #!/usr/bin/env node
-// A9 Protocol v15 — Zero-dependency local Node HTTP API server (default 127.0.0.1:8799).
+// A9 Protocol v17.3 — Zero-dependency local Node HTTP API server (default 127.0.0.1:8799).
 // Automatically switches to live TonCenter sync when TONCENTER_API_BASE + A9_ROUND_CONTROLLER_ADDRESS are set.
+import { allowedBrowserOrigin } from './wallet-sessions.mjs';
 import { createServer } from 'node:http';
 import { createApiRouter } from './api.mjs';
 import { PromoHotWalletEngine } from './promo-hotwallet.mjs';

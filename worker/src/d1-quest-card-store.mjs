@@ -31,6 +31,9 @@ import {
   formatCardRecord,
   formatListingRecord,
   requireOnchainTransfers,
+  clampPagination,
+  encodeMarketCursor,
+  decodeMarketCursor,
 } from './quest-card-engine.mjs';
 
 function mapCardRow(r) {
@@ -488,7 +491,7 @@ export class D1QuestCardEngine {
       if (legacyCard) {
         throw new QuestCardError('CHEST_RECONCILIATION_REQUIRED', '历史订单已有发卡记录，请核对原始掉落后补发', 409);
       }
-      const slots = buildChestDropPlanSlots({ skuId, inFirst6h, roundId, randomFn });
+      const slots = buildChestDropPlanSlots({ skuId, inFirst6h, roundId, randomFn, orderId: oid });
       const insertStmts = slots.map((s) =>
         this.db
           .prepare(
@@ -1972,34 +1975,67 @@ export class D1QuestCardEngine {
     return mapListingRow(updated);
   }
 
-  async listUserMarketOrders({ userId, status = null, limit = 50, offset = 0 } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  async listUserMarketOrders({ userId, status = null, limit = 50, offset = 0, cursor = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
     await this._releaseExpiredLocks(nowSec);
     const uid = String(userId || '').trim();
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
-    const safeOffset = Math.max(0, Math.min(Number.MAX_SAFE_INTEGER - 101, Math.floor(Number(offset) || 0)));
-    const sql = status
-      ? 'SELECT * FROM quest_card_listings WHERE (seller_user_id = ? OR buyer_user_id = ?) AND status = ? ORDER BY created_at DESC, listing_id DESC LIMIT ? OFFSET ?'
-      : 'SELECT * FROM quest_card_listings WHERE seller_user_id = ? OR buyer_user_id = ? ORDER BY created_at DESC, listing_id DESC LIMIT ? OFFSET ?';
-    const binds = status ? [uid, uid, status, safeLimit + 1, safeOffset] : [uid, uid, safeLimit + 1, safeOffset];
+    const { safeLimit, safeOffset } = clampPagination({ limit, offset });
+    const cursorObj = decodeMarketCursor(cursor, 'orders');
+    const conds = ['(seller_user_id = ? OR buyer_user_id = ?)'];
+    const binds = [uid, uid];
+    if (status) {
+      conds.push('status = ?');
+      binds.push(status);
+    }
+    if (cursorObj) {
+      conds.push('(created_at < ? OR (created_at = ? AND listing_id < ?))');
+      binds.push(cursorObj.createdAt, cursorObj.createdAt, cursorObj.listingId);
+    }
+    const sql = cursorObj
+      ? `SELECT * FROM quest_card_listings WHERE ${conds.join(' AND ')} ORDER BY created_at DESC, listing_id DESC LIMIT ?`
+      : `SELECT * FROM quest_card_listings WHERE ${conds.join(' AND ')} ORDER BY created_at DESC, listing_id DESC LIMIT ? OFFSET ?`;
+    if (cursorObj) binds.push(safeLimit + 1);
+    else binds.push(safeLimit + 1, safeOffset);
+
     const res = await this.db.prepare(sql).bind(...binds).all();
     const items = (res?.results || []).map((r) => ({
       ...mapListingRow(r),
       role: r.seller_user_id === uid ? 'seller' : 'buyer',
     }));
-    return { items: items.slice(0, safeLimit), nextOffset: items.length > safeLimit ? safeOffset + safeLimit : null };
+    const hasMore = items.length > safeLimit;
+    const pageItems = items.slice(0, safeLimit);
+    const last = pageItems[pageItems.length - 1] || null;
+    return {
+      items: pageItems,
+      limit: safeLimit,
+      offset: cursorObj ? 0 : safeOffset,
+      nextOffset: !cursorObj && hasMore ? safeOffset + safeLimit : null,
+      nextCursor: hasMore && last ? encodeMarketCursor({ createdAt: last.createdAt, listingId: last.listingId }) : null,
+    };
   }
 
-  /** Batch 5 优化：使用 SQL 索引分页 + SQL GROUP BY 地板价聚合，彻底消除全表拉取进 Worker 内存。 */
-  async listMarketListings({ tier = null, limit = 50, offset = 0, roundId = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  /** Batch 5 优化 + 阶段二 Keyset 游标：使用 SQL 索引分页 + SQL GROUP BY 地板价聚合，支持 cursor 深分页与 offset 夹紧。 */
+  async listMarketListings({ tier = null, limit = 50, offset = 0, cursor = null, roundId = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
     await this._releaseExpiredLocks(nowSec);
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
-    const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    const { safeLimit, safeOffset } = clampPagination({ limit, offset });
+    const cursorObj = decodeMarketCursor(cursor, 'listings');
     const filterTier = tier ? normalizeTier(tier) : null;
 
-    const listSql = filterTier
-      ? "SELECT * FROM quest_card_listings WHERE status = 'OPEN' AND tier = ? ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT ? OFFSET ?"
-      : "SELECT * FROM quest_card_listings WHERE status = 'OPEN' ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT ? OFFSET ?";
-    const listBinds = filterTier ? [filterTier, safeLimit, safeOffset] : [safeLimit, safeOffset];
+    const conds = ["status = 'OPEN'"];
+    const listBinds = [];
+    if (filterTier) {
+      conds.push('tier = ?');
+      listBinds.push(filterTier);
+    }
+    if (cursorObj) {
+      conds.push('(LENGTH(ask_a9_raw) > ? OR (LENGTH(ask_a9_raw) = ? AND (ask_a9_raw > ? OR (ask_a9_raw = ? AND (created_at > ? OR (created_at = ? AND listing_id > ?))))))');
+      listBinds.push(cursorObj.len, cursorObj.len, cursorObj.ask, cursorObj.ask, cursorObj.createdAt, cursorObj.createdAt, cursorObj.listingId);
+    }
+    const listSql = cursorObj
+      ? `SELECT * FROM quest_card_listings WHERE ${conds.join(' AND ')} ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT ?`
+      : `SELECT * FROM quest_card_listings WHERE ${conds.join(' AND ')} ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT ? OFFSET ?`;
+    if (cursorObj) listBinds.push(safeLimit + 1);
+    else listBinds.push(safeLimit + 1, safeOffset);
+
     const [pageRes, aggRes, tradesRes] = await Promise.all([
       this.db.prepare(listSql).bind(...listBinds).all(),
       this.db
@@ -2010,7 +2046,10 @@ export class D1QuestCardEngine {
         .all(),
     ]);
 
-    const filtered = (pageRes?.results || []).map(mapListingRow);
+    const mapped = (pageRes?.results || []).map(mapListingRow);
+    const hasMore = mapped.length > safeLimit;
+    const filtered = mapped.slice(0, safeLimit);
+    const last = filtered[filtered.length - 1] || null;
     const aggMap = new Map();
     let totalAllOpen = 0;
     for (const r of (aggRes?.results || [])) {
@@ -2042,7 +2081,9 @@ export class D1QuestCardEngine {
       items: filtered,
       totalOpen,
       limit: safeLimit,
-      offset: safeOffset,
+      offset: cursorObj ? 0 : safeOffset,
+      nextOffset: !cursorObj && hasMore ? safeOffset + safeLimit : null,
+      nextCursor: hasMore && last ? encodeMarketCursor({ ask: String(last.askA9Raw), createdAt: last.createdAt, listingId: last.listingId }) : null,
       floorByTier,
       recentTrades: recentTrades.slice(0, 10),
       tradeHistory: recentTrades,
@@ -2221,14 +2262,23 @@ export class D1QuestCardEngine {
     const teamWallet = this._requireTeamWallet();
     const row = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(String(listingId || '').trim()).first();
     if (!row) throw new QuestCardError('LISTING_NOT_FOUND', '未找到对应挂单', 404);
-    if (row.status === 'FILLED') return { listing: mapListingRow(row), alreadyFilled: true };
-
     const uid = String(buyerUserId || '').trim();
+    // 越权保护（IDOR）：已锁定或已成交订单仅限买家本人确认或查询，严禁未授权用户读取或污染 REFUND_QUEUE
+    if (row.buyer_user_id && row.buyer_user_id !== uid) {
+      throw new QuestCardError('FORBIDDEN', '仅买家本人可查看或确认该订单', 403);
+    }
+    if (row.status === 'FILLED') {
+      if (row.buyer_user_id !== uid) throw new QuestCardError('FORBIDDEN', '仅买家本人可查看或确认该订单', 403);
+      return { listing: mapListingRow(row), alreadyFilled: true };
+    }
+
     const alreadySubmitted = Number(row.payment_submitted || 0) === 1;
     const paymentPrepared = ['PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED'].includes(row.reconcile_status);
     if (row.status !== 'LOCKED' || row.buyer_user_id !== uid || (row.lock_until && nowSec > Number(row.lock_until) && !alreadySubmitted && !paymentPrepared)) {
       await this._releaseExpiredLocks(nowSec);
-      await this._eventStmt('REFUND_QUEUE', row.card_id, uid, { listingId: row.listing_id, txHash, reason: 'LOCK_EXPIRED_OR_NOT_OWNER', sellerPaidA9Raw, teamFeePaidA9Raw }, nowSec).run();
+      if (row.buyer_user_id === uid || String(txHash || '').trim()) {
+        await this._eventStmt('REFUND_QUEUE', row.card_id, uid, { listingId: row.listing_id, txHash, reason: 'LOCK_EXPIRED_OR_NOT_OWNER', sellerPaidA9Raw, teamFeePaidA9Raw }, nowSec).run();
+      }
       throw new QuestCardError('LOCK_EXPIRED', '锁单已超时失效，该笔支付已记入异常核对队列', 409);
     }
     if (String(memo || '').trim() !== row.order_memo) {
@@ -2236,6 +2286,9 @@ export class D1QuestCardEngine {
     }
 
     if (paymentSubmitted && !alreadySubmitted) {
+      if (this.requireOnchainVerification && !paymentPrepared) {
+        throw new QuestCardError('PAYMENT_PREPARATION_REQUIRED', '请先发起付款准备后再提交确认', 409);
+      }
       await this.db
         .prepare("UPDATE quest_card_listings SET payment_submitted = 1, updated_at = ? WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?")
         .bind(nowSec, row.listing_id, uid)

@@ -86,6 +86,8 @@ export const MIGRATIONS = [
   '../../migrations/0025_promo_to_quest_cards_v2.sql',
   '../../migrations/0026_wallet_sessions.sql',
   '../../migrations/0027_admin_audit_logs.sql',
+  '../../migrations/0028_payout_and_chest_job_leases.sql',
+  '../../migrations/0029_query_indexes_and_cleanup.sql',
 ];
 export const WAVE1A_MIGRATIONS = MIGRATIONS.slice(0, 15);
 export const PRE_0017_MIGRATIONS = MIGRATIONS.slice(0, 16);

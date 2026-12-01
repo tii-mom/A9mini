@@ -44,6 +44,10 @@ import { TelegramBroadcaster } from './tg-broadcaster.mjs';
 import { addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { pilotDecision } from './pilot-allowlist.mjs';
 import { AuditLog, clientIpFromHeaders } from './audit-log.mjs';
+import { handleAdminRoutes } from './routes/admin-routes.mjs';
+import { handleChestPresaleRoutes } from './routes/chest-presale-routes.mjs';
+import { handleSocialPredictionRoutes } from './routes/social-prediction-routes.mjs';
+import { handleQuestCardsRoutes } from './routes/quest-cards-routes.mjs';
 
 function ok(data, status = 200) {
   return { status, body: { ok: true, data, ts: Date.now() } };
@@ -56,13 +60,69 @@ function pilotAllows(env, walletKey) {
   return allowed;
 }
 
-function ogWebEntry(type, id, ref) {
-  const url = new URL('https://app.a9.lat/');
+function ogWebEntry(type, id, ref, env = {}) {
+  const baseOrigin = /^https?:\/\//i.test(String(env?.A9_PUBLIC_ORIGIN || '').trim())
+    ? String(env.A9_PUBLIC_ORIGIN).trim().replace(/\/+$/, '')
+    : 'https://app.a9.lat';
+  const url = new URL(`${baseOrigin}/`);
   url.searchParams.set('type', type);
   url.searchParams.set('id', id);
   url.searchParams.set('startapp', [type, id, ref].filter(Boolean).join('_'));
   if (ref) url.searchParams.set('ref', ref);
   return url.href;
+}
+
+class BadRequestError extends Error {
+  constructor(message = 'invalid request parameter', code = 'BAD_REQUEST', status = 400) {
+    super(message);
+    this.name = 'BadRequestError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function safeDecodeParam(raw, label = 'path parameter') {
+  try {
+    return decodeURIComponent(String(raw ?? ''));
+  } catch {
+    throw new BadRequestError(`invalid URL encoding in ${label}`, 'INVALID_URI_ENCODING', 400);
+  }
+}
+
+function authorizeAdmin(headers = {}, env = {}, { allowReadOnly = false } = {}) {
+  const provided = extractAdminToken(headers);
+  const writeToken = String(env.A9_ADMIN_TOKEN || '').trim();
+  const readToken = String(env.A9_ADMIN_READ_TOKEN || '').trim();
+  if (writeToken && timingSafeEqualStr(provided, writeToken)) {
+    return { authorized: true, actorHint: 'admin' };
+  }
+  if (allowReadOnly && readToken && timingSafeEqualStr(provided, readToken)) {
+    return { authorized: true, actorHint: 'admin_ro' };
+  }
+  return { authorized: false, actorHint: null };
+}
+
+function sanitizePublicErrorMessage(code, rawMessage) {
+  const text = String(rawMessage || '').trim();
+  if (!text) return 'service temporarily unavailable';
+  if (/no such table|no such column|SQLITE_|D1_ERROR|\(\d+\s*<\s*\d+\)|at\s+[^\s]+\.mjs:\d+/i.test(text)) {
+    if (code === 'HOT_WALLET_LOW_INVENTORY') return '热钱包库存或手续费暂不足，请稍后再试';
+    if (code === 'PAYOUT_RUNNER_OFFLINE') return '出账服务暂未就绪，请稍后再试';
+    return '服务暂不可用，请稍后重试';
+  }
+  return text;
+}
+
+async function sha256HexStr(text) {
+  const bytes = new TextEncoder().encode(String(text || ''));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function canonicalPayloadForHash(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((v) => canonicalPayloadForHash(v)).join(',')}]`;
+  return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalPayloadForHash(value[k])}`).join(',')}}`;
 }
 
 function pilotDenied() {
@@ -325,6 +385,86 @@ export function createApiRouter({
   runnerHeartbeatReader = null,
   candleWriter = null,
 }) {
+  const dbHandle = identityStore?.db || questCardEngine?.db || chestEngine?.db || presaleEngine?.repo?.db || null;
+  const memWebhookUpdates = new Set();
+  const memIdempotency = new Map();
+
+  async function claimWebhookUpdateOnce(updateId, nowSec) {
+    const id = Number(updateId);
+    if (!Number.isSafeInteger(id) || id < 0) return { accepted: false, invalid: true };
+    if (dbHandle) {
+      try {
+        const res = await dbHandle
+          .prepare('INSERT OR IGNORE INTO telegram_webhook_updates (update_id, received_at) VALUES (?, ?)')
+          .bind(id, nowSec)
+          .run();
+        return { accepted: Number(res?.meta?.changes ?? res?.changes ?? 0) === 1, invalid: false };
+      } catch (e) {
+        if (!/no such table:\s*(?:main\.)?telegram_webhook_updates\b/i.test(String(e?.message || e))) throw e;
+      }
+    }
+    if (memWebhookUpdates.has(id)) return { accepted: false, invalid: false };
+    if (memWebhookUpdates.size > 5000) memWebhookUpdates.clear();
+    memWebhookUpdates.add(id);
+    return { accepted: true, invalid: false };
+  }
+
+  async function runWithIdempotency({ scope, userId, headers, payload, nowSec, run }) {
+    const rawKey = extractHeader(headers, 'x-idempotency-key');
+    if (!rawKey) return run();
+    if (rawKey.length > 128 || /[\r\n\0]/.test(rawKey)) {
+      return err('BAD_REQUEST', 'invalid X-Idempotency-Key header', 400);
+    }
+    const reqHash = await sha256HexStr(`${scope}:${userId}:${canonicalPayloadForHash(payload ?? null)}`);
+    if (dbHandle) {
+      try {
+        const existing = await dbHandle
+          .prepare('SELECT request_hash, status_code, response_json, expires_at FROM api_idempotency_keys WHERE scope = ? AND user_id = ? AND idempotency_key = ? LIMIT 1')
+          .bind(scope, userId, rawKey)
+          .first();
+        if (existing && Number(existing.expires_at) > nowSec) {
+          if (existing.request_hash !== reqHash) {
+            return err('IDEMPOTENCY_CONFLICT', 'idempotency key already used with different payload', 409);
+          }
+          return { status: Number(existing.status_code || 200), body: JSON.parse(existing.response_json) };
+        }
+        const out = await run();
+        if (out && out.status >= 200 && out.status < 300) {
+          await dbHandle
+            .prepare(
+              `INSERT INTO api_idempotency_keys (scope, user_id, idempotency_key, request_hash, status_code, response_json, created_at, expires_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(scope, user_id, idempotency_key) DO UPDATE SET
+                 request_hash = excluded.request_hash,
+                 status_code = excluded.status_code,
+                 response_json = excluded.response_json,
+                 created_at = excluded.created_at,
+                 expires_at = excluded.expires_at`,
+            )
+            .bind(scope, userId, rawKey, reqHash, out.status, JSON.stringify(out.body), nowSec, nowSec + 86400)
+            .run();
+        }
+        return out;
+      } catch (e) {
+        if (!/no such table:\s*(?:main\.)?api_idempotency_keys\b/i.test(String(e?.message || e))) throw e;
+      }
+    }
+    const memKey = `${scope}\0${userId}\0${rawKey}`;
+    const cached = memIdempotency.get(memKey);
+    if (cached && cached.expiresAt > nowSec) {
+      if (cached.reqHash !== reqHash) {
+        return err('IDEMPOTENCY_CONFLICT', 'idempotency key already used with different payload', 409);
+      }
+      return { status: cached.status, body: JSON.parse(cached.json) };
+    }
+    const out = await run();
+    if (out && out.status >= 200 && out.status < 300) {
+      if (memIdempotency.size > 4000) memIdempotency.clear();
+      memIdempotency.set(memKey, { reqHash, status: out.status, json: JSON.stringify(out.body), expiresAt: nowSec + 86400 });
+    }
+    return out;
+  }
+
   const handleRequest = async function ({ method, pathname, query = {}, body = null, headers = {}, origin = '', nowSec = Math.floor(Date.now() / 1000) }) {
     const auth = createRequestAuth({ env, headers, walletSessions, nowSec });
     async function walletAccount(claimedWallet = null) {
@@ -348,40 +488,62 @@ export function createApiRouter({
       return err('ORIGIN_FORBIDDEN', 'request origin is not allowed', 403);
     }
     try {
+    const resolveUpcomingWarmupRoundId = () => {
+      const ps = stateStore?.getProtocolState?.() || null;
+      const curId = Number(ps?.currentRoundId || 0);
+      if (!Number.isInteger(curId) || curId <= 0) return 1;
+      return curId + 1;
+    };
+    const buildWarmupInviteLink = async (roundId, wallet) => ogWebEntry(
+      'warmup', String(roundId), await walletSessions.referralCode(wallet, wallet.network, nowSec), env,
+    );
+    const routeCtx = {
+      method, pathname, query, body, headers, origin, nowSec, browserOrigin,
+      env, stateStore, promoEngine, presaleEngine, socialStore, predictionEngine,
+      progressionEngine, chestEngine, questCardEngine, budgetLedger, v17RewardEngine,
+      userReader, identityStore, walletSessions, auditLog, healthChecker,
+      runnerHeartbeatReader, candleWriter, publicKeyResolver, walletStateResolver,
+      telegramGroupVerifier, broadcaster, auth, walletAccount, resolveReferrer,
+      resolveUpcomingWarmupRoundId, buildWarmupInviteLink, ok, err, pilotAllows,
+      pilotDenied, safeDecodeParam, authorizeAdmin, sanitizePublicErrorMessage,
+      sanitizeTeamView, sanitizePublicChest, runWithIdempotency,
+      checkRunnerHeartbeatGate, resolveRequestedChestSku, extractAdminToken,
+      timingSafeEqualStr, extractHeader,
+    };
       if (method === 'GET' && pathname === '/api/health') {
         if (typeof healthChecker === 'function') {
           const checks = await healthChecker({ nowSec });
           const healthy = checks?.ok !== false;
-          const isAdmin = Boolean(env.A9_ADMIN_TOKEN) && timingSafeEqualStr(extractAdminToken(headers), env.A9_ADMIN_TOKEN);
-          const safeChecks = isAdmin
-            ? checks
-            : {
-                ok: healthy,
-                db: checks?.db ? { bound: Boolean(checks.db.bound), ok: Boolean(checks.db.ok) } : undefined,
-                cacheAgeSec: checks?.cacheAgeSec ?? null,
-                runnerHeartbeats: Array.isArray(checks?.runnerHeartbeats)
-                  ? checks.runnerHeartbeats.map((r) => ({
-                      runnerId: r.runnerId,
-                      role: r.role,
-                      network: r.network,
-                      lastSeenAt: r.lastSeenAt,
-                      meta: r.meta ? { status: String(r.meta.status || 'ok') } : null,
-                    }))
-                  : [],
-              };
+          // 公共 /api/health 永不按请求头提权暴露内部数据库报错或堆栈细节（运维诊断请走受审计的 /api/admin/health）
+          const safeChecks = {
+            ok: healthy,
+            db: checks?.db ? { bound: Boolean(checks.db.bound), ok: Boolean(checks.db.ok) } : undefined,
+            cacheAgeSec: checks?.cacheAgeSec ?? null,
+            runnerHeartbeats: Array.isArray(checks?.runnerHeartbeats)
+              ? checks.runnerHeartbeats.map((r) => ({
+                  runnerId: r.runnerId,
+                  role: r.role,
+                  network: r.network,
+                  lastSeenAt: r.lastSeenAt,
+                  meta: r.meta ? { status: String(r.meta.status || 'ok') } : null,
+                }))
+              : [],
+          };
           return ok(
             {
               service: 'a9mini-v15-worker',
               status: healthy ? 'ok' : 'degraded',
-              version: '17.0.0',
+              version: '17.3.0',
               checks: safeChecks,
             },
             healthy ? 200 : 503,
           );
         }
-        return ok({ service: 'a9mini-v15-worker', status: 'ok', version: '17.0.0' });
+        return ok({ service: 'a9mini-v15-worker', status: 'ok', version: '17.3.0' });
       }
 
+      const adminHealthOrRoute = (method === 'GET' && pathname === '/api/admin/health') ? await handleAdminRoutes(routeCtx) : null;
+      if (adminHealthOrRoute) return adminHealthOrRoute;
       if (method === 'GET' && pathname === '/api/config') {
         const ps = stateStore.getProtocolState();
         const base = buildV15ConfigPayload(env, ps);
@@ -503,6 +665,16 @@ export function createApiRouter({
         const providedSecret = extractHeader(headers, 'x-telegram-bot-api-secret-token');
         if (!timingSafeEqualStr(providedSecret, expectedSecret)) {
           return err('UNAUTHORIZED', 'invalid telegram webhook secret token', 401);
+        }
+
+        if (body?.update_id !== undefined && body?.update_id !== null) {
+          const dedup = await claimWebhookUpdateOnce(body.update_id, nowSec);
+          if (dedup.invalid) {
+            return err('BAD_REQUEST', 'invalid telegram webhook update_id', 400);
+          }
+          if (!dedup.accepted) {
+            return ok({ handled: false, ignored: true, duplicate: true, updateId: Number(body.update_id) });
+          }
         }
 
         const msg = body?.message || body?.edited_message || null;
@@ -794,7 +966,7 @@ export function createApiRouter({
       // On-chain data is public. Private balances and team information require the matching wallet session.
       const userMatch = method === 'GET' && pathname.match(/^\/api\/user\/(.+)$/);
       if (userMatch) {
-        const wallet = decodeURIComponent(userMatch[1]);
+        const wallet = safeDecodeParam(userMatch[1], 'wallet');
         const envName = String(env.A9_ENVIRONMENT || '').trim().toLowerCase();
         const netName = String(env.A9_NETWORK || '').trim().toLowerCase();
         const strictWalletCheck =
@@ -881,1031 +1053,12 @@ export function createApiRouter({
         });
       }
 
-      // Promo hot-wallet retired: enforce auth first, then return 410 PROMO_A9_RETIRED (keep read-only balance/claim queries below)
-      if (method === 'POST' && pathname === '/api/promo/intent') {
-        await walletAccount(body?.walletAddress || null);
-        return err('PROMO_A9_RETIRED', '推广奖励已升级为冲关卡，发放后可在金库查看', 410);
-      }
-
-      const claimMatch = method === 'GET' && pathname.match(/^\/api\/promo\/claim\/([a-f0-9]+)$/i);
-      if (claimMatch) {
-        if (!promoEngine) return err('PROMO_DISABLED', 'promo hot wallet not configured', 503);
-        const { binding } = await walletAccount();
-        const c = await promoEngine.getClaim(claimMatch[1].toLowerCase());
-        if (!c || addressKey(c.walletAddress) !== binding.walletKey) return err('NOT_FOUND', 'claim not found', 404);
-        return ok({ ...c, payTo: null, payable: false });
-      }
-
-      const balMatch = method === 'GET' && pathname.match(/^\/api\/promo\/balance\/(.+)$/);
-      if (balMatch) {
-        if (!promoEngine) return err('PROMO_DISABLED', 'promo hot wallet not configured', 503);
-        const { walletAddress } = await walletAccount(decodeURIComponent(balMatch[1]));
-        return ok(await promoEngine.getBalance(walletAddress));
-      }
-
-      // Presale hot-wallet (A9 fixed-rate exchange; real entry stays closed in the UI)
-      const pqMatch = method === 'GET' && pathname.match(/^\/api\/presale\/quota\/(.+)$/);
-      if (pqMatch) {
-        if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
-        const { walletAddress } = await walletAccount(decodeURIComponent(pqMatch[1]));
-        return ok(await presaleEngine.getQuota(walletAddress, nowSec));
-      }
-
-      if (method === 'POST' && pathname === '/api/presale/intent') {
-        if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        if (!pilotAllows(env, identity.accountId)) return pilotDenied();
-        const skuId = body?.skuId ? String(body.skuId).trim() : null;
-        const openMode = body?.openMode ? String(body.openMode).trim().toUpperCase() : undefined;
-        const amount = body?.tonAmount ?? body?.gramAmount;
-        if (!skuId && (amount === undefined || amount === null || amount === '')) {
-          return err('SKU_REQUIRED', 'skuId is required; only the 6 valid Chest Mall SKUs are accepted', 400);
-        }
-        const idempotencyKey = extractHeader(headers, 'x-idempotency-key') || null;
-        const ref = await resolveReferrer(body?.referrerId, identity.network);
-        const previousRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
-        const requestedRef = socialStore ? (previousRef || ref) : null;
-        const existing = await presaleEngine.getIdempotentOrder(walletAddress, { idempotencyKey, skuId, amount, openMode, referrerId: requestedRef });
-        if (existing) return ok(existing);
-        let inventorySnapshot = null;
-        if (presaleEngine.open) {
-          const matchedSku = resolveRequestedChestSku(skuId, amount);
-          const reqA9Raw = matchedSku
-            ? BigInt(matchedSku.baseA9Raw) + BigInt(matchedSku.maxBoostA9Raw || '0')
-            : BigInt(env.A9_PRESALE_MIN_A9_RAW || '2500000000000');
-          const minGramNano = BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000');
-          const hb = await checkRunnerHeartbeatGate(['presale', 'payout_daemon', 'daemon'], env, runnerHeartbeatReader, nowSec, {
-            flow: 'presale',
-            requiredA9Raw: reqA9Raw,
-            minGramNano,
-          });
-          if (!hb.ok) return err(hb.code || 'PAYOUT_RUNNER_OFFLINE', `出账签名进程离线或热钱包库存不足：${hb.reason}`, 503);
-          if (hb.inventory && hb.inventory.presale && Number(hb.inventory.presale.fetchedAt || 0) > 0) {
-            inventorySnapshot = hb.inventory;
-          }
-        }
-        if (socialStore && ref) await socialStore.bindReferral(walletAddress, ref, nowSec);
-        const effectiveRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
-        return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, inventorySnapshot, idempotencyKey }));
-      }
-
-      const poMatch = method === 'GET' && pathname.match(/^\/api\/presale\/orders\/(.+)$/);
-      if (poMatch) {
-        if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
-        const { walletAddress } = await walletAccount(decodeURIComponent(poMatch[1]));
-        return ok(await presaleEngine.listOrders(walletAddress));
-      }
-
-      // Warm-up v2: Pre-Round Reservations, Intent Tiers & Viral Warm-Up Chests (zero contract changes)
-      const resolveUpcomingWarmupRoundId = () => {
-        const ps = stateStore?.getProtocolState?.() || null;
-        const curId = Number(ps?.currentRoundId || 0);
-        if (!Number.isInteger(curId) || curId <= 0) return 1;
-        return curId + 1;
-      };
-      const buildWarmupInviteLink = async (roundId, wallet) => ogWebEntry(
-        'warmup', String(roundId), await walletSessions.referralCode(wallet, wallet.network, nowSec),
-      );
-
-      if (method === 'GET' && pathname === '/api/warmup/current') {
-        if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
-        const ps = stateStore?.getProtocolState?.() || null;
-        const currentOnchainRoundId = Number(ps?.currentRoundId || 0);
-        const requestedRoundId = query.roundId ? Number(query.roundId) : resolveUpcomingWarmupRoundId();
-        if (!Number.isInteger(requestedRoundId) || requestedRoundId < 1) {
-          return err('BAD_REQUEST', 'roundId must be a positive integer', 400);
-        }
-        const config = typeof socialStore.getWarmupRoundConfig === 'function'
-          ? await socialStore.getWarmupRoundConfig(requestedRoundId)
-          : { roundId: requestedRoundId, status: 'OPEN', plannedOpenAt: null, targetUsers: 500 };
-        const stats = typeof socialStore.getWarmupRoundStats === 'function'
-          ? await socialStore.getWarmupRoundStats(requestedRoundId)
-          : { roundId: requestedRoundId, totalRegistered: 0, walletBoundCount: 0, activeWalletCount: 0, remindEnabledCount: 0 };
-
-        let myReservation = null;
-        let myWarmupChest = null;
-        let inviteDeepLink = null;
-        try {
-          const id = await auth.wallet();
-          if (typeof socialStore.getWarmupReservation === 'function') {
-            myReservation = await socialStore.getWarmupReservation(requestedRoundId, id.accountId);
-          }
-          if (chestEngine && typeof chestEngine.getWarmupRoundChest === 'function') {
-            myWarmupChest = await chestEngine.getWarmupRoundChest(id.accountId, requestedRoundId);
-          }
-          inviteDeepLink = await buildWarmupInviteLink(requestedRoundId, id);
-        } catch (_) {
-          // 匿名浏览仍可查看公开预约人数与目标进度
-        }
-        const minInvites = Number(config.chestMinInvites);
-        const maxInvites = Number(config.chestMaxInvites);
-        const questCardTiers = Number.isInteger(minInvites) && Number.isInteger(maxInvites)
-          && minInvites > 0 && maxInvites >= minInvites && maxInvites <= 20
-          ? Array.from({ length: maxInvites - minInvites + 1 }, (_, index) => {
-              const invites = minInvites + index;
-              return { invites, cards: computeWarmupChestCards(invites, config) };
-            })
-          : [];
-        return ok({
-          roundId: requestedRoundId,
-          currentOnchainRoundId,
-          open: config.status === 'OPEN',
-          config: questCardEngine ? { ...config, questCardTiers } : config,
-          stats,
-          myReservation,
-          myWarmupChest,
-          inviteDeepLink,
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/warmup/register') {
-        if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
-        const id = await auth.wallet();
-        const targetRoundId = body?.roundId ? Number(body.roundId) : resolveUpcomingWarmupRoundId();
-        if (!Number.isInteger(targetRoundId) || targetRoundId < 1) {
-          return err('BAD_REQUEST', 'roundId must be a positive integer', 400);
-        }
-        const binding = id;
-        const boundWallet = binding?.walletAddress || null;
-        let walletActive = false;
-        if (boundWallet && walletStateResolver) {
-          try {
-            const ws = await walletStateResolver(boundWallet);
-            walletActive = ws?.state === 'active';
-          } catch (_) {
-            walletActive = false;
-          }
-        }
-        const result = await socialStore.reserveWarmup(
-          {
-            roundId: targetRoundId,
-            tgUserId: id.accountId,
-            walletAddress: boundWallet,
-            walletActive,
-            referrerId: await resolveReferrer(body?.referrerId, id.network),
-            intentTier: body?.intentTier,
-            remindEnabled: body?.remindEnabled,
-          },
-          nowSec,
-        );
-        const roundCfg = typeof socialStore.getWarmupRoundConfig === 'function'
-          ? await socialStore.getWarmupRoundConfig(targetRoundId)
-          : {};
-        const chestCfg = {
-          baseA9Raw: roundCfg.chestBaseA9Raw,
-          stepA9Raw: roundCfg.chestStepA9Raw,
-          minInvites: roundCfg.chestMinInvites,
-          maxInvites: roundCfg.chestMaxInvites,
-        };
-        let warmupChest = null;
-        let starterGranted = false;
-        if (chestEngine) {
-          if (typeof chestEngine.ensureWarmupRoundChest === 'function') {
-            const wc = await chestEngine.ensureWarmupRoundChest(
-              {
-                userId: id.accountId,
-                roundId: targetRoundId,
-                walletAddress: boundWallet,
-                validInvites: result.reservation.validInvites,
-                config: chestCfg,
-              },
-              nowSec,
-            );
-            warmupChest = wc?.chest || null;
-          }
-          if (typeof chestEngine.claimStarterBronzeChests === 'function') {
-            const st = await chestEngine.claimStarterBronzeChests(
-              { userId: id.accountId, walletAddress: boundWallet },
-              nowSec,
-            );
-            starterGranted = Boolean(st?.created);
-          }
-          if (result.referrerUpdated && typeof chestEngine.syncWarmupChestProgress === 'function') {
-            await chestEngine.syncWarmupChestProgress(
-              {
-                userId: result.referrerUpdated.tgUserId,
-                roundId: targetRoundId,
-                validInvites: result.referrerUpdated.validInvites,
-                config: chestCfg,
-              },
-              nowSec,
-            );
-          }
-        }
-        const stats = typeof socialStore.getWarmupRoundStats === 'function'
-          ? await socialStore.getWarmupRoundStats(targetRoundId)
-          : null;
-        return ok({
-          roundId: targetRoundId,
-          reservation: result.reservation,
-          stats,
-          warmupChest,
-          starterGranted,
-          inviteDeepLink: await buildWarmupInviteLink(targetRoundId, id),
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/warmup/cancel') {
-        if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
-        const id = await auth.wallet();
-        const targetRoundId = body?.roundId ? Number(body.roundId) : resolveUpcomingWarmupRoundId();
-        const resCancel = await socialStore.cancelWarmupReservation({ roundId: targetRoundId, tgUserId: id.accountId }, nowSec);
-        if (resCancel?.referrerUpdated && chestEngine && typeof chestEngine.syncWarmupChestProgress === 'function') {
-          const cfg = typeof socialStore.getWarmupRoundConfig === 'function'
-            ? await socialStore.getWarmupRoundConfig(targetRoundId)
-            : {};
-          await chestEngine.syncWarmupChestProgress(
-            {
-              userId: resCancel.referrerUpdated.tgUserId,
-              roundId: targetRoundId,
-              validInvites: resCancel.referrerUpdated.validInvites,
-              config: {
-                baseA9Raw: cfg.chestBaseA9Raw,
-                stepA9Raw: cfg.chestStepA9Raw,
-                minInvites: cfg.chestMinInvites,
-                maxInvites: cfg.chestMaxInvites,
-              },
-            },
-            nowSec,
-          );
-        }
-        const stats = typeof socialStore.getWarmupRoundStats === 'function'
-          ? await socialStore.getWarmupRoundStats(targetRoundId)
-          : null;
-        return ok({ roundId: targetRoundId, reservation: resCancel, stats });
-      }
-
-      if (method === 'GET' && pathname === '/api/warmup/leaderboard') {
-        if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
-        const roundId = Number(query.roundId || resolveUpcomingWarmupRoundId());
-        // 步骤 2 口径对齐：移除旧版 WARMUP_TIERS（单轮 800 万 A9）兜底回退，仅返回 v2 预约邀请榜
-        if (typeof socialStore.getWarmupLeaderboardV2 === 'function') {
-          return ok(await socialStore.getWarmupLeaderboardV2(roundId, 50));
-        }
-        return ok([]);
-      }
-
-      if (method === 'POST' && pathname === '/api/team/bind-tg') {
-        if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
-        const { walletAddress } = await walletAccount(body?.captainWallet || null);
-        // 仅提交群名时始终进入 verifying 待核验状态，必须经 /api/team/verify-tg 核验机器人入群与管理员权限后才转为 bound
-        return ok(await socialStore.createOrBindTeamGroup({
-          teamId: body?.teamId, name: body?.name, captainWallet: walletAddress, tgGroupHandle: body?.tgGroupHandle, tgChatId: body?.tgChatId ?? null,
-        }, nowSec));
-      }
-
-      if (method === 'POST' && pathname === '/api/team/verify-tg') {
-        if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
-        const { identity, binding, walletAddress } = await walletAccount(body?.captainWallet || null);
-        const verifier = telegramGroupVerifier || createTelegramBotGroupVerifier(env.A9_BOT_TOKEN);
-        const team = await socialStore.verifyTeamGroupBinding(
-          {
-            teamId: body?.teamId,
-            captainWallet: walletAddress,
-            telegramUserId: await identityStore.getTelegramUserIdByWallet(walletAddress),
-            telegramVerifier: verifier,
-          },
-          nowSec,
-        );
-        const view = sanitizeTeamView(team, binding.walletKey);
-        if (chestEngine) {
-          if (env.A9_CHEST_OPEN_ENABLED === '1' && !pilotAllows(env, identity.accountId)) {
-            view.captainBonus = { granted: false, reason: 'PILOT_ACCESS_DENIED', amountRaw: '0' };
-          } else if (env.A9_CHEST_OPEN_ENABLED === '1') {
-            view.captainBonus = await chestEngine.grantCaptainFoundingBonus(
-              {
-                teamId: team.teamId,
-                tgChatId: team.tgChatId || null,
-                captainUserId: identity.accountId,
-                captainWallet: walletAddress,
-                tgMemberCount: team.tgMemberCount,
-                teamMemberCount: Number(team.memberCount || 0),
-                predictionEngine,
-                budgetLedger,
-                questCardEngine,
-              },
-              nowSec,
-            );
-          } else {
-            view.captainBonus = { granted: false, reason: 'CHEST_OPEN_DISABLED', amountRaw: '0' };
-          }
-          if (typeof chestEngine.getCaptainFoundingBonusStatus === 'function') {
-            try {
-              const st = await chestEngine.getCaptainFoundingBonusStatus({
-                teamId: team.teamId,
-                captainWallet: team.captainWallet,
-              });
-              view.captainVaultPaid = Boolean(st.paid);
-              view.foundingBonusPaid = Boolean(st.paid);
-              view.captainVaultPaidAt = st.createdAt || null;
-            } catch (_) {}
-          }
-        }
-        return ok(view);
-      }
-
-      if (method === 'POST' && pathname === '/api/referral/attribution') {
-        if (!browserOrigin) return err('ORIGIN_FORBIDDEN', 'request origin is not allowed', 403);
-        if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
-        const wallet = await auth.wallet();
-        const rawStartApp = body?.startapp ?? body?.startParam ?? null;
-        const parsed = rawStartApp ? parseStartAppParam(rawStartApp) : null;
-        if (rawStartApp && !parsed) return err('BAD_STARTAPP', 'invalid startapp deep-link parameter', 400);
-        const ref = String(body?.ref ?? parsed?.referrerId ?? body?.referrerId ?? '').trim();
-        const referrer = await resolveReferrer(ref, wallet.network);
-        if (!referrer && ref) return err('BAD_REFERRAL', 'unknown referral code', 400);
-        const bound = referrer ? await socialStore.bindReferral(wallet.walletKey, referrer, nowSec) : null;
-        const referrerId = await socialStore.getReferrer(wallet.walletKey);
-        const referrerWallet = normalizeTonAddress(referrerId);
-        const code = referrerWallet ? await walletSessions.referralCode({ walletKey: referrerWallet, walletAddress: referrerWallet }, wallet.network, nowSec) : null;
-        return { ...ok({ walletKey: wallet.walletKey, parsed, bound, referrerId }), cookies: code ? [authCookie(REFERRAL_COOKIE, code, 30 * 86400)] : [] };
-      }
-
-      if (method === 'POST' && pathname === '/api/team/join') {
-        if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
-        const { identity, binding, walletAddress } = await walletAccount(body?.walletAddress || null);
-        const team = await socialStore.joinTeam({ teamId: body?.teamId, walletAddress, referrerId: await resolveReferrer(body?.referrerId, identity.network), aliases: [identity.accountId] }, nowSec);
-        return ok(sanitizeTeamView(team, binding.walletKey));
-      }
-
-      // 战队查询访问边界（P0-H）：必须为已验签且绑定该钱包的本人，严禁向匿名或跨用户泄露内部 tgChatId、私人关联与后台绑定状态。
-      const teamMatch = method === 'GET' && pathname.match(/^\/api\/team\/(.+)$/);
-      if (teamMatch) {
-        if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
-        const requestedWallet = decodeURIComponent(teamMatch[1]);
-        const { binding, walletAddress } = await walletAccount(requestedWallet);
-        const team = await socialStore.getTeamByWallet(walletAddress);
-        let captainBonusStatus = null;
-        if (
-          team &&
-          addressKey(team.captainWallet) === binding.walletKey &&
-          chestEngine &&
-          typeof chestEngine.getCaptainFoundingBonusStatus === 'function'
-        ) {
-          try {
-            captainBonusStatus = await chestEngine.getCaptainFoundingBonusStatus({
-              teamId: team.teamId,
-              captainWallet: team.captainWallet,
-            });
-          } catch (_) {
-            captainBonusStatus = null;
-          }
-        }
-        return ok(sanitizeTeamView(team, binding.walletKey, captainBonusStatus));
-      }
-
-      // 24H PASS/BURN prediction (M-3: requires bound active TON wallet; userId = verified Telegram user id).
-      if (method === 'POST' && pathname === '/api/prediction/bet') {
-        if (!predictionEngine) return err('PREDICTION_DISABLED', 'prediction engine not configured', 503);
-        const { identity: id, walletAddress } = await walletAccount(body?.walletAddress || null);
-        if (body?.userId && String(body.userId) !== id.accountId) return err('FORBIDDEN', 'userId does not match the signed-in Telegram user', 403);
-        if (walletStateResolver) {
-          let ws = null;
-          try {
-            ws = await walletStateResolver(walletAddress);
-          } catch (e) {
-            return err('WALLET_STATE_UNAVAILABLE', `无法核验钱包链上状态：${e?.message || 'RPC error'}`, 503);
-          }
-          if (ws?.state !== 'active') {
-            return err('WALLET_NOT_ACTIVE', '预测竞猜需要已激活（active）的 TON 链上钱包', 400);
-          }
-        }
-
-        // 严格依据服务端链上轮次与锁仓截止时间判断预测窗口（防止 12H 冲价明牌后下注）
-        const requestedRoundId = Number(body?.roundId);
-        const ps = stateStore?.getProtocolState?.() || null;
-        if (ps && ps.dataAvailable === false) {
-          return err('CHAIN_STATE_UNAVAILABLE', 'on-chain round state unavailable for prediction betting', 503);
-        }
-        const chainRound = Number.isInteger(requestedRoundId) && requestedRoundId > 0
-          ? stateStore?.getRound?.(requestedRoundId)
-          : null;
-        if (ps?.dataAvailable === true || chainRound) {
-          const currentRoundId = Number(ps?.currentRoundId || 0);
-          if (!Number.isInteger(requestedRoundId) || requestedRoundId <= 0 || (currentRoundId > 0 && requestedRoundId !== currentRoundId)) {
-            return err('ROUND_NOT_OPEN', 'prediction betting is only open for the active on-chain round', 400);
-          }
-          if (!chainRound || !chainRound.round || Number(chainRound.round.status) !== 1) {
-            return err('ROUND_NOT_OPEN', 'target round is not open for prediction betting', 400);
-          }
-          const stakeOpenAt = Number(chainRound.round.stakeOpenAt || 0);
-          const stakeCloseAt = Number(chainRound.round.stakeCloseAt || 0);
-          if (stakeOpenAt > 0 && nowSec < stakeOpenAt) {
-            return err('ROUND_NOT_OPEN', 'prediction betting has not opened yet', 400);
-          }
-          if (stakeCloseAt <= 0 || nowSec >= stakeCloseAt) {
-            return err('BETTING_CLOSED', 'prediction betting closed when staking ended', 400);
-          }
-        }
-
-        const ref = await resolveReferrer(body?.referrerId, id.network);
-        if (socialStore && ref) await socialStore.bindReferral(id.accountId, ref, nowSec);
-        return ok(await predictionEngine.placeBet({
-          roundId: body?.roundId, userId: id.accountId, side: body?.side, guessSlots: body?.guessSlots ?? null, referrerId: ref,
-        }, nowSec));
-      }
-
-      const predStatsMatch = method === 'GET' && pathname.match(/^\/api\/prediction\/round\/(\d+)$/);
-      if (predStatsMatch) {
-        if (!predictionEngine) return err('PREDICTION_DISABLED', 'prediction engine not configured', 503);
-        return ok(await predictionEngine.getRoundStats(Number(predStatsMatch[1])));
-      }
-
-      const predUserMatch = method === 'GET' && pathname.match(/^\/api\/prediction\/user\/(.+)$/);
-      if (predUserMatch) {
-        if (!predictionEngine) return err('PREDICTION_DISABLED', 'prediction engine not configured', 503);
-        const id = await auth.wallet();
-        const requested = decodeURIComponent(predUserMatch[1]);
-        if (requested !== 'me' && requested !== id.accountId) return err('FORBIDDEN', 'cannot read another user\'s prediction record', 403);
-        const roundId = query.roundId ? Number(query.roundId) : stateStore.getProtocolState().currentRoundId;
-        return ok(await predictionEngine.getUserSummary(id.accountId, roundId));
-      }
-
-      if (method === 'POST' && pathname === '/api/prediction/activate') {
-        const { identity } = await walletAccount(body?.walletAddress || null);
-        if (body?.userId && String(body.userId) !== identity.accountId) return err('FORBIDDEN', 'userId does not match the signed-in Telegram user', 403);
-        return err('PROMO_A9_RETIRED', '推广奖励已升级为冲关卡，发放后可在金库查看', 410);
-      }
-
-      // ---------------------------------------------------------------------
-      // Unified Chest Mall & Viral Social Assist Endpoints
-      // ---------------------------------------------------------------------
-      if (method === 'GET' && pathname === '/api/chests/me') {
-        if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
-        const id = await auth.wallet();
-        const binding = id;
-        // 幂等补建该用户已确认（COMPLETED）但因瞬态故障尚未生成的商城膨胀箱
-        if (presaleEngine && typeof presaleEngine.ensureShopBoostChests === 'function' && binding?.walletAddress) {
-          try {
-            await presaleEngine.ensureShopBoostChests(binding.walletAddress, nowSec);
-          } catch (_) {
-            // 补建失败不阻断列表读取，下次查询继续幂等重试
-          }
-        }
-        const lists = await chestEngine.listUserChests(id.accountId);
-        // 合并已成交商城订单（含 INSTANT 直接开箱与 BOOST 膨胀箱，按 orderId 去重），确保 5 种宝箱持有统计口径一致
-        let completedShopOrders = [];
-        if (presaleEngine && binding?.walletAddress && typeof presaleEngine.listOrders === 'function') {
-          try {
-            const orders = await presaleEngine.listOrders(binding.walletAddress);
-            completedShopOrders = (Array.isArray(orders) ? orders : []).filter((o) => o?.status === 'COMPLETED');
-          } catch (_) {
-            completedShopOrders = [];
-          }
-        }
-        const chestHoldings = summarizeUserChestHoldings({
-          freeChests: lists.freeChests,
-          shopChests: lists.shopChests,
-          completedShopOrders,
-        });
-        return ok({
-          catalog: Object.values(CHEST_MALL_CATALOG),
-          critTiers: PAID_CHEST_CRIT_TIERS,
-          freeTiers: questCardEngine ? FREE_CHEST_CHAIN.map((tier) => ({ ...tier, rewardCards: FREE_CHEST_CARD_REWARDS[tier.tier] })) : FREE_CHEST_CHAIN,
-          ...lists,
-          freeChests: questCardEngine ? lists.freeChests.map((chest) => ({ ...chest, rewardCards: FREE_CHEST_CARD_REWARDS[chest.tier] })) : lists.freeChests,
-          chestHoldings,
-        });
-      }
-
-      if (method === 'POST' && pathname === '/api/chests/starter') {
-        if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
-        const id = await auth.wallet();
-        const binding = id;
-        return ok(
-          await chestEngine.claimStarterBronzeChests(
-            { userId: id.accountId, walletAddress: binding?.walletAddress || null },
-            nowSec,
-          ),
-        );
-      }
-
-      if (method === 'POST' && pathname === '/api/chests/open-all') {
-        if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
-        if (env.A9_CHEST_OPEN_ENABLED !== '1') {
-          return err('CHEST_OPEN_DISABLED', '当前真实模式处于只读验收阶段，宝箱开箱入账暂未开放', 403);
-        }
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        if (!pilotAllows(env, identity.accountId)) return pilotDenied();
-        return ok(
-          await chestEngine.openAllChests(
-            {
-              userId: identity.accountId,
-              walletAddress,
-              tier: body?.tier ? String(body.tier).trim().toLowerCase() : null,
-              promoEngine,
-              budgetLedger,
-            },
-            nowSec,
-          ),
-        );
-      }
-
-      const chestAssistMatch = method === 'POST' && pathname.match(/^\/api\/chests\/([^/]+)\/assist$/);
-      if (chestAssistMatch) {
-        if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
-        const chestId = decodeURIComponent(chestAssistMatch[1]);
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        if (!walletStateResolver) {
-          return err('WALLET_STATE_UNAVAILABLE', '链上钱包状态核验服务未配置', 503);
-        }
-        let walletState;
-        try {
-          walletState = await walletStateResolver(walletAddress);
-        } catch (e) {
-          return err('WALLET_STATE_UNAVAILABLE', `无法核验钱包链上状态：${e?.message || 'RPC error'}`, 503);
-        }
-        // TonCenterClient.fetchWalletAccountState 返回 { state: 'active' | 'uninitialized' | 'frozen', codeBoc }
-        const walletActive = walletState?.state === 'active';
-        const assistRes = await chestEngine.assistChest(
-          {
-            chestId,
-            helperUserId: identity.accountId,
-            helperWalletAddress: walletAddress,
-            walletActive,
-          },
-          nowSec,
-        );
-        if (broadcaster && typeof broadcaster.notifyChestAssistProgress === 'function' && assistRes?.chest) {
-          try {
-            await broadcaster.notifyChestAssistProgress({ chest: assistRes.chest, paidBoost: false, addedAssists: 1, nowSec });
-          } catch (_) {
-            // 提醒推送失败不影响助力成功返回
-          }
-        }
-        return ok(assistRes);
-      }
-
-      const chestOpenMatch = method === 'POST' && pathname.match(/^\/api\/chests\/([^/]+)\/open$/);
-      if (chestOpenMatch) {
-        if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
-        // 独立开箱入账门禁：必须显式设置 A9_CHEST_OPEN_ENABLED=1（与 A9_PRESALE_OPEN 购箱开关完全解耦）
-        if (env.A9_CHEST_OPEN_ENABLED !== '1') {
-          return err('CHEST_OPEN_DISABLED', '当前真实模式处于只读验收阶段，宝箱开箱入账暂未开放', 403);
-        }
-        const chestId = decodeURIComponent(chestOpenMatch[1]);
-        const tgId = await auth.wallet();
-        if (!pilotAllows(env, tgId.accountId)) return pilotDenied();
-        const targetChest = typeof chestEngine.getChest === 'function' ? await chestEngine.getChest(chestId) : null;
-        if (targetChest && targetChest.source === 'WARMUP_ROUND') {
-          const binding = tgId;
-          const warmupConfig = (socialStore && typeof socialStore.getWarmupRoundConfig === 'function' && targetChest.roundId)
-            ? await socialStore.getWarmupRoundConfig(targetChest.roundId).catch(() => null)
-            : null;
-          return ok(
-            await chestEngine.openChest(
-              {
-                chestId,
-                userId: tgId.accountId,
-                walletAddress: binding?.walletAddress || null,
-                promoEngine,
-                predictionEngine,
-                budgetLedger,
-                questCardEngine,
-                warmupConfig,
-              },
-              nowSec,
-            ),
-          );
-        }
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        let teamVolumeNano = 0n;
-        let teamTgMemberCount = 0;
-        if (socialStore && presaleEngine) {
-          const selfKey = addressKey(walletAddress);
-          const wallets = new Set([walletAddress]);
-          const directRefKeys = new Set([selfKey]);
-          const minCreatedAtByWallet = new Map();
-          if (typeof socialStore.listDirectReferees === 'function') {
-            const refs = await socialStore.listDirectReferees([identity.accountId, walletAddress]);
-            for (const r of refs) {
-              wallets.add(r);
-              directRefKeys.add(addressKey(r));
-              if (/^\d{1,20}$/.test(String(r)) && identityStore) {
-                const refWallet = typeof identityStore.getCurrentWalletAddress === 'function'
-                  ? await identityStore.getCurrentWalletAddress(String(r))
-                  : (await identityStore.getBinding?.(String(r), nowSec))?.walletAddress;
-                if (refWallet) {
-                  wallets.add(refWallet);
-                  directRefKeys.add(addressKey(refWallet));
-                }
-              }
-            }
-          }
-          // M-1: 严格隔离免费箱战队业绩归属——仅队长可计入战队 TG 群人数与成员入队后成交额；普通成员仅计本人与直推
-          const myTeam = await socialStore.getTeamByWallet(walletAddress);
-          const isCaptain = Boolean(myTeam && addressKey(myTeam.captainWallet) === selfKey);
-          if (isCaptain) {
-            if (myTeam.bindStatus === 'bound') teamTgMemberCount = Number(myTeam.tgMemberCount || 0);
-            if (typeof socialStore.listTeamMembersWithJoinTime === 'function') {
-              const members = await socialStore.listTeamMembersWithJoinTime(myTeam.teamId);
-              for (const m of members) {
-                if (!m?.walletAddress) continue;
-                wallets.add(m.walletAddress);
-                const mk = addressKey(m.walletAddress);
-                if (!directRefKeys.has(mk)) {
-                  minCreatedAtByWallet.set(mk, Number(m.joinedAt || 0));
-                }
-              }
-            } else if (typeof socialStore.listTeamMemberWallets === 'function') {
-              const members = await socialStore.listTeamMemberWallets(myTeam.teamId);
-              for (const m of members) wallets.add(m);
-            }
-          }
-          if (typeof presaleEngine.sumCompletedVolumeNano === 'function') {
-            teamVolumeNano = await presaleEngine.sumCompletedVolumeNano([...wallets], { minCreatedAtByWallet });
-          }
-        }
-        return ok(
-          await chestEngine.openChest(
-            {
-              chestId,
-              userId: identity.accountId,
-              walletAddress,
-              teamVolumeNano,
-              teamTgMemberCount,
-              promoEngine,
-              predictionEngine,
-              budgetLedger,
-              questCardEngine,
-            },
-            nowSec,
-          ),
-        );
-      }
-
-      if (method === 'GET' && pathname === '/api/chests/crit-feed') {
-        if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
-        const list = typeof chestEngine.listRecentCritFeed === 'function'
-          ? await chestEngine.listRecentCritFeed({ limit: Number(query.limit) || 12 })
-          : [];
-        return ok({ items: list });
-      }
-
-      const chestGetMatch = method === 'GET' && pathname.match(/^\/api\/chests\/([^/]+)$/);
-      if (chestGetMatch) {
-        if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
-        const chest = await chestEngine.getChest(decodeURIComponent(chestGetMatch[1]));
-        if (!chest) return err('CHEST_NOT_FOUND', 'chest not found', 404);
-        return ok(sanitizePublicChest(chest));
-      }
-
-      // Phase 3: Handbook Stamp & Non-Financial Progression (strictly tied to verified Telegram user)
-      const progUserMatch = method === 'GET' && pathname.match(/^\/api\/progression\/(?:user\/)?(.+)$/);
-      if (progUserMatch) {
-        if (!progressionEngine) return err('PROGRESSION_DISABLED', 'progression engine not configured', 503);
-        const id = await auth.wallet();
-        const requested = decodeURIComponent(progUserMatch[1]);
-        if (requested !== 'me' && requested !== id.accountId) {
-          return err('FORBIDDEN', 'cannot read another user\'s progression record', 403);
-        }
-        const roundId = query.roundId ? Number(query.roundId) : (stateStore.getProtocolState().currentRoundId || 1);
-        let hasPredictionBet = false;
-        if (predictionEngine && roundId) {
-          const predSummary = await predictionEngine.getUserSummary(id.accountId, roundId);
-          hasPredictionBet = Boolean(predSummary?.currentBet);
-        }
-        return ok(await progressionEngine.getUserSummary(id.accountId, nowSec, { hasPredictionBet }));
-      }
-
-      if (method === 'POST' && pathname === '/api/progression/claim') {
-        if (!progressionEngine) return err('PROGRESSION_DISABLED', 'progression engine not configured', 503);
-        const id = await auth.wallet();
-        if (body?.userId && String(body.userId) !== id.accountId) {
-          return err('FORBIDDEN', 'userId does not match the signed-in Telegram user', 403);
-        }
-        const roundId = body?.roundId ? Number(body.roundId) : (stateStore.getProtocolState().currentRoundId || 1);
-        let hasPredictionBet = false;
-        if (predictionEngine && roundId) {
-          const predSummary = await predictionEngine.getUserSummary(id.accountId, roundId);
-          hasPredictionBet = Boolean(predSummary?.currentBet);
-        }
-        return ok(
-          await progressionEngine.claimTask(
-            {
-              userId: id.accountId,
-              taskKey: body?.taskKey,
-              hasPredictionBet,
-            },
-            nowSec,
-          ),
-        );
-      }
-
-      // ---------------------------------------------------------------------
-      // v17.0: 8% Pass-Round Stake Referral Credits & Per-Round Equal Airdrop Draws
-      // ---------------------------------------------------------------------
-      if (method === 'GET' && pathname === '/api/v17/stake-referral/me') {
-        if (!v17RewardEngine) return err('V17_REWARD_DISABLED', 'v17 reward engine not configured', 503);
-        const id = await auth.wallet();
-        const binding = id;
-        if (!binding?.walletAddress) {
-          return ok({
-            bound: false,
-            walletAddress: null,
-            totalCommissionRaw: '0',
-            creditedRaw: '0',
-            pendingRaw: '0',
-            count: 0,
-            items: [],
-          });
-        }
-        const limit = query.limit ? Number(query.limit) : 50;
-        const data = await v17RewardEngine.getUserStakeReferrals(binding.walletAddress, { limit });
-        return ok({ bound: true, ...data });
-      }
-
-      if (method === 'GET' && pathname === '/api/v17/airdrop/draws') {
-        if (!v17RewardEngine) return err('V17_REWARD_DISABLED', 'v17 reward engine not configured', 503);
-        const roundId = query.roundId !== undefined && query.roundId !== '' ? Number(query.roundId) : null;
-        if (roundId !== null && (!Number.isInteger(roundId) || roundId < 1)) {
-          return err('BAD_REQUEST', 'roundId must be a positive integer', 400);
-        }
-        const limit = query.limit ? Number(query.limit) : 20;
-        return ok(await v17RewardEngine.listAirdropDraws({ roundId, limit, budgetLedger }));
-      }
-
-      if (method === 'POST' && pathname === '/api/admin/sessions/revoke') {
-        // 管理端吊销某钱包的全部会话。沿用既有 admin token 鉴权；普通用户会话无法调用。
-        const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
-        const providedToken = extractAdminToken(headers);
-        const adminClientIp = clientIpFromHeaders(headers);
-        const auditAdmin = (statusCode, detail) => auditLog.record({
-          action: 'admin.sessions.revoke', path: pathname, method, statusCode,
-          actorHint: 'admin', clientIp: adminClientIp, createdAt: nowSec, detail,
-        });
-        if (!timingSafeEqualStr(providedToken, expectedToken)) {
-          await auditAdmin(401, { code: 'UNAUTHORIZED', reason: 'admin token rejected' });
-          return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
-        }
-        const targetWallet = normalizeTonAddress(body?.walletAddress || body?.walletKey || null);
-        if (!targetWallet) {
-          await auditAdmin(400, { code: 'BAD_WALLET', reason: 'wallet address required' });
-          return err('BAD_REQUEST', 'a valid TON walletAddress is required', 400);
-        }
-        const adminNetwork = expectedChainId(env);
-        if (!adminNetwork) {
-          await auditAdmin(503, { code: 'AUTH_NETWORK_NOT_CONFIGURED' });
-          return err('AUTH_NETWORK_NOT_CONFIGURED', 'wallet proof network is not configured', 503);
-        }
-        if (body?.network) {
-          const requested = String(body.network).trim().toLowerCase();
-          const requestedChain = expectedChainId({ A9_NETWORK: requested }) || (/^-\d+$/.test(requested) ? requested : null);
-          if (requestedChain !== adminNetwork) {
-            await auditAdmin(409, { code: 'NETWORK_MISMATCH', network: requested });
-            return err('NETWORK_MISMATCH', 'requested network does not match this deployment', 409);
-          }
-        }
-        const revoked = await walletSessions.revokeAll(targetWallet, adminNetwork, nowSec);
-        const audit = await auditAdmin(200, { walletKey: targetWallet, network: adminNetwork, revokedCount: revoked, target: 'wallet' });
-        return ok({ walletKey: targetWallet, network: adminNetwork, revoked, audit: audit.ok ? 'recorded' : audit.code });
-      }
-
-      if (method === 'POST' && pathname === '/api/admin/v17/stake-referral/settle') {
-        const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
-        const providedToken = extractAdminToken(headers);
-        if (!timingSafeEqualStr(providedToken, expectedToken)) {
-          return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
-        }
-        // Mainnet / production must not credit admin-supplied reward amounts before the
-        // chain-finality/allocation verifier is implemented and independently accepted.
-        // No URL/config toggle can bypass this temporary fail-closed guard.
-        const settleNet = String(env.A9_NETWORK || '').trim().toLowerCase();
-        const settleEnv = String(env.A9_ENVIRONMENT || '').trim().toLowerCase();
-        if (settleNet === 'mainnet' || settleEnv === 'production') {
-          return err('V17_CHAIN_SETTLEMENT_UNAVAILABLE', 'Mainnet reward settlement requires verified chain finality and allocation evidence', 503);
-        }
-        if (!v17RewardEngine) return err('V17_REWARD_DISABLED', 'v17 reward engine not configured', 503);
-        if (!questCardEngine && !promoEngine) return err('PROMO_DISABLED', 'quest card / promo engine not configured', 503);
-        const roundId = Number(body?.roundId);
-        if (!Number.isInteger(roundId) || roundId < 1) {
-          return err('BAD_REQUEST', 'roundId (>=1) is required', 400);
-        }
-        if (Array.isArray(body?.entries)) {
-          const results = [];
-          for (const entry of body.entries) {
-            results.push(
-              await v17RewardEngine.settleStakeReferral(
-                {
-                  roundId,
-                  referrerWallet: entry?.referrerWallet,
-                  refereeWallet: entry?.refereeWallet,
-                  refereeRewardRaw: entry?.refereeRewardRaw,
-                  stakeRaw: entry?.stakeRaw ?? entry?.refereeStakeRaw ?? null,
-                  promoEngine,
-                  budgetLedger,
-                  questCardEngine,
-                  identityStore,
-                },
-                nowSec,
-              ),
-            );
-          }
-          return ok({ roundId, count: results.length, results });
-        }
-        return ok(
-          await v17RewardEngine.settleStakeReferral(
-            {
-              roundId,
-              referrerWallet: body?.referrerWallet,
-              refereeWallet: body?.refereeWallet,
-              refereeRewardRaw: body?.refereeRewardRaw,
-              stakeRaw: body?.stakeRaw ?? body?.refereeStakeRaw ?? null,
-              promoEngine,
-              budgetLedger,
-              questCardEngine,
-              identityStore,
-            },
-            nowSec,
-          ),
-        );
-      }
-
-      if (method === 'POST' && pathname === '/api/admin/v17/airdrop/draw') {
-        const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
-        const providedToken = extractAdminToken(headers);
-        if (!timingSafeEqualStr(providedToken, expectedToken)) {
-          return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
-        }
-        const drawNet = String(env.A9_NETWORK || '').trim().toLowerCase();
-        const drawEnv = String(env.A9_ENVIRONMENT || '').trim().toLowerCase();
-        if (drawNet === 'mainnet' || drawEnv === 'production') {
-          return err('V17_CHAIN_SETTLEMENT_UNAVAILABLE', 'Mainnet airdrop requires verified chain finality and participant/seed evidence', 503);
-        }
-        if (!v17RewardEngine) return err('V17_REWARD_DISABLED', 'v17 reward engine not configured', 503);
-        if (!questCardEngine && !promoEngine) return err('PROMO_DISABLED', 'quest card / promo engine not configured', 503);
-        return ok(
-          await v17RewardEngine.drawRoundAirdrop(
-            {
-              roundId: body?.roundId,
-              participants: body?.participants,
-              seedHash: body?.seedHash,
-              prizeRaw: body?.prizeRaw,
-              isJackpot: Boolean(body?.isJackpot),
-              airdropTier: body?.airdropTier || 'normal',
-              promoEngine,
-              budgetLedger,
-              questCardEngine,
-              identityStore,
-            },
-            nowSec,
-          ),
-        );
-      }
-
-      // Admin: anomalous inbound transfers (no valid order / wrong sender / amount mismatch ...)
-      if (pathname === '/api/admin/presale/anomalies' || pathname.startsWith('/api/admin/presale/anomalies/')) {
-        const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
-        const providedToken = extractAdminToken(headers);
-        if (!timingSafeEqualStr(providedToken, expectedToken)) {
-          return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
-        }
-        if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
-        if (method === 'GET' && pathname === '/api/admin/presale/anomalies') {
-          const list = await presaleEngine.listAnomalies(query.status || 'OPEN');
-          return ok(list);
-        }
-        const m = method === 'POST' && pathname.match(/^\/api\/admin\/presale\/anomalies\/([^/]+)\/resolve$/);
-        if (m) {
-          return ok(await presaleEngine.resolveAnomaly(decodeURIComponent(m[1]), {
-            decision: body?.decision, faultParty: body?.faultParty, operator: body?.operator, note: body?.note,
-          }, nowSec));
-        }
-        return err('NOT_FOUND', 'route not found', 404);
-      }
-
-      // Admin endpoint for ops/Cron to settle a prediction round explicitly
-      if (method === 'POST' && pathname === '/api/admin/prediction/settle') {
-        const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
-        const providedToken = extractAdminToken(headers);
-        if (!timingSafeEqualStr(providedToken, expectedToken)) {
-          return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
-        }
-        if (!predictionEngine) return err('PREDICTION_DISABLED', 'prediction engine not configured', 503);
-        const roundId = Number(body?.roundId);
-        const actualQualified = Number(body?.actualQualified);
-        if (!Number.isInteger(roundId) || roundId < 1 || typeof body?.passed !== 'boolean' || !Number.isInteger(actualQualified) || actualQualified < 0 || actualQualified > 12) {
-          return err('BAD_REQUEST', 'roundId (>=1), passed (boolean), and actualQualified (0..12) are required', 400);
-        }
-        const chainItem = stateStore?.getRound?.(roundId) || null;
-        const ps = stateStore?.getProtocolState?.() || null;
-        if (chainItem?.round) {
-          const st = Number(chainItem.round.status);
-          if (st !== 2 && st !== 3) {
-            return err('ROUND_NOT_FINALIZED', `round #${roundId} is not finalized on-chain (status=${st})`, 409);
-          }
-          const chainPassed = st === 2;
-          const chainQualified = chainItem.round.qualifiedCandles !== undefined && chainItem.round.qualifiedCandles !== null
-            ? Number(chainItem.round.qualifiedCandles)
-            : actualQualified;
-          if (body.passed !== chainPassed || actualQualified !== chainQualified) {
-            return err('CHAIN_OUTCOME_MISMATCH', `supplied outcome (${body.passed}/${actualQualified}) mismatches finalized chain round (${chainPassed}/${chainQualified})`, 409);
-          }
-        } else if (ps?.dataAvailable === true) {
-          return err('ROUND_NOT_FINALIZED', `round #${roundId} is not available as a finalized on-chain round`, 409);
-        }
-        const poolArg = validateAdminPredictionPoolOverride(body?.poolA9Raw, predictionEngine.defaultPoolA9Raw);
-        return ok(
-          await predictionEngine.settleRoundBets(roundId, body.passed, actualQualified, poolArg, nowSec * 1000, { budgetLedger, questCardEngine }),
-        );
-      }
-
-      // Admin: Pre-Round Warm-Up funnel summary & round schedule config
-      if (pathname === '/api/admin/warmup/summary' || pathname === '/api/admin/warmup/round') {
-        const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
-        const providedToken = extractAdminToken(headers);
-        if (!timingSafeEqualStr(providedToken, expectedToken)) {
-          return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
-        }
-        if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
-        if (method === 'GET' && pathname === '/api/admin/warmup/summary') {
-          const roundId = query.roundId ? Number(query.roundId) : resolveUpcomingWarmupRoundId();
-          if (!Number.isInteger(roundId) || roundId < 1) {
-            return err('BAD_REQUEST', 'roundId must be a positive integer', 400);
-          }
-          const chainRound = stateStore?.getRound?.(roundId) || null;
-          const actualOnchainStakers = chainRound?.round ? Number(chainRound.round.stakeCount || 0) : null;
-          let readyWalletSet = null;
-          if (presaleEngine && typeof presaleEngine.hasCompletedPurchase === 'function') {
-            try {
-              const completed = typeof presaleEngine.repo?.listOrdersByStatus === 'function'
-                ? await presaleEngine.repo.listOrdersByStatus('COMPLETED')
-                : [];
-              readyWalletSet = new Set(completed.map((o) => o.walletKey || addressKey(o.walletAddress)));
-            } catch (_) {
-              readyWalletSet = null;
-            }
-          }
-          return ok(await socialStore.getWarmupAdminSummary(roundId, { readyWalletSet, actualOnchainStakers }));
-        }
-        if (method === 'POST' && pathname === '/api/admin/warmup/round') {
-          const roundId = Number(body?.roundId || resolveUpcomingWarmupRoundId());
-          return ok(await socialStore.upsertWarmupRoundConfig({
-            roundId,
-            status: body?.status,
-            plannedOpenAt: body?.plannedOpenAt,
-            targetUsers: body?.targetUsers,
-            chestBaseA9Raw: body?.chestBaseA9Raw,
-            chestStepA9Raw: body?.chestStepA9Raw,
-            chestMinInvites: body?.chestMinInvites,
-            chestMaxInvites: body?.chestMaxInvites,
-          }, nowSec));
-        }
-        return err('NOT_FOUND', 'route not found', 404);
-      }
-
-      // Admin: Idempotent 1H TWAP candle upsert into round_candles (used by Keeper/Oracle pipeline)
-      const adminCandlesMatch = method === 'POST' && pathname.match(/^\/api\/admin\/rounds\/(\d+)\/candles$/);
-      if (adminCandlesMatch) {
-        const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
-        const providedToken = extractAdminToken(headers);
-        if (!timingSafeEqualStr(providedToken, expectedToken)) {
-          return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
-        }
-        if (typeof candleWriter !== 'function') {
-          return err('CANDLE_WRITER_UNAVAILABLE', 'round candle writer not configured', 503);
-        }
-        const roundId = Number(adminCandlesMatch[1]);
-        if (!Number.isInteger(roundId) || roundId < 1) {
-          return err('BAD_REQUEST', 'roundId must be a positive integer', 400);
-        }
-        const rawCandles = Array.isArray(body?.candles) ? body.candles : null;
-        if (!rawCandles || rawCandles.length < 1 || rawCandles.length > 12) {
-          return err('BAD_REQUEST', 'candles array (1..12 items) is required', 400);
-        }
-        const seenIdx = new Set();
-        const normalized = [];
-        for (const item of rawCandles) {
-          const idx = Number(item?.candleIndex);
-          const pStart = Number(item?.periodStart);
-          const pEnd = Number(item?.periodEnd);
-          const twapStr = String(item?.twapPriceUsdE8 ?? '').trim();
-          const qualRaw = item?.qualified;
-          const qualValid = typeof qualRaw === 'boolean' || qualRaw === 0 || qualRaw === 1;
-          if (
-            !Number.isInteger(idx) || idx < 0 || idx > 11 ||
-            seenIdx.has(idx) ||
-            !Number.isInteger(pStart) || pStart <= 0 ||
-            !Number.isInteger(pEnd) || pEnd <= pStart ||
-            !/^\d+$/.test(twapStr) ||
-            !qualValid
-          ) {
-            return err('BAD_REQUEST', 'invalid candle item (require unique candleIndex 0..11, periodEnd > periodStart > 0, integer twapPriceUsdE8, boolean qualified)', 400);
-          }
-          seenIdx.add(idx);
-          normalized.push({
-            candleIndex: idx,
-            periodStart: pStart,
-            periodEnd: pEnd,
-            twapPriceUsdE8: twapStr,
-            qualified: Boolean(qualRaw),
-          });
-        }
-        normalized.sort((a, b) => a.candleIndex - b.candleIndex);
-        await candleWriter(roundId, normalized, nowSec);
-        return ok({ roundId, upsertedCount: normalized.length, candles: normalized });
-      }
-
+      const chestPresaleRes = await handleChestPresaleRoutes(routeCtx);
+      if (chestPresaleRes) return chestPresaleRes;
+      const socialPredRes = await handleSocialPredictionRoutes(routeCtx);
+      if (socialPredRes) return socialPredRes;
+      const adminRes = await handleAdminRoutes(routeCtx);
+      if (adminRes) return adminRes;
       // Plan 3: Dynamic OG / Story PNG raster image (/c/img/:type/:id.png)
       const ogPngMatch = method === 'GET' && pathname.match(/^\/c\/img\/(round|burn|proof|bet|chest)\/([^/]+)\.png$/);
       if (ogPngMatch) {
@@ -2002,7 +1155,7 @@ export function createApiRouter({
             title,
             description,
             imageUrl: `${imgBase}/c/img/chest/${encodeURIComponent(id)}.png`,
-            tgDeepLink: ogWebEntry(type, id, ref),
+            tgDeepLink: ogWebEntry(type, id, ref, env),
             width: 1200,
             height: 630,
           });
@@ -2025,319 +1178,45 @@ export function createApiRouter({
           title: `A9 Protocol · ${roundLabel} (${type.toUpperCase()})`,
           description,
           imageUrl: `${imgBase}/c/img/${type}/${encodeURIComponent(id)}.png`,
-          tgDeepLink: ogWebEntry(type, id, ref),
+          tgDeepLink: ogWebEntry(type, id, ref, env),
           width: 1200,
           height: 630,
         });
         return { status: 200, contentType: 'text/html; charset=utf-8', rawBody: html };
       }
 
-      // ---------------------------------------------------------------------
-      // Quest Cards (冲关卡 5-Tier Non-Principal Entry Pass) & A9 Secondary Market
-      // ---------------------------------------------------------------------
-      if (method === 'POST' && pathname === '/api/cards/claim-newbie') {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        const id = await auth.wallet();
-        const binding = id;
-        return ok(await questCardEngine.claimNewbieCards({ userId: id.accountId, walletAddress: binding?.walletAddress || null }, nowSec));
-      }
-
-      if (method === 'GET' && pathname === '/api/cards/mine') {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        const id = await auth.wallet();
-        if (browserOrigin && typeof questCardEngine.claimPendingWalletPromoJobs === 'function') {
-          const binding = id;
-          if (binding?.walletAddress) {
-            await questCardEngine.claimPendingWalletPromoJobs({
-              userId: id.accountId,
-              walletAddress: binding.walletAddress,
-              broadcaster,
-              nowSec,
-            }).catch(() => {});
-          }
-        }
-        return ok(await questCardEngine.listUserCards(id.accountId, { status: query.status || null, tier: query.tier || null }));
-      }
-
-      if (pathname === '/api/cards/payment-intents' && method === 'GET') {
-        if (!questCardEngine?.listPaidCardIntents) return err('QUEST_CARDS_DISABLED', '付款单查询不可用', 503);
-        const { accountId } = await auth.wallet();
-        return ok(await questCardEngine.listPaidCardIntents(accountId));
-      }
-
-      if (pathname === '/api/cards/payment-intents' && method === 'POST') {
-        if (!questCardEngine?.createPaidCardIntent || !questCardEngine.requireOnchainVerification || !questCardEngine.onchainTransferVerifier) {
-          return err('QUEST_CARDS_DISABLED', '付款单链上核验未配置', 503);
-        }
-        const kind = body?.kind;
-        if (kind !== 'FUSE' && kind !== 'OFFICIAL_CAP') return err('BAD_REQUEST', '未知的冲关卡付款类型', 400);
-        const gate = kind === 'FUSE' ? 'A9_CARD_FUSE_ENABLED' : 'A9_CARD_OFFICIAL_CAP_ENABLED';
-        if (env[gate] !== '1') return err('CARD_PAYMENT_DISABLED', '当前付款通道暂未开放', 403);
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        if (!pilotAllows(env, identity.accountId)) return pilotDenied();
-        return ok(await questCardEngine.createPaidCardIntent({
-          userId: identity.accountId, walletAddress, kind, tier: body?.tier, cardIds: body?.cardIds,
-        }, nowSec));
-      }
-
-      const paidCardConfirm = method === 'POST' && pathname.match(/^\/api\/cards\/payment-intents\/(qpi_[a-f0-9]+)\/confirm$/);
-      if (paidCardConfirm) {
-        if (!questCardEngine?.confirmPaidCardIntent) return err('QUEST_CARDS_DISABLED', '付款核验不可用', 503);
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        return ok(await questCardEngine.confirmPaidCardIntent({
-          intentId: paidCardConfirm[1], userId: identity.accountId, walletAddress,
-        }, nowSec));
-      }
-
-      if (method === 'POST' && pathname === '/api/cards/fuse') {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        if (env.A9_CARD_FUSE_ENABLED !== '1') return err('CARD_FUSE_DISABLED', '当前冲关卡付费合成暂未开放', 403);
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        if (!pilotAllows(env, identity.accountId)) return pilotDenied();
-        if (questCardEngine.requireOnchainVerification) {
-          return err('PAYMENT_INTENT_REQUIRED', '请先创建付款单，再按原单核验', 409);
-        }
-        return ok(await questCardEngine.fuseCards({
-          userId: identity.accountId,
-          walletAddress,
-          cardIds: body?.cardIds,
-          fusionFeeTxHash: body?.fusionFeeTxHash || null,
-          fusionFeeMemo: body?.fusionFeeMemo || null,
-        }, nowSec));
-      }
-
-      if (method === 'POST' && pathname === '/api/cards/stake-intent') {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        if (env.A9_CARD_STAKE_ENABLED !== '1') return err('CARD_STAKE_DISABLED', '当前冲关卡插卡锁仓通道暂未开放', 403);
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        if (!pilotAllows(env, identity.accountId)) return pilotDenied();
-        const serverRoundId = Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
-        const requestedRoundId = body?.roundId !== undefined && body?.roundId !== null ? Number(body.roundId) : 0;
-        if (serverRoundId > 0 && requestedRoundId > 0 && requestedRoundId !== serverRoundId) {
-          return err('ROUND_MISMATCH', `仅允许在服务端当前轮次 #${serverRoundId} 进行插卡预登记`, 409);
-        }
-        const strictVerification = questCardEngine.requireOnchainVerification;
-        if (strictVerification && !questCardEngine.stakeDepositVerifier) {
-          return err('ONCHAIN_VERIFIER_UNAVAILABLE', '本次锁仓入账核验未配置', 503);
-        }
-        if (strictVerification && (serverRoundId <= 0 || !userReader)) {
-          return err('STAKE_STATE_UNAVAILABLE', '当前轮次或锁仓票据不可用，请稍后重试', 503);
-        }
-        const roundId = serverRoundId > 0 ? serverRoundId : requestedRoundId;
-        if (strictVerification) {
-          const current = stateStore?.getRound?.(roundId)?.round;
-          if (Number(current?.status) !== 1 || !current.stakeOpenAt || nowSec < Number(current.stakeOpenAt)
-              || !current.stakeCloseAt || nowSec >= Number(current.stakeCloseAt)) {
-            return err('STAKE_ROUND_CLOSED', '当前轮次未开放锁仓', 409);
-          }
-        }
-        let baselineStakeRaw = '0';
-        if (userReader && roundId > 0) {
-          try {
-            const portfolio = await userReader(walletAddress, { fromRound: roundId, toRound: roundId, roundIds: [roundId] });
-            const curTicket = (portfolio?.tickets || []).find((t) => Number(t.roundId) === roundId);
-            const amount = String(curTicket ? curTicket.amountRaw ?? curTicket.principalRaw ?? '' : '0');
-            if (!portfolio?.ticketsAvailable || !/^\d+$/.test(amount)) {
-              if (strictVerification) return err('STAKE_STATE_UNAVAILABLE', '无法确认现有锁仓金额，请稍后重试', 503);
-            } else {
-              baselineStakeRaw = amount;
-            }
-          } catch (_) {
-            if (strictVerification) return err('STAKE_STATE_UNAVAILABLE', '无法读取锁仓票据，请稍后重试', 503);
-          }
-        }
-        return ok(await questCardEngine.createStakeIntent({
-          userId: identity.accountId,
-          walletAddress,
-          roundId,
-          cardIds: body?.cardIds,
-          baselineStakeRaw,
-        }, nowSec));
-      }
-
-      const stakePrepareMatch = method === 'POST' && pathname.match(/^\/api\/cards\/stake-intent\/([^/]+)\/signing-prepare$/);
-      if (stakePrepareMatch) {
-        if (env.A9_CARD_STAKE_ENABLED !== '1') return err('CARD_STAKE_DISABLED', '当前冲关卡插卡锁仓通道暂未开放', 403);
-        if (!questCardEngine?.stakeDepositVerifier || typeof questCardEngine.prepareStakeSigning !== 'function') {
-          return err('ONCHAIN_VERIFIER_UNAVAILABLE', '本次锁仓入账核验未配置', 503);
-        }
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        if (!pilotAllows(env, identity.accountId)) return pilotDenied();
-        return ok(await questCardEngine.prepareStakeSigning({
-          intentId: decodeURIComponent(stakePrepareMatch[1]), userId: identity.accountId, walletAddress,
-        }, nowSec));
-      }
-
-      const stakeCancelMatch = method === 'POST' && pathname.match(/^\/api\/cards\/stake-intent\/([^/]+)\/cancel$/);
-      if (stakeCancelMatch) {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        const id = await auth.wallet();
-        return ok(await questCardEngine.cancelStakeIntent({
-          intentId: decodeURIComponent(stakeCancelMatch[1]),
-          userId: id.accountId,
-        }, nowSec));
-      }
-
-      // 售后核销：即使插卡新入口关闸，已有 PENDING 预登记单仍允许核销完成或释放
-      if (method === 'POST' && pathname === '/api/cards/stake-verify') {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        return ok(await questCardEngine.verifyStakeIntent({
-          intentId: body?.intentId,
-          userId: identity.accountId,
-          walletAddress,
-          stakeTxHash: body?.stakeTxHash,
-          onchainStakeRaw: body?.onchainStakeRaw,
-          userReader,
-        }, nowSec));
-      }
-
-      if (method === 'GET' && pathname === '/api/market/listings') {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        const serverRoundId = Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
-        const curRoundId = serverRoundId > 0 ? serverRoundId : (query.roundId ? Number(query.roundId) : 0);
-        return ok(await questCardEngine.listMarketListings({
-          tier: query.tier || null,
-          limit: query.limit ? Number(query.limit) : 50,
-          offset: query.offset ? Number(query.offset) : 0,
-          roundId: curRoundId > 0 ? curRoundId : null,
-        }, nowSec));
-      }
-
-      if (method === 'POST' && pathname === '/api/market/listings') {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        if (env.A9_CARD_MARKET_ENABLED !== '1') return err('CARD_MARKET_DISABLED', '当前冲关卡二级交易市场暂未开放', 403);
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        if (!pilotAllows(env, identity.accountId)) return pilotDenied();
-        return ok(await questCardEngine.createListing({
-          userId: identity.accountId,
-          walletAddress,
-          cardId: body?.cardId,
-          askA9Raw: body?.askA9Raw,
-        }, nowSec));
-      }
-
-      // 售后撤单：即使市场关闸，已上架 OPEN 挂单仍允许卖家撤回
-      const marketCancelMatch = (method === 'DELETE' && pathname.match(/^\/api\/market\/listings\/([^/]+)$/)) ||
-        (method === 'POST' && pathname.match(/^\/api\/market\/listings\/([^/]+)\/cancel$/));
-      if (marketCancelMatch) {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        const id = await auth.wallet();
-        return ok(await questCardEngine.cancelListing({ userId: id.accountId, listingId: decodeURIComponent(marketCancelMatch[1]) }, nowSec));
-      }
-
-      const marketRepriceMatch = method === 'PATCH' && pathname.match(/^\/api\/market\/listings\/([^/]+)$/);
-      if (marketRepriceMatch) {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        if (env.A9_CARD_MARKET_ENABLED !== '1') return err('CARD_MARKET_DISABLED', '当前冲关卡二级交易市场暂未开放', 403);
-        const id = await auth.wallet();
-        if (!pilotAllows(env, id.accountId)) return pilotDenied();
-        return ok(await questCardEngine.updateListingPrice({
-          userId: id.accountId,
-          listingId: decodeURIComponent(marketRepriceMatch[1]),
-          askA9Raw: body?.askA9Raw,
-        }, nowSec));
-      }
-
-      if (method === 'GET' && pathname === '/api/market/orders/mine') {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        const id = await auth.wallet();
-        return ok(await questCardEngine.listUserMarketOrders({
-          userId: id.accountId,
-          status: query.status || null,
-          offset: query.offset ? Number(query.offset) : 0,
-          limit: query.limit ? Number(query.limit) : 50,
-        }, nowSec));
-      }
-
-      const marketLockMatch = method === 'POST' && pathname.match(/^\/api\/market\/listings\/([^/]+)\/lock$/);
-      if (marketLockMatch) {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        if (env.A9_CARD_MARKET_ENABLED !== '1') return err('CARD_MARKET_DISABLED', '当前冲关卡二级交易市场暂未开放', 403);
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        if (!pilotAllows(env, identity.accountId)) return pilotDenied();
-        const serverRoundId = Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
-        const curRoundId = serverRoundId > 0 ? serverRoundId : (body?.roundId ? Number(body.roundId) : 0);
-        return ok(await questCardEngine.lockListingForBuy({
-          listingId: decodeURIComponent(marketLockMatch[1]),
-          buyerUserId: identity.accountId,
-          buyerWalletAddress: walletAddress,
-          currentRoundId: curRoundId > 0 ? curRoundId : null,
-        }, nowSec));
-      }
-
-      const paymentPrepareMatch = method === 'POST' && pathname.match(/^\/api\/market\/listings\/([^/]+)\/payment-prepare$/);
-      if (paymentPrepareMatch) {
-        if (env.A9_CARD_MARKET_ENABLED !== '1') return err('CARD_MARKET_DISABLED', '当前冲关卡市场暂未开放', 403);
-        if (typeof questCardEngine?.prepareListingPayment !== 'function') {
-          return err('QUEST_CARDS_DISABLED', '订单付款准备不可用', 503);
-        }
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        if (!pilotAllows(env, identity.accountId)) return pilotDenied();
-        return ok(await questCardEngine.prepareListingPayment({
-          listingId: decodeURIComponent(paymentPrepareMatch[1]),
-          buyerUserId: identity.accountId,
-          walletAddress,
-          memo: body?.memo,
-        }, nowSec));
-      }
-
-      // 售后确认：即使市场关闸，关闸前已锁单/已付款的买家仍可提交原付款凭据核对与履约
-      const marketConfirmMatch = method === 'POST' && pathname.match(/^\/api\/market\/listings\/([^/]+)\/confirm$/);
-      if (marketConfirmMatch) {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        const { identity } = await walletAccount(body?.walletAddress || null);
-        const serverRoundId = Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
-        const curRoundId = serverRoundId > 0 ? serverRoundId : (body?.roundId ? Number(body.roundId) : 0);
-        return ok(await questCardEngine.confirmListingTrade({
-          listingId: decodeURIComponent(marketConfirmMatch[1]),
-          buyerUserId: identity.accountId,
-          txHash: body?.txHash,
-          sellerPaidA9Raw: body?.sellerPaidA9Raw,
-          teamFeePaidA9Raw: body?.teamFeePaidA9Raw,
-          memo: body?.memo,
-          paymentSubmitted: Boolean(body?.paymentSubmitted),
-          currentRoundId: curRoundId > 0 ? curRoundId : null,
-        }, nowSec));
-      }
-
-      if (method === 'POST' && pathname === '/api/market/official-cap') {
-        if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
-        if (env.A9_CARD_OFFICIAL_CAP_ENABLED !== '1') return err('OFFICIAL_CAP_DISABLED', '当前官方封顶价购卡通道暂未开放', 403);
-        const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
-        if (!pilotAllows(env, identity.accountId)) return pilotDenied();
-        if (questCardEngine.requireOnchainVerification) {
-          return err('PAYMENT_INTENT_REQUIRED', '请先创建付款单，再按原单核验', 409);
-        }
-        return ok(await questCardEngine.buyOfficialCapCard({
-          userId: identity.accountId,
-          walletAddress,
-          tier: body?.tier,
-          txHash: body?.txHash,
-          paidA9Raw: body?.paidA9Raw,
-          memo: body?.memo || null,
-        }, nowSec));
-      }
+      const questCardsRes = await handleQuestCardsRoutes(routeCtx);
+      if (questCardsRes) return questCardsRes;
 
       return err('NOT_FOUND', `route not found: ${method} ${pathname}`, 404);
     } catch (e) {
+      if (e instanceof BadRequestError) return err(e.code, e.message, e.status || 400);
       if (e instanceof AuthError) return err(e.code, e.message, e.status || 401);
-      if (e instanceof BudgetError) return err(e.code, e.message, e.code === 'PROMO_BUDGET_EXHAUSTED' ? 503 : 400);
+      if (e instanceof BudgetError) {
+        const st = e.code === 'PROMO_BUDGET_EXHAUSTED' ? 503 : 400;
+        return err(e.code, st === 503 ? sanitizePublicErrorMessage(e.code, e.message) : e.message, st);
+      }
       if (e instanceof SocialError) return err(e.code, e.message, e.code === 'NOT_CAPTAIN' ? 403 : 400);
-      if (e instanceof ChestError) return err(e.code, e.message, e.code === 'FORBIDDEN' ? 403 : (e.code === 'MIGRATION_0017_REQUIRED' ? 503 : 400));
-      if (e instanceof QuestCardError) return err(e.code, e.message, e.status || 400);
+      if (e instanceof ChestError) {
+        const st = e.status || (e.code === 'FORBIDDEN' ? 403 : (e.code === 'CONCURRENT_OPEN' ? 409 : (e.code === 'MIGRATION_0017_REQUIRED' ? 503 : 400)));
+        return err(e.code, st >= 500 ? sanitizePublicErrorMessage(e.code, e.message) : e.message, st);
+      }
+      if (e instanceof QuestCardError) {
+        const st = e.status || 400;
+        return err(e.code, st >= 500 ? sanitizePublicErrorMessage(e.code, e.message) : e.message, st);
+      }
       if (e instanceof PredictionConfigError) {
         return err(e.code, e.message, 400);
       }
       if (e instanceof GrowthError && e.code === 'MIGRATION_0017_REQUIRED') {
-        return err(e.code, e.message, 503);
+        return err(e.code, sanitizePublicErrorMessage(e.code, e.message), 503);
       }
-      if (e instanceof PresaleError && ['HOT_WALLET_LOW_INVENTORY', 'PROMO_WALLET_LOW_INVENTORY', 'INVENTORY_SNAPSHOT_UNAVAILABLE', 'INVENTORY_SNAPSHOT_STALE', 'INVENTORY_SNAPSHOT_MISMATCH', 'MIGRATION_0017_REQUIRED', 'MIGRATION_0018_REQUIRED'].includes(e.code)) {
-        return err(e.code, e.message, 503);
+      if (e instanceof PresaleError && ['HOT_WALLET_LOW_INVENTORY', 'PROMO_WALLET_LOW_INVENTORY', 'INVENTORY_SNAPSHOT_UNAVAILABLE', 'INVENTORY_SNAPSHOT_STALE', 'INVENTORY_SNAPSHOT_MISMATCH', 'MIGRATION_0017_REQUIRED', 'MIGRATION_0018_REQUIRED', 'MIGRATION_0028_REQUIRED'].includes(e.code)) {
+        return err(e.code, sanitizePublicErrorMessage(e.code, e.message), 503);
       }
       // 幂等键冲突 -> 409（同一意图换了业务参数）；新单超出未支付上限 -> 429（可重试，读原订单）。
       // 两个错误码保持不变，避免旧客户端映射失效。
-      if (e instanceof PresaleError && e.code === 'IDEMPOTENCY_CONFLICT') return err(e.code, e.message, 409);
+      if (e instanceof PresaleError && (e.code === 'IDEMPOTENCY_CONFLICT' || e.code === 'PAYOUT_CONFLICT')) return err(e.code, e.message, 409);
       if (e instanceof PresaleError && e.code === 'PENDING_ORDER_LIMIT') {
         return err(e.code, 'too many unpaid orders for this wallet; finish or wait for expiry', 429);
       }
@@ -2352,13 +1231,17 @@ export function createApiRouter({
     const result = await handleRequest(request);
     const { pathname, method, headers = {}, nowSec = Math.floor(Date.now() / 1000) } = request;
     const adminRequest = pathname.startsWith('/api/admin/');
-    const auditRequired = !['GET', 'HEAD', 'OPTIONS'].includes(method) || result.status === 401;
-    // 会话吊销端点同时返回审计结果，已在该端点记录。其余管理操作统一在返回前记录。
-    if (adminRequest && auditRequired && pathname !== '/api/admin/sessions/revoke') {
+    // 所有 /api/admin/*（含 GET 只读运维查询与 401/5xx 失败访问）全部落盘审计日志
+    if (adminRequest && pathname !== '/api/admin/sessions/revoke') {
+      const adm = authorizeAdmin(headers, env, { allowReadOnly: method === 'GET' });
       await auditLog.record({
-        action: 'admin.request', path: pathname, method, statusCode: result.status,
-        actorHint: result.status === 401 ? null : 'admin',
-        clientIp: clientIpFromHeaders(headers), createdAt: nowSec,
+        action: method === 'GET' ? 'admin.read' : 'admin.request',
+        path: pathname,
+        method,
+        statusCode: result.status,
+        actorHint: result.status === 401 ? null : adm.actorHint,
+        clientIp: clientIpFromHeaders(headers),
+        createdAt: nowSec,
         detail: { code: result.body?.error?.code || null },
       });
     }

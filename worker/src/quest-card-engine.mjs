@@ -325,7 +325,20 @@ export function secureRandomBps(randomFn = null) {
   return Math.floor((buf[0] / 0x100000000) * 10000);
 }
 
-export function buildChestDropPlanSlots({ skuId, inFirst6h = false, roundId = null, randomFn = null }) {
+export function deterministicChestRollBps(orderId, skuId, dropIndex) {
+  const text = `${String(orderId || '')}:${String(skuId || '')}:${Number(dropIndex || 0)}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
+  }
+  const mixed = Math.imul(h1 ^ (h2 >>> 13), 0xc2b2ae35) >>> 0;
+  return mixed % 10000;
+}
+
+export function buildChestDropPlanSlots({ skuId, inFirst6h = false, roundId = null, randomFn = null, orderId = null }) {
   const spec = CHEST_QUEST_CARD_DROPS[String(skuId || '').trim()];
   if (!spec) throw new QuestCardError('UNKNOWN_SKU', `unknown chest skuId: ${skuId}`, 400);
   const slots = [];
@@ -336,9 +349,14 @@ export function buildChestDropPlanSlots({ skuId, inFirst6h = false, roundId = nu
       idx += 1;
     }
   }
+  let dropIdx = 0;
   for (const drop of spec.bonusDrops) {
     const probBps = inFirst6h ? Math.min(10000, Math.floor((drop.baseProbBps * 3) / 2)) : drop.baseProbBps;
-    if (secureRandomBps(randomFn) < probBps) {
+    const roll = typeof randomFn === 'function'
+      ? secureRandomBps(randomFn)
+      : (orderId ? deterministicChestRollBps(orderId, skuId, dropIdx) : secureRandomBps(null));
+    dropIdx += 1;
+    if (roll < probBps) {
       for (let i = 0; i < drop.count; i += 1) {
         slots.push({ slotIndex: idx, tier: drop.tier, isBonus: true, roundId, enforceSupplyCap: true });
         idx += 1;
@@ -369,6 +387,53 @@ export function formatCardRecord(c) {
     createdAt: Number(c.createdAt || 0),
     updatedAt: Number(c.updatedAt || 0),
   };
+}
+
+export const MAX_PAGINATION_LIMIT = 100;
+export const MAX_PAGINATION_OFFSET = 2000;
+
+export function clampPagination({ limit = 50, offset = 0 } = {}) {
+  const safeLimit = Math.max(1, Math.min(MAX_PAGINATION_LIMIT, Math.floor(Number(limit) || 50)));
+  const safeOffset = Math.max(0, Math.min(MAX_PAGINATION_OFFSET, Math.floor(Number(offset) || 0)));
+  return { safeLimit, safeOffset };
+}
+
+export function encodeMarketCursor(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+export function decodeMarketCursor(raw, kind) {
+  if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+  const str = String(raw).trim();
+  if (str.length > 512) throw new QuestCardError('BAD_REQUEST', '分页游标过长', 400);
+  try {
+    const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
+    const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const data = JSON.parse(new TextDecoder().decode(bytes));
+    if (!data || typeof data !== 'object') throw new Error('invalid');
+    if (kind === 'orders') {
+      const createdAt = Number(data.createdAt);
+      const listingId = String(data.listingId || '').trim();
+      if (!Number.isSafeInteger(createdAt) || createdAt < 0 || !listingId) throw new Error('invalid');
+      return { createdAt, listingId };
+    }
+    if (kind === 'listings') {
+      const ask = String(data.ask || '').trim();
+      const createdAt = Number(data.createdAt);
+      const listingId = String(data.listingId || '').trim();
+      if (!/^\d+$/.test(ask) || !Number.isSafeInteger(createdAt) || createdAt < 0 || !listingId) throw new Error('invalid');
+      return { len: ask.length, ask, createdAt, listingId };
+    }
+    throw new Error('invalid');
+  } catch {
+    throw new QuestCardError('BAD_REQUEST', '无效的分页游标', 400);
+  }
 }
 
 export function formatListingRecord(l) {
@@ -708,7 +773,7 @@ export class QuestCardEngine {
     // 持久化掉落计划：同一 orderId 只掷一次稀有掉落，半单失败重跑只补发未完成的 PLANNED 槽位
     let plan = this.chestDropPlans.get(oid);
     if (!plan) {
-      const slots = buildChestDropPlanSlots({ skuId, inFirst6h, roundId, randomFn });
+      const slots = buildChestDropPlanSlots({ skuId, inFirst6h, roundId, randomFn, orderId: oid });
       plan = slots.map((s) => ({ ...s, status: 'PLANNED', cardId: null }));
       this.chestDropPlans.set(oid, plan);
     }
@@ -1441,24 +1506,34 @@ export class QuestCardEngine {
     return formatListingRecord(listing);
   }
 
-  async listUserMarketOrders({ userId, status = null, limit = 50, offset = 0 } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  async listUserMarketOrders({ userId, status = null, limit = 50, offset = 0, cursor = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
     this._releaseExpiredLocks(nowSec);
     const uid = String(userId || '').trim();
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
-    const safeOffset = Math.max(0, Math.min(Number.MAX_SAFE_INTEGER - 101, Math.floor(Number(offset) || 0)));
-    const items = [...this.listings.values()]
+    const { safeLimit, safeOffset } = clampPagination({ limit, offset });
+    const cursorObj = decodeMarketCursor(cursor, 'orders');
+    const sorted = [...this.listings.values()]
       .filter((l) => l.sellerUserId === uid || l.buyerUserId === uid)
       .filter((l) => (!status ? true : l.status === status))
-      .sort((a, b) => b.createdAt - a.createdAt || b.listingId.localeCompare(a.listingId))
-      .slice(safeOffset, safeOffset + safeLimit + 1)
+      .sort((a, b) => (b.createdAt - a.createdAt) || (b.listingId > a.listingId ? 1 : (b.listingId < a.listingId ? -1 : 0)))
+      .filter((l) => (!cursorObj ? true : (l.createdAt < cursorObj.createdAt || (l.createdAt === cursorObj.createdAt && l.listingId < cursorObj.listingId))));
+    const sliced = (cursorObj ? sorted.slice(0, safeLimit + 1) : sorted.slice(safeOffset, safeOffset + safeLimit + 1))
       .map((l) => ({ ...formatListingRecord(l), role: l.sellerUserId === uid ? 'seller' : 'buyer' }));
-    return { items: items.slice(0, safeLimit), nextOffset: items.length > safeLimit ? safeOffset + safeLimit : null };
+    const hasMore = sliced.length > safeLimit;
+    const pageItems = sliced.slice(0, safeLimit);
+    const last = pageItems[pageItems.length - 1] || null;
+    return {
+      items: pageItems,
+      limit: safeLimit,
+      offset: cursorObj ? 0 : safeOffset,
+      nextOffset: !cursorObj && hasMore ? safeOffset + safeLimit : null,
+      nextCursor: hasMore && last ? encodeMarketCursor({ createdAt: last.createdAt, listingId: last.listingId }) : null,
+    };
   }
 
-  async listMarketListings({ tier = null, limit = 50, offset = 0, roundId = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  async listMarketListings({ tier = null, limit = 50, offset = 0, cursor = null, roundId = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
     this._releaseExpiredLocks(nowSec);
-    const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
-    const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    const { safeLimit, safeOffset } = clampPagination({ limit, offset });
+    const cursorObj = decodeMarketCursor(cursor, 'listings');
     const filterTier = tier ? normalizeTier(tier) : null;
     const openAll = [...this.listings.values()].filter((l) => l.status === 'OPEN');
     const sorted = openAll
@@ -1466,9 +1541,23 @@ export class QuestCardEngine {
       .sort((a, b) => {
         const diff = BigInt(a.askA9Raw) - BigInt(b.askA9Raw);
         if (diff !== 0n) return diff < 0n ? -1 : 1;
-        return a.createdAt - b.createdAt;
+        if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+        return a.listingId < b.listingId ? -1 : (a.listingId > b.listingId ? 1 : 0);
       });
-    const filtered = sorted.slice(safeOffset, safeOffset + safeLimit).map(formatListingRecord);
+    const afterCursor = cursorObj
+      ? sorted.filter((l) => {
+          const ask = String(l.askA9Raw);
+          if (ask.length !== cursorObj.len) return ask.length > cursorObj.len;
+          if (ask !== cursorObj.ask) return ask > cursorObj.ask;
+          if (l.createdAt !== cursorObj.createdAt) return l.createdAt > cursorObj.createdAt;
+          return l.listingId > cursorObj.listingId;
+        })
+      : sorted;
+    const sliced = (cursorObj ? afterCursor.slice(0, safeLimit + 1) : afterCursor.slice(safeOffset, safeOffset + safeLimit + 1))
+      .map(formatListingRecord);
+    const hasMore = sliced.length > safeLimit;
+    const filtered = sliced.slice(0, safeLimit);
+    const last = filtered[filtered.length - 1] || null;
 
     const floorByTier = {};
     for (const t of TIER_ORDER) {
@@ -1500,7 +1589,9 @@ export class QuestCardEngine {
       items: filtered,
       totalOpen: sorted.length,
       limit: safeLimit,
-      offset: safeOffset,
+      offset: cursorObj ? 0 : safeOffset,
+      nextOffset: !cursorObj && hasMore ? safeOffset + safeLimit : null,
+      nextCursor: hasMore && last ? encodeMarketCursor({ ask: String(last.askA9Raw), createdAt: last.createdAt, listingId: last.listingId }) : null,
       floorByTier,
       recentTrades: recentTrades.slice(0, 10),
       tradeHistory: recentTrades,
@@ -1572,6 +1663,21 @@ export class QuestCardEngine {
     };
   }
 
+  async prepareListingPayment({ listingId, buyerUserId, walletAddress, memo }, nowSec = Math.floor(Date.now() / 1000)) {
+    const listing = this.listings.get(String(listingId || '').trim());
+    const uid = String(buyerUserId || '').trim();
+    if (!listing || listing.status !== 'LOCKED' || listing.buyerUserId !== uid
+        || addressKey(listing.buyerWalletAddress) !== addressKey(walletAddress)
+        || listing.orderMemo !== String(memo || '').trim()
+        || !listing.lockUntil || listing.lockUntil <= nowSec + 30
+        || listing.paymentSubmitted || listing.reconcileStatus) {
+      throw new QuestCardError('PAYMENT_NOT_PREPARABLE', '该订单无法发起付款，请查询原单', 409);
+    }
+    listing.reconcileStatus = 'PAYMENT_PREPARED_BOUNDED';
+    listing.updatedAt = nowSec;
+    return { prepared: true, lockUntil: listing.lockUntil };
+  }
+
   async confirmListingTrade(
     { listingId, buyerUserId, txHash, sellerPaidA9Raw, teamFeePaidA9Raw, memo, paymentSubmitted = false },
     nowSec = Math.floor(Date.now() / 1000),
@@ -1579,15 +1685,25 @@ export class QuestCardEngine {
     const teamWallet = this._requireTeamWallet();
     const listing = this.listings.get(String(listingId || '').trim());
     if (!listing) throw new QuestCardError('LISTING_NOT_FOUND', '未找到对应挂单', 404);
-    if (listing.status === 'FILLED') return { listing: formatListingRecord(listing), alreadyFilled: true };
-
     const uid = String(buyerUserId || '').trim();
+    // 越权保护（IDOR）：已由其他人锁定或已成交的订单，仅买家本人有权查看或确认，严禁污染退款队列
+    if (listing.buyerUserId && listing.buyerUserId !== uid) {
+      throw new QuestCardError('FORBIDDEN', '仅买家本人可查看或确认该订单', 403);
+    }
+    if (listing.status === 'FILLED') {
+      if (listing.buyerUserId !== uid) throw new QuestCardError('FORBIDDEN', '仅买家本人可查看或确认该订单', 403);
+      return { listing: formatListingRecord(listing), alreadyFilled: true };
+    }
+
+    const alreadySubmitted = Boolean(listing.paymentSubmitted);
+    const paymentPrepared = ['PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED'].includes(listing.reconcileStatus);
     if (listing.status !== 'LOCKED' || listing.buyerUserId !== uid) {
-      this._logEvent('REFUND_QUEUE', listing.cardId, uid, { listingId: listing.listingId, txHash, reason: 'LOCK_EXPIRED_OR_NOT_OWNER', sellerPaidA9Raw, teamFeePaidA9Raw }, nowSec);
+      if (String(txHash || '').trim()) {
+        this._logEvent('REFUND_QUEUE', listing.cardId, uid, { listingId: listing.listingId, txHash, reason: 'LOCK_EXPIRED_OR_NOT_OWNER', sellerPaidA9Raw, teamFeePaidA9Raw }, nowSec);
+      }
       throw new QuestCardError('LOCK_EXPIRED', '锁单已超时失效，该笔支付已记入异常核对队列', 409);
     }
-    const alreadySubmitted = Boolean(listing.paymentSubmitted);
-    if (listing.lockUntil && nowSec > listing.lockUntil && !alreadySubmitted) {
+    if (listing.lockUntil && nowSec > listing.lockUntil && !alreadySubmitted && !paymentPrepared) {
       this._releaseExpiredLocks(nowSec);
       this._logEvent('REFUND_QUEUE', listing.cardId, uid, { listingId: listing.listingId, txHash, reason: 'LOCK_EXPIRED_AT_CONFIRM', sellerPaidA9Raw, teamFeePaidA9Raw }, nowSec);
       throw new QuestCardError('LOCK_EXPIRED', '锁单已超时失效，该笔支付已记入异常核对队列', 409);
@@ -1596,7 +1712,10 @@ export class QuestCardEngine {
       throw new QuestCardError('PAYMENT_MEMO_MISMATCH', '支付备注不匹配', 400);
     }
 
-    if (paymentSubmitted && !listing.paymentSubmitted) {
+    if (paymentSubmitted && !alreadySubmitted) {
+      if (this.requireOnchainVerification && !paymentPrepared) {
+        throw new QuestCardError('PAYMENT_PREPARATION_REQUIRED', '请先发起付款准备后再提交确认', 409);
+      }
       listing.paymentSubmitted = true;
       listing.updatedAt = nowSec;
     }

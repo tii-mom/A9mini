@@ -4,6 +4,8 @@ import { addressKey } from './ton-address.mjs';
 import { parseBoc } from './ton-cell.mjs';
 
 const VALID_ACCOUNT_STATES = new Set(['active', 'uninitialized', 'frozen']);
+// 按 apiBase 共享实例间节流槽位，避免同进程并发多实例突破 TonCenter 配额。
+const SHARED_NEXT_ALLOWED_AT = new Map();
 
 function deriveV3Base(v2Base) {
   const clean = String(v2Base || '').replace(/\/+$/, '');
@@ -55,8 +57,11 @@ export class TonCenterClient {
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
       if (this.minIntervalMs > 0) {
         const now = Date.now();
-        const slot = Math.max(now, this._nextAllowedAt);
-        this._nextAllowedAt = slot + this.minIntervalMs;
+        const sharedNext = SHARED_NEXT_ALLOWED_AT.get(this.apiBase) || 0;
+        const slot = Math.max(now, this._nextAllowedAt, sharedNext);
+        const nextAllowed = slot + this.minIntervalMs;
+        this._nextAllowedAt = nextAllowed;
+        SHARED_NEXT_ALLOWED_AT.set(this.apiBase, nextAllowed);
         const wait = slot - now;
         if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       }
@@ -699,6 +704,10 @@ export class TonCenterClient {
     if (header?.ok !== true
         || TonCenterClient.normalizeTxHashHex(header.result?.id?.root_hash) !== blockHash
         || !Number.isSafeInteger(coveredThrough) || coveredThrough <= expiresAt) return pending;
+    // 全新空钱包尚无任何链上交易，当已确认区块时间超过到期时间即可证明窗口内无付款
+    if (String(head.lt) === '0') {
+      return { state: 'FINAL_NO_PAYMENT', coveredThrough };
+    }
 
     let lt = String(head.lt);
     let hash = TonCenterClient.normalizeTxHashHex(head.hash);
@@ -714,8 +723,8 @@ export class TonCenterClient {
             || !Number.isSafeInteger(tx.now) || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0
             || !Array.isArray(tx.out_msgs)) return pending;
         if (tx.now < minUtime - 60) return { state: 'FINAL_NO_PAYMENT', coveredThrough };
-        // Any outgoing message could correspond to payment or an in-flight wallet action.
-        if (tx.out_msgs.length) return pending;
+        // 仅在付款窗口及宽限期内的出账交易阻断释放；锁单过期后的无关转账不永久卡死挂单
+        if (tx.out_msgs.length && tx.now <= expiresAt + 60) return pending;
         const previousLt = String(tx.prev_trans_lt);
         if (previousLt === '0') return { state: 'FINAL_NO_PAYMENT', coveredThrough };
         if (!/^[1-9]\d*$/.test(previousLt) || BigInt(previousLt) >= BigInt(lt)) return pending;
@@ -760,7 +769,7 @@ export class TonCenterClient {
       const transfers = payoutPage(body, 'jetton_transfers', pageSize);
       if (!transfers) return { verified: false, rpcError: true, reason: 'V3_INVALID_TRANSFER_PAGE' };
       allTransfers.push(...transfers);
-      if (transfers.length < pageSize || !useAscPagination) break;
+      if (transfers.length < pageSize) break;
     }
 
     const senderKey = addressKey(senderAddress);
@@ -932,63 +941,76 @@ export class TonCenterClient {
 
     if (kind === 'REFUND') {
       const pageSize = Math.min(Math.max(1, Math.floor(Number(limit) || 50)), 100);
-      const params = new URLSearchParams({
-        source: hotWalletAddress,
-        direction: 'in',
-        start_utime: String(effectiveStartUtime),
-        sort: 'desc',
-        limit: String(pageSize),
-      });
-      if (payout.recipient) params.set('destination', payout.recipient);
-      let body;
-      try {
-        body = await this._requestV3(`/messages?${params.toString()}`, { method: 'GET' });
-      } catch (e) {
-        return { state: 'PENDING', reason: `V3_UNAVAILABLE: ${e?.message || e}` };
-      }
-      const msgs = payoutPage(body, 'messages', pageSize);
-      if (!msgs) return { state: 'PENDING', reason: 'V3_INVALID_REFUND_PAGE' };
+      const refundMaxPages = Math.min(Math.max(5, Math.floor(Number(maxPages) || 5)), 20);
       const expectedMemo = targetQueryId ? `refund:${targetQueryId}` : null;
       const targetHashHex = TonCenterClient.normalizeTxHashHex(payout.txHash);
       let pendingHit = null;
       let failedHit = null;
-      for (const m of msgs) {
-        const destKey = addressKey(m.destination || '');
-        if (destKey !== targetRecipientKey) continue;
-        const comment = String(m.message_content?.decoded?.comment ?? m.comment ?? '').trim();
-        const txHash = m.in_msg_tx_hash || m.out_msg_tx_hash || m.tx_hash || m.hash || null;
-        const candidateHashes = [m.in_msg_tx_hash, m.out_msg_tx_hash, m.tx_hash, m.hash]
-          .map((h) => TonCenterClient.normalizeTxHashHex(h))
-          .filter(Boolean);
-        const memoHit = Boolean(expectedMemo && comment === expectedMemo);
-        const hashHit = Boolean(targetHashHex && candidateHashes.includes(targetHashHex));
-        if (!memoHit && !hashHit) continue;
-        if (!/^\d+$/.test(String(m.value ?? ''))
-            || ['bounced', 'aborted', 'trace_incomplete'].some((key) => m[key] != null && typeof m[key] !== 'boolean')) {
-          return { state: 'PENDING', reason: 'V3_INVALID_REFUND_RECORD' };
+      let truncated = false;
+      const seenPages = new Set();
+
+      for (let page = 0; page < refundMaxPages; page += 1) {
+        const params = new URLSearchParams({
+          source: hotWalletAddress,
+          direction: 'in',
+          start_utime: String(effectiveStartUtime),
+          sort: 'desc',
+          limit: String(pageSize),
+        });
+        if (page > 0) params.set('offset', String(page * pageSize));
+        if (payout.recipient) params.set('destination', payout.recipient);
+        let body;
+        try {
+          body = await this._requestV3(`/messages?${params.toString()}`, { method: 'GET' });
+        } catch (e) {
+          return { state: 'PENDING', reason: `V3_UNAVAILABLE: ${e?.message || e}` };
         }
-        const val = BigInt(m.value);
-        if (m.trace_incomplete === true) {
-          if (!pendingHit) pendingHit = { state: 'PENDING', txHash: txHash || payout.txHash || null, reason: 'TRACE_INCOMPLETE' };
-          continue;
+        const msgs = payoutPage(body, 'messages', pageSize);
+        if (!msgs) return { state: 'PENDING', reason: 'V3_INVALID_REFUND_PAGE' };
+        const pageFingerprint = JSON.stringify(msgs);
+        if (msgs.length && seenPages.has(pageFingerprint)) return { state: 'PENDING', reason: 'V3_REPEATED_PAGE' };
+        seenPages.add(pageFingerprint);
+
+        for (const m of msgs) {
+          const destKey = addressKey(m.destination || '');
+          if (destKey !== targetRecipientKey) continue;
+          const comment = String(m.message_content?.decoded?.comment ?? m.comment ?? '').trim();
+          const txHash = m.in_msg_tx_hash || m.out_msg_tx_hash || m.tx_hash || m.hash || null;
+          const candidateHashes = [m.in_msg_tx_hash, m.out_msg_tx_hash, m.tx_hash, m.hash]
+            .map((h) => TonCenterClient.normalizeTxHashHex(h))
+            .filter(Boolean);
+          const memoHit = Boolean(expectedMemo && comment === expectedMemo);
+          const hashHit = Boolean(targetHashHex && candidateHashes.includes(targetHashHex));
+          if (!memoHit && !hashHit) continue;
+          if (!/^\d+$/.test(String(m.value ?? ''))
+              || ['bounced', 'aborted', 'trace_incomplete'].some((key) => m[key] != null && typeof m[key] !== 'boolean')) {
+            return { state: 'PENDING', reason: 'V3_INVALID_REFUND_RECORD' };
+          }
+          const val = BigInt(m.value);
+          if (m.trace_incomplete === true) {
+            if (!pendingHit) pendingHit = { state: 'PENDING', txHash: txHash || payout.txHash || null, reason: 'TRACE_INCOMPLETE' };
+            continue;
+          }
+          if (m.bounced === true || m.aborted === true) {
+            failedHit = { state: 'FAILED', txHash: m.in_msg_tx_hash, reason: 'REFUND_BOUNCED_OR_ABORTED' };
+            continue;
+          }
+          // direction=in 必须存在非空 in_msg_tx_hash 才证明已在目标账户真实落地执行
+          if (!m.in_msg_tx_hash) {
+            if (!pendingHit) pendingHit = { state: 'PENDING', txHash: txHash || payout.txHash || null, reason: 'IN_MSG_NOT_DELIVERED' };
+            continue;
+          }
+          if (val >= targetAmount) {
+            return { state: 'CONFIRMED', txHash: m.in_msg_tx_hash || txHash || payout.txHash || null };
+          }
         }
-        if (m.bounced === true || m.aborted === true) {
-          failedHit = { state: 'FAILED', txHash: m.in_msg_tx_hash, reason: 'REFUND_BOUNCED_OR_ABORTED' };
-          continue;
-        }
-        // direction=in 必须存在非空 in_msg_tx_hash 才证明已在目标账户真实落地执行
-        if (!m.in_msg_tx_hash) {
-          if (!pendingHit) pendingHit = { state: 'PENDING', txHash: txHash || payout.txHash || null, reason: 'IN_MSG_NOT_DELIVERED' };
-          continue;
-        }
-        if (val >= targetAmount) {
-          return { state: 'CONFIRMED', txHash: m.in_msg_tx_hash || txHash || payout.txHash || null };
-        }
+        if (msgs.length < pageSize) break;
+        if (page === refundMaxPages - 1) truncated = true;
       }
       if (pendingHit) return pendingHit;
-      if (msgs.length >= pageSize) return { state: 'PENDING', reason: 'V3_SCAN_TRUNCATED' };
+      if (truncated) return { state: 'PENDING', reason: 'V3_SCAN_TRUNCATED' };
       if (failedHit) return failedHit;
-      if (canDeclareNotFound && msgs.length < pageSize) {
+      if (canDeclareNotFound && !truncated) {
         return { state: 'NOT_FOUND', reason: 'ONCHAIN_REFUND_NOT_FOUND' };
       }
       return { state: 'PENDING' };

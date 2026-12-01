@@ -463,6 +463,7 @@ export class ChestEngine {
     this.captainBonusChatIds = new Set();
     this.captainBonusUsers = new Set();
     this.captainBonusWallets = new Set();
+    this._openingChestIds = new Set();
   }
 
   async claimStarterBronzeChests({ userId, walletAddress = null }, nowSec = Math.floor(Date.now() / 1000)) {
@@ -774,6 +775,11 @@ export class ChestEngine {
   ) {
     const cId = String(chestId || '').trim();
     const uid = String(userId || '').trim();
+    if (this._openingChestIds.has(cId)) {
+      throw new ChestError('CONCURRENT_OPEN', '宝箱正在开启处理中，请勿重复提交');
+    }
+    this._openingChestIds.add(cId);
+    try {
     const chest = this.chests.get(cId);
     if (!chest) throw new ChestError('CHEST_NOT_FOUND', '未找到对应宝箱');
     if (chest.ownerUserId !== uid) throw new ChestError('FORBIDDEN', '只能开启自己的宝箱');
@@ -918,6 +924,9 @@ export class ChestEngine {
       isCrit,
       budgetCapped,
     };
+    } finally {
+      this._openingChestIds.delete(cId);
+    }
   }
 
   async openAllChests(

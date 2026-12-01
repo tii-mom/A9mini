@@ -233,7 +233,7 @@ await test('Shop Boost Chest: transient creation failure is idempotently backfil
 
   // Because v17.1 order is bonusRolled, /api/chests/me must NOT spawn a duplicate legacy shopChest
   const router = createApiRouter({
-    env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN },
+    env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'public' },
     stateStore: emptyStateStore,
     promoEngine: promo,
     presaleEngine: presale,
@@ -284,7 +284,7 @@ await test('Direct paid invitee preserves historical voucher; Captain eligibilit
   });
 
   const router = createApiRouter({
-    env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN },
+    env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'public' },
     stateStore: emptyStateStore,
     promoEngine: promo,
     presaleEngine: presale,
@@ -687,7 +687,7 @@ await test('GET /api/chests/me chestHoldings merges OPENED free chests + dedupli
   });
 
   const router = createApiRouter({
-    env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN },
+    env: { A9_NETWORK: 'testnet', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_BOT_TOKEN: BOT_TOKEN, A9_PILOT_MODE: 'public' },
     stateStore: emptyStateStore,
     promoEngine: promo,
     presaleEngine: presale,
