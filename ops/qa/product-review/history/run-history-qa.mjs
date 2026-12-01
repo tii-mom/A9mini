@@ -2,8 +2,7 @@
  * A9 Batch 2 — Battle Report & Deep-Link Black-Box QA Suite
  *
  * Usage:
- *   node output/acceptance/product-review-20261129/2/B-history-qa/run-history-qa.mjs [--port=18762] [--report-only]
- *   bun  output/acceptance/product-review-20261129/2/B-history-qa/run-history-qa.mjs [--port=18762] [--report-only]
+ *   sh ops/qa/product-review/run.sh
  */
 
 import fs from 'node:fs';

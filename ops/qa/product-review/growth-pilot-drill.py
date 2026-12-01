@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 A9 第二批增长试点离线查询与演算脚本（纯 Python 3 标准库，零生产埋点、零外部依赖）。
-沿用第一批 D（output/acceptance/product-review-20261129/1/D/d3-reconcile-drill.py）已修正口径：
+演算口径：
 - 有效观看：仅可见前台的 slot_inspect / settlement_view；排除员工、后台轮询与不可见页面
 - 稳定标识：仅 tg_consented 计入留存分母；匿名会话单独统计并披露标识覆盖率
 - 七日回访（D7）：仅纳入成熟样本（D0 <= reportDateUtc - 7 days），自然与激励分组独立核算

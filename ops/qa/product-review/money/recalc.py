@@ -6,7 +6,7 @@ presale-hotwallet.mjs) in smallest integer units (nano-A9 / nano-GRAM), verifies
 conservation, and cross-checks against read-only Worker/Frontend source contracts.
 
 Usage:
-  python3 output/acceptance/product-review-20261129/2/C-money-qa/recalc.py
+  python3 ops/qa/product-review/money/recalc.py
 """
 
 import json
