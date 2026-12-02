@@ -875,7 +875,9 @@ export default {
           if (!present.has('quest_card_batch_caps') || !present.has('quest_card_supply_anchors')) {
             missingMigrations.push('MIGRATION_0031_MISSING');
           }
-          if (present.has('d1_migrations')) {
+          if (!present.has('d1_migrations')) {
+            missingMigrations.push('MIGRATION_TRACKING_MISSING');
+          } else {
             const m0032 = await env.DB.prepare(`SELECT 1 AS hit FROM d1_migrations
               WHERE name = '0032_reconcile_genesis_card_counts.sql' LIMIT 1`).first();
             if (!m0032) missingMigrations.push('MIGRATION_0032_MISSING');

@@ -3664,6 +3664,9 @@ test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps,
   assert.ok(html.indexOf('id="qc-ledger-tiers"') < html.indexOf('id="qc-ledger-anchors"'));
   assert.ok(html.indexOf('id="qc-ledger-anchors"') < html.indexOf('id="qc-ledger-rules"'));
   assert.doesNotMatch(html, /340,000,000 A9/);
+  assert.doesNotMatch(html, /首批上链/);
+  assert.match(html, /第 1 批可交易冲关卡上限/);
+  assert.match(html, /第 1 批新人绑定 T1 上限/);
   assert.match(html, /360,880 张/);
   assert.match(html, /1,000,000 张/);
   assert.match(html, /剩余直发 = 直发张数上限 − 原始已发/);

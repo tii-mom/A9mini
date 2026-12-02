@@ -111,6 +111,8 @@ test('P2-8: external probe rejects wrong protocol/network, empty or stale chain 
 
 test('P2-8: actual Worker reports alive but HTTP 503 and ok=false on unavailable chain or wrong protocol', async (t) => {
   const db = createSqliteD1(FRESH_SCHEMA);
+  await db.prepare('CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL)').run();
+  await db.prepare("INSERT INTO d1_migrations (name) VALUES ('0032_reconcile_genesis_card_counts.sql')").run();
   t.mock.method(TonCenterClient.prototype, 'fetchJettonMasterState', async () => ({ adminRenounced: true }));
   t.mock.method(TonCenterClient.prototype, 'fetchProtocolState', async () => ({ currentRoundId: 0, poolRemainingRaw: '1', successCount: 0 }));
   const args = { DB: db, A9_NETWORK: 'testnet', A9_PROTOCOL_VERSION: 'v17', A9_ROUND_CONTROLLER_ADDRESS: '0:' + 'ab'.repeat(32),
@@ -233,6 +235,8 @@ test('P2-10: targets failing for a full day become durable dead letters rather t
 
 test('P1-1 & P2-3: Cron populates syncedAt + adminRenounced so /api/health, /api/config, and /api/admin/health all return 200 within 15s, and terminal review orders do not trigger false 503', async (t) => {
   const db = createSqliteD1(FRESH_SCHEMA);
+  await db.prepare('CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL)').run();
+  await db.prepare("INSERT INTO d1_migrations (name) VALUES ('0032_reconcile_genesis_card_counts.sql')").run();
   const rcAddr = '0:' + 'aa'.repeat(32);
   const jmAddr = '0:' + 'bb'.repeat(32);
   const nowSec = Math.floor(Date.now() / 1000);

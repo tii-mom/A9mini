@@ -798,13 +798,20 @@ export function createApiRouter({
             );
             buttonText = tBot('查看轮次状态', 'View Round Status');
             buttonUrl = `https://t.me/${botHandle}?startapp=round`;
-          } else if (!detail) {
+          } else if (curId === 0) {
             replyText = tBot(
               '已核验链上合约：首轮尚未开启。请等待官方开轮通知或进入冲关页查看规则。',
               'Verified on-chain: the first round has not opened yet. Check the Quest page for rules and launch updates.'
             );
             buttonText = tBot('查看轮次状态', 'View Round Status');
             buttonUrl = `https://t.me/${botHandle}?startapp=round`;
+          } else if (!detail) {
+            replyText = tBot(
+              `第 ${curId} 关详情待核验（链上已开启，正在同步轮次详情，绝不展示模拟数值）。请稍后再试或进入冲关页核验。`,
+              `Stage #${curId} details pending verification (round is open on-chain; syncing details, never shows mock values). Retry later or open the Quest status page.`
+            );
+            buttonText = tBot(`查看第 #${curId} 关状态`, `View Stage #${curId} Status`);
+            buttonUrl = `https://t.me/${botHandle}?startapp=${encodeURIComponent(`round_${curId}`)}`;
           } else {
             const targetUsdNum = detail.targetPriceUsdE8 ? Number(detail.targetPriceUsdE8) : 0;
             const targetUsdStr = targetUsdNum > 0 ? `$${(targetUsdNum / 1e8).toFixed(4)}` : tBot('待核验', 'Pending');

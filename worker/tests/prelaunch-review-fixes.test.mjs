@@ -154,12 +154,15 @@ test('GET /api/rounds fails closed with 503 when chain is unavailable, and Bot /
   };
   await callStatus({ dataAvailable: false, currentRoundId: null }, 1001);
   await callStatus({ dataAvailable: true, currentRoundId: 0 }, 1002);
+  await callStatus({ dataAvailable: true, currentRoundId: 8 }, 1003);
   assert.match(sent[0], /待核验/);
   assert.doesNotMatch(sent[0], /首轮尚未开启/);
   assert.match(sent[1], /首轮尚未开启/);
+  assert.match(sent[2], /第 8 关详情待核验/);
+  assert.doesNotMatch(sent[2], /首轮尚未开启/);
 });
 
-test('cf-worker /api/health returns 503 when 0026, 0031, or 0032 migration is missing and 200 when complete', async () => {
+test('cf-worker /api/health returns 503 when d1_migrations, 0026, 0031, or 0032 migration is missing and 200 when complete', async () => {
   const mkEnv = async (setupFn) => {
     const db = createSqliteD1(['../../schema.sql']);
     await db.prepare('CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL)').run();
@@ -220,6 +223,13 @@ test('cf-worker /api/health returns 503 when 0026, 0031, or 0032 migration is mi
     assert.equal(r31.status, 503);
     const j31 = await r31.json();
     assert.ok(j31.data.checks.reasons.includes('MIGRATION_0031_MISSING'));
+
+    // Missing entire d1_migrations tracking table -> 503 MIGRATION_TRACKING_MISSING
+    const envNoTrack = await mkEnv(async (db) => { await db.prepare('DROP TABLE d1_migrations').run(); });
+    const rTrack = await worker.fetch(new Request('https://a9-v17-testnet-candidate.pages.dev/api/health'), envNoTrack);
+    assert.equal(rTrack.status, 503);
+    const jTrack = await rTrack.json();
+    assert.ok(jTrack.data.checks.reasons.includes('MIGRATION_TRACKING_MISSING'));
 
     // Missing 0032
     const envNo32 = await mkEnv(async (db) => { await db.prepare("DELETE FROM d1_migrations WHERE name = '0032_reconcile_genesis_card_counts.sql'").run(); });

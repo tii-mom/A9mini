@@ -481,8 +481,8 @@ function buildQuestCardSupplySheetHtml(resolved) {
           </div>
         </div>
         <div class="q-kv"><span>${L('批次范围', 'Batch range')}</span><b class="q-num">${escapeHtml(batchRangeLabel)}</b></div>
-        <div class="q-kv"><span>${L('首批上链可交易冲关卡（T1–T5）', 'Batch 1 on-chain tradable cards (T1–T5)')}</span><b class="q-num">${escapeHtml(tradableCapCardsText)}</b></div>
-        <div class="q-kv"><span>${L('首批上链新人绑定 T1（独立核算）', 'Batch 1 on-chain bound newbie T1')}</span><b class="q-num">${escapeHtml(newbieCapCardsText)}</b></div>
+        <div class="q-kv"><span>${L('第 1 批可交易冲关卡上限', 'Batch 1 tradable card cap')}</span><b class="q-num">${escapeHtml(tradableCapCardsText)}</b></div>
+        <div class="q-kv"><span>${L('第 1 批新人绑定 T1 上限', 'Batch 1 bound newbie T1 cap')}</span><b class="q-num">${escapeHtml(newbieCapCardsText)}</b></div>
         <div class="qc-ledger-kpi-grid">
           <div class="qc-ledger-kpi"><small>${L('可交易五池直发上限', 'Tradable 5-pool cap')}</small><b class="q-num">${escapeHtml(cardUnit(tradableCapCards))}</b></div>
           <div class="qc-ledger-kpi"><small>${L('原始已发', 'Original minted')}</small><b class="q-num">${escapeHtml(cardUnit(tradableMintedCards))}</b></div>
