@@ -169,7 +169,17 @@ export function resolveSupplyTransparencyState(input) {
   const startRound = Number.isSafeInteger(Number(batch?.startRound)) ? Number(batch.startRound) : 1;
   const endRound = Number.isSafeInteger(Number(batch?.endRound)) ? Number(batch.endRound) : 10;
   const batchRangeLabel = L(`第 1 批 · 第 ${startRound}–${endRound} 轮`, `Batch 1 · Rounds ${startRound}–${endRound}`);
-  const nominalCapA9Text = formatNominalA9(batch?.tradableOriginalNominalCapA9, '340,000,000 A9');
+  const rawPools = Array.isArray(data?.pools) ? data.pools : [];
+  const resolvedTradableCap = Number.isSafeInteger(Number(data?.conservation?.tradableMaxSupplyCards))
+    ? Number(data.conservation.tradableMaxSupplyCards)
+    : (tradablePoolTotal(rawPools.filter((p) => p.tradable), 'maxSupply') ?? 360880);
+  const resolvedNewbieCap = Number.isSafeInteger(Number(data?.conservation?.newbieBoundMaxSupplyCards))
+    ? Number(data.conservation.newbieBoundMaxSupplyCards)
+    : (Number.isSafeInteger(Number(rawPools.find((p) => p.poolKey === 'T1_NEWBIE_BOUND')?.maxSupply))
+      ? Number(rawPools.find((p) => p.poolKey === 'T1_NEWBIE_BOUND').maxSupply)
+      : 1000000);
+  const tradableCapCardsText = L(`${resolvedTradableCap.toLocaleString('en-US')} 张`, `${resolvedTradableCap.toLocaleString('en-US')} cards`);
+  const newbieCapCardsText = L(`${resolvedNewbieCap.toLocaleString('en-US')} 张`, `${resolvedNewbieCap.toLocaleString('en-US')} cards`);
 
   if (state.loading) {
     return {
@@ -181,7 +191,8 @@ export function resolveSupplyTransparencyState(input) {
       data,
       batch,
       batchRangeLabel,
-      nominalCapA9Text,
+      tradableCapCardsText,
+      newbieCapCardsText,
       explorerHost,
       txUrl,
       genesisAnchors: [],
@@ -200,7 +211,8 @@ export function resolveSupplyTransparencyState(input) {
       data: null,
       batch: null,
       batchRangeLabel,
-      nominalCapA9Text,
+      tradableCapCardsText,
+      newbieCapCardsText,
       explorerHost,
       txUrl,
       genesisAnchors: [],
@@ -219,7 +231,8 @@ export function resolveSupplyTransparencyState(input) {
       data,
       batch,
       batchRangeLabel,
-      nominalCapA9Text,
+      tradableCapCardsText,
+      newbieCapCardsText,
       explorerHost,
       txUrl,
       genesisAnchors: [],
@@ -251,7 +264,8 @@ export function resolveSupplyTransparencyState(input) {
       data,
       batch,
       batchRangeLabel,
-      nominalCapA9Text,
+      tradableCapCardsText,
+      newbieCapCardsText,
       explorerHost,
       txUrl,
       genesisAnchors,
@@ -270,7 +284,8 @@ export function resolveSupplyTransparencyState(input) {
       data,
       batch,
       batchRangeLabel,
-      nominalCapA9Text,
+      tradableCapCardsText,
+      newbieCapCardsText,
       explorerHost,
       txUrl,
       genesisAnchors,
@@ -288,7 +303,8 @@ export function resolveSupplyTransparencyState(input) {
     data,
     batch,
     batchRangeLabel,
-    nominalCapA9Text,
+    tradableCapCardsText,
+    newbieCapCardsText,
     explorerHost,
     txUrl,
     genesisAnchors,
@@ -340,7 +356,7 @@ function formatSnapshotIdentifier(anchor) {
 }
 
 function buildQuestCardSupplySheetHtml(resolved) {
-  const { data, code, label, isDemo, batchRangeLabel, nominalCapA9Text, txUrl, genesisAnchors, validGenesisAnchor, snapshotAnchors, latestSnapshotAnchor } = resolved;
+  const { data, code, label, isDemo, batchRangeLabel, tradableCapCardsText, newbieCapCardsText, txUrl, genesisAnchors, validGenesisAnchor, snapshotAnchors, latestSnapshotAnchor } = resolved;
   const migrationMissing = code === 'migration_pending';
   const isUnavailable = code === 'loading' || code === 'error';
   const pools = Array.isArray(data?.pools) ? data.pools : [];
@@ -465,8 +481,8 @@ function buildQuestCardSupplySheetHtml(resolved) {
           </div>
         </div>
         <div class="q-kv"><span>${L('批次范围', 'Batch range')}</span><b class="q-num">${escapeHtml(batchRangeLabel)}</b></div>
-        <div class="q-kv"><span>${L('可交易冲关卡直发名义上限', 'Tradable Quest Card issuance cap')}</span><b class="q-num">${escapeHtml(nominalCapA9Text)}</b></div>
-        <p class="qc-ledger-note">${L('T1–T5 可交易直发冲关卡入场额度合计，非代币本金池。', 'Combined entry quota of T1–T5 tradable direct cards, not a token pool.')}</p>
+        <div class="q-kv"><span>${L('首批上链可交易冲关卡（T1–T5）', 'Batch 1 on-chain tradable cards (T1–T5)')}</span><b class="q-num">${escapeHtml(tradableCapCardsText)}</b></div>
+        <div class="q-kv"><span>${L('首批上链新人绑定 T1（独立核算）', 'Batch 1 on-chain bound newbie T1')}</span><b class="q-num">${escapeHtml(newbieCapCardsText)}</b></div>
         <div class="qc-ledger-kpi-grid">
           <div class="qc-ledger-kpi"><small>${L('可交易五池直发上限', 'Tradable 5-pool cap')}</small><b class="q-num">${escapeHtml(cardUnit(tradableCapCards))}</b></div>
           <div class="qc-ledger-kpi"><small>${L('原始已发', 'Original minted')}</small><b class="q-num">${escapeHtml(cardUnit(tradableMintedCards))}</b></div>
@@ -515,9 +531,9 @@ function buildQuestCardSupplySheetHtml(resolved) {
         <details class="qc-ledger-rules-details">
           <summary>${L('统计口径与下一批规则', 'Accounting Scope and Next-Batch Rules')}</summary>
           <div class="qc-ledger-rules-body">
-            <p>${L('10 合 1 合成：销毁 10 张同档卡产 1 张高一档卡，不占第 1 批直发与 340,000,000 A9 上限。', '10-to-1 fusion burns 10 same-tier cards for 1 higher-tier card; excluded from Batch 1 direct & 340,000,000 A9 caps.')}</p>
+            <p>${L('10 合 1 合成：销毁 10 张同档卡产 1 张高一档卡，不占第 1 批直发张数上限。', '10-to-1 fusion burns 10 same-tier cards for 1 higher-tier card; excluded from Batch 1 direct card caps.')}</p>
             <p>${L('下一批：消耗超 80% 或第 11 轮前，提前 48 小时由 2/3 主网多签上链公示。', 'Batch 2: published on-chain by 2-of-3 multisig 48h ahead at >80% usage or before Round 11.')}</p>
-            <p>${L('首批六池含可交易五池（T1–T5 共 360,880 张 / 340,000,000 A9）与新人绑定 T1（1,000,000 张上限）；其他绑定卡独立核算不占上限。', 'Batch 1 6 pools: 5 tradable pools (T1–T5, 360,880 cards / 340,000,000 A9) + Bound Newbie T1 (1,000,000 cap). Other bound cards are tracked separately.')}</p>
+            <p>${L('首批六池含可交易五池（T1–T5 共 360,880 张）与新人绑定 T1（1,000,000 张上限）；其他绑定卡独立核算不占上限。', 'Batch 1 6 pools: 5 tradable pools (T1–T5, 360,880 cards) + Bound Newbie T1 (1,000,000 cap). Other bound cards are tracked separately.')}</p>
           </div>
         </details>
       </section>
@@ -1714,7 +1730,7 @@ export function mountQuestCardMarketPanel(container, {
         <div class="qc-supply-strip-head">
           <b>${escapeHtml(supplyResolved.batchRangeLabel)}</b>
           ${supplyResolved.isDemo ? `<span class="qc-demo-tag">${L('演示数据', 'Demo')}</span>` : ''}
-          <span>${L('可交易冲关卡直发名义上限', 'Tradable Quest Card issuance cap')} <b class="q-num">${escapeHtml(supplyResolved.nominalCapA9Text)}</b></span>
+          <span>${L('可交易冲关卡上限', 'Tradable card cap')} <b class="q-num">${escapeHtml(supplyResolved.tradableCapCardsText)}</b></span>
           <span class="qc-supply-status is-${escapeHtml(supplyResolved.tone)}">${escapeHtml(supplyResolved.label)}</span>
           ${supplyResolved.canRetry ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-supply-retry">${L('重试', 'Retry')}</button>` : ''}
           <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-supply-open">${L('查看账本', 'View ledger')} ›</button>

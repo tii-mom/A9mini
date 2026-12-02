@@ -3663,9 +3663,9 @@ test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps,
   assert.ok(html.indexOf('id="qc-ledger-overview"') < html.indexOf('id="qc-ledger-tiers"'));
   assert.ok(html.indexOf('id="qc-ledger-tiers"') < html.indexOf('id="qc-ledger-anchors"'));
   assert.ok(html.indexOf('id="qc-ledger-anchors"') < html.indexOf('id="qc-ledger-rules"'));
-  assert.match(html, /340,000,000 A9/);
+  assert.doesNotMatch(html, /340,000,000 A9/);
   assert.match(html, /360,880 张/);
-  assert.match(html, /1,000,000 张上限/);
+  assert.match(html, /1,000,000 张/);
   assert.match(html, /剩余直发 = 直发张数上限 − 原始已发/);
   assert.match(html, /data-qc-ledger-tier="T5"[\s\S]*?0 \/ 80/);
   assert.match(html, /当前账本摘要（SHA-256）/);
@@ -3689,7 +3689,9 @@ test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps,
   assert.ok(heroEnd > 0 && supplyStart > heroEnd, '#qc-chest-supply must be placed outside and below #q-mall-head-card');
   assert.match(chestRoot.innerHTML, /href="#\/rules#audit"/);
   assert.match(chestRoot.innerHTML, /冲关卡发行公示/);
-  assert.match(chestRoot.innerHTML, /340,000,000 A9/);
+  assert.doesNotMatch(chestRoot.innerHTML, /340,000,000 A9/);
+  assert.match(chestRoot.innerHTML, /360,880 张/);
+  assert.match(chestRoot.innerHTML, /1,000,000 张/);
   assert.match(chestRoot.innerHTML, /待多签存证/);
   chestRoot.isConnected = false;
 });

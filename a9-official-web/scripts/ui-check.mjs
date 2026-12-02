@@ -127,7 +127,10 @@ async function assertSupplyStrip(page, selector, width, requireCap = true) {
   assert.ok(box && box.x >= 0 && box.x + box.width <= width + 1, `supply strip exceeds viewport: ${JSON.stringify(box)}`);
   assert.ok(await strip.evaluate(element => element.scrollWidth <= element.clientWidth + 1), 'supply strip has internal horizontal overflow');
   const text = await strip.innerText();
-  if (requireCap) assert.ok(text.includes('340,000,000 A9'), 'full nominal cap is visible');
+  if (requireCap) {
+    assert.ok(text.includes('360,880'), 'full tradable card cap is visible');
+    assert.ok(!text.includes('340,000,000 A9'), 'A9 nominal quota must not be shown');
+  }
   assert.doesNotMatch(text, /\b(?:\d+(?:\.\d+)?\s?(?:M|B|亿|万))\b/i, 'supply numbers must not be abbreviated');
 }
 
@@ -216,7 +219,8 @@ try {
               await assertDialogLayout(page, width, height);
               const modalText = await page.locator('.modal-sheet').innerText();
               assert.ok((modalText.includes('liveSnapshotDigest') || modalText.includes('SHA-256')) && modalText.includes('Merkle Root'));
-              assert.ok(modalText.includes('340,000,000 A9'));
+              assert.ok(modalText.includes('360,880') && modalText.includes('1,000,000'));
+              assert.ok(!modalText.includes('340,000,000 A9'));
               assert.ok(await page.locator('.modal-sheet').evaluate(element => element.scrollWidth <= element.clientWidth + 1));
               await page.locator('#q-sheet-close').click();
             }

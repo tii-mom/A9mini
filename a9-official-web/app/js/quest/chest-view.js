@@ -1589,8 +1589,8 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
               ${supplyResolved.isDemo ? `<span class="qc-demo-tag" id="qc-chest-supply-demo-tag">${L('演示数据', 'Demo')}</span>` : ''}
             </div>
             <div class="qc-chest-supply-cap">
-              <strong class="qc-chest-supply-amount q-num">${escapeHtml(supplyResolved.nominalCapA9Text)}</strong>
-              <span class="qc-chest-supply-cap-lbl">${L('可交易卡直发名义上限', 'Tradable card issuance cap')}</span>
+              <strong class="qc-chest-supply-amount q-num">${escapeHtml(supplyResolved.tradableCapCardsText)}</strong>
+              <span class="qc-chest-supply-cap-lbl">${L(`可交易卡上限 · 另含新人 T1 ${supplyResolved.newbieCapCardsText}`, `Tradable cap · +${supplyResolved.newbieCapCardsText} bound T1`)}</span>
             </div>
             <div class="qc-chest-supply-status-row">
               <span class="qc-chest-supply-status is-${escapeHtml(supplyResolved.tone)}" id="qc-chest-supply-status">${escapeHtml(supplyResolved.label)}</span>
