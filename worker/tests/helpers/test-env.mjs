@@ -89,6 +89,7 @@ export const MIGRATIONS = [
   '../../migrations/0028_payout_and_chest_job_leases.sql',
   '../../migrations/0029_query_indexes_and_cleanup.sql',
   '../../migrations/0030_market_orders_created_at_indexes.sql',
+  '../../migrations/0031_quest_card_batch_supply_and_anchors.sql',
 ];
 export const WAVE1A_MIGRATIONS = MIGRATIONS.slice(0, 15);
 export const PRE_0017_MIGRATIONS = MIGRATIONS.slice(0, 16);

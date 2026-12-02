@@ -195,7 +195,7 @@ test('M3 · 冲关卡交易三子标签、藏品详情弹层与零禁用术语',
   for (const token of [
     'data-qc-trade-tab="hall"', 'data-qc-trade-tab="list"', 'data-qc-trade-tab="orders"',
     '买卡', '卖卡', '订单',
-    '本轮限量余量', 'qc-floor-strip', 'qc-cover',
+    '批次限量与销毁公示', 'qc-floor-strip', 'qc-cover',
   ]) {
     assert.ok(root.innerHTML.includes(token), `market panel must render ${token}`);
   }

@@ -41,9 +41,11 @@ import {
   fmtRawGramOrDash,
   openQuestSheet,
 } from './quest-ui.js';
+import { fetchQuestCardSupplyTransparency } from '../data.js';
 import {
   mountQuestCardMarketPanel,
   mountQuestCardFusionPanel,
+  openQuestCardSupplySheet,
 } from './quest-cards-ui.js';
 
 let chestViewSeq = 0;
@@ -625,6 +627,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     ordersError: null,
     ordersRefreshing: false,
     myChests: null,
+    supplyTransparency: null,
     buying: false,
     openingFree: false,
     waitingOrderId: activePendingPresale?.kind === 'presale' && initialWallet.connected ? (activePendingPresale.refId || activePendingPresale.id) : null,
@@ -1542,6 +1545,11 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             : hasVariableA9Sku
               ? L('保底 + 纯区间随机加赠，合并一笔直发钱包（另付 0.06 GRAM 配送费）', 'Guaranteed base + random bonus delivered straight to wallet (+0.06 GRAM delivery)')
               : L('固定 A9 额度直发钱包 + 保底赠可交易冲关卡（另付 0.06 GRAM 配送费）', 'Fixed A9 delivered straight to wallet + guaranteed tradable Quest Cards (+0.06 GRAM delivery)')}</p>
+          <div class="qc-chest-supply" id="qc-chest-supply">
+            <span>${L('第 1 批 · 可交易额度 340,000,000 A9', 'Batch 1 · Tradable cap 340,000,000 A9')}</span>
+            <span>${state.supplyTransparency?.anchors?.length ? L('已上链存证', 'On-chain anchored') : L('待多签存证', 'Awaiting multisig anchor')}</span>
+            <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-chest-supply-open">${L('查看账本', 'View ledger')} ›</button>
+          </div>
           <span class="q-art">${chestArtSvg('gold', 78)}</span>
           ${freeBannerHtml}
         </section>
@@ -1705,6 +1713,8 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         switchSubTab(btn.dataset.chestTab);
       };
     });
+    const supplyButton = root.querySelector('#qc-chest-supply-open');
+    if (supplyButton) supplyButton.onclick = () => openQuestCardSupplySheet(state.supplyTransparency);
     if (subtabHost && activeSubTab === 'cards') {
       void mountQuestCardMarketPanel(subtabHost, {
         navigate,
@@ -1853,6 +1863,12 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     const reqAuxSeq = ++auxSeq;
     await resolveCatalog();
     if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
+    try {
+      state.supplyTransparency = await fetchQuestCardSupplyTransparency();
+      state.supplyTransparency.demo = Boolean(config.isDemo);
+    } catch {
+      state.supplyTransparency = null;
+    }
     paint();
     if (!autoSkuOpened && initialSkuId) {
       autoSkuOpened = true;

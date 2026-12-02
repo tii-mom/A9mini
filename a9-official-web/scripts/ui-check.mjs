@@ -76,8 +76,11 @@ async function assertDialogLayout(page, width, height) {
   assert.ok(box.x >= 0 && box.x + box.width <= width + 1);
   assert.ok(box.y >= 0 && box.y + box.height <= height + 1);
   if (width >= 960) assert.ok(box.width >= 760 && box.width <= 880, 'complex desktop dialog width');
-  const footer = await page.locator('.q-sheet-foot').boundingBox();
-  assert.ok(footer.y >= box.y && footer.y + footer.height <= height + 1, 'footer stays visible');
+  const footerElement = page.locator('.q-sheet-foot');
+  if (await footerElement.count()) {
+    const footer = await footerElement.boundingBox();
+    assert.ok(footer.y >= box.y && footer.y + footer.height <= height + 1, 'footer stays visible');
+  }
   assert.ok(await page.locator('.q-sheet-body').evaluate(e => e.clientHeight > 50), 'scrollable body remains usable');
 }
 async function assertVaultInventory(page) {
@@ -113,6 +116,16 @@ async function assertChestAuditSeparated(page) {
   assert.ok(audit.x + audit.width <= art.x + 1 || art.x + art.width <= audit.x + 1
     || audit.y + audit.height <= art.y + 1 || art.y + art.height <= audit.y + 1,
   `chest audit overlaps art: ${JSON.stringify({ audit, art })}`);
+}
+async function assertSupplyStrip(page, selector, width, requireCap = true) {
+  const strip = page.locator(selector);
+  await strip.waitFor({ state: 'visible' });
+  const box = await strip.boundingBox();
+  assert.ok(box && box.x >= 0 && box.x + box.width <= width + 1, `supply strip exceeds viewport: ${JSON.stringify(box)}`);
+  assert.ok(await strip.evaluate(element => element.scrollWidth <= element.clientWidth + 1), 'supply strip has internal horizontal overflow');
+  const text = await strip.innerText();
+  if (requireCap) assert.ok(text.includes('340,000,000 A9'), 'full nominal cap is visible');
+  assert.doesNotMatch(text, /\b(?:\d+(?:\.\d+)?\s?(?:M|B|亿|万))\b/i, 'supply numbers must not be abbreviated');
 }
 
 try {
@@ -182,6 +195,25 @@ try {
               const main = await page.locator('#quest-chest-view').boundingBox();
               const panel = await page.locator(route.includes('cards') ? '#qc-market-panel' : route.includes('fuse') ? '#qc-fusion-panel' : '#q-chest-mall-body').boundingBox();
               assert.ok(panel.width >= main.width - 4, 'market panel must use its content region');
+            }
+            if (route === 'market') {
+              await assertSupplyStrip(page, '#qc-chest-supply', width);
+              const supply = await page.locator('#qc-chest-supply').boundingBox();
+              const art = await page.locator('#q-mall-head-card .q-art').boundingBox();
+              assert.ok(supply.x + supply.width <= art.x + 1 || supply.y + supply.height <= art.y + 1,
+                `chest supply strip overlaps chest art: ${JSON.stringify({ supply, art })}`);
+            }
+            if (route === 'market?tab=cards') await assertSupplyStrip(page, '#qc-supply-cap-bar', width);
+            if (route === 'market?tab=fuse') await assertSupplyStrip(page, '#qc-forge-supply', width, false);
+            if (route === 'market?tab=cards' && [320, 1440].includes(width) && language === 'zh-CN' && theme === 'light') {
+              await page.locator('#qc-supply-open').click();
+              await page.locator('.modal-sheet').waitFor({ state: 'visible' });
+              await assertDialogLayout(page, width, height);
+              const modalText = await page.locator('.modal-sheet').innerText();
+              assert.ok(modalText.includes('SHA-256') && modalText.includes('Merkle Root'));
+              assert.ok(modalText.includes('340,000,000 A9'));
+              assert.ok(await page.locator('.modal-sheet').evaluate(element => element.scrollWidth <= element.clientWidth + 1));
+              await page.locator('#q-sheet-close').click();
             }
             if (route === 'market') {
               await assertChestAuditSeparated(page);

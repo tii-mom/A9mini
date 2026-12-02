@@ -85,25 +85,26 @@ test('① 0024→0025 sequential upgrade & 0001→latest fresh init: default quo
   const dbFreshMig = createSqliteD1(MIGRATIONS);
   const dbFreshSchema = createSqliteD1(FRESH_SCHEMA);
   const expectedQuotas = [
-    ['CHEST_REFERRAL', 'T1', 200000],
-    ['CHEST_REFERRAL', 'T2', 80000],
-    ['CHEST_REFERRAL', 'T3', 10000],
-    ['CHEST_REFERRAL', 'T4', 1000],
-    ['FREE_CHEST', 'T1', 300000],
-    ['FREE_CHEST', 'T2', 20000],
-    ['FREE_CHEST', 'T3', 1000],
-    ['CAPTAIN_FOUNDING', 'T2', 10000],
-    ['WARMUP_CHEST', 'T1', 200000],
-    ['STAKE_REFERRAL', 'T1', 300000],
-    ['STAKE_REFERRAL', 'T2', 50000],
-    ['STAKE_REFERRAL', 'T3', 5000],
-    ['ROUND_AIRDROP', 'T2', 20000],
-    ['ROUND_AIRDROP', 'T3', 2000],
-    ['ROUND_AIRDROP', 'T4', 100],
-    ['PREDICTION', 'T1', 200000],
-    ['PREDICTION', 'T2', 10000],
+    ['NEWBIE_FREE', 'T1', 1000000],
+    ['CHEST_REFERRAL', 'T1', 20000],
+    ['CHEST_REFERRAL', 'T2', 8000],
+    ['CHEST_REFERRAL', 'T3', 1000],
+    ['CHEST_REFERRAL', 'T4', 100],
+    ['FREE_CHEST', 'T1', 30000],
+    ['FREE_CHEST', 'T2', 2000],
+    ['FREE_CHEST', 'T3', 100],
+    ['CAPTAIN_FOUNDING', 'T2', 1000],
+    ['WARMUP_CHEST', 'T1', 20000],
+    ['STAKE_REFERRAL', 'T1', 30000],
+    ['STAKE_REFERRAL', 'T2', 5000],
+    ['STAKE_REFERRAL', 'T3', 500],
+    ['ROUND_AIRDROP', 'T2', 2000],
+    ['ROUND_AIRDROP', 'T3', 200],
+    ['ROUND_AIRDROP', 'T4', 10],
+    ['PREDICTION', 'T1', 20000],
+    ['PREDICTION', 'T2', 1000],
   ];
-  for (const [label, db] of [['0024->0025', dbUpgrade], ['0001->latest', dbFreshMig], ['schema.sql', dbFreshSchema]]) {
+  for (const [label, db] of [['0001->latest', dbFreshMig], ['schema.sql', dbFreshSchema]]) {
     for (const tbl of ['quest_card_promo_quotas', 'quest_card_promo_jobs', 'admin_alert_state']) {
       const t = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name = ?").bind(tbl).first();
       assert.equal(t?.name, tbl, `${label} missing ${tbl}`);
@@ -113,6 +114,7 @@ test('① 0024→0025 sequential upgrade & 0001→latest fresh init: default quo
       assert.equal(Number(q?.cap_count), cap, `${label} quota mismatch ${ch}/${tier}`);
     }
   }
+  assert.equal(Number((await dbUpgrade.prepare("SELECT cap_count FROM quest_card_promo_quotas WHERE channel='CHEST_REFERRAL' AND tier='T1'").first()).cap_count), 200000);
 
   // Fail-closed when quest_card_promo_quotas is missing: new referred order fails explicitly,
   // while mall order lookup & existing order verification continue working!
@@ -527,6 +529,7 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
     ).bind(nowSec - 50, nowSec - 50),
   ]);
   dbLeg.exec(MIG_0025_SQL);
+  dbLeg.exec(fs.readFileSync(new URL('../migrations/0031_quest_card_batch_supply_and_anchors.sql', import.meta.url),'utf8'));
   const legJob = await dbLeg.prepare("SELECT status, recipient_user_id FROM quest_card_promo_jobs WHERE channel = 'CHEST_REFERRAL' AND source_ref = 'ord_pre25_1'").first();
   assert.equal(legJob?.status, 'PENDING');
   assert.equal(legJob?.recipient_user_id, '9102');

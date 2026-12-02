@@ -93,6 +93,7 @@ export function routeNeedsChainState(pathname, request = null, body = null, env 
     pathname === '/api/admin/prediction/settle' ||
     pathname === '/api/cards/stake-intent' ||
     pathname === '/api/cards/stake-verify' ||
+    pathname === '/api/cards/supply-transparency' ||
     pathname.startsWith('/api/market/listings') ||
     pathname.startsWith('/c/')
   );

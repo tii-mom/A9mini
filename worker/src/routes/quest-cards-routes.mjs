@@ -1,3 +1,4 @@
+import { readTransparency } from '../card-supply-transparency.mjs';
 // A9 Protocol v17.3 — 冲关卡 (/api/cards/*) 与二级交易市场 (/api/market/*) 路由模块。
 export async function handleQuestCardsRoutes(ctx) {
   const {
@@ -13,6 +14,11 @@ export async function handleQuestCardsRoutes(ctx) {
   // ---------------------------------------------------------------------
   // Quest Cards (冲关卡 5-Tier Non-Principal Entry Pass) & A9 Secondary Market
   // ---------------------------------------------------------------------
+  if (method === 'GET' && pathname === '/api/cards/supply-transparency') {
+    if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine unavailable', 503);
+    return ok(await readTransparency(questCardEngine, stateStore?.getProtocolState?.()?.currentRoundId));
+  }
+
   if (method === 'POST' && pathname === '/api/cards/claim-newbie') {
     if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
     const id = await auth.wallet();

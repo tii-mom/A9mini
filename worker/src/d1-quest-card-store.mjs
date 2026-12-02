@@ -10,6 +10,7 @@ import { resolvePartialMarketPayment } from './market-resolution.mjs';
 import {
   QUEST_CARD_TIERS,
   TIER_ORDER,
+  supplyPoolKey,
   DEFAULT_ROUND_SUPPLY_CAPS,
   NEWBIE_FREE_CARD_COUNT,
   MAX_SLOTS_PER_ROUND,
@@ -331,6 +332,30 @@ export class D1QuestCardEngine {
     return status[t];
   }
 
+  _batchDebit(tier, tradable, count, nowSec, roundId = null) {
+    const key = supplyPoolKey(tier, tradable);
+    return [
+      this.db.prepare(`UPDATE quest_card_batch_caps SET minted_count=minted_count+?, updated_at=?
+        WHERE batch_id='batch_1' AND pool_key=? AND minted_count+?<=max_supply
+        AND MAX(COALESCE(?,1),COALESCE((SELECT MAX(round_id) FROM rounds_cache),1)) BETWEEN start_round AND end_round`)
+        .bind(count, nowSec, key, count, roundId),
+      // A named CHECK constraint aborts the entire D1 transaction when the CAS misses.
+      this.db.prepare(`INSERT INTO quest_card_batch_caps(batch_id,pool_key,tier,tradable,max_supply,minted_count,start_round,end_round)
+        SELECT 'batch_1',?,?,?,0,-1,1,10 WHERE changes()=0
+        ON CONFLICT(batch_id,pool_key) DO UPDATE SET minted_count=-1`).bind(key, tier, Number(tradable)),
+    ];
+  }
+
+  _checkSupplyError(error) {
+    const message = String(error?.message) + ' ' + String(error?.cause);
+    if (/no such table: .*quest_card_(batch_caps|supply_anchors)/i.test(message)) {
+      throw new QuestCardError('MIGRATION_0031_REQUIRED', '须先应用迁移 0031', 503);
+    }
+    if (message.includes('BATCH_SUPPLY_CAP_REACHED')) {
+      throw new QuestCardError('BATCH_SUPPLY_CAP_REACHED', '本批直发额度已用完或已结束', 409);
+    }
+  }
+
   async mintCard(
     { userId, walletAddress = null, tier, tradable = true, fusable = null, sourceKind = 'EVENT', sourceRef = null, roundId = null, enforceSupplyCap = false, chestSlotIndex = null },
     nowSec = Math.floor(Date.now() / 1000),
@@ -348,7 +373,7 @@ export class D1QuestCardEngine {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const cardId = `qc_${randomHex(6)}`;
       const serialNo = await this._nextSerial(t);
-      const stmts = [];
+      const stmts = this._batchDebit(t, tradable, 1, nowSec, rId);
       if (useCap) {
         const defCap = DEFAULT_ROUND_SUPPLY_CAPS[t];
         stmts.push(
@@ -416,6 +441,7 @@ export class D1QuestCardEngine {
         const row = await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(cardId).first();
         return mapCardRow(row);
       } catch (e) {
+      this._checkSupplyError(e);
         if (chestSlotIndex !== null && isNotNullAbortError(e)) {
           const slot = await this.db.prepare(
             'SELECT status FROM quest_card_chest_drop_plans WHERE order_id = ? AND slot_index = ?',
@@ -447,6 +473,7 @@ export class D1QuestCardEngine {
     }
     const spec = QUEST_CARD_TIERS.T1;
     const stmts = [
+      ...this._batchDebit('T1', false, NEWBIE_FREE_CARD_COUNT, nowSec),
       this.db
         .prepare('INSERT INTO quest_card_newbie_claims (user_id, wallet_key, card_count, claimed_at) VALUES (?, ?, ?, ?)')
         .bind(uid, wKey, NEWBIE_FREE_CARD_COUNT, nowSec),
@@ -476,6 +503,7 @@ export class D1QuestCardEngine {
     try {
       await this.db.batch(stmts);
     } catch (e) {
+        this._checkSupplyError(e);
       if (isUniqueConstraintError(e)) {
         const existing = await this.db
           .prepare("SELECT * FROM quest_cards WHERE owner_user_id = ? AND source_kind = 'NEWBIE_FREE' ORDER BY created_at ASC")
@@ -1120,6 +1148,7 @@ export class D1QuestCardEngine {
     try {
       existingJob = await this.getPromoJob(ch, ref);
     } catch (e) {
+        this._checkSupplyError(e);
       if (/no such table/i.test(String(e?.message || e))) {
         throw new QuestCardError('PROMO_CARD_QUOTA_UNAVAILABLE', '推广发卡任务表未初始化（需执行 0025 迁移）', 503);
       }
@@ -1211,6 +1240,7 @@ export class D1QuestCardEngine {
         );
       }
 
+      for (const spec of specs) stmts.push(...this._batchDebit(spec.tier, spec.tradable, spec.count, nowSec));
       const nextSerials = {};
       for (const s of specs) {
         if (QUEST_CARD_TIERS[s.tier]?.serialTracked && nextSerials[s.tier] === undefined) {
@@ -1255,6 +1285,7 @@ export class D1QuestCardEngine {
         const job = await this.getPromoJob(ch, ref);
         return { minted: true, alreadyCompleted: false, job, cards: (cardsRes?.results || []).map(mapCardRow) };
       } catch (e) {
+        this._checkSupplyError(e);
         const msg = String(e?.message || e);
         if (/no such table/i.test(msg)) {
           throw new QuestCardError('PROMO_CARD_QUOTA_UNAVAILABLE', '推广发卡额度表未初始化（需执行 0025 迁移）', 503);
@@ -2483,6 +2514,7 @@ export class D1QuestCardEngine {
       const cardId = `qc_${randomHex(6)}`;
       const serialNo = await this._nextSerial(t);
       const stmts = [
+        ...this._batchDebit(t, false, 1, nowSec),
         ...this._claimTxHashStmts(txHashesToClaim, 'OFFICIAL_CAP', cardId, nowSec),
         this.db
           .prepare(
@@ -2500,6 +2532,7 @@ export class D1QuestCardEngine {
         const row = await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(cardId).first();
         return { card: mapCardRow(row), paidA9Raw: paidStr, teamWalletAddress: teamWallet };
       } catch (e) {
+        this._checkSupplyError(e);
         if (isUniqueConstraintError(e)) {
           if (/quest_card_used_tx_hashes/i.test(String(e?.message || e))) {
             throw new QuestCardError('TX_HASH_ALREADY_USED', '该链上交易哈希已被使用，拒绝重放', 409);

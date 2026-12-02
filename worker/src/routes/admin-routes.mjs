@@ -1,3 +1,4 @@
+import { registerAnchor } from '../card-supply-transparency.mjs';
 // A9 Protocol v17.3 — /api/admin/* 管理与运维只读/写端路由模块。
 import { validateAdminPredictionPoolOverride } from '../prediction-config.mjs';
 import { expectedChainId } from '../auth.mjs';
@@ -14,6 +15,13 @@ export async function handleAdminRoutes(ctx) {
     extractAdminToken, timingSafeEqualStr, resolveUpcomingWarmupRoundId,
   } = ctx;
   if (!pathname.startsWith('/api/admin/')) return null;
+
+  if (method === 'POST' && pathname === '/api/admin/cards/supply-anchors') {
+    const admin = authorizeAdmin(headers, env);
+    if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', 401);
+    if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine unavailable', 503);
+    return ok(await registerAnchor(questCardEngine, body, { actorHint: admin.actorHint }, nowSec));
+  }
 
   const partialMarket = method === 'POST' && pathname.match(/^\/api\/admin\/market\/listings\/([^/]+)\/resolve-partial$/);
   if (partialMarket) {

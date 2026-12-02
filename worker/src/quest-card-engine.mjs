@@ -113,15 +113,35 @@ export function getFusionRecipe(tier) {
   return FUSION_RECIPES[t] || null;
 }
 
+export const GENESIS_BATCH_1_CAPS = Object.freeze({
+  batchId: 'batch_1',
+  startRound: 1,
+  endRound: 10,
+  tradableOriginalNominalCapA9: '340000000',
+  nextBatchRule: Object.freeze({ consumptionThresholdBpsExclusive: 8000, beforeRound: 11, noticeHours: 48, multisigThreshold: 2, multisigOwners: 3 }),
+  pools: Object.freeze({
+    T1_NEWBIE_BOUND: 1_000_000,
+    T1_TRADABLE: 300_000,
+    T2_TRADABLE: 50_000,
+    T3_TRADABLE: 10_000,
+    T4_TRADABLE: 800,
+    T5_TRADABLE: 80,
+  }),
+});
+
+export function supplyPoolKey(tier, tradable) {
+  return tier === 'T1' && !tradable ? 'T1_NEWBIE_BOUND' : tier + '_TRADABLE';
+}
+
 export const PROMO_CARD_DEFAULT_QUOTAS = Object.freeze({
-  NEWBIE_FREE: Object.freeze({ T1: 300000 }),
-  CHEST_REFERRAL: Object.freeze({ T1: 200000, T2: 80000, T3: 10000, T4: 1000 }),
-  FREE_CHEST: Object.freeze({ T1: 300000, T2: 20000, T3: 1000 }),
-  CAPTAIN_FOUNDING: Object.freeze({ T2: 10000 }),
-  WARMUP_CHEST: Object.freeze({ T1: 200000 }),
-  STAKE_REFERRAL: Object.freeze({ T1: 300000, T2: 50000, T3: 5000 }),
-  ROUND_AIRDROP: Object.freeze({ T2: 20000, T3: 2000, T4: 100 }),
-  PREDICTION: Object.freeze({ T1: 200000, T2: 10000 }),
+  NEWBIE_FREE: Object.freeze({ T1: 1000000 }),
+  CHEST_REFERRAL: Object.freeze({ T1: 20000, T2: 8000, T3: 1000, T4: 100 }),
+  FREE_CHEST: Object.freeze({ T1: 30000, T2: 2000, T3: 100 }),
+  CAPTAIN_FOUNDING: Object.freeze({ T2: 1000 }),
+  WARMUP_CHEST: Object.freeze({ T1: 20000 }),
+  STAKE_REFERRAL: Object.freeze({ T1: 30000, T2: 5000, T3: 500 }),
+  ROUND_AIRDROP: Object.freeze({ T2: 2000, T3: 200, T4: 10 }),
+  PREDICTION: Object.freeze({ T1: 20000, T2: 1000 }),
 });
 
 export const CHEST_REFERRAL_CARD_REWARDS = Object.freeze({
@@ -519,6 +539,8 @@ export class QuestCardEngine {
     this.teamWalletKey = this.teamWalletAddress ? addressKey(this.teamWalletAddress) : null;
     this.onchainTransferVerifier = onchainTransferVerifier;
     this.requireOnchainVerification = Boolean(requireOnchainVerification);
+    this.batchMinted = new Map();
+    this.anchors = [];
     this.cards = new Map();
     this.newbieClaims = new Map();
     this.listings = new Map();
@@ -679,7 +701,18 @@ export class QuestCardEngine {
     return { roundId: rId, tier: t, maxSupply: cur.maxSupply, mintedCount: cur.mintedCount, remaining: Math.max(0, cur.maxSupply - cur.mintedCount) };
   }
 
-  async mintCard(
+  _checkBatch(poolKey, count, roundId = null) {
+    if (roundId > GENESIS_BATCH_1_CAPS.endRound ||
+        (this.batchMinted.get(poolKey) || 0) + count > GENESIS_BATCH_1_CAPS.pools[poolKey]) {
+      throw new QuestCardError('BATCH_SUPPLY_CAP_REACHED', '本批直发额度已用完或已结束', 409);
+    }
+  }
+
+  mintCard(args, nowSec) {
+    return Promise.resolve().then(() => this._mintCard(args, nowSec));
+  }
+
+  _mintCard(
     { userId, walletAddress = null, tier, tradable = true, fusable = null, sourceKind = 'EVENT', sourceRef = null, roundId = null, enforceSupplyCap = false },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
@@ -689,6 +722,8 @@ export class QuestCardEngine {
     const spec = QUEST_CARD_TIERS[t];
     const rId = roundId ? Number(roundId) : null;
 
+    const poolKey = supplyPoolKey(t, tradable);
+    if (sourceKind !== 'FUSION') this._checkBatch(poolKey, 1, rId);
     if (enforceSupplyCap && rId && (t === 'T4' || t === 'T5')) {
       const key = `${rId}:${t}`;
       const capRec = this.supplyCaps.get(key) || { maxSupply: DEFAULT_ROUND_SUPPLY_CAPS[t], mintedCount: 0 };
@@ -717,6 +752,7 @@ export class QuestCardEngine {
       createdAt: nowSec,
       updatedAt: nowSec,
     };
+    if (sourceKind !== 'FUSION') this.batchMinted.set(poolKey, (this.batchMinted.get(poolKey) || 0) + 1);
     this.cards.set(rec.cardId, rec);
     this._logEvent('MINT', rec.cardId, uid, { tier: t, tradable: rec.tradable, fusable: rec.fusable, sourceKind: rec.sourceKind, sourceRef: rec.sourceRef }, nowSec);
     return formatCardRecord(rec);
@@ -731,6 +767,7 @@ export class QuestCardEngine {
         .map(formatCardRecord);
       return { claimed: false, alreadyClaimed: true, count: existing.length, cards: existing };
     }
+    this._checkBatch('T1_NEWBIE_BOUND', NEWBIE_FREE_CARD_COUNT);
     const quota = this.promoQuotas.get('NEWBIE_FREE:T1');
     if (!quota || quota.reservedCount + quota.mintedCount + NEWBIE_FREE_CARD_COUNT > quota.capCount) {
       throw new QuestCardError('PROMO_CARD_QUOTA_EXHAUSTED', '新人冲关卡渠道额度已用完', 503);
@@ -745,7 +782,7 @@ export class QuestCardEngine {
     });
     const cards = [];
     for (let i = 0; i < NEWBIE_FREE_CARD_COUNT; i += 1) {
-      const card = await this.mintCard(
+      const card = this._mintCard(
         {
           userId: uid,
           walletAddress,
@@ -782,7 +819,7 @@ export class QuestCardEngine {
     let newlyMinted = 0;
     for (const slot of plan) {
       if (slot.status !== 'PLANNED') continue;
-      const card = await this.mintCard(
+      const card = this._mintCard(
         {
           userId: uid,
           walletAddress,
@@ -929,7 +966,7 @@ export class QuestCardEngine {
     const outTradable = hasTradable;
     const outSpec = QUEST_CARD_TIERS[spec.fusableTo];
     const outFusable = outTradable && outSpec.fusableTo !== null;
-    const output = await this.mintCard(
+    const output = this._mintCard(
       {
         userId: uid,
         walletAddress,
@@ -1071,6 +1108,12 @@ export class QuestCardEngine {
     }
     const specs = normalizePromoCardSpecs(cards);
     if (!specs.length) throw new QuestCardError('BAD_REQUEST', 'at least one valid card spec required', 400);
+    const batchCounts = new Map();
+    for (const spec of specs) {
+      const key = supplyPoolKey(spec.tier, spec.tradable);
+      batchCounts.set(key, (batchCounts.get(key) || 0) + spec.count);
+    }
+    for (const [key, count] of batchCounts) this._checkBatch(key, count);
     const agg = new Map();
     for (const s of specs) agg.set(s.tier, (agg.get(s.tier) || 0) + s.count);
     for (const [tier, cnt] of agg.entries()) {
@@ -1105,7 +1148,7 @@ export class QuestCardEngine {
     const mintedCards = [];
     for (const s of specs) {
       for (let i = 0; i < s.count; i += 1) {
-        const c = await this.mintCard({
+        const c = this._mintCard({
           userId: uid,
           walletAddress,
           tier: s.tier,
@@ -1830,6 +1873,7 @@ export class QuestCardEngine {
         minUtime,
       });
       realTxHash = proof.txHash;
+      this._checkBatch(supplyPoolKey(t, false), 1);
       this._assertAndClaimTxHashes(proof.txHashes, 'OFFICIAL_CAP', `${userId}:${t}`, nowSec);
     } else {
       const paid = parsePositiveBigInt(paidA9Raw, 'paidA9Raw');
@@ -1839,10 +1883,11 @@ export class QuestCardEngine {
       if (!String(txHash || '').trim()) throw new QuestCardError('TX_HASH_REQUIRED', 'txHash required', 400);
       realTxHash = String(txHash).trim();
       paidStr = paid.toString();
+      this._checkBatch(supplyPoolKey(t, false), 1);
       this._assertAndClaimTxHashes([realTxHash], 'OFFICIAL_CAP', `${userId}:${t}`, nowSec);
     }
 
-    const card = await this.mintCard(
+    const card = this._mintCard(
       {
         userId,
         walletAddress,

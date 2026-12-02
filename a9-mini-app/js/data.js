@@ -101,6 +101,7 @@ export const ENDPOINTS = Object.freeze({
   logout: '/api/auth/logout',
   logoutAll: '/api/auth/logout-all',
   cardsClaimNewbie: '/api/cards/claim-newbie',
+  cardSupplyTransparency: '/api/cards/supply-transparency',
   cardsMine: '/api/cards/mine',
   cardsFuse: '/api/cards/fuse',
   cardsStakeIntent: '/api/cards/stake-intent',
@@ -1630,6 +1631,15 @@ export async function claimNewbieQuestCards() {
   }
   requireWalletSession();
   return request(ENDPOINTS.cardsClaimNewbie, { method: 'POST', body: {} });
+}
+
+/** 冲关卡批次限量、守恒统计与存证，只读取服务端公开汇总。 */
+export async function fetchQuestCardSupplyTransparency() {
+  if (config.isDemo) {
+    const demo = await loadDemoModule();
+    return demo.demoQuestCardSupplyTransparency();
+  }
+  return request(ENDPOINTS.cardSupplyTransparency, { fresh: true });
 }
 
 /** 创建冲关卡阶梯合成或官方购卡付款单。 */

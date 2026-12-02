@@ -1817,6 +1817,41 @@ export function demoQuestCardMarket(tier = null, roundId = 3) {
   };
 }
 
+export function demoQuestCardSupplyTransparency() {
+  const limits = [
+    ['T1_NEWBIE_BOUND', 'T1', false, 1000000, 120],
+    ['T1_TRADABLE', 'T1', true, 300000, 90],
+    ['T2_TRADABLE', 'T2', true, 50000, 18],
+    ['T3_TRADABLE', 'T3', true, 10000, 4],
+    ['T4_TRADABLE', 'T4', true, 800, 1],
+    ['T5_TRADABLE', 'T5', true, 80, 0],
+  ];
+  const pools = limits.map(([poolKey, tier, tradable, maxSupply, mintedCount]) => ({
+    poolKey, tier, tradable, maxSupply, mintedCount, remainingCount: maxSupply - mintedCount,
+    fusionMintedCount: 0, burnedByFusionCount: 0, consumedInRoundCount: 0,
+    activeCirculatingCount: mintedCount,
+  }));
+  const total = key => pools.reduce((sum, pool) => sum + pool[key], 0);
+  return {
+    migrationRequired: false,
+    batch: {
+      batchId: 'batch_1', startRound: 1, endRound: 10,
+      tradableOriginalNominalCapA9: '340000000',
+      nextBatchRule: { consumptionThresholdBpsExclusive: 8000, beforeRound: 11, noticeHours: 48, multisigThreshold: 2, multisigOwners: 3 },
+    },
+    pools,
+    conservation: {
+      tradableOriginalNominalCapA9: '340000000',
+      tradableOriginalMintedNominalA9: '167000',
+      totalOriginalMintedCards: total('mintedCount'), totalFusionMintedCards: 0,
+      totalBurnedByFusionCards: 0, totalConsumedInRoundCards: 0,
+      activeCirculatingCards: total('activeCirculatingCount'), batchConsumptionRateBps: 1,
+    },
+    roundSupplyCaps: { T4: { remaining: 79, maxSupply: 80 }, T5: { remaining: 8, maxSupply: 8 } },
+    liveSnapshotDigest: 'a'.repeat(64), currentMerkleRoot: 'b'.repeat(64), anchors: [],
+  };
+}
+
 export function demoListQuestCard(cardId, askA9Raw) {
   const s = ensureDemoQuestCards();
   const card = s.cards.find((c) => c.cardId === cardId);

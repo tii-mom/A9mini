@@ -19,7 +19,7 @@
 | `a9-official-web/` | 项目官网（独立 worktree 维护，含 Cloudflare Worker 静态托管配置与红皮书） |
 | `docs/` | 现役索引、[冲关卡产品方案](docs/25-A9冲关卡产品方案与实施任务.md)与[用户指南](docs/a9-user-guide.html)。历史过程资料保存在 Git 记录中 |
 
-D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、精算预留和出账保护，`0019..0024` 增加冲关卡及支付核验，`0025_promo_to_quest_cards_v2.sql` 增加推广发卡配额、任务、配方快照、告警及旧单回填，`0026_wallet_sessions.sql` 增加钱包证明挑战、服务端钱包会话、6 位邀请码和旧身份映射审计，`0027_admin_audit_logs.sql` 增加管理审计留痕，`0028_payout_and_chest_job_leases.sql` 增加分布式出账/发卡租约、Webhook 去重与写操作幂等键，`0029_query_indexes_and_cleanup.sql` 增加组合索引与冗余索引清理，`0030_market_orders_created_at_indexes.sql` 补齐用户市场订单按创建时间排序组合索引。各环境是否已应用以各自 D1 迁移记录为准；空库以迁移和 `worker/schema.sql` 的一致性及 `d1-backup-drill.mjs` 测试为准。
+D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、精算预留和出账保护，`0019..0024` 增加冲关卡及支付核验，`0025_promo_to_quest_cards_v2.sql` 增加推广发卡配额、任务、配方快照、告警及旧单回填，`0026_wallet_sessions.sql` 增加钱包证明挑战、服务端钱包会话、6 位邀请码和旧身份映射审计，`0027_admin_audit_logs.sql` 增加管理审计留痕，`0028_payout_and_chest_job_leases.sql` 增加分布式出账/发卡租约、Webhook 去重与写操作幂等键，`0029_query_indexes_and_cleanup.sql` 增加组合索引与冗余索引清理，`0030_market_orders_created_at_indexes.sql` 补齐用户市场订单按创建时间排序组合索引。`0031_quest_card_batch_supply_and_anchors.sql` 建立首批冲关卡直发池和链上存证登记表，须在波次 1C 前单独授权后补齐。各环境是否已应用以各自 D1 迁移记录为准；空库以迁移和 `worker/schema.sql` 的一致性及 `d1-backup-drill.mjs` 测试为准。
 
 ## Telegram Bot 入口与 Token 边界
 
@@ -28,7 +28,7 @@ D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、�
 
 ## 分波次发布与生产总闸矩阵
 
-主网上线按 `ops/MAINNET_LAUNCH_RUNBOOK.md` 分波次独立书面授权。波次 1A 建只读基础设施（`0001..0015` 基础库，按环境记录与功能依赖续补 `0016..0030`），波次 1B 部署 4 个合约并完成铸币、弃权和注资，波次 1C 回填主网地址与只读 Worker，波次 2 验收宝箱商城与链下推广发卡，波次 3 验收冲关开轮与终局核验。
+主网上线按 `ops/MAINNET_LAUNCH_RUNBOOK.md` 分波次独立书面授权。波次 1A 建只读基础设施（`0001..0015` 基础库，按环境记录与功能依赖续补至 `0030`），波次 1B 部署 4 个合约并完成铸币、弃权和注资，波次 1C 前单独授权补齐 `0031` 后再回填主网地址与只读 Worker，波次 2 验收宝箱商城与链下推广发卡，波次 3 验收冲关开轮与终局核验。
 
 未获对应波次单独书面授权前，1 项前端总闸与 7 项 Worker 开关保持关闭。
 
