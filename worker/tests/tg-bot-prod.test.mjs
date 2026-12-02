@@ -167,7 +167,7 @@ await test('Webhook commands (/start, /status, /help) reply even when A9_BROADCA
   assert.equal(socialStore.getNotificationPrefs('9001').subscribedExplicitly, true);
   const menu = calls[0].body.reply_markup.inline_keyboard;
   assert.deepEqual(menu.map(row => row.map(item => item.text)), [
-    ['开始冒险'], ['宝箱商城', '轮次闯关'], ['我的战队', '我的资产'], ['用户指南', 'A9 官网'],
+    ['开始冒险'], ['宝箱商城', '轮次冲关'], ['我的战队', '我的资产'], ['用户指南', 'A9 官网'],
   ]);
   assert.ok(menu[0][0].url.endsWith('startapp=invite_777888'));
   assert.equal(menu[0][0].style, 'danger');

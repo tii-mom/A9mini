@@ -718,7 +718,7 @@ export class TelegramBroadcaster {
           text: [
             `你预约的第 #${rId} 轮已正式开启！`,
             `头矿 6H · 5% 轻止损窗口开放中（全员 1:1 平分奖池）· 目标底价 ${targetUsd}${poolPart}`,
-            `本轮最低锁仓 100 A9；参与闯关或购箱即可激活预热奖励，拉好友通关再赚 8% 返佣。`,
+            `本轮最低锁仓 100 A9；参与冲关锁仓或购箱，邀请好友购箱或通关均可获冲关卡返佣（直发金库）。`,
           ].join('\n'),
           buttonText: `立即进入第 #${rId} 轮（头矿 6H · 5% 止损）`,
           buttonUrl: url,

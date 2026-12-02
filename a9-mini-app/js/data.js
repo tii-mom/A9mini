@@ -11,9 +11,9 @@ import { config, apiUrl } from './config.js';
 import { loadDemoModule } from './demo-loader.js';
 import { L } from './i18n.js';
 
-/** v17.0 涨价解锁（Price-Unlock）唯一前端展示口径常量源（Single Source of Truth） */
+/** v17.3 涨价解锁（Price-Unlock）唯一前端展示口径常量源（Single Source of Truth） */
 export const PROTOCOL_SPECS = Object.freeze({
-  version: 'v17.0',
+  version: 'v17.3',
   referralPct: 6,
   stakeReferralPct: 8,
   chestBoostMinPct: 0,
@@ -1602,7 +1602,7 @@ export async function fetchMyStakeReferrals(limit = 50) {
   return request(ENDPOINTS.v17StakeReferralMe(limit));
 }
 
-/** v17.0 每轮等权空投抽奖公示（公开只读；Live 空态返回空数组，绝不回退演示数据） */
+/** v17.3 每轮等权空投抽奖公示（公开只读；Live 空态返回空数组，绝不回退演示数据） */
 export async function fetchRoundAirdropDraws({ roundId = null, limit = 10 } = {}) {
   if (config.isDemo) {
     const demo = await loadDemoModule();

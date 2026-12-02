@@ -155,7 +155,7 @@ function renderProfileSwitchView({
           <span class="sw-row-icon is-red" aria-hidden="true">${icon('receipt', 16)}</span>
           <div class="sw-menu-left">
             <span class="sw-menu-title">${L('记录', 'Records')}</span>
-            <span class="sw-menu-sub">${L('闯关凭证、宝箱小票与收支账本', 'Quest passes, chest receipts & ledger')}</span>
+            <span class="sw-menu-sub">${L('冲关凭证、宝箱小票与收支账本', 'Quest passes, chest receipts & ledger')}</span>
           </div>
           <div class="sw-menu-right">
             ${recordsBadge ? `<span class="sw-menu-amount is-muted" style="white-space:nowrap;">${escapeHtml(recordsBadge)}</span>` : ''}
@@ -384,13 +384,13 @@ export function renderProofDetail(root, navigate, certId) {
         <div class="col-gap anim-page-enter">
           <section class="card card-hero">
             <div class="row-between" style="margin-bottom:6px;">
-              <span class="card-title">${icon('shieldCheck', 15, 'text-green')} ${L('我的链上闯关凭证', 'My On-Chain Passes')}</span>
+              <span class="card-title">${icon('shieldCheck', 15, 'text-green')} ${L('我的链上冲关凭证', 'My On-Chain Passes')}</span>
               ${tickets.length ? `<span class="chip chip-muted mono">${tickets.length}</span>` : ''}
             </div>
             <div class="num-xs text-sec" style="line-height:1.5;">
               ${range && range.fromRound && range.toRound
-                ? L(`已扫描第 ${range.fromRound} 至第 ${range.toRound} 轮链上闯关凭证，点击任意凭证查看领奖与解锁详情。`, `Scanned Rounds ${range.fromRound}–${range.toRound} Quest Passes. Tap any pass to view claim & unlock details.`)
-                : L('连接 TON 钱包即可读取链上闯关凭证，点击直达我的奖励页查看详情。', 'Connect TON wallet to load on-chain Quest Passes and jump directly to My Rewards.')}
+                ? L(`已扫描第 ${range.fromRound} 至第 ${range.toRound} 轮链上冲关凭证，点击任意凭证查看领奖与解锁详情。`, `Scanned Rounds ${range.fromRound}–${range.toRound} Quest Passes. Tap any pass to view claim & unlock details.`)
+                : L('连接 TON 钱包即可读取链上冲关凭证，点击直达我的奖励页查看详情。', 'Connect TON wallet to load on-chain Quest Passes and jump directly to My Rewards.')}
             </div>
           </section>
 
@@ -398,7 +398,7 @@ export function renderProofDetail(root, navigate, certId) {
             <section class="card empty-state">
               <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 34)}</span>
               <div style="font-weight:900;font-size:15px;margin-top:4px;">${L('请先连接钱包', 'Connect Wallet First')}</div>
-              <div class="num-xs text-sec" style="max-width:250px;">${L('连接非托管 TON 钱包后即可查看各轮闯关凭证与解锁状态。', 'Connect your non-custodial TON wallet to view Quest Passes.')}</div>
+              <div class="num-xs text-sec" style="max-width:250px;">${L('连接非托管 TON 钱包后即可查看各轮冲关凭证与解锁状态。', 'Connect your non-custodial TON wallet to view Quest Passes.')}</div>
               <button class="btn btn-primary btn-sm" id="btn-proof-live-connect" style="margin-top:10px;" type="button">${L('连接钱包', 'Connect Wallet')}</button>
             </section>
           ` : loading ? `
@@ -415,9 +415,9 @@ export function renderProofDetail(root, navigate, certId) {
           ` : tickets.length === 0 ? `
             <section class="card empty-state">
               <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 34)}</span>
-              <div style="font-weight:900;font-size:15px;margin-top:4px;">${L('暂无闯关凭证', 'No Quest Passes Yet')}</div>
-              <div class="num-xs text-sec" style="max-width:250px;">${L('完成任意一轮 A9 锁仓入场后，链上将自动铸造闯关凭证。', 'Lock A9 in any round to mint an on-chain Quest Pass.')}</div>
-              <a class="btn btn-primary btn-sm" style="margin-top:10px;" href="#/round">${icon('bolt', 14)} ${L('查看本轮闯关', 'View Current Round')}</a>
+              <div style="font-weight:900;font-size:15px;margin-top:4px;">${L('暂无冲关凭证', 'No Quest Passes Yet')}</div>
+              <div class="num-xs text-sec" style="max-width:250px;">${L('完成任意一轮 A9 锁仓入场后，链上将自动铸造冲关凭证。', 'Lock A9 in any round to mint an on-chain Quest Pass.')}</div>
+              <a class="btn btn-primary btn-sm" style="margin-top:10px;" href="#/round">${icon('bolt', 14)} ${L('查看本轮冲关', 'View Current Round')}</a>
             </section>
           ` : `
             <div>
@@ -495,7 +495,7 @@ export function renderProofDetail(root, navigate, certId) {
       <div class="col-gap anim-page-enter">
         <div class="card card-hero empty-state">
           <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 34)}</span>
-          <div style="font-weight:900;font-size:16px;margin-top:4px;">${L('暂无闯关凭证', 'No Quest Pass Yet')}</div>
+          <div style="font-weight:900;font-size:16px;margin-top:4px;">${L('暂无冲关凭证', 'No Quest Pass Yet')}</div>
           <div class="num-xs text-muted" style="max-width:250px;">${L('完成任意一轮 A9 锁仓入场后，将自动铸造链上 SBT 锁仓凭证。', 'Complete any round A9 lock entry to mint your on-chain SBT pass.')}</div>
           <button class="btn btn-primary btn-sm" style="margin-top:10px;" data-nav="/challenge/confirm" type="button">${icon('bolt', 14)} ${L('立即入场获取凭证', 'Enter to Mint')}</button>
         </div>
@@ -563,7 +563,7 @@ export function renderProofDetail(root, navigate, certId) {
               </div>
             </div>
             <div class="cert-foot">
-              <span class="num-xs text-muted mono">A9 v17.0 · ${isSettled ? L('已结算', 'SETTLED') : L('12H 冲价中', '12H PUSH')}</span>
+              <span class="num-xs text-muted mono">A9 v17.3 · ${isSettled ? L('已结算', 'SETTLED') : L('12H 冲价中', '12H PUSH')}</span>
               ${renderMiniBarcode()}
             </div>
           </div>
@@ -598,7 +598,7 @@ export function renderProofDetail(root, navigate, certId) {
         <a class="sw-menu-row" id="proof-round-progress-link" href="#/round">
           <div class="sw-menu-left">
             <span class="sw-menu-title">${L('查看本轮 12H 冲价进度', 'View 12H Push Progress')}</span>
-            <span class="sw-menu-sub">${L('前往闯关页查看 12 格达标板与当前阶段', 'Inspect 12-slot qualification board on Quest page')}</span>
+            <span class="sw-menu-sub">${L('前往冲关页查看 12 格达标板与当前阶段', 'Inspect 12-slot qualification board on Quest page')}</span>
           </div>
           <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
         </a>
@@ -827,7 +827,7 @@ export function renderLedgerPage(root) {
 
           <div class="sw-menu-group">
             <a class="sw-menu-row" href="#/proof">
-              <div class="sw-menu-left"><span class="sw-menu-title">${L('查看链上闯关凭证', 'View On-Chain Passes')}</span></div>
+              <div class="sw-menu-left"><span class="sw-menu-title">${L('查看链上冲关凭证', 'View On-Chain Passes')}</span></div>
               <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
             </a>
             <a class="sw-menu-row" href="#/profile">
@@ -887,7 +887,7 @@ export function renderLedgerPage(root) {
         <div class="col-gap anim-page-enter">
           <div class="seg-tabs">
             <button class="seg-tab" data-lmode="ledger" type="button">${L('收支账本', 'Ledger')}</button>
-            <button class="seg-tab active" data-lmode="records" type="button">${L('闯关战绩', 'History')}</button>
+            <button class="seg-tab active" data-lmode="records" type="button">${L('冲关战绩', 'History')}</button>
           </div>
 
           <section class="card card-hero col-gap">
@@ -904,7 +904,7 @@ export function renderLedgerPage(root) {
 
           <div class="sw-menu-group">
             ${history.length === 0
-              ? `<div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('暂无闯关战绩', 'No history')}</span></div></div>`
+              ? `<div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('暂无冲关战绩', 'No history')}</span></div></div>`
               : history.map(h => `
                 <a class="sw-menu-row" href="${h.id ? `#/proof/${encodeURIComponent(h.id)}` : '#/proof'}">
                   <div class="sw-menu-left">
@@ -934,7 +934,7 @@ export function renderLedgerPage(root) {
       <div class="col-gap anim-page-enter">
         <div class="seg-tabs">
           <button class="seg-tab active" data-lmode="ledger" type="button">${L('收支账本', 'Ledger')}</button>
-          <button class="seg-tab" data-lmode="records" type="button">${L('闯关战绩', 'History')}</button>
+          <button class="seg-tab" data-lmode="records" type="button">${L('冲关战绩', 'History')}</button>
         </div>
 
         <section class="card card-hero col-gap">

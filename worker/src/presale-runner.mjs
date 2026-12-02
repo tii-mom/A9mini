@@ -1,4 +1,4 @@
-// A9 Protocol v15/v17 — Presale ("A9 固定兑换所") hot-wallet payout & refund runner.
+// A9 Protocol v17.3 — Chest Mall hot-wallet payout & refund runner.
 //
 // One tick = (1) read finalized inbound transfers, (2) persist each decision idempotently,
 // (3) move PAYMENT_CONFIRMED orders to PAYOUT_PENDING, (4) drive persisted payouts

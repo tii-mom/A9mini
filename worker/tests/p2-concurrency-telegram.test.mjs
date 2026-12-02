@@ -230,3 +230,227 @@ test('P2-10: targets failing for a full day become durable dead letters rather t
   const row = await db.prepare("SELECT status_code,response_json FROM api_idempotency_keys WHERE scope='tg_delivery'").first();
   assert.equal(row.status_code, 410); assert.equal(JSON.parse(row.response_json).lastStatus, 503);
 });
+
+test('P1-1 & P2-3: Cron populates syncedAt + adminRenounced so /api/health, /api/config, and /api/admin/health all return 200 within 15s, and terminal review orders do not trigger false 503', async (t) => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const rcAddr = '0:' + 'aa'.repeat(32);
+  const jmAddr = '0:' + 'bb'.repeat(32);
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  // Insert terminal/review orders (DUST_IGNORED, PAYMENT_EXCEPTION, NEEDS_REVIEW) with NO active daemon heartbeat
+  await db.prepare(`INSERT INTO presale_orders (order_id, wallet_address, ton_nano, a9_amount_raw, memo, status, created_at, updated_at)
+    VALUES ('ord_dust', ?, '1000', '0', 'buy:dust', 'DUST_IGNORED', ?, ?),
+           ('ord_exc',  ?, '1000', '0', 'buy:exc',  'PAYMENT_EXCEPTION', ?, ?),
+           ('ord_rev',  ?, '1000', '0', 'buy:rev',  'NEEDS_REVIEW', ?, ?)`)
+    .bind(TEAM, nowSec - 60, nowSec - 60, TEAM, nowSec - 60, nowSec - 60, TEAM, nowSec - 60, nowSec - 60).run();
+
+  t.mock.method(TonCenterClient.prototype, 'fetchProtocolState', async () => ({
+    currentRoundId: 1,
+    successCount: 0,
+    poolRemainingRaw: '7000000000000000000',
+    carryRaw: '0',
+    teamPoolRemainingRaw: '1200000000000000000',
+    teamCarryRaw: '0',
+  }));
+  t.mock.method(TonCenterClient.prototype, 'fetchRound', async () => ({
+    status: 'STAKING_OPEN',
+    targetPriceUsdE8: '130000',
+    twap24hUsdE8: '100000',
+    stakeOpenAt: nowSec - 100,
+    stakeCloseAt: nowSec + 86300,
+    settledAt: 0,
+    totalStakeRaw: '0',
+    earlyStakeRaw: '0',
+    totalWeightRaw: '0',
+    rewardBudgetRaw: '700000000000000000',
+    qualifiedCandles: 0,
+    candleHash: '0x0',
+    immediateBps: 2000,
+    lockedSlices: 0,
+    unlockedSlices: 0,
+    burnedSlices: 0,
+    lockedTotalRaw: '0',
+    stakeCount: 0,
+  }));
+  t.mock.method(TonCenterClient.prototype, 'fetchJettonMasterState', async () => ({
+    totalSupplyRaw: '10000000000000000000',
+    mintable: false,
+    adminAddress: null,
+    adminRenounced: true,
+  }));
+
+  const workerEnv = {
+    DB: db,
+    A9_NETWORK: 'mainnet',
+    A9_ENVIRONMENT: 'production',
+    A9_PUBLIC_ORIGIN: 'https://app.a9.lat',
+    A9_ALLOWED_ORIGINS: 'https://app.a9.lat',
+    A9_TON_PROOF_DOMAINS: 'app.a9.lat',
+    A9_BOT_TOKEN: '123:PROD_FIXTURE',
+    A9_TG_WEBHOOK_SECRET: 'wh-sec-fixture',
+    A9_ADMIN_TOKEN: 'adm-write-fixture',
+    A9_ADMIN_READ_TOKEN: 'adm-read-fixture',
+    TONCENTER_API_BASE: 'https://cron-cache-test.invalid/api/v2',
+    TONCENTER_API_KEY: 'tc-key',
+    A9_ROUND_CONTROLLER_ADDRESS: rcAddr,
+    A9_JETTON_MASTER_ADDRESS: jmAddr,
+    A9_TEAM_WALLET_ADDRESS: TEAM,
+    A9_PRESALE_HOT_WALLET_ADDRESS: '0:' + 'cc'.repeat(32),
+    A9_REQUIRE_RUNNER_HEARTBEAT: '1',
+    A9_PRESALE_OPEN: '0',
+    A9_CHEST_OPEN_ENABLED: '0',
+    A9_BROADCAST_ENABLED: '0',
+    A9_CARD_MARKET_ENABLED: '0',
+    A9_CARD_FUSE_ENABLED: '0',
+    A9_CARD_OFFICIAL_CAP_ENABLED: '0',
+    A9_CARD_STAKE_ENABLED: '0',
+    A9_PILOT_MODE: 'allowlist',
+    A9_PILOT_ALLOWLIST_WALLETS: '',
+  };
+
+  // Run Cron first -> populates memChainCacheByTarget
+  await worker.scheduled({}, workerEnv);
+
+  // Within 15s after Cron, /api/health, /api/config, and /api/admin/health MUST all return 200!
+  const healthRes = await worker.fetch(new Request('https://api.a9.lat/api/health'), workerEnv);
+  const healthJson = await healthRes.json();
+  assert.equal(healthRes.status, 200, JSON.stringify(healthJson));
+  assert.equal(healthJson.ok, true);
+
+  const configRes = await worker.fetch(new Request('https://api.a9.lat/api/config'), workerEnv);
+  const configJson = await configRes.json();
+  assert.equal(configRes.status, 200);
+  assert.equal(configJson.data.contracts.adminRenounced, true);
+  assert.ok(Number(configJson.data.syncedAt) > 0);
+
+  const adminHealthRes = await worker.fetch(
+    new Request('https://api.a9.lat/api/admin/health', { headers: { 'x-a9-admin-token': 'adm-read-fixture' } }),
+    workerEnv,
+  );
+  const adminHealthJson = await adminHealthRes.json();
+  assert.equal(adminHealthRes.status, 200, JSON.stringify(adminHealthJson));
+  assert.equal(adminHealthJson.data.readiness?.checks?.pendingOrders ?? false, false);
+
+  // Also verify cold-cache /api/admin/health (different cache target) fetches chain state and returns 200
+  const coldEnv = { ...workerEnv, TONCENTER_API_BASE: 'https://cold-admin-health.invalid/api/v2' };
+  const coldAdminHealth = await worker.fetch(
+    new Request('https://api.a9.lat/api/admin/health', { headers: { 'x-a9-admin-token': 'adm-read-fixture' } }),
+    coldEnv,
+  );
+  assert.equal(coldAdminHealth.status, 200);
+
+  // Adding a genuinely active PAYOUT_PENDING order without daemon heartbeat must still trigger 503
+  await db.prepare(`INSERT INTO presale_orders (order_id, wallet_address, ton_nano, a9_amount_raw, memo, status, created_at, updated_at)
+    VALUES ('ord_live_pending', ?, '1050000000', '1500000000000', 'buy:live_p', 'PAYOUT_PENDING', ?, ?)`)
+    .bind(TEAM, nowSec - 5, nowSec - 5).run();
+  const degradedRes = await worker.fetch(new Request('https://api.a9.lat/api/health'), workerEnv);
+  assert.equal(degradedRes.status, 503);
+});
+
+test('P2-1: idempotency in-flight claim expires in 120s on crash, and extends to 86,400s upon 2xx completion', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const runIdem = createIdempotencyRunner(db);
+  const headers = { 'x-idempotency-key': 'idem_crash_1' };
+  const payload = { a: 1 };
+
+  // Start an in-flight claim that hangs/crashes before completion -> inspect its DB TTL (must be +120s, not +86400s)
+  let checkedInFlight = false;
+  await assert.rejects(
+    runIdem({
+      scope: 'test_scope',
+      userId: 'u_1',
+      headers,
+      payload,
+      nowSec: NOW,
+      run: async () => {
+        const inFlightRow = await db.prepare("SELECT status_code, expires_at FROM api_idempotency_keys WHERE scope='test_scope' AND user_id='u_1' AND idempotency_key='idem_crash_1'").first();
+        assert.equal(inFlightRow.status_code, 0);
+        assert.equal(inFlightRow.expires_at, NOW + 120);
+        checkedInFlight = true;
+        throw new Error('simulated worker crash');
+      },
+    }),
+    /simulated worker crash/,
+  );
+  assert.equal(checkedInFlight, true);
+
+  // Now simulate hard isolate death where finally block never ran (abandoned status_code = 0 row at NOW + 120)
+  let realHash = '';
+  await runIdem({
+    scope: 'test_scope',
+    userId: 'u_1',
+    headers: { 'x-idempotency-key': 'probe_hash' },
+    payload,
+    nowSec: NOW,
+    run: async () => {
+      const r = await db.prepare("SELECT request_hash FROM api_idempotency_keys WHERE idempotency_key='probe_hash'").first();
+      realHash = r.request_hash;
+      return { status: 200, body: { ok: true } };
+    },
+  });
+  await db.prepare(`INSERT INTO api_idempotency_keys
+    (scope, user_id, idempotency_key, request_hash, status_code, response_json, created_at, expires_at)
+    VALUES ('test_scope', 'u_1', 'idem_crash_1', ?, 0, 'dead_owner', ?, ?)`)
+    .bind(realHash, NOW, NOW + 120).run();
+
+  // At NOW + 60 (< 120s), still locked 409 IN_PROGRESS
+  const blocked = await runIdem({
+    scope: 'test_scope',
+    userId: 'u_1',
+    headers,
+    payload,
+    nowSec: NOW + 60,
+    run: async () => ({ status: 200, body: { ok: true, data: { done: 1 } } }),
+  });
+  assert.equal(blocked.status, 409);
+
+  // At NOW + 121 (> 120s), stale in-flight lock is reclaimed and completed response extends TTL to +86400s!
+  let executions = 0;
+  const recovered = await runIdem({
+    scope: 'test_scope',
+    userId: 'u_1',
+    headers,
+    payload,
+    nowSec: NOW + 121,
+    run: async () => {
+      executions += 1;
+      return { status: 200, body: { ok: true, data: { done: 2 } } };
+    },
+  });
+  assert.equal(recovered.status, 200);
+  assert.equal(executions, 1);
+
+  const savedRow = await db.prepare("SELECT status_code, expires_at FROM api_idempotency_keys WHERE scope='test_scope' AND user_id='u_1' AND idempotency_key='idem_crash_1'").first();
+  assert.equal(savedRow.status_code, 200);
+  assert.equal(savedRow.expires_at, NOW + 121 + 86400);
+
+  // Replay at NOW + 3600 returns cached 200 without re-executing
+  const replayed = await runIdem({
+    scope: 'test_scope',
+    userId: 'u_1',
+    headers,
+    payload,
+    nowSec: NOW + 3600,
+    run: async () => {
+      executions += 1;
+      return { status: 200, body: { ok: true, data: { done: 3 } } };
+    },
+  });
+  assert.equal(replayed.status, 200);
+  assert.equal(replayed.body.data.done, 2);
+  assert.equal(executions, 1);
+});
+
+test('a lost listing response cannot relist a cancelled card when the same key is retried', async () => {
+  const f = await listingFixture();
+  const first = await f.request(f.a);
+  assert.equal(first.status, 200);
+  await f.engine.cancelListing({ userId: f.cards[0].ownerUserId, listingId: first.body.data.listingId }, NOW + 2);
+  // The business transaction committed, but the restored placeholder carries no successful response.
+  await f.db.prepare("UPDATE api_idempotency_keys SET status_code=0, response_json='old', expires_at=?").bind(NOW).run();
+  const retried = await f.request(f.b);
+  assert.equal(retried.status, 409);
+  assert.equal(retried.body.error.code, 'ALREADY_PROCESSED');
+  assert.equal((await f.db.prepare('SELECT COUNT(*) n FROM quest_card_listings').first()).n, 1);
+  assert.equal((await f.db.prepare('SELECT status FROM quest_cards WHERE card_id=?').bind(f.cards[0].cardId).first()).status, 'OWNED');
+});

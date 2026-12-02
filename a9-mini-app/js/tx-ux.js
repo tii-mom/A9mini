@@ -12,6 +12,8 @@ import { A9Haptic, A9TMA } from './tma.js';
 
 export const SESSION_PENDING_TX_KEY = 'a9_pending_tx_v1';
 const PENDING_TX_MAX_AGE_MS = 10 * 60 * 1000;
+export const SIGNING_STALE_MS = 60 * 1000;
+export const SIGNING_MAX_AGE_MS = 5 * 60 * 1000;
 const INTERACTION_IDLE_EVENT = 'a9:interaction-idle';
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 
@@ -274,7 +276,8 @@ export class PendingTxManager {
         ss.removeItem(SESSION_PENDING_TX_KEY);
         return null;
       }
-      if (degradeInFlight && ['signing', 'signed', 'confirming'].includes(parsed.status)) {
+      if (degradeInFlight && ['signing', 'signed', 'confirming'].includes(parsed.status)
+          && !(parsed.status === 'signing' && parsed.walletDeadlineMs > Date.now())) {
         parsed.status = 'timeout';
         parsed.detail = parsed.detail || '页面已重新加载，请前往 Tonviewer 核验该笔链上交易状态。';
         parsed.detailEn = parsed.detailEn || 'Page reloaded; please verify this transaction on Tonviewer.';
@@ -312,11 +315,52 @@ export class PendingTxManager {
 
   getActive() {
     if (!this._tx) this._tx = this._readFromSession();
-    if (this._tx && this._tx.id !== this._signingId && Date.now() - Number(this._tx.startedAt || 0) > PENDING_TX_MAX_AGE_MS) {
+    const now = Date.now();
+    if (this._tx && this._tx.status === 'signing' && now >= (this._tx.walletDeadlineMs || Number(this._tx.startedAt || 0) + SIGNING_MAX_AGE_MS)) {
+      this._signingId = null;
+      this._handoffId = null;
+      this._tx = {
+        ...this._tx,
+        status: 'timeout',
+        detail: '钱包签名等待已超时并自动释放锁；若已在钱包内确认，请先前往区块浏览器或原订单核验后再操作。',
+        detailEn: 'Wallet signing timed out and lock was released. If you already approved in wallet, verify on-chain or check your order before retrying.',
+        updatedAt: now,
+      };
+      this._writeToSession(this._tx);
+    }
+    if (this._tx && this._tx.id !== this._signingId && now - Number(this._tx.startedAt || 0) > PENDING_TX_MAX_AGE_MS) {
       this._tx = null;
       this._writeToSession(null);
     }
     return this._tx ? { ...this._tx } : null;
+  }
+
+  canCancelSigning(nowMs = Date.now()) {
+    const cur = this._tx;
+    if (!cur || cur.status !== 'signing' || cur.walletDeadlineMs > nowMs) return false;
+    return Number(nowMs) - Number(cur.startedAt || 0) >= SIGNING_STALE_MS;
+  }
+
+  /**
+   * 为长时间挂起的 signing 状态提供安全释放出口（防钱包未回传回调导致全站永久锁死）。
+   * 未达 SIGNING_STALE_MS 且非显式 force 时拒绝清除，保护正常进行中的签名不被误取消。
+   */
+  cancelHangingSigning({ force = false, nowMs = Date.now() } = {}) {
+    if (!this._tx || this._tx.status !== 'signing') return false;
+    if (this._tx.walletDeadlineMs > nowMs || (!force && !this.canCancelSigning(nowMs))) return false;
+    this._signingId = null;
+    this._handoffId = null;
+    this._pollSeq += 1;
+    this._tx = {
+      ...this._tx,
+      status: 'timeout',
+      detail: '已释放挂起的钱包签名等待锁；若刚才已在钱包内点过确认，请先核验链上记录或原订单，切勿重复付款。',
+      detailEn: 'Released stalled wallet signing lock. If you already approved in wallet, verify on-chain or check your order before paying again.',
+      updatedAt: Number(nowMs),
+    };
+    this._writeToSession(this._tx);
+    this._emit();
+    return true;
   }
 
   /**
@@ -335,6 +379,15 @@ export class PendingTxManager {
   beginSigning({ kind = 'tx' } = {}) {
     if (this.isLocked()) throw this._lockedError();
     return this.start({ kind, signing: true }).id;
+  }
+
+  markWalletPrompt(id, validUntil) {
+    if (this.getActive()?.status !== 'signing' || this._signingId !== id) throw this._lockedError();
+    const deadline = Number(validUntil) * 1000;
+    if (Number.isFinite(deadline) && deadline > 0 && deadline <= Date.now()) throw new Error(L('支付请求已过期，请刷新订单', 'Payment request expired. Refresh the order.'));
+    this._tx.walletDeadlineMs = deadline || Date.now() + SIGNING_MAX_AGE_MS;
+    this._writeToSession(this._tx);
+    this._emit();
   }
 
   completeSigning(id) {
@@ -480,13 +533,18 @@ export class PendingTxManager {
 export const pendingTxManager = new PendingTxManager();
 
 /** 渲染顶部的全局在途交易状态条（#a9-pending-tx-bar 内使用，零 Emoji）。 */
-export function renderPendingTxBannerHtml(tx, network = 'mainnet') {
+export function renderPendingTxBannerHtml(tx, network = 'mainnet', nowMs = Date.now()) {
   if (!tx) return '';
+  const signingStale = tx.status === 'signing' && !(tx.walletDeadlineMs > nowMs) && (Number(nowMs) - Number(tx.startedAt || 0) >= SIGNING_STALE_MS);
   const statusMap = {
     signing: {
       chipCls: 'chip-gold', chipZh: '等待签名', chipEn: 'SIGNING',
-      descZh: '请在钱包中核对并确认，本次签名结束前无法发起其他交易。',
-      descEn: 'Review the transaction in your wallet. Other transactions are locked until signing finishes.',
+      descZh: signingStale
+        ? '钱包长时间未返回结果，若你已关闭或取消钱包，可点击右侧按钮释放签名锁（若已确认请先核验链上记录）。'
+        : '请在钱包中核对并确认，本次签名结束前无法发起其他交易。',
+      descEn: signingStale
+        ? 'Wallet has not responded for a while. If you closed or cancelled the wallet, tap Cancel & Unlock (verify on-chain first if you already signed).'
+        : 'Review the transaction in your wallet. Other transactions are locked until signing finishes.',
       border: 'var(--gold-border)', ic: 'clock', icCls: 'text-gold',
     },
     signed: {
@@ -548,7 +606,10 @@ export function renderPendingTxBannerHtml(tx, network = 'mainnet') {
       </div>
       <div class="row-between" style="margin-top:6px;gap:8px;">
         <span class="num-xs text-sec" style="line-height:1.4;">${escapeHtml(L(meta.descZh, meta.descEn))}</span>
-        ${explorerUrl ? `<a class="pill-trigger neutral" href="${escapeHtml(explorerUrl)}" target="_blank" rel="noopener noreferrer" style="flex-shrink:0;">Tonviewer ${icon('external', 11)}</a>` : ''}
+        <div class="row-start" style="gap:6px;flex-shrink:0;">
+          ${signingStale ? `<button class="pill-trigger neutral" id="btn-cancel-signing-tx" type="button">${escapeHtml(L('取消等待并解锁', 'Cancel & Unlock'))}</button>` : ''}
+          ${explorerUrl ? `<a class="pill-trigger neutral" href="${escapeHtml(explorerUrl)}" target="_blank" rel="noopener noreferrer" style="flex-shrink:0;">Tonviewer ${icon('external', 11)}</a>` : ''}
+        </div>
       </div>
     </div>
   `;

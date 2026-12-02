@@ -218,7 +218,7 @@ export class D1PresaleRepo {
 
   async insertOrderIfCapacity(o, { capA9Raw, userQuotaNano, nowSec }) {
     // 将十进制大整数按 10^9 拆分高位（整币）与低位（纳币）在单语句中精确比较，
-    // 彻底规避 SQLite 有符号 INT64（9.223×10^18 < 100 亿 A9 raw = 10^19）溢出与截断风险。
+    // 彻底规避 SQLite 有符号 INT64（9.223×10^18 < 10,000,000,000 A9 raw = 10^19）溢出与截断风险。
     const DEC9 = 1_000_000_000n;
     const split9 = (val) => {
       const n = BigInt(val);

@@ -609,7 +609,7 @@ test('阶段 2（Phase 2）回归：0029 索引、SQLite RETURNING、D1 HTTP 重
 test('阶段 4（Phase 4）运维脚本：d1-backup-drill 迁移一致性演练与 external-uptime-check 探活校验', async () => {
   const drill = runBackupDrill();
   assert.equal(drill.ok, true);
-  assert.equal(drill.latestMigration, '0031_quest_card_batch_supply_and_anchors.sql');
+  assert.equal(drill.latestMigration, '0032_reconcile_genesis_card_counts.sql');
   assert.deepEqual(drill.integrity, ['ok']);
   assert.ok(drill.objectsCount >= 139);
 

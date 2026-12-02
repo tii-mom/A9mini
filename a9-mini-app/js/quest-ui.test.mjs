@@ -3242,3 +3242,284 @@ test('vault history pagination: Round 10 user holding only Round 1 ticket distin
   assert.match(rootFilter.innerHTML, /data-scanned-from="1" data-scanned-to="10" data-has-more="0"/);
   rootFilter.isConnected = false;
 });
+
+test('P0-1: chest purchase and unpaid order resume-pay both hand off real signing slot (signing -> confirming -> confirmed) with zero ReferenceError or locked slot', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const script = `
+    import assert from 'node:assert/strict';
+    const storage = new Map([['a9_ui_prefs_v1', JSON.stringify({ settings: { language: 'zh-CN', themeMode: 'light' } })]]);
+    const sess = new Map();
+    globalThis.localStorage = { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)), removeItem: (k) => storage.delete(k) };
+    globalThis.sessionStorage = { getItem: (k) => sess.get(k) ?? null, setItem: (k, v) => sess.set(k, String(v)), removeItem: (k) => sess.delete(k) };
+    const byId = new Map();
+    const toastMessages = [];
+    const makeEl = (id = '', extra = {}) => {
+      const el = {
+        id, value: '', textContent: '', innerHTML: '', className: '', disabled: false, isConnected: true, dataset: {},
+        style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {}, focus() {},
+        appendChild(child) {
+          child.isConnected = true;
+          toastMessages.push({ text: String(child.textContent || child.innerHTML || ''), cls: String(child.className || '') });
+          return child;
+        },
+        remove() { el.isConnected = false; if (el.id && byId.get(el.id) === el) byId.delete(el.id); },
+        querySelector: (s) => (s.startsWith('#') ? byId.get(s.slice(1)) || null : null),
+        querySelectorAll: () => [],
+        ...extra,
+      };
+      if (id) byId.set(id, el);
+      return el;
+    };
+    const theaterLog = [];
+    globalThis.window = {
+      __A9_CONFIG__: { mode: 'live', network: 'testnet', apiBase: 'https://api.example.invalid', liveFundsEnabled: true },
+      __A9_TEST_POLL_MS__: 12,
+      location: { href: 'https://app.example.invalid/?mode=live', origin: 'https://app.example.invalid', search: '?mode=live', hash: '#/market' },
+      addEventListener() {}, removeEventListener() {}, dispatchEvent() {}, scrollTo() {},
+    };
+    globalThis.document = {
+      documentElement: { dataset: { theme: 'light' }, lang: 'zh-CN' },
+      body: {
+        dataset: {}, classList: { add() {}, remove() {}, toggle() {} },
+        appendChild(el) {
+          el.isConnected = true;
+          if (el.id) byId.set(el.id, el);
+          if (el.id === 'q-chest-theater') {
+            const closeBtn = makeEl('q-theater-close');
+            el.querySelector = (s) => (s === '#q-theater-close' ? closeBtn : null);
+            theaterLog.push({ html: el.innerHTML, el, closeBtn });
+          }
+          return el;
+        },
+      },
+      addEventListener() {}, removeEventListener() {},
+      getElementById: (id) => byId.get(id) || null,
+      querySelector: (s) => (s.startsWith('#') ? byId.get(s.slice(1)) || null : null),
+      querySelectorAll: () => [],
+      createElement: () => makeEl(''),
+    };
+    makeEl('modal-root');
+    makeEl('toast-container');
+
+    const { store } = await import('./a9-mini-app/js/store.js');
+    const { tonConnect } = await import('./a9-mini-app/js/tonconnect.js');
+    const { pendingTxManager } = await import('./a9-mini-app/js/tx-ux.js');
+    const { renderInternalMarket } = await import('./a9-mini-app/js/quest/chest-view.js');
+    const { CHEST_MALL_CATALOG, PAID_CHEST_CRIT_TIERS } = await import('./worker/src/chest-engine.mjs');
+    const A9 = 1_000_000_000n;
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    const statusHistory = [];
+    pendingTxManager.subscribe((tx) => {
+      if (tx?.status) statusHistory.push(tx.status);
+    });
+
+    store.update((s) => {
+      s.user.connected = true;
+      s.user.address = 'EQ_P0_1_BUYER';
+      s.round.protocolConfig = { presaleHotWallet: { open: true } };
+      s.round.chestMall = { openEnabled: true, skus: Object.values(CHEST_MALL_CATALOG), critTiers: PAID_CHEST_CRIT_TIERS };
+    });
+
+    let phase = 'new_buy'; // 'new_buy' | 'resume_unpaid'
+    let newPaid = false;
+    let resumePaid = false;
+    let rejectOnceForUnsent = false;
+
+    tonConnect.confirmBeforeSign = async () => true;
+    tonConnect.sendV15PresaleTx = async (order) => {
+      const slotId = pendingTxManager.beginSigning({ kind: 'presale' });
+      assert.ok(slotId, 'beginSigning must acquire single slot');
+      assert.equal(pendingTxManager.getActive()?.status, 'signing');
+      if (rejectOnceForUnsent) {
+        rejectOnceForUnsent = false;
+        pendingTxManager.releaseSigning(slotId);
+        const err = new Error('User rejected the transaction');
+        err.code = 'USER_REJECTED';
+        throw err;
+      }
+      pendingTxManager.completeSigning(slotId);
+      if (order.orderId === 'ord_P0_NEW') newPaid = true;
+      if (order.orderId === 'ord_P0_RESUME') resumePaid = true;
+      return { boc: 'boc_ok', pendingTxId: slotId };
+    };
+
+    globalThis.fetch = async (url, init = {}) => ({
+      ok: true, status: 200,
+      async json() {
+        const u = String(url);
+        const method = String(init?.method || 'GET').toUpperCase();
+        if (method === 'POST' && (u.includes('/api/presale/') || u.includes('/api/chests/'))) {
+          const id = phase === 'new_buy' ? 'ord_P0_NEW' : 'ord_P0_RESUME';
+          return {
+            ok: true,
+            data: { orderId: id, wallet: 'EQ_P0_1_BUYER', skuId: 'chest_bronze', status: 'PENDING_PAYMENT', payTo: 'EQ_HOT_WALLET', memo: 'buy:' + id, payTonNano: '1050000000', totalPayNano: '1050000000', expiresAt: nowSec + 600, baseA9Raw: String(1500n * A9), bonusA9Raw: '0', totalA9Raw: String(1500n * A9) },
+            ts: Date.now(),
+          };
+        }
+        if (u.includes('/api/presale/orders/')) {
+          const list = [];
+          if (newPaid) {
+            list.push({ orderId: 'ord_P0_NEW', wallet: 'EQ_P0_1_BUYER', skuId: 'chest_bronze', status: 'COMPLETED', baseA9Raw: String(1500n * A9), bonusA9Raw: '0', totalA9Raw: String(1500n * A9) });
+          }
+          if (phase === 'resume_unpaid') {
+            list.push(resumePaid
+              ? { orderId: 'ord_P0_RESUME', wallet: 'EQ_P0_1_BUYER', skuId: 'chest_bronze', status: 'COMPLETED', baseA9Raw: String(1500n * A9), bonusA9Raw: '0', totalA9Raw: String(1500n * A9) }
+              : { orderId: 'ord_P0_RESUME', wallet: 'EQ_P0_1_BUYER', skuId: 'chest_bronze', status: 'PENDING_PAYMENT', payTo: 'EQ_HOT_WALLET', memo: 'buy:ord_P0_RESUME', payTonNano: '1050000000', expiresAt: nowSec + 600, baseA9Raw: String(1500n * A9), bonusA9Raw: '0', totalA9Raw: String(1500n * A9) });
+          }
+          return { ok: true, data: list, ts: Date.now() };
+        }
+        return { ok: true, data: { items: [] }, ts: Date.now() };
+      },
+    });
+
+    const skuBtn = makeEl('sku-bronze', { dataset: { pickSku: 'chest_bronze' } });
+    const confirmBuyBtn = makeEl('q-confirm-buy-chest');
+    const orderRowBtn = makeEl('order-row-resume', { dataset: { orderId: 'ord_P0_RESUME' } });
+    const refreshOrdersBtn = makeEl('q-chest-orders-refresh');
+    const root = {
+      isConnected: true, innerHTML: '',
+      querySelector: (s) => (s === '#q-chest-orders-refresh' ? refreshOrdersBtn : null),
+      querySelectorAll: (s) => {
+        if (s === '[data-pick-sku]') return [skuBtn];
+        if (s === '#q-chest-orders-card [data-order-id]') return phase === 'resume_unpaid' ? [orderRowBtn] : [];
+        return [];
+      },
+    };
+    const waitCond = async (fn, ms = 1200) => {
+      const dl = Date.now() + ms;
+      while (!fn() && Date.now() < dl) await new Promise((r) => setTimeout(r, 10));
+    };
+
+    // Path 1: Fresh purchase full lifecycle (signing -> confirming -> confirmed)
+    renderInternalMarket(root, () => {});
+    await waitCond(() => typeof skuBtn.onclick === 'function');
+    skuBtn.onclick();
+    await confirmBuyBtn.onclick();
+    await waitCond(() => theaterLog.length >= 1 && pendingTxManager.getActive()?.status === 'confirmed');
+    assert.ok(statusHistory.includes('signing') && statusHistory.includes('confirming') && statusHistory.includes('confirmed'), 'must transition signing -> confirming -> confirmed');
+    assert.equal(pendingTxManager.isLocked('presale'), false, 'slot must NOT remain locked after confirmation');
+    theaterLog[0].closeBtn.onclick();
+    pendingTxManager.clear();
+
+    // Path 2: Create unpaid order (explicit wallet reject records confirmedUnsentOrders), then resume payment via #q-order-resume-pay-btn!
+    phase = 'resume_unpaid';
+    rejectOnceForUnsent = true;
+    skuBtn.onclick();
+    await confirmBuyBtn.onclick();
+    if (typeof refreshOrdersBtn.onclick === 'function') await refreshOrdersBtn.onclick();
+    toastMessages.length = 0; // clear the expected wallet cancellation notice before testing resume-pay
+    statusHistory.length = 0;
+
+    makeEl('q-chest-order-detail-sheet');
+    const resumeBtn = makeEl('q-order-resume-pay-btn');
+    await waitCond(() => root.innerHTML.includes('data-order-id="ord_P0_RESUME"'));
+    assert.ok(root.innerHTML.includes('data-order-id="ord_P0_RESUME"'));
+    orderRowBtn.onclick();
+    await waitCond(() => typeof resumeBtn.onclick === 'function');
+    await resumeBtn.onclick();
+    await waitCond(() => theaterLog.length >= 2 && pendingTxManager.getActive()?.status === 'confirmed');
+    assert.ok(statusHistory.includes('signing') && statusHistory.includes('confirming') && statusHistory.includes('confirmed'), 'resume-pay must transition signing -> confirming -> confirmed');
+    assert.equal(pendingTxManager.isLocked('presale'), false, 'resume-pay must NOT leave signing slot locked');
+
+    const badToasts = toastMessages.filter((m) => /walletResult|ReferenceError|is not defined|失败|异常/i.test(m.text));
+    assert.deepEqual(badToasts, [], 'zero ReferenceError or error toast allowed');
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: join(APP_DIR, '..'), encoding: 'utf8' });
+});
+
+test('P2-2, P1-5 & P2-4: hanging signing timeout/unlock, 10-to-1 gate copy, pending-sync supply strip (no fake 0), and dynamic tonviewer + UTC anchor timestamp', async () => {
+  setupInteractiveDomStubs('live', true);
+  const { PendingTxManager, renderPendingTxBannerHtml, SIGNING_STALE_MS, SIGNING_MAX_AGE_MS } = await import('./tx-ux.js');
+  const { describeCardBlockReason, mountQuestCardMarketPanel, openQuestCardSupplySheet } = await import('./quest/quest-cards-ui.js');
+  const { store } = await import('./store.js');
+
+  // 1) P2-2: Hanging signing protection
+  const mgr = new PendingTxManager();
+  const slotId = mgr.beginSigning({ kind: 'presale' });
+  assert.ok(slotId);
+  const t0 = mgr.getActive().startedAt;
+  assert.equal(mgr.canCancelSigning(t0 + 1000), false);
+  assert.equal(mgr.cancelHangingSigning({ nowMs: t0 + 1000 }), false, 'must not cancel fresh signing');
+  assert.doesNotMatch(renderPendingTxBannerHtml(mgr.getActive(), 'mainnet', t0 + 1000), /btn-cancel-signing-tx/);
+
+  // Stale (>= 60s): banner exposes #btn-cancel-signing-tx and cancelHangingSigning unlocks safely
+  assert.equal(mgr.canCancelSigning(t0 + SIGNING_STALE_MS + 10), true);
+  assert.match(renderPendingTxBannerHtml(mgr.getActive(), 'mainnet', t0 + SIGNING_STALE_MS + 10), /btn-cancel-signing-tx/);
+  assert.equal(mgr.cancelHangingSigning({ nowMs: t0 + SIGNING_STALE_MS + 10 }), true);
+  assert.equal(mgr.isLocked('presale'), false);
+  assert.equal(mgr.getActive().status, 'timeout');
+
+  const walletMgr = new PendingTxManager();
+  const promptId = walletMgr.beginSigning({ kind: 'presale' });
+  walletMgr.markWalletPrompt(promptId, Math.floor(Date.now() / 1000) + 300);
+  assert.equal(walletMgr.cancelHangingSigning({ nowMs: t0 + SIGNING_STALE_MS + 10 }), false);
+  assert.throws(() => walletMgr.beginSigning({ kind: 'stake' }), { code: 'TX_IN_PROGRESS' });
+  walletMgr.releaseSigning(promptId);
+
+  // Hard max age (>= 5m): getActive() auto-downgrades stalled signing to timeout and releases lock
+  const mgrAuto = new PendingTxManager();
+  mgrAuto.beginSigning({ kind: 'stake' });
+  mgrAuto._tx.startedAt = Date.now() - SIGNING_MAX_AGE_MS - 100;
+  const downgraded = mgrAuto.getActive();
+  assert.equal(downgraded.status, 'timeout');
+  assert.equal(mgrAuto.isLocked('stake'), false);
+
+  // 2) P1-5: 10-to-1 gate copy in zh & en + pending-sync placeholder when supplyData/pools missing
+  const origFundsDesc = Object.getOwnPropertyDescriptor(store, 'fundsEnabled');
+  Object.defineProperty(store, 'fundsEnabled', { get: () => true, configurable: true });
+  try {
+    store.update((s) => { s.settings.language = 'zh-CN'; s.round.protocolConfig = { questCards: { fuseEnabled: false } }; });
+    const zhBlock = describeCardBlockReason('fuseEnabled');
+    assert.match(zhBlock.reason, /10 合 1/);
+    assert.doesNotMatch(zhBlock.reason, /11 合 1/);
+    store.update((s) => { s.settings.language = 'en-US'; });
+    const enBlock = describeCardBlockReason('fuseEnabled');
+    assert.match(enBlock.reason, /10-to-1/);
+    assert.doesNotMatch(enBlock.reason, /11-to-1/);
+  } finally {
+    if (origFundsDesc) Object.defineProperty(store, 'fundsEnabled', origFundsDesc);
+    else delete store.fundsEnabled;
+  }
+
+  store.update((s) => {
+    s.settings.language = 'zh-CN';
+    s.round.questCards = { marketEnabled: false, fuseEnabled: false };
+  });
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/api/cards/supply-transparency')) {
+      return { ok: true, status: 200, async json() { return { ok: true, data: { migrationRequired: true, pools: null, conservation: null, anchors: null }, ts: Date.now() }; } };
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, data: { listings: [], stats: {} }, ts: Date.now() }; } };
+  };
+  const marketHost = makeRoot();
+  mountQuestCardMarketPanel(marketHost, {});
+  await new Promise((r) => setTimeout(r, 40));
+  assert.match(marketHost.innerHTML, /可交易已发 \/ 剩余[\s\S]*?待同步 \/ 待同步/);
+  assert.match(marketHost.innerHTML, /新人绑定池（1,000,000）已发 \/ 剩余[\s\S]*?待同步 \/ 待同步/);
+  assert.doesNotMatch(marketHost.innerHTML, />0 \/ 0</, 'missing pools must NOT render misleading 0 / 0');
+  marketHost.isConnected = false;
+
+  // 3) P2-4: Dynamic mainnet/testnet tonviewer URL & formatted UTC timestamp in supply sheet
+  const modalRoot = document.getElementById('modal-root');
+  const sampleHash = 'ab'.repeat(32);
+  store.update((s) => { s.round.protocolConfig = { network: 'testnet' }; });
+  openQuestCardSupplySheet({
+    pools: [],
+    conservation: {},
+    anchors: [{ anchorKind: 'GENESIS_CAP_COMMITMENT', chainTxHash: sampleHash, anchoredAt: 1733100000 }],
+  });
+  assert.match(modalRoot.innerHTML, new RegExp('https://testnet\\.tonviewer\\.com/transaction/' + sampleHash));
+  assert.match(modalRoot.innerHTML, /创世上限承诺/);
+  assert.match(modalRoot.innerHTML, /UTC/);
+  assert.doesNotMatch(modalRoot.innerHTML, /1733100000/);
+
+  store.update((s) => { s.round.protocolConfig = { network: 'mainnet' }; });
+  openQuestCardSupplySheet({
+    pools: [],
+    conservation: {},
+    anchors: [{ anchorKind: 'SUPPLY_SNAPSHOT', chainTxHash: sampleHash, anchoredAt: 1733100000 }],
+  });
+  assert.match(modalRoot.innerHTML, new RegExp('https://tonviewer\\.com/transaction/' + sampleHash));
+  assert.match(modalRoot.innerHTML, /流通存证快照/);
+});

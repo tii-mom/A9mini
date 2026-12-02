@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PresaleHotWalletEngine } from '../src/presale-hotwallet.mjs';
+import { PresaleHotWalletEngine, derivePayoutQueryId } from '../src/presale-hotwallet.mjs';
 import { D1PresaleStore } from '../src/d1-growth-store.mjs';
 import { D1QuestCardEngine } from '../src/d1-quest-card-store.mjs';
 import { PresalePayoutRunner } from '../src/presale-runner.mjs';
+import { createPayoutDaemon } from '../src/payout-daemon.mjs';
 import { TonCenterClient } from '../src/toncenter.mjs';
 import { createApiRouter } from '../src/api.mjs';
 import worker from '../src/cf-worker.mjs';
@@ -303,3 +304,192 @@ test(`P1-5: closed gates ${paidOnChain ? 'fulfill paid' : 'release unpaid'} card
   }
 });
 }
+
+test('P0-2 & P1-7: createPayoutDaemon forwards preflight opts for 0s fresh order send, keeps 300s fail-closed on incomplete/RPC errors, and reconciles attempt>=2 across snapshot restore', async () => {
+  // 1) Daemon default payoutVerifier forwards preflight/nowSec so fresh orders broadcast immediately (at t+3s, no 300s wait)
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const presaleStore = new D1PresaleStore({ db, hotWalletAddress: HOT, open: true });
+  const order = await presaleStore.createOrderIntent(BUYER, null, NOW, { skuId: 'chest_bronze' });
+
+  let inboundDelivered = false;
+  let v3Mode = 'empty'; // 'empty' | 'rpc_error' | 'truncated'
+  const daemonTc = new TonCenterClient({
+    apiBase: 'https://daemon-fixture.invalid/api/v2',
+    v3ApiBase: 'https://daemon-fixture.invalid/api/v3',
+    minIntervalMs: 0,
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.includes('/jetton/transfers')) {
+        if (v3Mode === 'rpc_error') return { ok: false, status: 502, json: async () => ({ error: 'bad gateway' }) };
+        if (v3Mode === 'truncated') {
+          const fakePage = Array.from({ length: 50 }, (_, idx) => ({
+            query_id: String(900000 + idx),
+            destination: BUYER,
+            amount: '1',
+            transaction_aborted: false,
+            trace_incomplete: false,
+            transaction_hash: hex(800 + idx),
+          }));
+          return { ok: true, status: 200, json: async () => ({ jetton_transfers: fakePage }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ jetton_transfers: [] }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: [] }) };
+    },
+  });
+  daemonTc.fetchInboundTransfersSince = async () => {
+    if (inboundDelivered) return { transfers: [], nextCursor: { lt: '1001', hash: hex(501) }, canAdvanceCursor: true, scanComplete: true };
+    inboundDelivered = true;
+    return {
+      transfers: [{
+        txHash: hex(501),
+        lt: '1001',
+        utime: NOW + 1,
+        finality: 'finalized',
+        from: BUYER,
+        to: HOT,
+        valueNano: order.payTonNano,
+        memo: order.memo,
+      }],
+      nextCursor: { lt: '1001', hash: hex(501) },
+      canAdvanceCursor: true,
+      scanComplete: true,
+    };
+  };
+  daemonTc.fetchAccountBalanceNano = async () => 50_000_000_000n;
+  daemonTc.fetchHotWalletInventoryState = async () => ({
+    jettonWallet: '0:' + '77'.repeat(32),
+    walletLt: '100',
+    a9BalanceRaw: '10000000000000000',
+    balanceAvailable: true,
+  });
+
+  const sentInstructions = [];
+  const daemon = createPayoutDaemon({
+    db,
+    env: {
+      A9_NETWORK: 'testnet',
+      A9_SQLITE_PATH: ':memory:',
+      TONCENTER_API_BASE: 'https://daemon-fixture.invalid/api/v2',
+      A9_PRESALE_HOT_WALLET_ADDRESS: HOT,
+      A9_PRESALE_HOT_WALLET_NAME: 'presale-w',
+      A9_JETTON_MASTER_ADDRESS: MASTER,
+      A9_PRESALE_OPEN: '1',
+      OPS_EXECUTE: '1',
+      OPS_CONFIRM: 'YES',
+    },
+    executeFlag: true,
+    tonCenter: daemonTc,
+    presaleA9Broadcaster: async (inst) => {
+      sentInstructions.push(inst);
+      return { txHash: hex(502) };
+    },
+    logger: quiet,
+  });
+
+  // Fail-closed when scan is RPC error or truncated even at NOW + 5s (fresh order)
+  v3Mode = 'rpc_error';
+  await daemon.runOnce(NOW + 2);
+  assert.equal(sentInstructions.length, 0, 'RPC failure during preflight must NOT authorize send');
+  v3Mode = 'truncated';
+  await daemon.runOnce(NOW + 3);
+  assert.equal(sentInstructions.length, 0, 'truncated scan during preflight must NOT authorize send');
+
+  // Complete clean scan on fresh order (attempts === 0) at NOW + 4s (only 4s old, < 300s!) authorizes immediate send!
+  v3Mode = 'empty';
+  await daemon.runOnce(NOW + 4);
+  assert.equal(sentInstructions.length, 1, 'fresh order must broadcast immediately without waiting 300s');
+  const expectedQid1 = await derivePayoutQueryId({ kind: 'A9', orderId: order.orderId, inboundTxHash: hex(501), attempt: 1 });
+  assert.equal(sentInstructions[0].queryId, expectedQid1);
+
+  // Non-preflight verification (SENT state) at NOW + 10s (< 300s) MUST still return PENDING (preserving 300s window)
+  const sentPayout = await daemon.presaleEngine.repo.getPayout(`a9:${order.orderId}`);
+  const midCheck = await daemonTc.verifyOutboundPayout(HOT, sentPayout, { jettonMasterAddress: MASTER, nowSec: NOW + 10 });
+  assert.equal(midCheck.state, 'PENDING', 'non-preflight SENT check within 300s must stay PENDING');
+
+  // 2) Snapshot restore double-spend defense across attempt=2 (both A9 & REFUND)
+  for (const [kind, status] of [['A9', 'PENDING'], ['A9', 'RETRY'], ['REFUND', 'PENDING'], ['REFUND', 'RETRY']]) {
+    const restoreDb = createSqliteD1(FRESH_SCHEMA);
+    const store = new D1PresaleStore({ db: restoreDb, hotWalletAddress: HOT, open: true });
+    const ord = await store.createOrderIntent(BUYER, null, NOW, { skuId: 'chest_bronze' });
+    const inHash = hex(kind === 'A9' ? 601 : 602);
+    const paySec = kind === 'A9' ? NOW + 1 : NOW + 2000; // late payment triggers REFUND
+    await store.ingestInbound({
+      txHash: inHash,
+      from: BUYER,
+      to: HOT,
+      valueNano: ord.payTonNano,
+      memo: ord.memo,
+      finality: 'finalized',
+    }, paySec);
+    if (kind === 'A9') await store.queueConfirmedPayouts(paySec + 3601);
+    if (status === 'RETRY') await restoreDb.prepare("UPDATE presale_payouts SET status='RETRY', attempts=1").run();
+
+    // At this moment DB has status='PENDING', attempts=0, queryId=attempt1.
+    // Suppose real life crashed on attempt 1 (aborted on-chain) and succeeded on attempt 2 (confirmed on-chain),
+    // and then ops restored this exact PENDING (attempts=0) DB snapshot!
+    const [pendingRow] = await store.repo.listOpenPayouts();
+    const qidAttempt1 = await derivePayoutQueryId({ kind, orderId: ord.orderId, inboundTxHash: inHash, attempt: 1 });
+    const qidAttempt2 = await derivePayoutQueryId({ kind, orderId: ord.orderId, inboundTxHash: inHash, attempt: 2 });
+    assert.notEqual(qidAttempt1, qidAttempt2);
+    assert.equal(pendingRow.queryId, qidAttempt1);
+
+    const tcRestore = new TonCenterClient({
+      apiBase: 'https://restore-fixture.invalid/api/v2',
+      v3ApiBase: 'https://restore-fixture.invalid/api/v3',
+      minIntervalMs: 0,
+      fetchImpl: async (url) => {
+        const u = String(url);
+        assert.ok(Number(new URL(u).searchParams.get('start_utime')) <= paySec);
+        if (u.includes('/jetton/transfers')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              jetton_transfers: [
+                { query_id: qidAttempt1, destination: BUYER, amount: pendingRow.amount, transaction_aborted: true, trace_incomplete: false, transaction_hash: hex(701) },
+                { query_id: qidAttempt2, destination: BUYER, amount: pendingRow.amount, transaction_aborted: false, trace_incomplete: false, transaction_hash: hex(702) },
+              ],
+            }),
+          };
+        }
+        if (u.includes('/messages')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              messages: [
+                { destination: BUYER, value: pendingRow.amount, bounced: true, aborted: true, trace_incomplete: false, in_msg_tx_hash: hex(711), message_content: { decoded: { comment: `refund:${qidAttempt1}` } } },
+                { destination: BUYER, value: pendingRow.amount, bounced: false, aborted: false, trace_incomplete: false, in_msg_tx_hash: hex(712), message_content: { decoded: { comment: `refund:${qidAttempt2}` } } },
+              ],
+            }),
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      },
+    });
+
+    let rebroadcasts = 0;
+    const res = await store.processPayouts(paySec + 4000, {
+      verifier: (p, opts) => tcRestore.verifyOutboundPayout(HOT, p, { ...opts, jettonMasterAddress: MASTER }),
+      a9Broadcaster: async () => { rebroadcasts += 1; return { txHash: hex(799) }; },
+      refundBroadcaster: async () => { rebroadcasts += 1; return { txHash: hex(799) }; },
+      logger: quiet,
+    });
+    assert.equal(rebroadcasts, 0, `${kind} restored snapshot must NOT rebroadcast when attempt=2 already landed`);
+    assert.equal(res.confirmed, 1);
+    assert.equal((await store.getOrder(ord.orderId)).status, kind === 'A9' ? 'COMPLETED' : 'REFUNDED');
+  }
+});
+
+test('unresolved historical random identifiers require reconciliation before a new transfer', async () => {
+  const tc = new TonCenterClient({ apiBase: 'https://legacy-fixture.invalid/api/v2', minIntervalMs: 0,
+    fetchImpl: async () => Response.json({ jetton_transfers: [], messages: [] }) });
+  for (const kind of ['A9', 'REFUND']) {
+    const result = await tc.verifyOutboundPayout(HOT, { kind, amount: '42', recipient: BUYER,
+      orderId: 'historic', inboundTxHash: hex(900), queryId: '81', attempts: 1, createdAt: NOW,
+    }, { nowSec: NOW + 1200, preflight: true });
+    assert.equal(result.reason, 'LEGACY_QUERY_ID_REQUIRES_RECONCILIATION');
+    assert.equal(result.state, 'PENDING');
+  }
+});

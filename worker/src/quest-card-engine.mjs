@@ -1,10 +1,10 @@
 // A9 Protocol — Quest Card (冲关卡) & A9-Priced Secondary Market Engine (v2.1 Hardened).
 //
-// Design invariants (Zero changes to locked TON v17.0 contracts):
+// Design invariants (Zero changes to locked TON v17.3 contracts):
 //   - Quest Cards are non-principal entry-pass cards (user brings own A9 principal + self-paid GRAM gas).
 //   - 5 decimal tiers: T1 (100), T2 (1,000), T3 (10,000), T4 (100,000), T5 (1,000,000).
 //   - Per-round 3-slot limit per user. Free newbie T1 cards are limited to one slot and fuse into bound T2.
-//   - Fusion takes 10, 15, 20, or 25 cards of the same tier and an A9 fee for the next tier.
+//   - Fusion takes 10 cards of the same tier and an A9 fee for the next tier.
 //     Existing payment orders retain their original recipe.
 //   - Secondary market: A9-priced P2P exchange. 4% fee (2% with 3-slot discount voucher)
 //     paid directly to teamWallet in a single dual-message TON Connect tx (0 project Gas).
@@ -129,8 +129,10 @@ export const GENESIS_BATCH_1_CAPS = Object.freeze({
   }),
 });
 
-export function supplyPoolKey(tier, tradable) {
-  return tier === 'T1' && !tradable ? 'T1_NEWBIE_BOUND' : tier + '_TRADABLE';
+export function supplyPoolKey(tier, tradable, sourceKind = null) {
+  if (tradable) return `${tier}_TRADABLE`;
+  if (tier === 'T1' && sourceKind === 'NEWBIE_FREE') return 'T1_NEWBIE_BOUND';
+  return null;
 }
 
 export const PROMO_CARD_DEFAULT_QUOTAS = Object.freeze({
@@ -702,7 +704,10 @@ export class QuestCardEngine {
   }
 
   _checkBatch(poolKey, count, roundId = null) {
-    if (roundId > GENESIS_BATCH_1_CAPS.endRound ||
+    if (!poolKey) return;
+    const hasRound = roundId !== null && roundId !== undefined && roundId !== '';
+    const effectiveRound = hasRound ? Math.max(1, Number(roundId)) : null;
+    if ((effectiveRound !== null && (effectiveRound < GENESIS_BATCH_1_CAPS.startRound || effectiveRound > GENESIS_BATCH_1_CAPS.endRound)) ||
         (this.batchMinted.get(poolKey) || 0) + count > GENESIS_BATCH_1_CAPS.pools[poolKey]) {
       throw new QuestCardError('BATCH_SUPPLY_CAP_REACHED', '本批直发额度已用完或已结束', 409);
     }
@@ -720,11 +725,12 @@ export class QuestCardEngine {
     if (!uid) throw new QuestCardError('BAD_REQUEST', 'userId required', 400);
     const t = normalizeTier(tier);
     const spec = QUEST_CARD_TIERS[t];
-    const rId = roundId ? Number(roundId) : null;
+    const hasRound = roundId !== null && roundId !== undefined && roundId !== '';
+    const rId = hasRound ? Number(roundId) : null;
 
-    const poolKey = supplyPoolKey(t, tradable);
-    if (sourceKind !== 'FUSION') this._checkBatch(poolKey, 1, rId);
-    if (enforceSupplyCap && rId && (t === 'T4' || t === 'T5')) {
+    const poolKey = supplyPoolKey(t, tradable, sourceKind);
+    if (poolKey && sourceKind !== 'FUSION') this._checkBatch(poolKey, 1, rId);
+    if (enforceSupplyCap && rId && rId > 0 && (t === 'T4' || t === 'T5')) {
       const key = `${rId}:${t}`;
       const capRec = this.supplyCaps.get(key) || { maxSupply: DEFAULT_ROUND_SUPPLY_CAPS[t], mintedCount: 0 };
       if (capRec.mintedCount >= capRec.maxSupply) {
@@ -752,7 +758,7 @@ export class QuestCardEngine {
       createdAt: nowSec,
       updatedAt: nowSec,
     };
-    if (sourceKind !== 'FUSION') this.batchMinted.set(poolKey, (this.batchMinted.get(poolKey) || 0) + 1);
+    if (poolKey && sourceKind !== 'FUSION') this.batchMinted.set(poolKey, (this.batchMinted.get(poolKey) || 0) + 1);
     this.cards.set(rec.cardId, rec);
     this._logEvent('MINT', rec.cardId, uid, { tier: t, tradable: rec.tradable, fusable: rec.fusable, sourceKind: rec.sourceKind, sourceRef: rec.sourceRef }, nowSec);
     return formatCardRecord(rec);
@@ -1069,7 +1075,7 @@ export class QuestCardEngine {
       .map((j) => ({ ...j }));
   }
 
-  async enqueuePromoJob({ channel, sourceRef, recipientUserId, skuId = null, cards = [] }, nowSec = Math.floor(Date.now() / 1000)) {
+  async enqueuePromoJob({ channel, sourceRef, recipientUserId, skuId = null, cards = [], roundId = null }, nowSec = Math.floor(Date.now() / 1000)) {
     const ch = String(channel || '').trim().toUpperCase();
     const ref = String(sourceRef || '').trim();
     const key = `${ch}:${ref}`;
@@ -1080,6 +1086,7 @@ export class QuestCardEngine {
       sourceRef: ref,
       recipientUserId: String(recipientUserId || '').trim(),
       skuId: skuId ? String(skuId) : null,
+      roundId: roundId !== null && roundId !== undefined ? Number(roundId) : null,
       cardsJson: JSON.stringify(Array.isArray(cards) ? cards : []),
       status: 'PENDING',
       errorDetail: null,
@@ -1091,18 +1098,19 @@ export class QuestCardEngine {
   }
 
   async issuePromoCards(
-    { channel, sourceRef, recipientUserId, walletAddress = null, skuId = null, cards, preReserved = false, sourceKind = null },
+    { channel, sourceRef, recipientUserId, walletAddress = null, skuId = null, cards, preReserved = false, sourceKind = null, roundId = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     const ch = String(channel || '').trim().toUpperCase();
     const ref = String(sourceRef || '').trim();
     const uid = String(recipientUserId || '').trim();
+    const cardSource = String(sourceKind || ch);
     if (!ch || !ref || !uid) throw new QuestCardError('BAD_REQUEST', 'channel, sourceRef, recipientUserId required', 400);
     const key = `${ch}:${ref}`;
     const existing = this.promoJobs.get(key);
     if (existing?.status === 'COMPLETED') {
       const existingCards = [...this.cards.values()]
-        .filter((c) => c.sourceKind === (sourceKind || ch) && c.sourceRef === ref)
+        .filter((c) => c.sourceKind === cardSource && c.sourceRef === ref)
         .map(formatCardRecord);
       return { minted: false, alreadyCompleted: true, job: { ...existing }, cards: existingCards };
     }
@@ -1110,10 +1118,10 @@ export class QuestCardEngine {
     if (!specs.length) throw new QuestCardError('BAD_REQUEST', 'at least one valid card spec required', 400);
     const batchCounts = new Map();
     for (const spec of specs) {
-      const key = supplyPoolKey(spec.tier, spec.tradable);
-      batchCounts.set(key, (batchCounts.get(key) || 0) + spec.count);
+      const pKey = supplyPoolKey(spec.tier, spec.tradable, cardSource);
+      if (pKey) batchCounts.set(pKey, (batchCounts.get(pKey) || 0) + spec.count);
     }
-    for (const [key, count] of batchCounts) this._checkBatch(key, count);
+    for (const [pKey, count] of batchCounts) this._checkBatch(pKey, count, roundId);
     const agg = new Map();
     for (const s of specs) agg.set(s.tier, (agg.get(s.tier) || 0) + s.count);
     for (const [tier, cnt] of agg.entries()) {
@@ -1154,8 +1162,9 @@ export class QuestCardEngine {
           tier: s.tier,
           tradable: s.tradable,
           fusable: s.fusable,
-          sourceKind: sourceKind || ch,
+          sourceKind: cardSource,
           sourceRef: ref,
+          roundId,
           enforceSupplyCap: false,
         }, nowSec);
         mintedCards.push(c);
@@ -1217,6 +1226,19 @@ export class QuestCardEngine {
         continue;
       }
       const preReserved = typeof preReservedLookup === 'function' ? Boolean(await preReservedLookup(job)) : false;
+      const order = job.channel === 'CHEST_REFERRAL' && typeof orderLookup === 'function'
+        ? await orderLookup(job.sourceRef).catch(() => null)
+        : null;
+      let jobRoundId = job.roundId ?? null;
+      if (jobRoundId === null) {
+        const airMatch = job.channel === 'ROUND_AIRDROP' ? /^airdrop:(\d+)$/.exec(job.sourceRef) : null;
+        const srMatch = job.channel === 'STAKE_REFERRAL' ? /^(?:stake_ref|v17_sr):(\d+):/.exec(job.sourceRef) : null;
+        const winMatch = job.channel === 'PREDICTION' ? /^win:(\d+):/.exec(job.sourceRef) : null;
+        if (airMatch) jobRoundId = Number(airMatch[1]);
+        else if (srMatch) jobRoundId = Number(srMatch[1]);
+        else if (winMatch) jobRoundId = Number(winMatch[1]);
+        else if (order?.roundId !== undefined && order?.roundId !== null) jobRoundId = Number(order.roundId);
+      }
       try {
         await this.issuePromoCards({
           channel: job.channel,
@@ -1226,10 +1248,10 @@ export class QuestCardEngine {
           skuId: job.skuId,
           cards: specs,
           preReserved,
+          roundId: jobRoundId,
         }, nowSec);
         summary.completed += 1;
         if (job.channel === 'CHEST_REFERRAL' && broadcaster) {
-          const order = typeof orderLookup === 'function' ? await orderLookup(job.sourceRef).catch(() => null) : null;
           if (typeof broadcaster.notifyReferralCardReward === 'function') {
             await broadcaster.notifyReferralCardReward({ order, recipientUserId: uid, cards: specs, sourceRef: job.sourceRef, nowSec }).catch(() => {});
           }
@@ -1873,7 +1895,6 @@ export class QuestCardEngine {
         minUtime,
       });
       realTxHash = proof.txHash;
-      this._checkBatch(supplyPoolKey(t, false), 1);
       this._assertAndClaimTxHashes(proof.txHashes, 'OFFICIAL_CAP', `${userId}:${t}`, nowSec);
     } else {
       const paid = parsePositiveBigInt(paidA9Raw, 'paidA9Raw');
@@ -1883,7 +1904,6 @@ export class QuestCardEngine {
       if (!String(txHash || '').trim()) throw new QuestCardError('TX_HASH_REQUIRED', 'txHash required', 400);
       realTxHash = String(txHash).trim();
       paidStr = paid.toString();
-      this._checkBatch(supplyPoolKey(t, false), 1);
       this._assertAndClaimTxHashes([realTxHash], 'OFFICIAL_CAP', `${userId}:${t}`, nowSec);
     }
 

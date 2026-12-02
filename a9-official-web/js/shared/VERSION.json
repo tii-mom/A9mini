@@ -1,6 +1,6 @@
 {
   "source": "a9-mini-app/js/data.js",
-  "sourceSha256": "2660f89d2fc76fa29cef1422f3b35c85d48f357146033276e634b8b4b010456b",
+  "sourceSha256": "c95e420c1b1d7ef5a2f0d36a884ae735feb140883b6b3d32bc2cde63f098e4d4",
   "output": "js/shared/contract.mjs",
-  "outputSha256": "593692210170ebea4baafced041e06e5888a498959f24b1d60036d5d176664fe"
+  "outputSha256": "6b0508948054957d386e8634ad0fd7ef840da6c876c08b3e106b566b85b26014"
 }

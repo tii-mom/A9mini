@@ -58,17 +58,44 @@ export const QUEST_CARD_TIER_META = Object.freeze({
 
 export const QUEST_CARD_TIERS_LIST = Object.freeze(['T1', 'T2', 'T3', 'T4', 'T5']);
 
-const supplyCount = value => Number.isSafeInteger(Number(value)) && Number(value) >= 0
-  ? Number(value).toLocaleString('en-US')
-  : L('待同步', 'Pending sync');
+const supplyCount = (value) => (
+  value !== null && value !== undefined && value !== '' && Number.isSafeInteger(Number(value)) && Number(value) >= 0
+    ? Number(value).toLocaleString('en-US')
+    : L('待同步', 'Pending sync')
+);
+
+function tradablePoolTotal(pools, field) {
+  const tiers = new Set(pools.map(pool => pool.tier));
+  if (pools.length !== 5 || !QUEST_CARD_TIERS_LIST.every(tier => tiers.has(tier))) return null;
+  if (!pools.every(pool => Number.isSafeInteger(pool[field]) && pool[field] >= 0)) return null;
+  return pools.reduce((total, pool) => total + pool[field], 0);
+}
+
+function formatAnchorKindLabel(kind) {
+  const k = String(kind || '').trim().toUpperCase();
+  if (k === 'GENESIS_CAP_COMMITMENT') return L('创世上限承诺', 'Genesis Cap Commitment');
+  if (k === 'SUPPLY_SNAPSHOT') return L('流通存证快照', 'Supply Snapshot');
+  return k || L('存证记录', 'Anchor');
+}
+
+function formatAnchorTimestamp(anchoredAt) {
+  if (anchoredAt === null || anchoredAt === undefined || anchoredAt === '') return L('待同步', 'Pending sync');
+  const raw = Number(anchoredAt);
+  if (!Number.isFinite(raw) || raw <= 0) return L('待同步', 'Pending sync');
+  const ms = raw > 1e12 ? raw : raw * 1000;
+  const date = new Date(ms);
+  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : L('待同步', 'Pending sync');
+}
 
 export function openQuestCardSupplySheet(data) {
   const pools = Array.isArray(data?.pools) ? data.pools : [];
-  const bound = pools.find(pool => pool.poolKey === 'T1_NEWBIE_BOUND');
-  const tradable = pools.filter(pool => pool.tradable);
+  const bound = pools.find((pool) => pool.poolKey === 'T1_NEWBIE_BOUND');
+  const tradable = pools.filter((pool) => pool.tradable);
   const anchors = Array.isArray(data?.anchors) ? data.anchors : [];
   const migrationMissing = data?.migrationRequired === true;
-  const rows = source => source.map(pool => `
+  const activeNet = String(store.state.round?.protocolConfig?.network || config.network || 'mainnet').trim().toLowerCase();
+  const explorerHost = activeNet === 'testnet' ? 'testnet.tonviewer.com' : 'tonviewer.com';
+  const rows = (source) => source.map((pool) => `
     <div class="qc-supply-pool">
       <b>${escapeHtml(pool.tier)} · ${escapeHtml(L(pool.tradable ? '可交易' : '不可交易', pool.tradable ? 'Tradable' : 'Non-tradable'))}</b>
       <span>${L('上限', 'Cap')} ${supplyCount(pool.maxSupply)}</span>
@@ -80,25 +107,35 @@ export function openQuestCardSupplySheet(data) {
       <span>${L('剩余直发', 'Original issuance remaining')} ${supplyCount(pool.remainingCount)}</span>
     </div>
   `).join('');
-  const anchorRows = anchors.map(anchor => {
-    const hash = String(anchor.chainTxHash || '');
-    const link = /^[a-f0-9]{64}$/i.test(hash) ? `https://tonviewer.com/transaction/${encodeURIComponent(hash)}` : null;
-    return `<div class="q-kv"><span>${escapeHtml(anchor.anchorKind || '')} · ${escapeHtml(String(anchor.anchoredAt || ''))}</span><b>${link ? `<a href="${link}" target="_blank" rel="noopener">${escapeHtml(hash)}</a>` : L('待同步', 'Pending sync')}</b></div>`;
+  const anchorRows = anchors.map((anchor) => {
+    const hash = String(anchor.chainTxHash || '').trim();
+    const link = /^[a-f0-9]{64}$/i.test(hash) ? `https://${explorerHost}/transaction/${encodeURIComponent(hash)}` : null;
+    const kindText = formatAnchorKindLabel(anchor.anchorKind);
+    const timeText = formatAnchorTimestamp(anchor.anchoredAt);
+    return `<div class="q-kv"><span>${escapeHtml(kindText)} · ${escapeHtml(timeText)}</span><b>${link ? `<a href="${link}" target="_blank" rel="noopener noreferrer">${escapeHtml(hash)}</a>` : L('待同步', 'Pending sync')}</b></div>`;
   }).join('');
+  const tradableCapCards = tradablePoolTotal(tradable, 'maxSupply');
+  const tradableMintedCards = tradablePoolTotal(tradable, 'mintedCount');
+  const tradableRemainingCards = tradablePoolTotal(tradable, 'remainingCount');
+  const otherBoundActive = data?.conservation?.otherBoundActiveCirculatingCards;
+  const unboundLegacy = data?.conservation?.unboundLegacyActiveCards;
   openQuestSheet(L('冲关卡完整账本与链上存证', 'Quest Card Ledger and On-chain Anchors'), `
     ${data?.demo ? `<div class="qc-demo-tag">${L('演示数据', 'Demo data')}</div>` : ''}
     ${migrationMissing ? `<div class="q-notice yellow">${L('账本迁移待同步', 'Ledger migration pending')}</div>` : ''}
     <section class="qc-supply-section"><h3>${L('新人绑定体验池', 'Bound Newbie Pool')}</h3>
-      <p>${L('不可交易 · 1,000,000 张，按每位新用户 20 张计算可覆盖 50,000 名新用户。', 'Non-tradable · 1,000,000 cards, enough for 50,000 new users at 20 cards each.')}</p>
+      <p>${L('不可交易 · 1,000,000 张，按每位新用户 20 张计算可覆盖 50,000 名新用户（其他渠道绑定卡与防逼空绑定卡独立核算，不占用本池）。', 'Non-tradable · 1,000,000 cards, enough for 50,000 new users at 20 cards each (other bound rewards and official cap cards are tracked separately).')}</p>
       ${bound ? rows([bound]) : `<div class="q-kv"><span>${L('池状态', 'Pool status')}</span><b>${L('待同步', 'Pending sync')}</b></div>`}
+      ${Number(otherBoundActive || 0) > 0 ? `<div class="q-kv"><span>${L('其他绑定卡有效持有（不占 6 池上限）', 'Other bound cards active (outside 6-pool caps)')}</span><b>${supplyCount(otherBoundActive)}</b></div>` : ''}
     </section>
     <section class="qc-supply-section"><h3>${L('可交易稀缺流通池', 'Tradable Scarcity Pools')}</h3>
       ${tradable.length ? rows(tradable) : `<div class="q-small q-muted">${L('待同步', 'Pending sync')}</div>`}
+      <div class="q-kv"><span>${L('可交易五池张数上限 / 已发 / 剩余', 'Tradable 5-pool cap / minted / remaining')}</span><b>${tradable.length ? `${supplyCount(tradableCapCards)} / ${supplyCount(tradableMintedCards)} / ${supplyCount(tradableRemainingCards)}` : L('待同步', 'Pending sync')}</b></div>
       <div class="q-kv"><span>${L('额度上限', 'Original issuance cap')}</span><b>340,000,000 A9</b></div>
       <p>${L('合成 10 合 1，销毁 10 张材料并产出 1 张成品，不占原始直发额度。第二批需在消耗率超过 80% 或进入第 11 轮前，提前 48 小时由 2/3 主网多签上链公示。', 'Fusion burns 10 materials for 1 output and does not use the original issuance cap. Batch 2 requires on-chain publication by a 2-of-3 mainnet multisig 48 hours before consumption exceeds 80% or before round 11.')}</p>
       <div class="q-kv"><span>${L('合成销毁材料卡', 'Materials burned by fusion')}</span><b>${supplyCount(data?.conservation?.totalBurnedByFusionCards)}</b></div>
       <div class="q-kv"><span>${L('参赛消耗', 'Consumed in rounds')}</span><b>${supplyCount(data?.conservation?.totalConsumedInRoundCards)}</b></div>
-      <div class="q-kv"><span>${L('有效流通', 'Active circulation')}</span><b>${supplyCount(data?.conservation?.activeCirculatingCards)}</b></div>
+      <div class="q-kv"><span>${L('可交易池有效流通', 'Tradable active circulation')}</span><b>${supplyCount(data?.conservation?.tradableActiveCirculatingCards ?? (tradablePoolTotal(tradable, 'activeCirculatingCount')))}</b></div>
+      ${Number(unboundLegacy || 0) > 0 ? `<div class="q-kv"><span>${L('待绑钱包历史活跃卡', 'Unbound legacy active cards')}</span><b>${supplyCount(unboundLegacy)}</b></div>` : ''}
     </section>
     <section class="qc-supply-section"><h3>${L('链上存证记录', 'On-chain Anchors')}</h3>
       <div class="q-kv"><span>SHA-256</span><b class="q-num">${escapeHtml(data?.liveSnapshotDigest || L('待同步', 'Pending sync'))}</b></div>
@@ -231,7 +268,7 @@ export function describeCardBlockReason(featureKey = 'stakeEnabled', opts = {}) 
     return {
       blocked: true,
       code: 'CARD_FUSE_CLOSED',
-      reason: L('11 合 1 合成开关尚未开启，暂不可发起压铸合成。', '11-to-1 Forge switch is currently closed; forging is disabled.'),
+      reason: L('10 合 1 合成开关尚未开启，暂不可发起压铸合成。', '10-to-1 Forge switch is currently closed; forging is disabled.'),
       nextStep: L('可先核对可合成库存，或前往宝箱商城查看掉落。', 'Check your fusable inventory now or visit Chest Mall.'),
     };
   }
@@ -1189,24 +1226,32 @@ export function mountQuestCardMarketPanel(container, {
       `;
     }
 
-    const supplyPools = supplyData?.pools || [];
-    const remaining = poolKey => supplyPools.find(pool => pool.poolKey === poolKey)?.remainingCount;
+    const supplyPools = Array.isArray(supplyData?.pools) ? supplyData.pools : [];
+    const hasSupplyPools = supplyPools.length > 0;
+    const tradablePools = hasSupplyPools ? supplyPools.filter((pool) => pool.tradable === true) : [];
+    const newbieBoundPool = hasSupplyPools ? (supplyPools.find((pool) => pool.poolKey === 'T1_NEWBIE_BOUND') || null) : null;
     const supplyConservation = supplyData?.conservation;
+    const tradableMinted = supplyConservation?.tradableOriginalMintedCards ?? (tradablePoolTotal(tradablePools, 'mintedCount'));
+    const tradableRemaining = supplyConservation?.tradableRemainingCards ?? (tradablePoolTotal(tradablePools, 'remainingCount'));
+    const newbieMinted = supplyConservation?.newbieBoundMintedCards ?? (newbieBoundPool ? newbieBoundPool.mintedCount : null);
+    const newbieRemaining = supplyConservation?.newbieBoundRemainingCards ?? (newbieBoundPool ? newbieBoundPool.remainingCount : null);
+    const tradableActive = supplyConservation?.tradableActiveCirculatingCards ?? (tradablePoolTotal(tradablePools, 'activeCirculatingCount'));
     const capHtml = `
       <section class="qc-supply-strip" id="qc-supply-cap-bar" aria-label="${L('批次限量与销毁公示', 'Batch supply and burn report')}">
         <div class="qc-supply-strip-head">
           <b>${L('第 1 批 · 第 1–10 轮', 'Batch 1 · Rounds 1–10')}</b>
-          <span>${L('可交易原始直发上限', 'Tradable original issuance cap')} <b class="q-num">340,000,000 A9</b></span>
+          <span>${L('可交易五池（360,880 张）上限', 'Tradable 5 pools (360,880 cards) cap')} <b class="q-num">340,000,000 A9</b></span>
           <span class="qc-supply-status">${supplyData?.anchors?.length ? L('已上链存证', 'On-chain anchored') : L('待多签存证', 'Awaiting multisig anchor')}</span>
           <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-supply-open">${L('完整账本与存证', 'Ledger and anchors')} ›</button>
         </div>
         <div class="qc-supply-strip-metrics">
-          <span>${L('原始已发 / 剩余', 'Original minted / remaining')} <b>${supplyCount(supplyConservation?.totalOriginalMintedCards)} / ${supplyCount(supplyPools.reduce((n,p) => n + (p.remainingCount || 0), 0))}</b></span>
-          <span>${L('合成销毁', 'Fusion burns')} <b>${supplyCount(supplyConservation?.totalBurnedByFusionCards)}</b></span>
-          <span>${L('参赛消耗', 'Round consumption')} <b>${supplyCount(supplyConservation?.totalConsumedInRoundCards)}</b></span>
-          <span>${L('有效流通', 'Active circulation')} <b>${supplyCount(supplyConservation?.activeCirculatingCards)}</b></span>
-          <span>${L('本轮 T4', 'Round T4')} <b>${supplyCount(caps?.T4?.remaining)}/${supplyCount(caps?.T4?.maxSupply)}</b></span>
-          <span>${L('本轮 T5', 'Round T5')} <b>${supplyCount(caps?.T5?.remaining)}/${supplyCount(caps?.T5?.maxSupply)}</b></span>
+          <span>${L('可交易已发 / 剩余', 'Tradable minted / left')} <b class="q-num">${supplyCount(tradableMinted)} / ${supplyCount(tradableRemaining)}</b></span>
+          <span>${L('新人绑定池（1,000,000）已发 / 剩余', 'Newbie bound (1,000,000) minted / left')} <b class="q-num">${supplyCount(newbieMinted)} / ${supplyCount(newbieRemaining)}</b></span>
+          <span>${L('合成销毁', 'Fusion burns')} <b class="q-num">${supplyCount(supplyConservation?.totalBurnedByFusionCards)}</b></span>
+          <span>${L('参赛消耗', 'Round consumption')} <b class="q-num">${supplyCount(supplyConservation?.totalConsumedInRoundCards)}</b></span>
+          <span>${L('可交易流通', 'Tradable active')} <b class="q-num">${supplyCount(tradableActive)}</b></span>
+          <span>${L('本轮 T4', 'Round T4')} <b class="q-num">${supplyCount(caps?.T4?.remaining)}/${supplyCount(caps?.T4?.maxSupply)}</b></span>
+          <span>${L('本轮 T5', 'Round T5')} <b class="q-num">${supplyCount(caps?.T5?.remaining)}/${supplyCount(caps?.T5?.maxSupply)}</b></span>
         </div>
       </section>
     `;
@@ -2415,7 +2460,7 @@ export function mountQuestCardFusionPanel(container, {
 
           <section class="qc-forge-supply" id="qc-forge-supply">
             <div><span>${L('全站合成销毁材料卡', 'All-time materials burned by fusion')}</span><b>${supplyCount(supplyData?.conservation?.totalBurnedByFusionCards)}</b></div>
-            <div><span>${L(`当前目标 ${r.to} 合成产出`, `Fusion outputs for ${r.to}`)}</span><b>${supplyCount(supplyData?.pools?.find(pool => pool.tier === r.to)?.fusionMintedCount)}</b></div>
+            <div><span>${L(`当前目标 ${r.to} 合成产出`, `Fusion outputs for ${r.to}`)}</span><b>${supplyCount(Array.isArray(supplyData?.pools) ? (bound ? supplyData?.otherBound?.fusionMintedCount : supplyData.pools.find((pool) => pool.tier === r.to && pool.tradable)?.fusionMintedCount) : null)}</b></div>
             <p>${L('10 合 1，10 张材料永久销毁并产出 1 张成品；成品不占首批原始直发额度。', '10-to-1 fusion permanently burns 10 materials for 1 output. Outputs do not use the first batch original issuance cap.')}</p>
             <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-fusion-supply-open">${L('查看链上存证', 'View on-chain anchors')} ›</button>
           </section>

@@ -110,7 +110,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
         <li>${L('合成费以 A9 支付至团队钱包，无项目 GRAM 收费（链上网络费按 TON 实际消耗自理）。', 'Fusion fee is paid in A9 to the team wallet with 0 project GRAM fee (standard TON network gas applies).')}</li>
         <li>${L('同档同属性才能合成，严禁混用可交易卡与绑定卡。', 'Only cards of the same tier and tradability can be fused—never mix tradable and bound cards.')}</li>
         <li>${L('新人绑定 T1 合出的绑定 T2 不可挂售、不可继续合成 T3；冲关使用时需自带 1,000 A9 本金，并占总 3 槽中的 1 槽（不占免费槽）。', 'Bound T2 forged from newbie bound T1 is non-listable and cannot forge to T3; staking requires 1,000 A9 of your own principal and uses 1 of 3 total slots (not the free slot).')}</li>
-        <li>${L('旧 11 合 1 付款单继续按建单配方核销。', 'Existing legacy 11-to-1 fusion payment intents continue to settle under their original recipe.')}</li>
+        <li>${L('新单四级统一按 10 合 1 合成；历史旧配方（如 11 合 1 或 10/15/20/25 阶梯张数）已建付款单继续按建单时记录的原配方核销。', 'New orders uniformly fuse 10-to-1 across all four steps; existing legacy payment intents (such as 11-to-1 or 10/15/20/25 stepped counts) continue to settle under the recipe recorded when created.')}</li>
       </ul>
       <a class="btn btn-secondary btn-sm" href="#/market?tab=fuse">${L('前往阶梯合成台', 'Open Card Forge')} ›</a>
     </section>

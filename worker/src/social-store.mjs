@@ -63,7 +63,7 @@ export function parseStartAppParam(rawParam) {
   if (!raw || !/^[A-Za-z0-9_-]{1,64}$/.test(raw)) return null;
 
   // 1) invite_<teamId>_<referrerId> or invite_<referrerId>
-  // 注意：TON base64url 友好地址或钱包标识本身可能含 '_'，因此仅当首段是明确商会 ID（G-* / T-* / TM-* / TEAM-*）时才拆出 teamId，其余完整保留为 referrerId。
+  // 注意：TON base64url 友好地址或钱包标识本身可能含 '_'，因此仅当首段是明确战队 ID（G-* / T-* / TM-* / TEAM-*）时才拆出 teamId，其余完整保留为 referrerId。
   if (/^(?:invite|i)_/i.test(raw)) {
     const rest = raw.slice(raw.indexOf('_') + 1);
     if (!rest) return null;
@@ -403,7 +403,7 @@ export class SocialStore {
   /**
    * 阶段五：核验机器人入群状态、操作者群管理员权限及防同名群冲突。
    * - 若原先已绑定但机器人被移出或操作者失去群管理员权限，状态自动降级为 'expired'。
-   * - 若目标群（按真实 tgChatId 唯一标识）已被其他商会绑定，拒绝绑定（GROUP_ALREADY_BOUND）。
+   * - 若目标群（按真实 tgChatId 唯一标识）已被其他战队绑定，拒绝绑定（GROUP_ALREADY_BOUND）。
    */
   async verifyTeamGroupBinding(
     { teamId, captainWallet, telegramUserId, telegramVerifier },

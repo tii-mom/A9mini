@@ -80,6 +80,7 @@ export function routeNeedsChainState(pathname, request = null, body = null, env 
   }
   return (
     pathname === '/api/health' ||
+    pathname === '/api/admin/health' ||
     pathname === '/api/config' ||
     pathname === '/api/rounds' ||
     pathname.startsWith('/api/rounds/') ||
@@ -861,7 +862,7 @@ export default {
       if (dbOk && hasD1) {
         try {
           pendingOrders = Boolean(await env.DB.prepare(`SELECT 1 AS hit FROM presale_orders
-            WHERE status NOT IN ('COMPLETED','REFUNDED','EXPIRED','CANCELLED') LIMIT 1`).first());
+            WHERE status NOT IN ('COMPLETED','REFUNDED','EXPIRED','CANCELLED','DUST_IGNORED','PAYMENT_EXCEPTION','NEEDS_REVIEW') LIMIT 1`).first());
         } catch { dbOk = false; }
       }
       const readiness = buildReadiness({ env, ps, dbOk, dbBound: hasD1, heartbeats: runnerHeartbeats, pendingOrders, chainError, nowSec: checkNow });
@@ -946,6 +947,7 @@ export default {
       walletSessions: hasD1 ? undefined : memWalletSessions,
       publicKeyResolver: tc ? (addr) => tc.fetchWalletPublicKey(addr) : null,
       walletStateResolver: tc ? (addr) => tc.fetchWalletAccountState(addr) : null,
+      supplyAnchorVerifier: tc ? (args) => tc.verifySupplyAnchorTx(args) : null,
       broadcaster,
       healthChecker,
       runnerHeartbeatReader: readRunnerHeartbeats,
@@ -1142,8 +1144,19 @@ export default {
           }
         }
         if (hasD1) await writeRoundsCacheToD1(env.DB, synced, nowSec);
+        const jmAddr = env.A9_JETTON_MASTER_ADDRESS || null;
+        const jmState = jmAddr ? await tc.fetchJettonMasterState(jmAddr).catch(() => null) : null;
         const cacheKey = `${env.TONCENTER_API_BASE || ''}:${env.A9_ROUND_CONTROLLER_ADDRESS}`;
-        memChainCacheByTarget.set(cacheKey, { fetchedAt: nowSec, ps: { dataAvailable: true, ...ps }, rounds: synced });
+        memChainCacheByTarget.set(cacheKey, {
+          fetchedAt: nowSec,
+          ps: {
+            dataAvailable: true,
+            ...ps,
+            syncedAt: nowSec * 1000,
+            adminRenounced: typeof jmState?.adminRenounced === 'boolean' ? jmState.adminRenounced : null,
+          },
+          rounds: synced,
+        });
       }
       if (hasD1) {
         try {

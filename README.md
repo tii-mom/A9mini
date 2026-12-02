@@ -14,7 +14,7 @@
 |---|---|
 | `v17/` | A9 v17.3 唯一主网 4 合约套件（标准 TEP-74 `JettonMaster` / `JettonWallet` + `RoundController` + `StakeTicket`）、Acton 单测与锁定哈希 `ci/artifacts.sha256` |
 | `ops/` | v17.3 主网部署包与控制台（`deploy-console/bundle-mainnet-v17.json`）、部署与轮次运维脚本（`deploy-v15.mjs --protocol v17` / `round-ops.mjs --protocol v17`）、D1 备份恢复演练（`d1-backup-drill.mjs`）、外部可用性探测（`external-uptime-check.mjs`）、Bot Webhook 注册（`setup-tg-bot.mjs`）及分波次主网上线手册（`MAINNET_LAUNCH_RUNBOOK.md`） |
-| `worker/` | Cloudflare Worker + D1 后端（`0001..0029` 增量迁移与 `schema.sql`、模块化路由 `src/routes/*` 与 `src/d1-presale-repo.mjs`、钱包 Cookie 会话、6 位邀请码、轮次状态、商城出账、冲关卡及私人告警） |
+| `worker/` | Cloudflare Worker + D1 后端（`0001..0032` 增量迁移与 `schema.sql`、模块化路由 `src/routes/*` 与 `src/d1-presale-repo.mjs`、钱包 Cookie 会话、6 位邀请码、轮次状态、商城出账、冲关卡及私人告警） |
 | `a9-mini-app/` | Telegram Mini App（原生 ES Modules，零构建）、合规条款页（`terms.html` / `privacy.html`）、TEP-64 代币元数据（`a9.json`）及本地开发辅助 Bot（`bot/a9_bot.py`） |
 | `a9-official-web/` | 项目官网（独立 worktree 维护，含 Cloudflare Worker 静态托管配置与红皮书） |
 | `docs/` | 现役索引、[冲关卡产品方案](docs/25-A9冲关卡产品方案与实施任务.md)与[用户指南](docs/a9-user-guide.html)。历史过程资料保存在 Git 记录中 |
@@ -28,7 +28,7 @@ D1 波次 1A 基础库使用 `0001..0015`。`0016..0018` 增加终局快照、�
 
 ## 分波次发布与生产总闸矩阵
 
-主网上线按 `ops/MAINNET_LAUNCH_RUNBOOK.md` 分波次独立书面授权。波次 1A 建只读基础设施（`0001..0015` 基础库，按环境记录与功能依赖续补至 `0030`），波次 1B 部署 4 个合约并完成铸币、弃权和注资，波次 1C 前单独授权补齐 `0031` 后再回填主网地址与只读 Worker，波次 2 验收宝箱商城与链下推广发卡，波次 3 验收冲关开轮与终局核验。
+主网上线按 `ops/MAINNET_LAUNCH_RUNBOOK.md` 分波次独立书面授权。波次 1A 建只读基础设施（`0001..0015` 基础库，按环境记录与功能依赖续补至 `0031`；若远端暂停在 `0030`，须在波次 1C 前单独授权补齐 `0031`），波次 1B 部署 4 个合约并完成铸币、弃权和注资，波次 1C 回填主网地址与只读 Worker，波次 2 验收宝箱商城与链下推广发卡，波次 3 验收冲关开轮与终局核验。
 
 未获对应波次单独书面授权前，1 项前端总闸与 7 项 Worker 开关保持关闭。
 

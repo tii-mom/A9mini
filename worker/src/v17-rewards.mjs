@@ -1,6 +1,6 @@
-// A9 Protocol v17.0 — 8% Pass-Round Stake Referral Credits & Per-Round Equal Airdrop Draws.
+// A9 Protocol v17.3 — Pass-Round Stake Referral Credits & Per-Round Equal Airdrop Draws.
 // Strictly reuses 0014_v17_price_unlock.sql tables (stake_referral_credits, round_jackpot_draws)
-// and promo_budget_ledger buckets (stake_referral: 200M A9, round_airdrop: 50M A9).
+// and promo_budget_ledger buckets (stake_referral: 200,000,000 A9, round_airdrop: 50,000,000 A9).
 import { addressKey, addressAliases, normalizeTonAddress } from './ton-address.mjs';
 import { BudgetError, PROMO_BUDGET_BUCKETS } from './promo-budget.mjs';
 import {
@@ -233,6 +233,7 @@ export class V17RewardEngine {
             recipientUserId: uid,
             walletAddress: pair.referrerWallet,
             cards: calc.cards,
+            roundId: rId,
           },
           nowSec,
         );
@@ -390,6 +391,7 @@ export class V17RewardEngine {
           recipientUserId: uid,
           walletAddress: picked.winnerWallet,
           cards,
+          roundId: rId,
         },
         nowSec,
       );
@@ -836,6 +838,7 @@ export class D1V17RewardEngine {
               recipientUserId: uid,
               walletAddress: pair.referrerWallet,
               cards: calc.cards,
+              roundId: rId,
               extraPreStatements,
               extraPostStatements,
             },
@@ -1110,6 +1113,7 @@ export class D1V17RewardEngine {
           recipientUserId: uid,
           walletAddress: picked.winnerWallet,
           cards,
+          roundId: rId,
           extraPostStatements: [
             this.db
               .prepare(

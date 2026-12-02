@@ -93,7 +93,7 @@ function selfCheck(code) {
     [ENDPOINTS.tonProofVerify === '/api/auth/ton-proof/verify', 'ENDPOINTS.tonProofVerify'],
     [ENDPOINTS.cardsMine === '/api/cards/mine', 'ENDPOINTS.cardsMine'],
     [ENDPOINTS.marketListings() === '/api/market/listings', 'ENDPOINTS.marketListings'],
-    [PROTOCOL_SPECS.version === 'v17.0', 'PROTOCOL_SPECS.version'],
+    [PROTOCOL_SPECS.version === 'v17.3', 'PROTOCOL_SPECS.version'],
     [PROTOCOL_SPECS.minStakeA9 === 100, 'PROTOCOL_SPECS.minStakeA9'],
     [PROTOCOL_SPECS.passRequired === 8 && PROTOCOL_SPECS.passTotal === 12, 'PROTOCOL_SPECS.pass'],
     [PROTOCOL_SPECS.lockHours === 24 && PROTOCOL_SPECS.pushHours === 12, 'PROTOCOL_SPECS.phase'],

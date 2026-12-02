@@ -9,9 +9,18 @@ export function genesisPayload() {
   return { anchorKind: 'GENESIS_CAP_COMMITMENT', batchId: caps.batchId, snapshotSeq: 0, roundId: null, caps, merkleRoot: emptyRoot };
 }
 
-export function snapshotPayload({ batchId, roundId, snapshotSeq, pools, merkleRoot }) {
+export function snapshotPayload({
+  batchId,
+  roundId,
+  snapshotSeq,
+  pools,
+  merkleRoot,
+  unboundLegacyActiveCards = 0,
+  unboundLegacyByPool = null,
+}) {
   if (batchId !== caps.batchId || !Number.isSafeInteger(roundId) || roundId < 1 || roundId > caps.endRound ||
       !Number.isSafeInteger(snapshotSeq) || snapshotSeq < 1 || !/^[a-f0-9]{64}$/.test(merkleRoot) ||
+      !Number.isSafeInteger(unboundLegacyActiveCards) || unboundLegacyActiveCards < 0 ||
       !Array.isArray(pools) || pools.length !== Object.keys(caps.pools).length) throw new Error('invalid snapshot header');
   const ordered = Object.entries(caps.pools).map(([poolKey, maxSupply]) => {
     const pool = pools.find(item => item.poolKey === poolKey);
@@ -22,7 +31,35 @@ export function snapshotPayload({ batchId, roundId, snapshotSeq, pools, merkleRo
     }
     return { poolKey, maxSupply, ...Object.fromEntries(countFields.map(key => [key, pool[key]])) };
   });
-  return { anchorKind: 'SUPPLY_SNAPSHOT', batchId, roundId, snapshotSeq, pools: ordered, merkleRoot };
+  let normalizedUnboundByPool = null;
+  if (unboundLegacyActiveCards > 0 || (unboundLegacyByPool && typeof unboundLegacyByPool === 'object')) {
+    if (!unboundLegacyByPool || typeof unboundLegacyByPool !== 'object' || Array.isArray(unboundLegacyByPool)) {
+      throw new Error('unboundLegacyByPool required when unboundLegacyActiveCards > 0');
+    }
+    normalizedUnboundByPool = {};
+    let unboundSum = 0;
+    for (const pool of ordered) {
+      const n = Number(unboundLegacyByPool[pool.poolKey] ?? 0);
+      if (!Number.isSafeInteger(n) || n < 0 || n > pool.activeCirculatingCount) {
+        throw new Error('invalid unboundLegacyByPool count: ' + pool.poolKey);
+      }
+      normalizedUnboundByPool[pool.poolKey] = n;
+      unboundSum += n;
+    }
+    if (unboundSum !== unboundLegacyActiveCards) {
+      throw new Error('unboundLegacyByPool sum disagrees with unboundLegacyActiveCards');
+    }
+  }
+  return {
+    anchorKind: 'SUPPLY_SNAPSHOT',
+    batchId,
+    roundId,
+    snapshotSeq,
+    pools: ordered,
+    merkleRoot,
+    unboundLegacyActiveCards,
+    ...(unboundLegacyActiveCards > 0 && normalizedUnboundByPool ? { unboundLegacyByPool: normalizedUnboundByPool } : {}),
+  };
 }
 
 export async function encodeAnchor(payload) {

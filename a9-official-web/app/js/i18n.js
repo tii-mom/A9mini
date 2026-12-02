@@ -76,7 +76,7 @@ const DICT = {
     rt_bind_tg: '绑定 TG 群',
     rt_invite: '邀友赢奖',
     rt_claim: '金库',
-    rt_proof: '闯关凭证',
+    rt_proof: '冲关凭证',
     rt_renew: '设置',
     rt_ledger: '记录',
     rt_records: '记录',

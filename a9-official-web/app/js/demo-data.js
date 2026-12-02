@@ -1832,6 +1832,8 @@ export function demoQuestCardSupplyTransparency() {
     activeCirculatingCount: mintedCount,
   }));
   const total = key => pools.reduce((sum, pool) => sum + pool[key], 0);
+  const tradablePools = pools.filter((p) => p.tradable);
+  const sumTradable = (key) => tradablePools.reduce((sum, pool) => sum + pool[key], 0);
   return {
     migrationRequired: false,
     batch: {
@@ -1840,11 +1842,33 @@ export function demoQuestCardSupplyTransparency() {
       nextBatchRule: { consumptionThresholdBpsExclusive: 8000, beforeRound: 11, noticeHours: 48, multisigThreshold: 2, multisigOwners: 3 },
     },
     pools,
+    otherBound: { originalMintedCount: 0, fusionMintedCount: 0, burnedByFusionCount: 0, consumedInRoundCount: 0, activeCirculatingCount: 0, byTier: { T1: 0, T2: 0, T3: 0, T4: 0, T5: 0 } },
     conservation: {
       tradableOriginalNominalCapA9: '340000000',
       tradableOriginalMintedNominalA9: '167000',
+      tradableMaxSupplyCards: sumTradable('maxSupply'),
+      tradableOriginalMintedCards: sumTradable('mintedCount'),
+      tradableRemainingCards: sumTradable('remainingCount'),
+      tradableFusionMintedCards: 0,
+      tradableBurnedByFusionCards: 0,
+      tradableConsumedInRoundCards: 0,
+      tradableActiveCirculatingCards: sumTradable('activeCirculatingCount'),
+      tradableConsumptionRateBps: 3,
+      newbieBoundMaxSupplyCards: 1000000,
+      newbieBoundMintedCards: 120,
+      newbieBoundRemainingCards: 999880,
+      newbieBoundBurnedByFusionCards: 0,
+      newbieBoundConsumedInRoundCards: 0,
+      newbieBoundActiveCirculatingCards: 120,
+      otherBoundOriginalMintedCards: 0,
+      otherBoundFusionMintedCards: 0,
+      otherBoundBurnedByFusionCards: 0,
+      otherBoundConsumedInRoundCards: 0,
+      otherBoundActiveCirculatingCards: 0,
+      unboundLegacyActiveCards: 0,
       totalOriginalMintedCards: total('mintedCount'), totalFusionMintedCards: 0,
       totalBurnedByFusionCards: 0, totalConsumedInRoundCards: 0,
+      batchActiveCirculatingCards: total('activeCirculatingCount'),
       activeCirculatingCards: total('activeCirculatingCount'), batchConsumptionRateBps: 1,
     },
     roundSupplyCaps: { T4: { remaining: 79, maxSupply: 80 }, T5: { remaining: 8, maxSupply: 8 } },

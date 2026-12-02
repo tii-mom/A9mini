@@ -210,7 +210,7 @@
   animation: spark-draw 520ms var(--ease-decelerate) 1 both;
 }
 
-/* 24H 预言卡平滑折叠展开 */
+/* 12H 冲价面板平滑折叠展开 */
 .pred-expand-wrap {
   display: grid;
   grid-template-rows: 0fr;

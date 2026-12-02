@@ -2,6 +2,7 @@
 // cursor-paginated inbound scanning & downstream payout verification.
 import { addressKey } from './ton-address.mjs';
 import { parseBoc } from './ton-cell.mjs';
+import { derivePayoutQueryId, derivePayoutCandidateQueryIds, MAX_PAYOUT_ATTEMPTS } from './presale-hotwallet.mjs';
 
 const VALID_ACCOUNT_STATES = new Set(['active', 'uninitialized', 'frozen']);
 // 按 apiBase 共享实例间节流槽位，避免同进程并发多实例突破 TonCenter 配额。
@@ -760,37 +761,55 @@ export class TonCenterClient {
   async verifyOutboundPayout(
     hotWalletAddress,
     payout,
-    { jettonMasterAddress = null, limit = 50, maxPages = 10, startUtime = null, nowSec = Math.floor(Date.now() / 1000), notFoundAfterSec = 300 } = {},
+    {
+      jettonMasterAddress = null,
+      limit = 50,
+      maxPages = 10,
+      startUtime = null,
+      nowSec = Math.floor(Date.now() / 1000),
+      notFoundAfterSec = 300,
+      preflight = false,
+    } = {},
   ) {
     if (!hotWalletAddress || !payout) return { state: 'PENDING' };
     const kind = String(payout.kind || 'A9').toUpperCase();
     const targetRecipientKey = addressKey(payout.recipient);
     const targetAmount = BigInt(payout.amount || payout.jettonAmountRaw || payout.tonNano || 0);
     const targetQueryId = payout.queryId !== undefined && payout.queryId !== null ? String(payout.queryId) : null;
+    const { queryIds: candidateQueryIds, attemptByQueryId } = await derivePayoutCandidateQueryIds(payout, MAX_PAYOUT_ATTEMPTS);
+    const candidateSet = new Set(candidateQueryIds);
+    const legacyPreflight = preflight && (payout.orderId || payout.inboundTxHash)
+      && targetQueryId !== await derivePayoutQueryId({ ...payout, attempt: Math.max(1, Number(payout.attempts || 0)) });
     const rawCreated = Number(payout.createdAt ?? payout.created_at ?? 0);
     const rawUpdated = Number(payout.updatedAt ?? payout.updated_at ?? 0);
     const normSec = (v) => (v > 1e12 ? Math.floor(v / 1000) : Math.floor(v));
     const createdSec = normSec(rawCreated);
     const updatedSec = normSec(rawUpdated);
-    // 重试（attempts > 1）时新 queryId 在 updatedAt 附近发出，优先锚定 updatedAt 避免被历史 500 笔窗口挤出
+    // 正常重试（attempts > 1 且非 preflight）锚定最新发出的 updatedAt，避免被历史 500 笔窗口挤出；
+    // preflight 从最早的 createdAt 扫描，确保灾备快照恢复时历史 attempt=1..MAX_PAYOUT_ATTEMPTS 全集在窗口内。
     const anchorSec = (Number(payout.attempts || 0) > 1 && updatedSec > 1_000_000_000)
       ? updatedSec
       : (createdSec > 1_000_000_000 ? createdSec : updatedSec);
+    const scanOriginSec = (Boolean(preflight) && createdSec > 1_000_000_000 && updatedSec > 1_000_000_000)
+      ? Math.min(createdSec, updatedSec)
+      : anchorSec;
     const effectiveStartUtime = startUtime !== null
       ? Math.max(0, Math.floor(Number(startUtime)))
-      : (anchorSec > 1_000_000_000
-          ? Math.max(0, anchorSec - 300)
+      : (scanOriginSec > 1_000_000_000
+          ? Math.max(0, scanOriginSec - 300)
           : Math.max(0, Math.floor(Date.now() / 1000) - 86400));
     const canDeclareNotFound = anchorSec > 1_000_000_000 && (Number(nowSec) - anchorSec) >= Number(notFoundAfterSec || 300);
+    const canAuthorizePreflight = Boolean(preflight) && Number(payout.attempts || 0) === 0;
 
     if (kind === 'A9') {
-      if (!targetQueryId) return { state: 'PENDING', reason: 'MISSING_QUERY_ID' };
+      if (!candidateSet.size) return { state: 'PENDING', scanIncomplete: true, scanComplete: false, reason: 'MISSING_QUERY_ID' };
       const pageSize = Math.min(Math.max(1, Math.floor(Number(limit) || 50)), 100);
       if (!Number.isInteger(Number(maxPages)) || Number(maxPages) < 1 || Number(maxPages) > 100) {
-        return { state: 'PENDING', reason: 'INVALID_PAGINATION' };
+        return { state: 'PENDING', rpcError: true, scanIncomplete: true, scanComplete: false, reason: 'INVALID_PAGINATION' };
       }
       let pendingHit = null;
       let failedHit = null;
+      let maxFailedAttempt = 0;
       let truncated = false;
       const seenPages = new Set();
       for (let page = 0; page < maxPages; page += 1) {
@@ -807,18 +826,21 @@ export class TonCenterClient {
         try {
           body = await this._requestV3(`/jetton/transfers?${params.toString()}`, { method: 'GET' });
         } catch (e) {
-          return { state: 'PENDING', reason: `V3_UNAVAILABLE: ${e?.message || e}` };
+          return { state: 'PENDING', rpcError: true, scanIncomplete: true, scanComplete: false, reason: `V3_UNAVAILABLE: ${e?.message || e}` };
         }
         const transfers = payoutPage(body, 'jetton_transfers', pageSize);
-        if (!transfers) return { state: 'PENDING', reason: 'V3_INVALID_TRANSFER_PAGE' };
+        if (!transfers) return { state: 'PENDING', rpcError: true, scanIncomplete: true, scanComplete: false, reason: 'V3_INVALID_TRANSFER_PAGE' };
         const pageFingerprint = JSON.stringify(transfers);
-        if (transfers.length && seenPages.has(pageFingerprint)) return { state: 'PENDING', reason: 'V3_REPEATED_PAGE' };
+        if (transfers.length && seenPages.has(pageFingerprint)) {
+          return { state: 'PENDING', rpcError: true, scanIncomplete: true, scanComplete: false, reason: 'V3_REPEATED_PAGE' };
+        }
         seenPages.add(pageFingerprint);
         for (const tr of transfers) {
-          if (String(tr.query_id ?? '') !== targetQueryId) continue;
+          const qidStr = String(tr.query_id ?? '');
+          if (!candidateSet.has(qidStr)) continue;
           if (!tr.destination || !/^\d+$/.test(String(tr.amount ?? ''))
               || ['transaction_aborted', 'aborted', 'bounced', 'trace_incomplete'].some((key) => tr[key] != null && typeof tr[key] !== 'boolean')) {
-            return { state: 'PENDING', reason: 'V3_INVALID_TRANSFER_RECORD' };
+            return { state: 'PENDING', rpcError: true, scanIncomplete: true, scanComplete: false, reason: 'V3_INVALID_TRANSFER_RECORD' };
           }
           const destKey = addressKey(tr.destination || '');
           const amt = BigInt(tr.amount || 0);
@@ -826,36 +848,45 @@ export class TonCenterClient {
           const incomplete = Boolean(tr.trace_incomplete);
           const txHash = tr.transaction_hash || tr.trace_id || payout.txHash || null;
           if (!aborted && !incomplete && destKey === targetRecipientKey && amt === targetAmount) {
-            return { state: 'CONFIRMED', txHash };
+            return { state: 'CONFIRMED', txHash, matchedQueryId: qidStr, scanComplete: true };
           }
-          if (incomplete && !pendingHit) {
-            pendingHit = { state: 'PENDING', txHash, reason: 'TRACE_INCOMPLETE' };
+          if (incomplete) {
+            pendingHit ||= { state: 'PENDING', txHash, scanComplete: false, reason: 'TRACE_INCOMPLETE' };
           } else if (aborted && destKey === targetRecipientKey && amt === targetAmount && txHash) {
-            failedHit = { state: 'FAILED', txHash, reason: 'JETTON_TRANSFER_ABORTED' };
+            const failedAttemptNo = attemptByQueryId.get(qidStr) || 0;
+            if (failedAttemptNo > maxFailedAttempt) maxFailedAttempt = failedAttemptNo;
+            if (qidStr === targetQueryId || canAuthorizePreflight) {
+              failedHit = { state: 'FAILED', txHash, reason: 'JETTON_TRANSFER_ABORTED' };
+            }
           } else if (destKey !== targetRecipientKey || amt !== targetAmount) {
             // A query-id collision/mismatch is not proof that our transfer failed.
-            pendingHit ||= { state: 'PENDING', reason: 'JETTON_TRANSFER_MISMATCH' };
+            pendingHit ||= { state: 'PENDING', scanComplete: false, reason: 'JETTON_TRANSFER_MISMATCH' };
           }
         }
         if (transfers.length < pageSize) break;
         if (page === maxPages - 1) truncated = true;
       }
       if (pendingHit) return pendingHit;
-      if (truncated) return { state: 'PENDING', reason: 'V3_SCAN_TRUNCATED' };
-      if (failedHit) return failedHit;
-      if (canDeclareNotFound && !truncated) {
-        return { state: 'NOT_FOUND', reason: 'ONCHAIN_TRANSFER_NOT_FOUND' };
+      if (truncated) return { state: 'PENDING', scanIncomplete: true, scanComplete: false, reason: 'V3_SCAN_TRUNCATED' };
+      if (legacyPreflight) return { state: 'PENDING', reason: 'LEGACY_QUERY_ID_REQUIRES_RECONCILIATION' };
+      if (failedHit) {
+        return { ...failedHit, scanComplete: true, ...(maxFailedAttempt > 0 ? { maxFailedAttempt } : {}) };
       }
-      return { state: 'PENDING' };
+      if ((canDeclareNotFound || canAuthorizePreflight) && !truncated) {
+        return { state: 'NOT_FOUND', scanComplete: true, reason: 'ONCHAIN_TRANSFER_NOT_FOUND' };
+      }
+      return { state: 'PENDING', scanComplete: true };
     }
 
     if (kind === 'REFUND') {
       const pageSize = Math.min(Math.max(1, Math.floor(Number(limit) || 50)), 100);
       const refundMaxPages = Math.min(Math.max(5, Math.floor(Number(maxPages) || 5)), 20);
       const expectedMemo = targetQueryId ? `refund:${targetQueryId}` : null;
+      const candidateMemoToQid = new Map(candidateQueryIds.map((qid) => [`refund:${qid}`, qid]));
       const targetHashHex = TonCenterClient.normalizeTxHashHex(payout.txHash);
       let pendingHit = null;
       let failedHit = null;
+      let maxFailedAttempt = 0;
       let truncated = false;
       const seenPages = new Set();
 
@@ -873,12 +904,14 @@ export class TonCenterClient {
         try {
           body = await this._requestV3(`/messages?${params.toString()}`, { method: 'GET' });
         } catch (e) {
-          return { state: 'PENDING', reason: `V3_UNAVAILABLE: ${e?.message || e}` };
+          return { state: 'PENDING', rpcError: true, scanIncomplete: true, scanComplete: false, reason: `V3_UNAVAILABLE: ${e?.message || e}` };
         }
         const msgs = payoutPage(body, 'messages', pageSize);
-        if (!msgs) return { state: 'PENDING', reason: 'V3_INVALID_REFUND_PAGE' };
+        if (!msgs) return { state: 'PENDING', rpcError: true, scanIncomplete: true, scanComplete: false, reason: 'V3_INVALID_REFUND_PAGE' };
         const pageFingerprint = JSON.stringify(msgs);
-        if (msgs.length && seenPages.has(pageFingerprint)) return { state: 'PENDING', reason: 'V3_REPEATED_PAGE' };
+        if (msgs.length && seenPages.has(pageFingerprint)) {
+          return { state: 'PENDING', rpcError: true, scanIncomplete: true, scanComplete: false, reason: 'V3_REPEATED_PAGE' };
+        }
         seenPages.add(pageFingerprint);
 
         for (const m of msgs) {
@@ -889,44 +922,124 @@ export class TonCenterClient {
           const candidateHashes = [m.in_msg_tx_hash, m.out_msg_tx_hash, m.tx_hash, m.hash]
             .map((h) => TonCenterClient.normalizeTxHashHex(h))
             .filter(Boolean);
-          const memoHit = Boolean(expectedMemo && comment === expectedMemo);
+          const matchedQid = candidateMemoToQid.get(comment) || null;
+          const memoHit = Boolean(matchedQid);
           const hashHit = Boolean(targetHashHex && candidateHashes.includes(targetHashHex));
           if (!memoHit && !hashHit) continue;
           if (!/^\d+$/.test(String(m.value ?? ''))
               || ['bounced', 'aborted', 'trace_incomplete'].some((key) => m[key] != null && typeof m[key] !== 'boolean')) {
-            return { state: 'PENDING', reason: 'V3_INVALID_REFUND_RECORD' };
+            return { state: 'PENDING', rpcError: true, scanIncomplete: true, scanComplete: false, reason: 'V3_INVALID_REFUND_RECORD' };
           }
           const val = BigInt(m.value);
           if (m.trace_incomplete === true) {
-            if (!pendingHit) pendingHit = { state: 'PENDING', txHash: txHash || payout.txHash || null, reason: 'TRACE_INCOMPLETE' };
+            if (!pendingHit) pendingHit = { state: 'PENDING', txHash: txHash || payout.txHash || null, scanComplete: false, reason: 'TRACE_INCOMPLETE' };
             continue;
           }
           if (m.bounced === true || m.aborted === true) {
-            failedHit = { state: 'FAILED', txHash: m.in_msg_tx_hash, reason: 'REFUND_BOUNCED_OR_ABORTED' };
+            const failedAttemptNo = matchedQid ? (attemptByQueryId.get(matchedQid) || 0) : 0;
+            if (failedAttemptNo > maxFailedAttempt) maxFailedAttempt = failedAttemptNo;
+            if (comment === expectedMemo || hashHit || canAuthorizePreflight) {
+              failedHit = { state: 'FAILED', txHash: m.in_msg_tx_hash, reason: 'REFUND_BOUNCED_OR_ABORTED' };
+            }
             continue;
           }
           // direction=in 必须存在非空 in_msg_tx_hash 才证明已在目标账户真实落地执行
           if (!m.in_msg_tx_hash) {
-            if (!pendingHit) pendingHit = { state: 'PENDING', txHash: txHash || payout.txHash || null, reason: 'IN_MSG_NOT_DELIVERED' };
+            if (!pendingHit) pendingHit = { state: 'PENDING', txHash: txHash || payout.txHash || null, scanComplete: false, reason: 'IN_MSG_NOT_DELIVERED' };
             continue;
           }
           if (val >= targetAmount) {
-            return { state: 'CONFIRMED', txHash: m.in_msg_tx_hash || txHash || payout.txHash || null };
+            return { state: 'CONFIRMED', txHash: m.in_msg_tx_hash || txHash || payout.txHash || null, matchedQueryId: matchedQid, scanComplete: true };
           }
         }
         if (msgs.length < pageSize) break;
         if (page === refundMaxPages - 1) truncated = true;
       }
       if (pendingHit) return pendingHit;
-      if (truncated) return { state: 'PENDING', reason: 'V3_SCAN_TRUNCATED' };
-      if (failedHit) return failedHit;
-      if (canDeclareNotFound && !truncated) {
-        return { state: 'NOT_FOUND', reason: 'ONCHAIN_REFUND_NOT_FOUND' };
+      if (truncated) return { state: 'PENDING', scanIncomplete: true, scanComplete: false, reason: 'V3_SCAN_TRUNCATED' };
+      if (legacyPreflight) return { state: 'PENDING', reason: 'LEGACY_QUERY_ID_REQUIRES_RECONCILIATION' };
+      if (failedHit) {
+        return { ...failedHit, scanComplete: true, ...(maxFailedAttempt > 0 ? { maxFailedAttempt } : {}) };
       }
-      return { state: 'PENDING' };
+      if ((canDeclareNotFound || canAuthorizePreflight) && !truncated) {
+        return { state: 'NOT_FOUND', scanComplete: true, reason: 'ONCHAIN_REFUND_NOT_FOUND' };
+      }
+      return { state: 'PENDING', scanComplete: true };
     }
 
     return { state: 'PENDING' };
+  }
+
+  /**
+   * 核验冲关卡批次存证链上交易真伪：
+   * - 验证 chainTxHash 在 2/3 主网多签账户上真实存在、已主链终局（mc_block_seqno > 0）且未中止；
+   * - 验证消息由多签地址发出，且文本备注严格匹配约定前缀与 payloadSha256（expectedComment）。
+   */
+  async verifySupplyAnchorTx({ chainTxHash, expectedSender, expectedComment }) {
+    const hash = TonCenterClient.normalizeTxHashHex(chainTxHash);
+    const senderKey = addressKey(expectedSender || '');
+    const wantComment = String(expectedComment || '').trim();
+    if (!/^[a-f0-9]{64}$/.test(hash || '') || !senderKey || !wantComment) {
+      return { verified: false, reason: 'INVALID_ANCHOR_PARAMS' };
+    }
+    const decodeTextFromMsg = (msg) => {
+      if (!msg || typeof msg !== 'object') return '';
+      const direct = msg.message_content?.decoded?.comment ?? msg.decoded_body?.text ?? msg.comment;
+      if (typeof direct === 'string' && direct.trim()) return direct.trim();
+      const boc = msg.message_content?.body ?? msg.body;
+      if (typeof boc === 'string' && boc.trim()) {
+        try {
+          const [root] = parseBoc(boc.trim());
+          if (root && root.bits >= 32 && root.bits % 8 === 0 && root.readBits(0, 32) === 0n) {
+            const chunks = [new TextDecoder().decode(root.data.subarray(4, root.bits / 8))];
+            let cur = root.refs?.[0] || null;
+            let depth = 0;
+            while (cur && cur.bits % 8 === 0 && depth < 4) {
+              chunks.push(new TextDecoder().decode(cur.data.subarray(0, cur.bits / 8)));
+              cur = cur.refs?.[0] || null;
+              depth += 1;
+            }
+            return chunks.join('').trim();
+          }
+        } catch {}
+      }
+      return '';
+    };
+    let body;
+    try {
+      const params = new URLSearchParams({ account: expectedSender, hash, limit: '2' });
+      body = await this._requestV3(`/transactions?${params.toString()}`, { method: 'GET' });
+    } catch (e) {
+      return { verified: false, rpcError: true, reason: `V3_UNAVAILABLE: ${e?.message || e}` };
+    }
+    if (!body || typeof body !== 'object' || body.error || !Array.isArray(body.transactions)) {
+      return { verified: false, rpcError: true, reason: 'V3_INVALID_TX_RESPONSE' };
+    }
+    const tx = body.transactions.find((row) => TonCenterClient.normalizeTxHashHex(row?.hash) === hash) || null;
+    if (!tx) {
+      return { verified: false, notFound: true, reason: 'ANCHOR_TX_NOT_FOUND' };
+    }
+    if (addressKey(tx.account || '') !== senderKey) {
+      return { verified: false, mismatch: true, reason: 'ANCHOR_ACCOUNT_MISMATCH' };
+    }
+    if (tx.description?.aborted !== false || tx.description?.action?.success === false) {
+      return { verified: false, mismatch: true, reason: 'ANCHOR_TX_ABORTED' };
+    }
+    if (!Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0) {
+      return { verified: false, pending: true, reason: 'ANCHOR_TX_NOT_FINALIZED' };
+    }
+    const outMsgs = Array.isArray(tx.out_msgs) ? tx.out_msgs : [];
+    const matchedOut = outMsgs.find((m) => (
+      addressKey(m?.source || tx.account || '') === senderKey && decodeTextFromMsg(m) === wantComment
+    ));
+    if (matchedOut) {
+      return { verified: true, txHash: hash, anchoredUtime: Number(tx.now || 0) || null };
+    }
+    if (tx.in_msg && tx.in_msg.bounced === false && addressKey(tx.in_msg.source || '') === senderKey
+        && decodeTextFromMsg(tx.in_msg) === wantComment) {
+      return { verified: true, txHash: hash, anchoredUtime: Number(tx.now || 0) || null };
+    }
+    return { verified: false, mismatch: true, reason: 'ANCHOR_COMMENT_OR_SENDER_MISMATCH' };
   }
 
   /** Read the balance and transaction position from the same indexed JettonWallet state. */

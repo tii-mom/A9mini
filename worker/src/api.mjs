@@ -381,15 +381,21 @@ export function createIdempotencyRunner(dbHandle = null) {
     if (dbHandle) {
       // Claim before any business side effect. Conditional completion/cleanup belongs only to this claim.
       try {
-        await dbHandle.prepare('DELETE FROM api_idempotency_keys WHERE scope = ? AND user_id = ? AND idempotency_key = ? AND expires_at <= ?')
-          .bind(scope, userId, rawKey, nowSec).run();
+        await dbHandle.prepare('DELETE FROM api_idempotency_keys WHERE scope = ? AND user_id = ? AND idempotency_key = ? AND expires_at <= ? AND (status_code <> 0 OR created_at <= ?)')
+          .bind(scope, userId, rawKey, nowSec, nowSec - 86400).run();
         const claim = await dbHandle.prepare(`INSERT OR IGNORE INTO api_idempotency_keys
           (scope,user_id,idempotency_key,request_hash,status_code,response_json,created_at,expires_at)
-          VALUES(?,?,?,?,0,?,?,?)`).bind(scope, userId, rawKey, reqHash, owner, nowSec, nowSec + 86400).run();
+          VALUES(?,?,?,?,0,?,?,?)`).bind(scope, userId, rawKey, reqHash, owner, nowSec, nowSec + 120).run();
         if (Number(claim?.meta?.changes ?? claim?.changes ?? 0) !== 1) {
           const row = await dbHandle.prepare('SELECT request_hash,status_code,response_json FROM api_idempotency_keys WHERE scope = ? AND user_id = ? AND idempotency_key = ?')
             .bind(scope, userId, rawKey).first();
-          return row ? replay(row) : err('IN_PROGRESS', 'request state changed; retry with the same key', 409);
+          if (!row || row.request_hash !== reqHash || Number(row.status_code) !== 0) {
+            return row ? replay(row) : err('IN_PROGRESS', 'request state changed; retry with the same key', 409);
+          }
+          const reclaimed = await dbHandle.prepare(`UPDATE api_idempotency_keys SET response_json = ?, expires_at = ?
+            WHERE scope = ? AND user_id = ? AND idempotency_key = ? AND request_hash = ? AND status_code = 0 AND expires_at <= ?`)
+            .bind(owner, nowSec + 120, scope, userId, rawKey, reqHash, nowSec).run();
+          if (Number(reclaimed?.meta?.changes ?? 0) !== 1) return replay(row);
         }
       } catch (e) {
         if (!/no such table:\s*(?:main\.)?api_idempotency_keys\b/i.test(String(e?.message || e))) throw e;
@@ -397,12 +403,12 @@ export function createIdempotencyRunner(dbHandle = null) {
       }
       let completed = false, businessSucceeded = false;
       try {
-        const out = await run();
+        const out = await run('qce_req_' + await sha256HexStr(memKey));
         if (out?.status >= 200 && out.status < 300) {
           businessSucceeded = true;
-          const saved = await dbHandle.prepare(`UPDATE api_idempotency_keys SET status_code = ?, response_json = ?
+          const saved = await dbHandle.prepare(`UPDATE api_idempotency_keys SET status_code = ?, response_json = ?, expires_at = ?
             WHERE scope = ? AND user_id = ? AND idempotency_key = ? AND request_hash = ? AND status_code = 0 AND response_json = ?`)
-            .bind(out.status, JSON.stringify(out.body), scope, userId, rawKey, reqHash, owner).run();
+            .bind(out.status, JSON.stringify(out.body), nowSec + 86400, scope, userId, rawKey, reqHash, owner).run();
           completed = Number(saved?.meta?.changes ?? saved?.changes ?? 0) === 1;
           if (!completed) return err('IN_PROGRESS', 'request ownership changed; retry with the same key', 409);
         }
@@ -413,16 +419,16 @@ export function createIdempotencyRunner(dbHandle = null) {
           .bind(scope, userId, rawKey, reqHash, owner).run();
       }
     }
-    for (const [key, value] of memIdempotency) if (value.expires_at <= nowSec) memIdempotency.delete(key);
+    for (const [key, value] of memIdempotency) if (value.status_code !== 0 && value.expires_at <= nowSec) memIdempotency.delete(key);
     const cached = memIdempotency.get(memKey);
     if (cached) return replay(cached);
     if (memIdempotency.size >= 4000) return err('IN_PROGRESS', 'idempotency store busy; retry later', 503);
-    const claim = { request_hash: reqHash, status_code: 0, response_json: owner, expires_at: nowSec + 86400 };
+    const claim = { request_hash: reqHash, status_code: 0, response_json: owner, expires_at: nowSec + 120 };
     memIdempotency.set(memKey, claim);
     try {
       const out = await run();
       if (out?.status >= 200 && out.status < 300) {
-        Object.assign(claim, { status_code: out.status, response_json: JSON.stringify(out.body) });
+        Object.assign(claim, { status_code: out.status, response_json: JSON.stringify(out.body), expires_at: nowSec + 86400 });
       }
       return out;
     } finally {
@@ -449,6 +455,7 @@ export function createApiRouter({
   auditLog = new AuditLog({ db: identityStore?.db || null }),
   publicKeyResolver = null,
   walletStateResolver = null,
+  supplyAnchorVerifier = null,
   telegramGroupVerifier = null,
   broadcaster = null,
   healthChecker = null,
@@ -512,7 +519,7 @@ export function createApiRouter({
       progressionEngine, chestEngine, questCardEngine, budgetLedger, v17RewardEngine,
       userReader, identityStore, walletSessions, auditLog, healthChecker,
       runnerHeartbeatReader, candleWriter, publicKeyResolver, walletStateResolver,
-      telegramGroupVerifier, broadcaster, auth, walletAccount, resolveReferrer,
+      supplyAnchorVerifier, telegramGroupVerifier, broadcaster, auth, walletAccount, resolveReferrer,
       resolveUpcomingWarmupRoundId, buildWarmupInviteLink, ok, err, pilotAllows,
       pilotDenied, safeDecodeParam, authorizeAdmin, sanitizePublicErrorMessage,
       sanitizeTeamView, sanitizePublicChest, runWithIdempotency,
@@ -774,12 +781,12 @@ export function createApiRouter({
               ].join('\n\n')
             : [
                 isTestnet ? 'A9  /  测试网' : 'A9',
-                '开宝箱 · 闯关 · 与战队同行',
+                '开宝箱 · 冲关 · 与战队同行',
                 '点击下方，开始你的冒险。',
               ].join('\n\n');
           inlineKeyboard = [
             [entry(tBot('开始冒险', 'Open A9'), safePayload || 'round', 'danger')],
-            [entry(tBot('宝箱商城', 'Chest Mall'), 'market', 'primary'), entry(tBot('轮次闯关', 'Quest Round'), 'round', 'success')],
+            [entry(tBot('宝箱商城', 'Chest Mall'), 'market', 'primary'), entry(tBot('轮次冲关', 'Quest Round'), 'round', 'success')],
             [entry(tBot('我的战队', 'My Squad'), 'team'), entry(tBot('我的资产', 'My Vault'), 'profile')],
             [entry(tBot('用户指南', 'Rules & Guide'), 'rules'), { text: tBot('A9 官网', 'A9 Website'), url: 'https://a9.lat' }],
           ];
@@ -802,14 +809,14 @@ export function createApiRouter({
             const qualified = Number(detail.qualifiedCandles ?? 0);
             replyText = isEn
               ? [
-                  `Stage #${curId} On-Chain Status (v17.0 Price-Unlock)`,
+                  `Stage #${curId} On-Chain Status (v17.3 Price-Unlock)`,
                   `Phase: ${detail.state}${detail.inFirst6h ? ' (First 6H · 5% Stop-Loss)' : ''}`,
                   `Target Price: ${targetUsdStr}`,
                   `Stage Pool: ${poolStr} A9 (1:1 split · 5x cap)`,
                   `12H Push Progress: ${qualified}/12 slots (>= 8 to pass, < 8 auto stop-loss refund 95%/90%)`,
                 ].join('\n')
               : [
-                  `第 #${curId} 关链上战报（v17.0 涨价解锁）`,
+                  `第 #${curId} 关链上战报（v17.3 涨价解锁）`,
                   `轮次阶段：${detail.state}${detail.inFirst6h ? '（头矿 6H · 5% 轻止损窗口）' : ''}`,
                   `目标底价：${targetUsdStr}`,
                   `本轮奖励池：${poolStr} A9（全员 1:1 平分 · 封顶 5x）`,
@@ -885,8 +892,8 @@ export function createApiRouter({
         } else {
           replyText = isEn
             ? [
-                'A9 Bot Commands & Safety Guide (v17.0 Price-Unlock)',
-                '/start — Open main menu and bind referral attribution (8% friend pass rebate)',
+                'A9 Bot Commands & Safety Guide (v17.3 Price-Unlock)',
+                '/start — Open main menu and bind referral attribution (Quest Card rebates)',
                 '/status — Check live round status, First 6H window, and 12H push progress',
                 '/market — Open Chest Mall and free task chests',
                 '/team — Open Squad and referral earnings',
@@ -897,8 +904,8 @@ export function createApiRouter({
                 'Safety: Never transfer directly to a hot wallet without creating an order; Chest Mall includes +0.06 GRAM delivery gas and expired/anomalous refunds deduct 0.03 GRAM gas.',
               ].join('\n')
             : [
-                'A9 Bot 命令与安全指南（v17.0 涨价解锁）',
-                '/start — 打开主菜单并绑定邀请归因（好友通关 8% 返佣）',
+                'A9 Bot 命令与安全指南（v17.3 涨价解锁）',
+                '/start — 打开主菜单并绑定邀请归因（好友购箱或通关获冲关卡返佣）',
                 '/status — 实时查询链上轮次、头矿 6H 与 12H 冲价进度',
                 '/market — 直达宝箱商城与免费宝箱入口',
                 '/team — 直达我的战队与推广返佣明细',
@@ -1280,8 +1287,14 @@ export function createApiRouter({
     const result = await handleRequest(request);
     const { pathname, method, headers = {}, nowSec = Math.floor(Date.now() / 1000) } = request;
     const adminRequest = pathname.startsWith('/api/admin/');
+    const anchorAtomicAudited = (
+      pathname === '/api/admin/cards/supply-anchors'
+      && method === 'POST'
+      && result.status === 200
+      && Boolean(questCardEngine?.db)
+    );
     // 所有 /api/admin/*（含 GET 只读运维查询与 401/5xx 失败访问）全部落盘审计日志
-    if (adminRequest && pathname !== '/api/admin/sessions/revoke') {
+    if (adminRequest && pathname !== '/api/admin/sessions/revoke' && !anchorAtomicAudited) {
       const adm = authorizeAdmin(headers, env, { allowReadOnly: method === 'GET' });
       await auditLog.record({
         action: method === 'GET' ? 'admin.read' : 'admin.request',

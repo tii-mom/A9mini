@@ -60,7 +60,7 @@ export const ROUTES = [
   { path: '/challenge/confirm', title: () => t('rt_confirm'),                           shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./pages/round_hub.js').then(m => m.renderParticipateConfirm) },
 
   // 详情 / 结果二级页（不计入可见一级/二级路由上限）
-  { path: '/proof',             title: () => L('闯关凭证', 'Quest Pass'),                shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, isDetail: true, load: () => import('./pages/profile.js').then(m => m.renderProofDetail) },
+  { path: '/proof',             title: () => L('冲关凭证', 'Quest Pass'),                shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, isDetail: true, load: () => import('./pages/profile.js').then(m => m.renderProofDetail) },
   { path: '/challenge/success', title: () => t('rt_success'),                           shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, isDetail: true, load: () => import('./pages/round_hub.js').then(m => m.renderParticipateSuccess) },
 ];
 

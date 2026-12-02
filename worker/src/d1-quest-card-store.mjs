@@ -173,13 +173,13 @@ export class D1QuestCardEngine {
     );
   }
 
-  _eventStmt(eventType, cardId, actorUserId, detail, nowSec) {
+  _eventStmt(eventType, cardId, actorUserId, detail, nowSec, eventId = null) {
     return this.db
       .prepare(
         `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?)`,
       )
-      .bind(`qce_${randomHex(6)}`, cardId || null, eventType, actorUserId ? String(actorUserId) : null, JSON.stringify(detail || {}), nowSec);
+      .bind(eventId || `qce_${randomHex(6)}`, cardId || null, eventType, actorUserId ? String(actorUserId) : null, JSON.stringify(detail || {}), nowSec);
   }
 
   async _releaseExpiredLocks(nowSec) {
@@ -332,13 +332,17 @@ export class D1QuestCardEngine {
     return status[t];
   }
 
-  _batchDebit(tier, tradable, count, nowSec, roundId = null) {
-    const key = supplyPoolKey(tier, tradable);
+  _batchDebit(tier, tradable, count, nowSec, roundId = null, sourceKind = null) {
+    const key = supplyPoolKey(tier, tradable, sourceKind);
+    if (!key) return [];
+    const boundRound = (roundId !== null && roundId !== undefined && roundId !== '')
+      ? Math.max(1, Number(roundId))
+      : null;
     return [
       this.db.prepare(`UPDATE quest_card_batch_caps SET minted_count=minted_count+?, updated_at=?
         WHERE batch_id='batch_1' AND pool_key=? AND minted_count+?<=max_supply
-        AND MAX(COALESCE(?,1),COALESCE((SELECT MAX(round_id) FROM rounds_cache),1)) BETWEEN start_round AND end_round`)
-        .bind(count, nowSec, key, count, roundId),
+        AND COALESCE(?, (SELECT MAX(round_id) FROM rounds_cache), 1) BETWEEN start_round AND end_round`)
+        .bind(count, nowSec, key, count, boundRound),
       // A named CHECK constraint aborts the entire D1 transaction when the CAS misses.
       this.db.prepare(`INSERT INTO quest_card_batch_caps(batch_id,pool_key,tier,tradable,max_supply,minted_count,start_round,end_round)
         SELECT 'batch_1',?,?,?,0,-1,1,10 WHERE changes()=0
@@ -364,8 +368,9 @@ export class D1QuestCardEngine {
     if (!uid) throw new QuestCardError('BAD_REQUEST', 'userId required', 400);
     const t = normalizeTier(tier);
     const spec = QUEST_CARD_TIERS[t];
-    const rId = roundId ? Number(roundId) : null;
-    const useCap = Boolean(enforceSupplyCap && rId && (t === 'T4' || t === 'T5'));
+    const hasRound = roundId !== null && roundId !== undefined && roundId !== '';
+    const rId = hasRound ? Number(roundId) : null;
+    const useCap = Boolean(enforceSupplyCap && rId && rId > 0 && (t === 'T4' || t === 'T5'));
     const canFuse = (fusable !== null ? Boolean(fusable) : Boolean(tradable && spec.fusableTo !== null)) && spec.fusableTo !== null;
     const wKey = walletAddress ? addressKey(walletAddress) : null;
 
@@ -373,7 +378,7 @@ export class D1QuestCardEngine {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const cardId = `qc_${randomHex(6)}`;
       const serialNo = await this._nextSerial(t);
-      const stmts = this._batchDebit(t, tradable, 1, nowSec, rId);
+      const stmts = this._batchDebit(t, tradable, 1, nowSec, rId, sourceKind);
       if (useCap) {
         const defCap = DEFAULT_ROUND_SUPPLY_CAPS[t];
         stmts.push(
@@ -473,7 +478,7 @@ export class D1QuestCardEngine {
     }
     const spec = QUEST_CARD_TIERS.T1;
     const stmts = [
-      ...this._batchDebit('T1', false, NEWBIE_FREE_CARD_COUNT, nowSec),
+      ...this._batchDebit('T1', false, NEWBIE_FREE_CARD_COUNT, nowSec, null, 'NEWBIE_FREE'),
       this.db
         .prepare('INSERT INTO quest_card_newbie_claims (user_id, wallet_key, card_count, claimed_at) VALUES (?, ?, ?, ?)')
         .bind(uid, wKey, NEWBIE_FREE_CARD_COUNT, nowSec),
@@ -1122,6 +1127,65 @@ export class D1QuestCardEngine {
     return { enqueued: Number(res?.meta?.changes || 0) === 1, job };
   }
 
+  async _resolvePromoJobRoundId(channel, sourceRef) {
+    const ch = String(channel || '').trim().toUpperCase();
+    const ref = String(sourceRef || '').trim();
+    if (!ref) return null;
+    const airMatch = ch === 'ROUND_AIRDROP' ? /^airdrop:(\d+)$/.exec(ref) : null;
+    if (airMatch) return Number(airMatch[1]);
+    const srMatch = ch === 'STAKE_REFERRAL' ? /^(?:stake_ref|v17_sr):(\d+):/.exec(ref) : null;
+    if (srMatch) return Number(srMatch[1]);
+    const winMatch = ch === 'PREDICTION' ? /^win:(\d+):/.exec(ref) : null;
+    if (winMatch) return Number(winMatch[1]);
+    if (ch === 'STAKE_REFERRAL') {
+      try {
+        const row = await this.db.prepare('SELECT round_id FROM stake_referral_credits WHERE credit_id = ? LIMIT 1').bind(ref).first();
+        if (row?.round_id != null) return Number(row.round_id);
+      } catch {}
+    }
+    if (ch === 'ROUND_AIRDROP') {
+      try {
+        const row = await this.db.prepare('SELECT round_id FROM round_jackpot_draws WHERE round_id = ? LIMIT 1').bind(Number(ref)).first();
+        if (row?.round_id != null) return Number(row.round_id);
+      } catch {}
+    }
+    if (ch === 'CHEST_REFERRAL') {
+      let eventSec = 0;
+      try {
+        const row = await this.db.prepare(
+          `SELECT COALESCE(j.completed_at, o.updated_at, o.created_at) AS event_at
+           FROM presale_orders o LEFT JOIN quest_card_chest_jobs j USING (order_id)
+           WHERE o.order_id = ? LIMIT 1`,
+        ).bind(ref).first();
+        eventSec = Number(row?.event_at || 0);
+      } catch {
+        try {
+          const row = await this.db.prepare('SELECT COALESCE(updated_at, created_at) AS event_at FROM presale_orders WHERE order_id = ? LIMIT 1').bind(ref).first();
+          eventSec = Number(row?.event_at || 0);
+        } catch {}
+      }
+      if (eventSec > 0) {
+        try {
+          const r = await this.db.prepare(
+            `SELECT round_id FROM rounds_cache
+             WHERE stake_open_at > 0 AND stake_open_at <= ?
+             ORDER BY stake_open_at DESC, round_id DESC LIMIT 1`,
+          ).bind(eventSec).first();
+          return r ? Number(r.round_id) : 0;
+        } catch {
+          return 0;
+        }
+      }
+    }
+    if (ch === 'WARMUP_CHEST') {
+      try {
+        const row = await this.db.prepare("SELECT slot_index AS warmup_round_id FROM user_chests WHERE chest_id = ? AND source = 'WARMUP_ROUND' LIMIT 1").bind(ref).first();
+        if (row?.warmup_round_id != null && Number(row.warmup_round_id) > 0) return Number(row.warmup_round_id);
+      } catch {}
+    }
+    return null;
+  }
+
   async issuePromoCards(
     {
       channel,
@@ -1132,6 +1196,7 @@ export class D1QuestCardEngine {
       cards,
       preReserved = false,
       sourceKind = null,
+      roundId = null,
       markReservationOrderId = null,
       extraPreStatements = [],
       extraPostStatements = [],
@@ -1164,6 +1229,9 @@ export class D1QuestCardEngine {
 
     const specs = normalizePromoCardSpecs(cards);
     if (!specs.length) throw new QuestCardError('BAD_REQUEST', 'at least one valid card spec required', 400);
+    const effectiveRoundId = (roundId !== null && roundId !== undefined && roundId !== '')
+      ? Number(roundId)
+      : await this._resolvePromoJobRoundId(ch, ref);
     const agg = new Map();
     for (const s of specs) agg.set(s.tier, (agg.get(s.tier) || 0) + s.count);
     const wKey = walletAddress ? addressKey(walletAddress) : null;
@@ -1240,7 +1308,7 @@ export class D1QuestCardEngine {
         );
       }
 
-      for (const spec of specs) stmts.push(...this._batchDebit(spec.tier, spec.tradable, spec.count, nowSec));
+      for (const spec of specs) stmts.push(...this._batchDebit(spec.tier, spec.tradable, spec.count, nowSec, effectiveRoundId, cardSourceKind));
       const nextSerials = {};
       for (const s of specs) {
         if (QUEST_CARD_TIERS[s.tier]?.serialTracked && nextSerials[s.tier] === undefined) {
@@ -1948,7 +2016,7 @@ export class D1QuestCardEngine {
   }
 
   async createListing(
-    { userId, walletAddress, cardId, askA9Raw },
+    { userId, walletAddress, cardId, askA9Raw, operationId = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     await this._releaseExpiredLocks(nowSec);
@@ -1978,9 +2046,12 @@ export class D1QuestCardEngine {
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN (SELECT changes()) = 1 THEN 'OPEN' ELSE NULL END, ?, ?)`,
           )
           .bind(listingId, card.card_id, uid, wKey, walletAddress, card.tier, card.face_value_raw, ask.toString(), MARKET_DEFAULT_FEE_BPS, nowSec, nowSec),
-        this._eventStmt('LIST', card.card_id, uid, { listingId, askA9Raw: ask.toString() }, nowSec),
+        this._eventStmt('LIST', card.card_id, uid, { listingId, askA9Raw: ask.toString() }, nowSec, operationId),
       ]);
     } catch (e) {
+      if (operationId && /UNIQUE constraint failed: quest_card_events.event_id/i.test(String(e?.cause || e))) {
+        throw new QuestCardError('ALREADY_PROCESSED', '该请求已执行，请刷新订单记录', 409);
+      }
       if (isNotNullAbortError(e)) throw new QuestCardError('CARD_NOT_AVAILABLE', '并发冲突：卡片状态已变更，已完整回滚', 409);
       throw e;
     }
@@ -2161,7 +2232,7 @@ export class D1QuestCardEngine {
   }
 
   async lockListingForBuy(
-    { listingId, buyerUserId, buyerWalletAddress, currentRoundId = null },
+    { listingId, buyerUserId, buyerWalletAddress, currentRoundId = null, operationId = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     const teamWallet = this._requireTeamWallet();
@@ -2233,12 +2304,15 @@ export class D1QuestCardEngine {
           `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
            VALUES (?, ?, CASE WHEN (SELECT changes()) > 0 THEN 'LOCK' ELSE NULL END, ?, ?, ?)`,
         )
-        .bind(`qce_${randomHex(6)}`, row.card_id, uid, JSON.stringify({ listingId: row.listing_id, memo, lockUntil, feeBps: split.feeBps, appliedVoucherId }), nowSec),
+        .bind(operationId || `qce_${randomHex(6)}`, row.card_id, uid, JSON.stringify({ listingId: row.listing_id, memo, lockUntil, feeBps: split.feeBps, appliedVoucherId }), nowSec),
     );
 
     try {
       await this.db.batch(stmts);
     } catch (e) {
+      if (operationId && /UNIQUE constraint failed: quest_card_events.event_id/i.test(String(e?.cause || e))) {
+        throw new QuestCardError('ALREADY_PROCESSED', '该请求已执行，请刷新订单记录', 409);
+      }
       if (isNotNullAbortError(e)) throw new QuestCardError('LISTING_UNAVAILABLE', '该挂单已被其他买家抢先锁定或折扣券状态已变更', 409);
       throw e;
     }
@@ -2514,7 +2588,7 @@ export class D1QuestCardEngine {
       const cardId = `qc_${randomHex(6)}`;
       const serialNo = await this._nextSerial(t);
       const stmts = [
-        ...this._batchDebit(t, false, 1, nowSec),
+        ...this._batchDebit(t, false, 1, nowSec, null, 'OFFICIAL_CAP'),
         ...this._claimTxHashStmts(txHashesToClaim, 'OFFICIAL_CAP', cardId, nowSec),
         this.db
           .prepare(

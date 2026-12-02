@@ -17,7 +17,7 @@ import { escapeHtml, formatNum, formatTimer, showToast, cleanupActiveInteraction
 import { icon } from './icons.js';
 import { t, L, LANGUAGES, initAutoLanguage, syncDocumentLang } from './i18n.js';
 import { tonConnect } from './tonconnect.js';
-import { shouldDeferRouteRender, pendingTxManager, renderPendingTxBannerHtml } from './tx-ux.js';
+import { shouldDeferRouteRender, pendingTxManager, renderPendingTxBannerHtml, SIGNING_STALE_MS } from './tx-ux.js';
 import { deriveRoundUiState } from './round-state.js';
 import { buildTickerMessages } from './quest/home-guidance.js';
 
@@ -53,7 +53,13 @@ let tickerRouteVisible = false;
 const scrollMemory = new Map();
 const navStack = [];
 
+let signingStaleTimer = null;
+
 function syncPendingTxBanner() {
+  if (signingStaleTimer) {
+    clearTimeout(signingStaleTimer);
+    signingStaleTimer = null;
+  }
   if (!mainEl) return;
   const existing = mainEl.querySelector('#a9-pending-tx-bar');
   const tx = pendingTxManager.getActive();
@@ -62,11 +68,27 @@ function syncPendingTxBanner() {
     if (existing) existing.remove();
     return;
   }
-  const html = renderPendingTxBannerHtml(tx, network);
+  const nowMs = Date.now();
+  const html = renderPendingTxBannerHtml(tx, network, nowMs);
   if (existing) {
     existing.outerHTML = html;
   } else {
     mainEl.insertAdjacentHTML('afterbegin', html);
+  }
+  if (tx.status === 'signing') {
+    const remainMs = tx.walletDeadlineMs ? tx.walletDeadlineMs - nowMs : SIGNING_STALE_MS - (nowMs - Number(tx.startedAt || 0));
+    if (remainMs > 0) {
+      signingStaleTimer = setTimeout(() => syncPendingTxBanner(), remainMs + 50);
+    }
+  }
+  const cancelSigningBtn = mainEl.querySelector('#btn-cancel-signing-tx');
+  if (cancelSigningBtn) {
+    cancelSigningBtn.onclick = () => {
+      A9Haptic.light();
+      if (pendingTxManager.cancelHangingSigning()) {
+        showToast(L('已释放挂起的签名锁；若已在钱包内确认，请先核验链上记录切勿重复付款', 'Signing lock released; verify on-chain first if you already approved in wallet'), 'amber');
+      }
+    };
   }
   const dismissBtn = mainEl.querySelector('#btn-dismiss-pending-tx');
   if (dismissBtn) {

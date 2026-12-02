@@ -1,4 +1,4 @@
-// A9 Protocol v17.0 — Global Off-Chain Promo Budget Ledger (6 Buckets: 300M Legacy + 250M v17 Referral/Airdrop).
+// A9 Protocol v17.3 — Global Off-Chain Promo Budget Ledger (6 Buckets: 300,000,000 Legacy + 250,000,000 v17 Referral/Airdrop).
 // Enforces BigInt decimal string + CAS atomic deduction across 6 independent buckets
 // for both in-memory engines and Cloudflare D1 databases.
 

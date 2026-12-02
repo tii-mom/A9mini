@@ -1015,8 +1015,9 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           if (walletAddress !== store.state.user.address || pendingTxManager.isLocked('presale')) return;
 
           confirmedUnsentOrders.delete(unsentKey);
+          let walletResult = null;
           try {
-            const walletResult = await tonConnect.sendV15PresaleTx(order);
+            walletResult = await tonConnect.sendV15PresaleTx(order);
           } catch (sendErr) {
             if (isExplicitWalletRejection(sendErr) && orderKey(order)) {
               confirmedUnsentOrders.set(unsentKey, { network: config.network, at: Date.now() });
@@ -1287,8 +1288,9 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             if (!ok) return;
             const latest = await refreshPayableOrder(fresh);
             if (!latest || !confirmedUnsentOrders.delete(unsentKey)) return;
+            let walletResult = null;
             try {
-              const walletResult = await tonConnect.sendV15PresaleTx(latest);
+              walletResult = await tonConnect.sendV15PresaleTx(latest);
             } catch (sendErr) {
               if (isExplicitWalletRejection(sendErr)) {
                 confirmedUnsentOrders.set(unsentKey, { network: config.network, at: Date.now() });

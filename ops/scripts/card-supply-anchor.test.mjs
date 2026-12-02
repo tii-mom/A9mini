@@ -29,6 +29,14 @@ test('snapshot exporter verifies circulation and omits private holdings', async 
   const output = await exportAnchor('supply-snapshot',input);
   assert.equal(JSON.parse(output.payloadJson).merkleRoot, '0'.repeat(64));
   assert.ok(!output.payloadJson.includes('holdings'));
-  pools[0].activeCirculatingCount++;
+  pools[0].mintedCount = 1;
+  pools[0].remainingCount = pools[0].maxSupply - 1;
+  pools[0].activeCirculatingCount = 1;
   await assert.rejects(exportAnchor('supply-snapshot', input));
+  const withUnbound = await exportAnchor('supply-snapshot', {
+    ...input,
+    unboundLegacyActiveCards: 1,
+    unboundLegacyByPool: Object.fromEntries(Object.keys(caps.pools).map((k, idx) => [k, idx === 0 ? 1 : 0])),
+  });
+  assert.equal(JSON.parse(withUnbound.payloadJson).unboundLegacyActiveCards, 1);
 });

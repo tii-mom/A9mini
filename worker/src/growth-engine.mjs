@@ -229,6 +229,7 @@ export class PredictionEngine {
               sourceRef: `win:${rId}:${b.userId}`,
               recipientUserId: b.userId,
               cards: PREDICTION_CARD_REWARDS.win,
+              roundId: rId,
             },
             nowSec,
           );
@@ -251,6 +252,7 @@ export class PredictionEngine {
                 sourceRef: flRef,
                 recipientUserId: b.userId,
                 cards: PREDICTION_CARD_REWARDS.firstLoss,
+                roundId: rId,
               },
               nowSec,
             );

@@ -1343,6 +1343,7 @@ export class D1PredictionEngine {
               sourceRef: `win:${rId}:${uid}`,
               recipientUserId: uid,
               cards: PREDICTION_CARD_REWARDS.win,
+              roundId: rId,
             },
             nowSec,
           );
@@ -1361,6 +1362,7 @@ export class D1PredictionEngine {
                 sourceRef: flRef,
                 recipientUserId: uid,
                 cards: PREDICTION_CARD_REWARDS.firstLoss,
+                roundId: rId,
               },
               nowSec,
             );

@@ -227,7 +227,7 @@ export function createPayoutDaemon({
     tonCenter: tc,
     a9Broadcaster: resolvedPresaleA9Bc,
     tonRefundBroadcaster: resolvedRefundBc,
-    payoutVerifier: payoutVerifier || ((p) => tc.verifyOutboundPayout(cfg.presaleAddr, p, { jettonMasterAddress: cfg.jettonMasterAddress })),
+    payoutVerifier: payoutVerifier || ((p, opts) => tc.verifyOutboundPayout(cfg.presaleAddr, p, { ...opts, jettonMasterAddress: cfg.jettonMasterAddress })),
     execute: cfg.executeLive && Boolean(resolvedPresaleA9Bc),
     startUtime: cfg.scanStartUtime,
     logger,

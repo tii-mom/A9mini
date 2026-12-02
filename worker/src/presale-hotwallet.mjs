@@ -1,8 +1,8 @@
-// A9 Protocol v15 — Zero-contract presale ("A9 固定兑换所") order engine.
+// A9 Protocol v17.3 — Zero-contract Chest Mall hot-wallet order, payout & refund engine.
 //
-// Business rules kept from v15 (unchanged): 1 GRAM = 2,002 A9 protocol quote (not a market
-// price), 5..200 GRAM per order, per-wallet quota, pool cap, 12% referral reward, refund rules
-// (passive >= 1 GRAM full refund, user-fault refund minus 0.05 GRAM, dust <= 0.1 GRAM ignored).
+// Core rules: 6 fixed integer Chest Mall SKUs (0.99–500 GRAM), +0.06 GRAM single delivery gas,
+// passive/anomaly refund minus 0.03 GRAM refund gas, dust <= 0.1 GRAM ignored, deterministic
+// per-attempt payout queryId & refund memo for crash/snapshot-restore safety.
 //
 // P0-2 rewrite — recoverable, idempotent order state machine:
 //   PENDING_PAYMENT -> PAYMENT_CONFIRMED -> PAYOUT_PENDING -> PAYOUT_SENT -> COMPLETED
@@ -223,8 +223,60 @@ function toUnits(v, field) {
 }
 
 function newQueryId() {
-  const n = BigInt(`0x${randomHex(8)}`);
+  const n = BigInt(`0x${randomHex(8)}`) & 0x7fffffffffffffffn;
   return (n > 0n ? n : 1n).toString();
+}
+
+/**
+ * 基于 kind、orderId、inboundTxHash 与 attempt (1..MAX_PAYOUT_ATTEMPTS) 确定性派生 63-bit 非零正整数 queryId。
+ * - 同一出账的不同重试 attempt 互不相同，隔离历史失败尝试；
+ * - 灾备快照回滚后无需本地状态即可复算全部候选 queryId 与 refund:<queryId> 备注，杜绝二次发币/二次退款。
+ */
+export async function derivePayoutQueryId({ kind = 'A9', orderId = null, inboundTxHash = null, attempt = 1 } = {}) {
+  const normKind = String(kind || 'A9').trim().toUpperCase();
+  const normOrder = String(orderId || '').trim();
+  const normInbound = String(inboundTxHash || '').trim().toLowerCase();
+  const normAttempt = Math.max(1, Math.floor(Number(attempt) || 1));
+  const seed = `a9-payout-qid-v1|${normKind}|${normOrder}|${normInbound}|${normAttempt}`;
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(seed)));
+  let acc = 0n;
+  for (let i = 0; i < 8; i += 1) {
+    acc = (acc << 8n) | BigInt(digest[i]);
+  }
+  const masked = acc & 0x7fffffffffffffffn;
+  return (masked > 0n ? masked : 1n).toString();
+}
+
+export async function derivePayoutCandidateQueryIds(payout, maxAttempts = MAX_PAYOUT_ATTEMPTS) {
+  const out = [];
+  const attemptByQueryId = new Map();
+  const push = (qid, attemptNo = 0) => {
+    const clean = qid !== undefined && qid !== null ? String(qid).trim() : '';
+    if (!clean) return;
+    if (!attemptByQueryId.has(clean)) {
+      out.push(clean);
+      attemptByQueryId.set(clean, attemptNo);
+    } else if (attemptNo > 0 && (attemptByQueryId.get(clean) || 0) === 0) {
+      attemptByQueryId.set(clean, attemptNo);
+    }
+  };
+  push(payout?.queryId, Number(payout?.attempts || 0));
+  const hasIdentity = Boolean(
+    String(payout?.orderId || '').trim() || String(payout?.inboundTxHash || '').trim(),
+  );
+  if (hasIdentity) {
+    const cap = Math.max(1, Math.min(20, Math.floor(Number(maxAttempts) || MAX_PAYOUT_ATTEMPTS)));
+    for (let attempt = 1; attempt <= cap; attempt += 1) {
+      const derived = await derivePayoutQueryId({
+        kind: payout.kind,
+        orderId: payout.orderId,
+        inboundTxHash: payout.inboundTxHash,
+        attempt,
+      });
+      push(derived, attempt);
+    }
+  }
+  return { queryIds: out, attemptByQueryId };
 }
 
 export async function retryPaidChestCardJobs({ db, questCardEngine, nowSec, limit = 10, ownerId = null, leaseTtlSec = 120 }) {
@@ -850,7 +902,7 @@ export class PresaleEngine {
       memo: String(tx.memo || ''),
       decision: d.action,
       reason: d.reason,
-      createdAt: nowSec,
+      createdAt: Number.isSafeInteger(tx.utime) && tx.utime > 0 ? Math.min(tx.utime, nowSec) : nowSec,
     };
     let orderUpdate = null;
     let payout = null;
@@ -888,20 +940,21 @@ export class PresaleEngine {
         };
       }
       if (d.refundNano > 0n) {
+        const detOrderId = d.touchesOrder ? d.orderId : null;
         payout = {
           payoutId: `refund:${tx.txHash}`,
-          orderId: d.touchesOrder ? d.orderId : null,
+          orderId: detOrderId,
           inboundTxHash: tx.txHash,
           kind: 'REFUND',
           recipient: tx.from,
           amount: d.refundNano.toString(),
-          queryId: newQueryId(),
+          queryId: await derivePayoutQueryId({ kind: 'REFUND', orderId: detOrderId, inboundTxHash: tx.txHash, attempt: 1 }),
           status: PAYOUT_STATUS.PENDING,
           attempts: 0,
           ambiguous: false,
           txHash: null,
           lastError: null,
-          createdAt: nowSec,
+          createdAt: inbound.createdAt,
           updatedAt: nowSec,
         };
       }
@@ -969,13 +1022,13 @@ export class PresaleEngine {
       kind: 'REFUND',
       recipient: a.refundTo || a.sender,
       amount: refundNano.toString(),
-      queryId: newQueryId(),
+      queryId: await derivePayoutQueryId({ kind: 'REFUND', orderId: linkedOrderId, inboundTxHash: txHash, attempt: 1 }),
       status: PAYOUT_STATUS.PENDING,
       attempts: 0,
       ambiguous: false,
       txHash: null,
       lastError: null,
-      createdAt: nowSec,
+      createdAt: a.createdAt || nowSec,
       updatedAt: nowSec,
     };
     const orderPatch = linkedOrderId
@@ -1049,13 +1102,13 @@ export class PresaleEngine {
         kind: 'A9',
         recipient: o.walletAddress,
         amount: totalPayoutRaw.toString(),
-        queryId: newQueryId(),
+        queryId: await derivePayoutQueryId({ kind: 'A9', orderId: o.orderId, inboundTxHash: o.inboundTxHash, attempt: 1 }),
         status: PAYOUT_STATUS.PENDING,
         attempts: 0,
         ambiguous: false,
         txHash: null,
         lastError: null,
-        createdAt: nowSec,
+        createdAt: o.createdAt || nowSec,
         updatedAt: nowSec,
       };
       const orderPatch = {
@@ -1345,8 +1398,14 @@ export class PresaleEngine {
           if (p.status === PAYOUT_STATUS.PENDING || p.status === PAYOUT_STATUS.RETRY) {
             // A restored snapshot can say PENDING even though the chain already paid.
             // Preflight before claiming/broadcasting; RPC failures and unknown results never authorize a send.
-            if (p.status === PAYOUT_STATUS.PENDING && typeof verifier === 'function') {
-              const prior = await verifier(p, { preflight: true });
+            let observedFailedAttempt = 0;
+            if (typeof verifier === 'function') {
+              const prior = await verifier(p, { preflight: true, nowSec: curSec });
+              if (prior?.reason === 'LEGACY_QUERY_ID_REQUIRES_RECONCILIATION') {
+                await this._needsReview(p, prior.reason, curSec);
+                s.review += 1;
+                continue;
+              }
               if (prior?.rpcError || prior?.error || prior?.scanIncomplete
                   || /UNAVAILABLE|INVALID|TRUNCATED|REPEATED/i.test(String(prior?.reason || ''))) {
                 s.waiting += 1;
@@ -1357,9 +1416,12 @@ export class PresaleEngine {
                 s.confirmed += 1;
                 continue;
               }
-              if (!['NOT_FOUND', 'FAILED'].includes(prior?.state)) {
+              if (!['NOT_FOUND', 'FAILED'].includes(prior?.state) || prior?.scanComplete === false) {
                 s.waiting += 1;
                 continue;
+              }
+              if (Number.isInteger(prior?.maxFailedAttempt) && prior.maxFailedAttempt > 0) {
+                observedFailedAttempt = prior.maxFailedAttempt;
               }
             }
             const broadcaster = p.kind === 'A9' ? a9Broadcaster : refundBroadcaster;
@@ -1367,19 +1429,30 @@ export class PresaleEngine {
               s.waiting += 1; // manual refund / payout path; state stays visible
               continue;
             }
-            if (Number(p.attempts || 0) >= MAX_PAYOUT_ATTEMPTS) {
+            const baseAttempts = Math.max(Number(p.attempts || 0), observedFailedAttempt);
+            if (baseAttempts >= MAX_PAYOUT_ATTEMPTS) {
               await this._needsReview(p, 'max payout attempts reached', curSec);
               s.review += 1;
               continue;
             }
-            const nextAttempt = Number(p.attempts || 0) + 1;
-            // P0-1 防双花：每次重试（attempt >= 2）生成全新的 64-bit queryId 并清空旧 txHash，彻底与历史失败交易解耦
-            const nextQueryId = nextAttempt > 1 ? newQueryId() : p.queryId;
+            const nextAttempt = baseAttempts + 1;
+            // P0-2 防双花：按 (kind, orderId, inboundTxHash, nextAttempt) 确定性派生 queryId，
+            // 既与历史失败尝试隔离，又能在快照回滚后由 verifyOutboundPayout 完整复算命中。
+            const hasDetIdentity = Boolean(String(p.orderId || '').trim() || String(p.inboundTxHash || '').trim());
+            const nextQueryId = hasDetIdentity
+              ? await derivePayoutQueryId({
+                  kind: p.kind,
+                  orderId: p.orderId,
+                  inboundTxHash: p.inboundTxHash,
+                  attempt: nextAttempt,
+                })
+              : (nextAttempt > 1 ? newQueryId() : p.queryId);
+            const queryChanged = String(nextQueryId) !== String(p.queryId || '');
             const claimPatch = {
               status: PAYOUT_STATUS.BROADCASTING,
               attempts: nextAttempt,
               updatedAt: curSec,
-              ...(nextAttempt > 1 ? { queryId: nextQueryId, txHash: null } : {}),
+              ...((nextAttempt > 1 || queryChanged) ? { queryId: nextQueryId, txHash: null } : {}),
             };
             const claimed = await this.repo.claimPayout(p.payoutId, [p.status], claimPatch, {
               expectUpdatedAt: p.updatedAt,
@@ -1390,7 +1463,7 @@ export class PresaleEngine {
             p.attempts = nextAttempt;
             p.status = PAYOUT_STATUS.BROADCASTING;
             p.updatedAt = curSec;
-            if (nextAttempt > 1) {
+            if (nextAttempt > 1 || queryChanged) {
               p.queryId = nextQueryId;
               p.txHash = null;
             }

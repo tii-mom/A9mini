@@ -767,6 +767,7 @@ class A9TonConnect {
       }
       if ((tx.from && canonicalWalletKey(tx.from) !== canonicalWalletKey(store.state.user.address))
           || (tx.network && tx.network !== this.getExpectedChainId())) throw invalidPaymentIntent();
+      pendingTxManager.markWalletPrompt(id, tx.validUntil);
       const res = await this.ui.sendTransaction(tx);
       pendingTxManager.completeSigning(id);
       signed = true;

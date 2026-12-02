@@ -137,7 +137,7 @@ test('5a: unified bilingual titles & retired legacy names removed from user-visi
   assert.equal(titleByPath('/rules', 'en-US'), 'Rules & Transparency');
   assert.equal(titleByPath('/settings', 'zh-CN'), '设置');
   assert.equal(titleByPath('/settings', 'en-US'), 'Settings');
-  assert.equal(titleByPath('/proof', 'zh-CN'), '闯关凭证');
+  assert.equal(titleByPath('/proof', 'zh-CN'), '冲关凭证');
   assert.equal(titleByPath('/proof', 'en-US'), 'Quest Pass');
 
   // 确认旧名称已从前端代码与 index.html 清除

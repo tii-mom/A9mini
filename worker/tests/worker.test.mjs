@@ -2127,7 +2127,9 @@ await test('W2-8: Security audit regressions (queryId rotation, cursor freeze, v
       seenPresaleQids.push(inst.queryId);
       return { txHash: `0xtx_${seenPresaleQids.length}` };
     },
-    verifier: async () => ({ state: 'PENDING' }),
+    verifier: async (_p, opts) => opts?.preflight
+      ? { state: 'FAILED', reason: 'BOUNCED', scanComplete: true }
+      : { state: 'PENDING' },
   });
   assert.equal(seenPresaleQids.length, 2);
   assert.notEqual(seenPresaleQids[0], seenPresaleQids[1], 'presale retry MUST rotate queryId');

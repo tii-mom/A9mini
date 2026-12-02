@@ -584,7 +584,7 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
   const W_FEE_2 = '0:' + '66'.repeat(32);
   const stakeRes = await Promise.all([
     v17Race.settleStakeReferral({
-      roundId: 21,
+      roundId: 8,
       referrerWallet: W_REF,
       refereeWallet: W_FEE_1,
       stakeRaw: String(200_000n * A9_RAW), // 2x T3 = 200 T1-eq
@@ -592,7 +592,7 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
       questCardEngine: qceRace,
     }, nowSec),
     v17Race.settleStakeReferral({
-      roundId: 21,
+      roundId: 8,
       referrerWallet: W_REF,
       refereeWallet: W_FEE_2,
       stakeRaw: String(200_000n * A9_RAW), // 2x T3 = 200 T1-eq -> capped to 1x T3 = 100 T1-eq
@@ -612,9 +612,9 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
   const W_UNBOUND = '0:' + '77'.repeat(32);
 
   const adPending = await v17Bind.drawRoundAirdrop({
-    roundId: 30,
+    roundId: 9,
     participants: [W_UNBOUND],
-    seedHash: 'seed_unbound_30',
+    seedHash: 'seed_unbound_9',
     questCardEngine: qceBind,
     identityStore: idBind,
   }, nowSec);
@@ -622,7 +622,7 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
   assert.equal(adPending.mintedCards.length, 1);
 
   const srPending = await v17Bind.settleStakeReferral({
-    roundId: 30,
+    roundId: 9,
     referrerWallet: W_UNBOUND,
     refereeWallet: W_FEE_1,
     stakeRaw: String(10_000n * A9_RAW), // 1x T2
@@ -636,7 +636,7 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
   assert.equal(claimed.claimed, 0);
   const vaultCards = await qceBind.listUserCards(W_UNBOUND, { status: 'OWNED' });
   assert.equal(vaultCards.cards.length, 2);
-  const adRowAfter = await dbBind.prepare('SELECT status FROM round_jackpot_draws WHERE round_id = 30').first();
+  const adRowAfter = await dbBind.prepare('SELECT status FROM round_jackpot_draws WHERE round_id = 9').first();
   assert.equal(adRowAfter?.status, 'CREDITED');
   const srRowAfter = await dbBind.prepare('SELECT status FROM stake_referral_credits WHERE credit_id = ?').bind(srPending.creditId).first();
   assert.equal(srRowAfter?.status, 'CREDITED');
@@ -679,7 +679,7 @@ test('Wallet stake referrals use one job per friend and share one round cap', as
   const db = createSqliteD1(MIGRATIONS);
   const cards = new D1QuestCardEngine({ db });
   const rewards = new D1V17RewardEngine({ db });
-  const base = { roundId: 31, referrerWallet: W_REF, stakeRaw: String(200_000n * A9_RAW), questCardEngine: cards };
+  const base = { roundId: 9, referrerWallet: W_REF, stakeRaw: String(200_000n * A9_RAW), questCardEngine: cards };
   const refs = [W_BUYER, W_USER, '0:' + '77'.repeat(32)];
   const referrals = await Promise.all(refs.map((refereeWallet) =>
     rewards.settleStakeReferral({ ...base, refereeWallet }, 1000)));
@@ -689,7 +689,7 @@ test('Wallet stake referrals use one job per friend and share one round cap', as
   assert.ok(jobs.every((job) => job.recipientUserId === W_REF && job.status === 'COMPLETED'));
   assert.equal((await cards.claimPendingWalletPromoJobs({ userId: W_REF, walletAddress: W_REF, nowSec: 1003 })).claimed, 0);
   assert.equal((await cards.listUserCards(W_REF)).cards.length, 3);
-  const cap = await db.prepare('SELECT used_t1_eq FROM v17_stake_referral_caps WHERE round_id = 31').first();
+  const cap = await db.prepare('SELECT used_t1_eq FROM v17_stake_referral_caps WHERE round_id = 9').first();
   assert.equal(cap.used_t1_eq, 300);
   const history = await rewards.getUserStakeReferrals(W_REF);
   assert.equal(history.items.length, 3);
@@ -718,15 +718,15 @@ test('Wallet delivery consumes the original mall reservation and retries quota-e
   assert.equal((await mall.getOrderReservation(order.orderId)).promoCardStatus, 'MINTED');
   await cards.setPromoQuotaCap({ channel: 'ROUND_AIRDROP', tier: 'T2', capCount: 0 }, 1002);
   await assert.rejects(rewards.drawRoundAirdrop({
-    roundId: 32, participants: [W_REF], seedHash: 'seed-32', questCardEngine: cards,
+    roundId: 10, participants: [W_REF], seedHash: 'seed-10', questCardEngine: cards,
   }, 1002), { code: 'PROMO_CARD_QUOTA_EXHAUSTED' });
-  assert.equal((await cards.getPromoJob('ROUND_AIRDROP', 'airdrop:32')).status, 'EXHAUSTED');
+  assert.equal((await cards.getPromoJob('ROUND_AIRDROP', 'airdrop:10')).status, 'EXHAUSTED');
   const claim = () => cards.claimPendingWalletPromoJobs({ userId: W_REF, walletAddress: W_REF, nowSec: 1003 });
   assert.equal((await claim()).claimed, 0);
   await cards.setPromoQuotaCap({ channel: 'ROUND_AIRDROP', tier: 'T2', capCount: 1 }, 1004);
   assert.equal((await claim()).claimed, 1);
   assert.equal((await claim()).claimed, 0);
-  const { items } = await rewards.listAirdropDraws({ roundId: 32 });
+  const { items } = await rewards.listAirdropDraws({ roundId: 10 });
   assert.equal(items[0].status, 'CREDITED');
   assert.equal(items[0].rewardMode, 'QUEST_CARDS');
   assert.deepEqual(items[0].cards.map(({ tier, count }) => [tier, count]), [['T2', 1]]);

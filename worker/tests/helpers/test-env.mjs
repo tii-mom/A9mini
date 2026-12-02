@@ -38,7 +38,11 @@ export function createSqliteD1(sqlFiles = []) {
       db.exec('BEGIN');
       try {
         const out = stmts.map((s) => {
-          const r = db.prepare(s._sql).run(...norm(s._args()));
+          const statement = db.prepare(s._sql);
+          if (/^\s*SELECT\b/i.test(s._sql)) {
+            return { success: true, results: statement.all(...norm(s._args())).map(plain), meta: { changes: 0 } };
+          }
+          const r = statement.run(...norm(s._args()));
           return { success: true, meta: { changes: Number(r.changes) } };
         });
         db.exec('COMMIT');
@@ -90,6 +94,7 @@ export const MIGRATIONS = [
   '../../migrations/0029_query_indexes_and_cleanup.sql',
   '../../migrations/0030_market_orders_created_at_indexes.sql',
   '../../migrations/0031_quest_card_batch_supply_and_anchors.sql',
+  '../../migrations/0032_reconcile_genesis_card_counts.sql',
 ];
 export const WAVE1A_MIGRATIONS = MIGRATIONS.slice(0, 15);
 export const PRE_0017_MIGRATIONS = MIGRATIONS.slice(0, 16);

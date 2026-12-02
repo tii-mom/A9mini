@@ -2,7 +2,7 @@
 /**
  * A9 D1 灾备与完整性恢复演练脚本（纯本地 SQLite 演练，绝不操作 --remote 生产库）。
  * 用法：
- *   node ops/scripts/d1-backup-drill.mjs              # 从 0001..0030 重建临时库，并演练非空账本恢复对账
+ *   node ops/scripts/d1-backup-drill.mjs              # 从 0001..0032 重建临时库，并演练非空账本恢复对账
  *   node ops/scripts/d1-backup-drill.mjs --db path    # 仅以只读方式对导出 SQLite 备份副本运行 PRAGMA integrity_check
  */
 

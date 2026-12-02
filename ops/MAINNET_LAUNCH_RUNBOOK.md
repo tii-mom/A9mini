@@ -27,16 +27,16 @@
 
 ## 1. 波次 1：分阶段独立授权执行（波次 1A 生产只读基础设施 → 波次 1B 不可逆合约部署、铸币弃权与注资 → 波次 1C 地址回填与只读 Worker）
 
-**分阶段独立授权原则**：主网上线严格划分为 **波次 1A（生产只读基础设施）→ 波次 1B（不可逆合约部署、铸币弃权与注资）→ 波次 1C（地址回填与只读 Worker）→ 波次 2（商城与推广）→ 波次 3（闯关开轮）**，**每个阶段均须获得业主单独书面授权**，严禁将多阶段捆绑执行。先在**零主网铸币、零资金暴露**前提下完成前端静态站、域名、Bot 与 D1 只读链路验收（波次 1A），再经业主单独书面授权执行主网 4 合约部署、铸币弃权与 8,200,000,000 A9 注资（波次 1B，仍不开轮），随后单独授权回填合约地址并部署只读 Worker（波次 1C）。
+**分阶段独立授权原则**：主网上线严格划分为 **波次 1A（生产只读基础设施）→ 波次 1B（不可逆合约部署、铸币弃权与注资）→ 波次 1C（地址回填与只读 Worker）→ 波次 2（商城与推广）→ 波次 3（冲关开轮）**，**每个阶段均须获得业主单独书面授权**，严禁将多阶段捆绑执行。先在**零主网铸币、零资金暴露**前提下完成前端静态站、域名、Bot 与 D1 只读链路验收（波次 1A），再经业主单独书面授权执行主网 4 合约部署、铸币弃权与 8,200,000,000 A9 注资（波次 1B，仍不开轮），随后单独授权回填合约地址并部署只读 Worker（波次 1C）。
 
-冲关卡透明账本新增迁移 `0031_quest_card_batch_supply_and_anchors.sql`。在波次 1C 之前，必须取得该迁移的单独授权，按环境已应用记录补齐并验收；当前已知远端生产 D1 仍停在 `0030`，本任务不操作远端生产库。
+冲关卡透明账本使用迁移 `0031_quest_card_batch_supply_and_anchors.sql` 与 `0032_reconcile_genesis_card_counts.sql`。0032 按实际发卡来源重新计算首批六池计数，适用于已执行旧版 0031 的库。在波次 1C 之前，必须取得该迁移的单独授权，按环境已应用记录补齐并验收；当前已知远端生产 D1 仍停在 `0030`，本任务不操作远端生产库。
 
 ### 1A. 前端静态站只读上线与生产基础设施预演（零链上铸币/注资）
 > **生产写操作红线**：本步中的**远程生产 D1 迁移（`--remote`）**与**生产 Worker Secrets 注入（`wrangler secret put`）**均直接写入生产 Cloudflare 环境，**必须由业主单独书面授权后方可执行**；未获单独授权前仅可进行本地只读预演与静态资产核对。
 
 1. **发布静态前端与元数据（含官网分域对齐）**：若独立官网（`a9-official-web/`）占根域 `https://a9.lat`，推荐 Mini App 部署至 `https://app.a9.lat` 并同步更新 `tonconnect-manifest.json` 的 `url`、`A9_PUBLIC_ORIGIN` 与 `A9_TON_PROOF_DOMAINS`，同时确保根域或静态域上的 `a9.json`、`tonconnect-manifest.json` 与 `assets/token/a9-token-2048.png` 返回 `HTTP 200` 且带 `Access-Control-Allow-Origin: *`（`a9-mini-app/_headers` 已内置）；确认 `window.__A9_CONFIG__.liveFundsEnabled = false`；
 2. **生产 D1 迁移（波次 1A 须取得全量 `0001..0030` 清单的单独书面授权；`0031` 在波次 1C 前另行授权）**：
-   - **全量迁移口径**：当前 Worker 的钱包会话、审计、只读查询与冲关卡透明账本依赖完整 `0001..0031`。按环境 `d1_migrations` 已应用记录补齐，不重复应用。以下是结构分组，不是分别可独立上线的范围：
+   - **全量迁移口径**：当前 Worker 的钱包会话、审计、只读查询与冲关卡透明账本依赖完整 `0001..0032`。按环境 `d1_migrations` 已应用记录补齐，不重复应用。以下是结构分组，不是分别可独立上线的范围：
      - **历史基础库（`0001..0015`）**：覆盖主网只读基础设施、宝箱商城与 v17.3 涨价解锁 / 宝箱直发核心账本；
      - **终局与精算加固（`0016..0018`）**：`0016_v17_finality_snapshots.sql`（终局证据快照）、`0017_actuarial_reservations_and_vouchers.sql`（精算订单预留、48H 待激活凭证账本与存量对账表）、`0018_hot_wallet_payout_debits.sql`（热钱包出账扣账缓存）；**按环境 `d1_migrations` 已应用记录顺序补齐**，任何依赖 `0016–0018` 表的 Worker 或 Daemon 必须在对应迁移通过验收后方可启用（缺失 `0017` 时商城下单/开箱/结算返回 `503 MIGRATION_0017_REQUIRED`，缺失 `0018` 时商城新单返回 `503 MIGRATION_0018_REQUIRED`，热钱包扣账核验停止放行）。
      - **冲关卡、会话与安全加固（`0019..0031`）**：`0019..0024` 覆盖冲关卡、市场、链上签名及付款核验；`0025_promo_to_quest_cards_v2.sql` 覆盖推广发卡配额、任务与配方快照；`0026_wallet_sessions.sql` 增加钱包证明挑战、钱包会话、6 位邀请码与旧身份映射审计；`0027_admin_audit_logs.sql` 增加管理审计留痕；`0028_payout_and_chest_job_leases.sql` 增加出账与发卡分布式租约、Webhook 去重及写操作幂等键；`0029_query_indexes_and_cleanup.sql` 增加热查询组合索引并清理冗余索引；`0030_market_orders_created_at_indexes.sql` 补齐用户市场订单按 `created_at DESC` 排序组合索引；`0031_quest_card_batch_supply_and_anchors.sql` 建立首批创世额度池、原子发卡计数器与链上存证账本。对待换绑、未绑定与冲突记录先核对审计状态，不把未迁移记录视为完成。仓库有迁移文件不代表任何远端环境已应用。
@@ -54,7 +54,7 @@ A9_D1_RESTORE_DIR="$(mktemp -d)"
 wrangler d1 execute a9-restore-check --local --config "${A9_D1_ISOLATED_CONFIG:?set the isolated config path}" \
   --persist-to "$A9_D1_RESTORE_DIR" --file "${A9_D1_BACKUP_FILE:?set the secured SQL backup path}"
 ```
-   - **应用迁移**：在从已验收提交导出的专用目录核对全量 `0001..0031` 及环境待应用清单。`migrations apply` 会应用该目录全部未应用迁移；仅当待应用清单与逐文件书面授权完全一致，且备份恢复演练通过后才执行。若仅获 `0001..0015` 等部分授权，必须使用独立迁移目录及指向该目录的专用 Wrangler 配置，禁止直接运行下面仓库全量命令；部分迁移不满足 1D 验收，禁止启用当前 Worker。
+   - **应用迁移**：在从已验收提交导出的专用目录核对全量 `0001..0032` 及环境待应用清单。`migrations apply` 会应用该目录全部未应用迁移；仅当待应用清单与逐文件书面授权完全一致，且备份恢复演练通过后才执行。若仅获 `0001..0015` 等部分授权，必须使用独立迁移目录及指向该目录的专用 Wrangler 配置，禁止直接运行下面仓库全量命令；部分迁移不满足 1D 验收，禁止启用当前 Worker。
 ```bash
 wrangler d1 migrations list a9mini-v15-prod --remote --env production
 wrangler d1 migrations apply a9mini-v15-prod --remote --env production
@@ -73,7 +73,7 @@ npx wrangler secret put A9_TG_WEBHOOK_SECRET --env production
 npx wrangler secret put A9_ADMIN_TOKEN --env production
 npx wrangler secret put TONCENTER_API_KEY --env production
 ```
-4. **前端只读验收**：在移动端 `390×844` 打开正式 Telegram Mini App，确认广场/闯关/宝箱商城（`#/internal/market` 与 `#/market`）/战队/我的零报错、零 Emoji、数字完整不缩写、所有资金按钮只读禁用，且 `tonconnect-manifest.json` 握手正常。
+4. **前端只读验收**：在移动端 `390×844` 打开正式 Telegram Mini App，确认冲关/金库/市场（`#/internal/market` 与 `#/market`）/战队/我的零报错、零 Emoji、数字完整不缩写、所有资金按钮只读禁用，且 `tonconnect-manifest.json` 握手正常。
 
 ### 1B. 主网 4 合约部署（v17.3 涨价解锁）、铸币弃权与 8,200,000,000 A9 注资（暂不开轮）
 先验证 `v17/ci/artifacts.sha256`（4/4，已锁定 v17.3 涨价解锁与 `ops/deploy-console/bundle-mainnet-v17.json`：24H 锁仓（头矿 6H `A9_EARLY_WINDOW_SECONDS=21600` 享 5% 轻止损 / 之后 10% 止损，锁仓期可提前解押退 85% / 烧 15%）→ 封盘 12H 冲价 `A9_OBS_SECONDS=43200`（>= 8/12 通关）；通关退 100% 本金 + 秒领 20% 奖励 + 余下 80% 分 14 天逐秒线性解锁 `A9_VESTING_SECONDS=1209600`，支持随时对未解锁余额 3 折急提 / 7 折销毁；含出账 bounce 恢复队列与无许可重试、空轮 100% 滚存零销毁且不放大预算、团队池按 10% 同步递减、锁仓期急停与两步角色交接时锁；未通关自动退本 95%/90% 且奖池与团队结转向上取整折半；两段式 `MintOnce -> 验收到账 -> DropMinterAdmin` 弃权）与 Acton 单元测试全部通过，核对锁定主网合约地址（`JettonMaster = EQDyBUBbZ40uzMoLd5LU-WJsn4H1dbHoVNSMXvAsN7PNCsI2`、`RoundController = EQDzru935Cka4LC7dmDF4BKXsljlyLGjjf7GlXubHEgv0zPO`），导出主网必填部署变量（`A9_DEPLOY_WALLET`、`A9_TREASURY_WALLET`、`A9_KEEPER_ADDRESS`、`A9_ROUND_OPENER_ADDRESS`、`A9_TEAM_WALLET_ADDRESS`、`A9_METADATA_URI`），先只读干跑预检，再由业主单独书面授权执行：
@@ -187,7 +187,7 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES node scripts/setup-tg-bot.mjs --execute \
 
 ---
 
-## 3. 波次 3：开启 `v17` 主网阶段 C 闯关锁仓
+## 3. 波次 3：开启 `v17` 主网阶段 C 冲关锁仓
 
 **前置门禁与波次 3 技术待办（完成并独立验收前严禁开启波次 3）**：
 - **波次 3 技术待办 1 — 主网返佣/空投终局核验服务**：在链上终局、实际通关奖金、真实参与者与随机种子证据核验服务完成并独立验收前，主网 `POST /api/admin/v17/stake-referral/settle` 与 `POST /api/admin/v17/airdrop/draw` 代码级保持 `503 V17_CHAIN_SETTLEMENT_UNAVAILABLE`；
@@ -226,7 +226,7 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
 3. **人工核账后解锁**：通过带 `A9_ADMIN_TOKEN` 的管理接口核查异常记录与 `runner_heartbeats`，确认链上与 D1 完全对平后再恢复开放；
 4. **v17.3 主控合约出账运维巡检**：定期监听链上 `EvClaimPayoutBounced` 事件，排查 `RoundController` 中是否存在长期滞留未核销的 `inFlightPayouts`，并核对 `RoundController` JettonWallet 实际 A9 余额与协议预期池余额是否吻合；若出现第二跳 bounce 退回或队列积压，先走无许可重试（`retry-user-payout` / `retry-payouts`）再结合链上回执人工对账。
 
-恢复旧快照时先切只读，登记快照时间点后的全部链上出入账。`PENDING` 自动出账会先按快照内既有 `queryId` 核对，已上链则闭环不重发；RPC 异常或扫描未完继续等待。快照若早于出账记录创建，缺失的历史 `queryId` 必须人工找回并对账，不能把无记录当作未付款。运行 `node ops/scripts/d1-backup-drill.mjs` 可在本地验证非空快照恢复后的零重复广播；链上证据由本地模拟提供。
+恢复旧快照时先切只读，登记快照时间点后的全部链上出入账。待发和重试出账会先按订单、入账与各次尝试的确定性编号核对，已上链则闭环不重发；RPC 异常或扫描未完继续等待。快照若早于出账记录创建，缺失的历史 `queryId` 必须人工找回并对账，不能把无记录当作未付款。运行 `node ops/scripts/d1-backup-drill.mjs` 可在本地验证非空快照恢复后的零重复广播；链上证据由本地模拟提供。
 
 合成、官方购卡和插卡开关关闭时，Cron 仍安全收尾已有订单，不会借此创建新单。市场部分到账须用 [Worker 管理处置流程](../worker/README.md#市场部分到账管理处置)：补款核验后成交，或先登记协商记录、冻结成交，再提交实际退款证据释放卡片；后台不会替卖家签名退款。续扫进度与处置回执复用既有事件表，本批无需新迁移。
 

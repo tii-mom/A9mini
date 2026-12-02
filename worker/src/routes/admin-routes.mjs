@@ -20,7 +20,20 @@ export async function handleAdminRoutes(ctx) {
     const admin = authorizeAdmin(headers, env);
     if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', 401);
     if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine unavailable', 503);
-    return ok(await registerAnchor(questCardEngine, body, { actorHint: admin.actorHint }, nowSec));
+    const strictEnv = env.A9_ENVIRONMENT === 'production'
+      || env.A9_ENVIRONMENT === 'candidate'
+      || String(env.A9_NETWORK || '').trim().toLowerCase() === 'mainnet'
+      || Boolean(env.TONCENTER_API_BASE);
+    return ok(await registerAnchor(
+      questCardEngine,
+      body,
+      { actorHint: admin.actorHint, path: pathname, clientIp: clientIpFromHeaders(headers) },
+      nowSec,
+      {
+        anchorVerifier: ctx.supplyAnchorVerifier || null,
+        requireOnchainVerification: Boolean(ctx.supplyAnchorVerifier || strictEnv || questCardEngine.requireOnchainVerification),
+      },
+    ));
   }
 
   const partialMarket = method === 'POST' && pathname.match(/^\/api\/admin\/market\/listings\/([^/]+)\/resolve-partial$/);

@@ -340,7 +340,7 @@ def build_bot():
             BotCommand("position", "查看我的资产与凭证"),
             BotCommand("team", "查看我的战队"),
             BotCommand("rank", "查看财富榜"),
-            BotCommand("help", "查看闯关指南"),
+            BotCommand("help", "查看规则与透明"),
         ])
         await app.bot.set_chat_menu_button(
             menu_button=MenuButtonWebApp(text="A9", web_app=WebAppInfo(url=build_mini_app_url()))

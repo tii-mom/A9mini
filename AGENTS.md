@@ -9,7 +9,7 @@
 - 官网 Web 与 Telegram 小程序的钱包身份会话使用 `ton_proof` 验证及 Worker 签发的 `__Host-a9_session` HttpOnly Cookie；钱包使用 6 位邀请码进行归因。Telegram SDK 按需加载，微信/QQ 内置浏览器提供外跳引导；四套裂变海报为 `1080×1920` Canvas 图片，二维码由前端本地绘制。
 
 ## 设计红线
-- 视觉体系统一为「任天堂第一方红白触感界面」（以双端 `css/tokens.css` 为单源真值：雪白底 `#F4F5F8` + 任天堂正红 `#E60012`，支持暗夜石墨 `#121318` 主题），保留小程序现役生产素材 `a9-mini-app/assets/boxheads/`（37 个文件）与双端 `assets/token/` 官方代币图标，绝不可删除（官网旧 `assets/boxheads/` 及旧 `assets/paper-craft/` 已退役清理）。
+- 视觉体系统一为「任天堂第一方红白触感界面」（以双端 `css/tokens.css` 为单源真值：雪白底 `#F4F5F8` + 任天堂正红 `#E60012`，支持暗夜石墨 `#121318` 主题），保留双端现役共享生产素材 `a9-mini-app/assets/boxheads/` 与 `a9-official-web/assets/boxheads/`（各 37 个文件，`sync-app.mjs` 与 `check-dist.mjs` 强依赖）及双端 `assets/token/` 官方代币图标，绝不可删除（旧 `assets/paper-craft/` 已退役清理）。
 - 主导航与命名体系统一为 **冲关 / 金库 / 市场 / 战队**（`Quest / Vault / Market / Squad`，应用总称 `A9`，中英双语同步）；底栏「市场」使用商店／摊位图标，宝箱图标只用于市场内「宝箱」子页，「宝箱商城 / Chest Mall」仅保留为商品详情与说明文案。市场三级入口统一为 **宝箱 / Chests**、**交易 / Trade**、**合成 / Fusion**；交易页内部二级入口统一为 **买卡 / Buy**、**卖卡 / Sell**、**订单 / Orders**，点击卖卡后的具体动作仍称「寄售 / List」。历史路由与深链（`#/internal/market`、`#/market`、`#/market?tab=cards`、`#/market?tab=fuse`、`#/claim`、`#/rewards`、`#/warmup`、`#/team/invite`、`#/risk/audit`）必须持续可用，三级入口切换写入 hash 历史以保证浏览器返回可用。
 - 优先复用 `css/tokens.css`、`components.css`、`animations.css`，不新建互相覆盖的样式系统；不迁入 BAM 的 CSS / 组件样式 / 视觉规范。
 - **全站数字完整展示，不缩写**（如 `10,000,000,000 A9`、`700,000,000 A9`、`550,000,000 A9`、`200,000,000 A9`，严禁 `100 亿` / `7 亿` / `200M` / `700M` 等缩写）；金额单位统一；零 Emoji、零原生系统控件。
@@ -34,7 +34,7 @@
 ## 数据契约与后端存储
 - `js/data.js` 是唯一前端读取层，复用统一 `ENDPOINTS` 与 `ApiResponse<T>` 信封（`{ok, data, ts}` / `{ok:false,error}`），并以 `PROTOCOL_SPECS` 作为前端参数单源真值。
 - 服务端状态与时间驱动轮次阶段、倒计时、目标价、判定均价与达标时段；缺值用 `null` 并在 UI 显示明确状态（严防 `Number(null) === 0`），**绝不把 0 当成真实价格，也不把演示数字当真实余额**。
-- Worker D1 完整迁移清单为 **`worker/migrations/0001..0030`**。波次 1A 基础库为 `0001..0015`，`0016..0018` 为终局快照、精算预留及出账保护，`0019..0024` 为冲关卡与市场、链上签名及付款核验，`0025_promo_to_quest_cards_v2.sql` 为推广发卡配额、任务、配方快照、告警与旧单回填，`0026_wallet_sessions.sql` 为钱包证明挑战、HttpOnly 钱包会话、6 位邀请码及旧身份映射审计，`0027_admin_audit_logs.sql` 为管理审计留痕，`0028_payout_and_chest_job_leases.sql` 为出账/发卡分布式租约、Webhook 去重与写操作幂等键，`0029_query_indexes_and_cleanup.sql` 为查询组合索引与冗余索引清理，`0030_market_orders_created_at_indexes.sql` 为用户市场订单按 `created_at DESC` 排序的组合索引。各环境按其已应用记录补齐；仓库存在迁移文件不代表远端已应用。依赖对应表的 Worker 或 Daemon 在迁移验收后启用。缺失必需表时资金路径明确拒绝。新变更追加新编号，`worker/schema.sql` 同步维护并通过空库一致性与备份恢复演练（`node ops/scripts/d1-backup-drill.mjs`）测试。
+- Worker D1 完整迁移清单为 **`worker/migrations/0001..0032`**。波次 1A 基础库为 `0001..0015`，`0016..0018` 为终局快照、精算预留及出账保护，`0019..0024` 为冲关卡与市场、链上签名及付款核验，`0025_promo_to_quest_cards_v2.sql` 为推广发卡配额、任务、配方快照、告警与旧单回填，`0026_wallet_sessions.sql` 为钱包证明挑战、HttpOnly 钱包会话、6 位邀请码及旧身份映射审计，`0027_admin_audit_logs.sql` 为管理审计留痕，`0028_payout_and_chest_job_leases.sql` 为出账/发卡分布式租约、Webhook 去重与写操作幂等键，`0029_query_indexes_and_cleanup.sql` 为查询组合索引与冗余索引清理，`0030_market_orders_created_at_indexes.sql` 为用户市场订单按 `created_at DESC` 排序的组合索引，`0031_quest_card_batch_supply_and_anchors.sql` 为首批创世冲关卡六池硬上限、原子发卡计数与链上存证登记表。0032 按绑定卡来源校正首批六池计数。各环境按其已应用记录补齐；仓库存在迁移文件不代表远端已应用。依赖对应表的 Worker 或 Daemon 在迁移验收后启用。缺失必需表时资金路径明确拒绝。新变更追加新编号，`worker/schema.sql` 同步维护并通过空库一致性与备份恢复演练（`node ops/scripts/d1-backup-drill.mjs`）测试。
 
 ## v17.3 涨价解锁（Price-Unlock）+ 宝箱直发唯一主网架构
 - **4 合约极简架构**（`A9mini/v17/` 为全项目唯一维护与生产合约套件，`17.3.0` 版本，`ci/artifacts.sha256` 4/4 已锁定；严格 O(1) 零待决字典、32 位无限轮次）：标准零魔改 TEP-74 `JettonMaster` + `JettonWallet`（`10,000,000,000 A9` 一次铸完验明即永久弃权）、极简 `RoundController`（4 态状态机，单笔 `SettleRound`，含出账 bounce 恢复队列与无许可重试、锁仓期急停与两步角色交接时锁，附带 >= 0.06 GRAM 的无效入金即时原路退回）、极简 `StakeTicket`（单用户单轮，头矿/普通分账记账）。

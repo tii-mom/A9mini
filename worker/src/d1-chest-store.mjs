@@ -542,6 +542,7 @@ export class D1ChestEngine {
             recipientUserId: uid,
             walletAddress: walletAddress || null,
             cards: cardSpecs,
+            roundId: chest.warmupRoundId || null,
           }, nowSec);
           const openToken = `op_${randomHex(8)}`;
           const stmts = [

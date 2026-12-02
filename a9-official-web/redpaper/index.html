@@ -4,16 +4,16 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#F4F5F8" />
-  <meta name="description" content="A9 红皮书 — v17.0 涨价解锁（Price-Unlock）协议完整规则：目标价走廊、14 天逐秒解锁、3 折急提、自动止损、Gas 透明表与链上验真。" />
+  <meta name="description" content="A9 红皮书 — v17.3 涨价解锁（Price-Unlock）协议完整规则：目标价走廊、14 天逐秒解锁、3 折急提、自动止损、Gas 透明表与链上验真。" />
   <link rel="canonical" href="https://a9.lat/redpaper/" />
   <meta property="og:type" content="article" />
   <meta property="og:url" content="https://a9.lat/redpaper/" />
   <meta property="og:title" content="A9 红皮书 · 涨价解锁规则与链上验真" />
-  <meta property="og:description" content="阅读 A9 v17.0 涨价解锁协议的目标价走廊、14 天逐秒解锁、3 折急提、自动止损、Gas 费用与链上验真规则。" />
+  <meta property="og:description" content="阅读 A9 v17.3 涨价解锁协议的目标价走廊、14 天逐秒解锁、3 折急提、自动止损、Gas 费用与链上验真规则。" />
   <meta property="og:image" content="https://a9.lat/assets/token/a9-token-2048.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="A9 红皮书 · 涨价解锁规则与链上验真" />
-  <meta name="twitter:description" content="阅读 A9 v17.0 涨价解锁协议的目标价走廊、14 天逐秒解锁、3 折急提、自动止损与链上验真规则。" />
+  <meta name="twitter:description" content="阅读 A9 v17.3 涨价解锁协议的目标价走廊、14 天逐秒解锁、3 折急提、自动止损与链上验真规则。" />
   <meta name="twitter:image" content="https://a9.lat/assets/token/a9-token-2048.png" />
   <title>A9 红皮书 · 涨价解锁规则与链上验真</title>
   <link rel="manifest" href="../manifest.webmanifest" />
@@ -34,7 +34,7 @@
         <img src="../assets/brand/apple-touch-icon.png" alt="" width="34" height="34" class="brand-logo" />
         <span class="brand-copy">
           <strong class="brand-name"><span lang="zh-CN">A9 官网</span><span lang="en">A9 Home</span></strong>
-          <small class="brand-tag mono">v17.0 REDPAPER</small>
+          <small class="brand-tag mono">v17.3 REDPAPER</small>
         </span>
       </a>
       <div class="header-actions">
@@ -56,7 +56,7 @@
       <div class="paper-cover">
         <div>
           <h1><span lang="zh-CN">A9 红皮书</span><span lang="en">A9 Redpaper</span></h1>
-          <p><span lang="zh-CN">v17.0 涨价解锁协议（Price-Unlock）的闯关规则、14 天逐秒解锁、自动止损与链上验真。</span><span lang="en">Canonical v17.0 Price-Unlock protocol rules, 14D linear unlocks, auto stop-loss and on-chain verification.</span></p>
+          <p><span lang="zh-CN">v17.3 涨价解锁协议（Price-Unlock）的冲关规则、14 天逐秒解锁、自动止损与链上验真。</span><span lang="en">Canonical v17.3 Price-Unlock protocol rules, 14D linear unlocks, auto stop-loss and on-chain verification.</span></p>
           <div class="paper-cover-links">
             <a href="#rules"><span lang="zh-CN">解锁、止损与急提</span><span lang="en">Unlocks & Stop-Loss</span></a>
             <a href="#principal-risk"><span lang="zh-CN">本金风险说明</span><span lang="en">Principal Risk</span></a>
@@ -144,7 +144,7 @@
       <div class="paper-body">
         <dl class="paper-metrics">
           <div><dt><span lang="zh-CN">固定总供应</span><span lang="en">Fixed supply</span></dt><dd class="mono">10,000,000,000 A9</dd></div>
-          <div><dt><span lang="zh-CN">链上闯关奖池（70%）</span><span lang="en">On-chain reward pool (70%)</span></dt><dd class="mono">7,000,000,000 A9</dd></div>
+          <div><dt><span lang="zh-CN">链上冲关奖池（70%）</span><span lang="en">On-chain reward pool (70%)</span></dt><dd class="mono">7,000,000,000 A9</dd></div>
           <div><dt><span lang="zh-CN">团队涨价解锁池（12%）</span><span lang="en">Price-unlock team pool (12%)</span></dt><dd class="mono">1,200,000,000 A9</dd></div>
           <div><dt><span lang="zh-CN">国库与生态预留（18%）</span><span lang="en">Treasury &amp; ecosystem reserve (18%)</span></dt><dd class="mono">1,800,000,000 A9</dd></div>
         </dl>
@@ -153,7 +153,7 @@
           <summary><span lang="zh-CN">查看完整合约分配规则</span><span lang="en">Read the full contract allocation rules</span></summary>
           <div class="paper-details-content">
             <p><span lang="zh-CN">A9 固定总供应为 10,000,000,000 A9。标准 TEP-74 JettonMaster 一次铸完后永久弃权（admin_address = addr_none），不可增发、不可冻结。</span><span lang="en">A9 has a fixed supply of 10,000,000,000 A9. The standard TEP-74 JettonMaster mints the supply once and permanently renounces minting authority (admin_address = addr_none).</span></p>
-            <p><span lang="zh-CN">部署时由国库一次性向 RoundController 注入 8,200,000,000 A9：其中 7,000,000,000 A9 为闯关奖池（每轮基础 700,000,000 A9 加滚存），1,200,000,000 A9 为团队池（每轮基础 120,000,000 A9 加滚存，严格按每轮实发比例同步涨价解锁）。</span><span lang="en">At deployment, treasury funds RoundController once with 8,200,000,000 A9: 7,000,000,000 A9 for the challenge pool (700,000,000 base/round + carry-over) and 1,200,000,000 A9 for the team pool (120,000,000 base/round + carry-over, unlocked strictly in proportion to passed rounds).</span></p>
+            <p><span lang="zh-CN">部署时由国库一次性向 RoundController 注入 8,200,000,000 A9：其中 7,000,000,000 A9 为冲关奖池（每轮基础 700,000,000 A9 加滚存），1,200,000,000 A9 为团队池（每轮基础 120,000,000 A9 加滚存，严格按每轮实发比例同步涨价解锁）。</span><span lang="en">At deployment, treasury funds RoundController once with 8,200,000,000 A9: 7,000,000,000 A9 for the challenge pool (700,000,000 base/round + carry-over) and 1,200,000,000 A9 for the team pool (120,000,000 base/round + carry-over, unlocked strictly in proportion to passed rounds).</span></p>
           </div>
         </details>
       </div>
@@ -238,7 +238,7 @@
           <summary><span lang="zh-CN">查看完整规则</span><span lang="en">Read the full rules</span></summary>
           <div class="paper-details-content">
             <p><span lang="zh-CN">四个核心合约分别为 JettonMaster、JettonWallet、RoundController 和 StakeTicket。核对时查看对应网络的代币主合约、轮次结算交易、个人凭证及领取或退款记录。</span><span lang="en">The four core contracts are JettonMaster, JettonWallet, RoundController and StakeTicket. Check the token master, round settlement transaction, individual ticket and claim or refund history on the corresponding network.</span></p>
-            <p><span lang="zh-CN">本页对应 v17.0 涨价解锁主网唯一合约规则。链上地址与交易以正式发布并核验的记录为准，代币元数据见 <a href="../a9.json" target="_blank" rel="noopener">a9.json</a>。</span><span lang="en">This edition describes the canonical v17.0 Price-Unlock mainnet contract rules. Use published, verified records for contract addresses and transactions; see <a href="../a9.json" target="_blank" rel="noopener">a9.json</a> for token metadata.</span></p>
+            <p><span lang="zh-CN">本页对应 v17.3 涨价解锁主网唯一合约规则。链上地址与交易以正式发布并核验的记录为准，代币元数据见 <a href="../a9.json" target="_blank" rel="noopener">a9.json</a>。</span><span lang="en">This edition describes the canonical v17.3 Price-Unlock mainnet contract rules. Use published, verified records for contract addresses and transactions; see <a href="../a9.json" target="_blank" rel="noopener">a9.json</a> for token metadata.</span></p>
           </div>
         </details>
       </div>

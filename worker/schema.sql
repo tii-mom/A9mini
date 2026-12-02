@@ -1126,7 +1126,9 @@ INSERT INTO quest_card_batch_caps(batch_id,pool_key,tier,tradable,max_supply,sta
 -- Include legacy originals in the cap even when they have already been consumed.
 UPDATE quest_card_batch_caps SET minted_count = (
  SELECT COUNT(*) FROM quest_cards c WHERE c.source_kind <> 'FUSION'
- AND (CASE WHEN c.tier='T1' AND c.tradable=0 THEN 'T1_NEWBIE_BOUND' ELSE c.tier || '_TRADABLE' END)=pool_key
+ AND (CASE WHEN c.tradable=1 THEN c.tier || '_TRADABLE'
+           WHEN c.tier='T1' AND c.source_kind='NEWBIE_FREE' THEN 'T1_NEWBIE_BOUND'
+           ELSE NULL END)=pool_key
 );
 
 CREATE TABLE quest_card_supply_anchors (

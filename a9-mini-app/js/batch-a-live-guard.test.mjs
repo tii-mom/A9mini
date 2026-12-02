@@ -1463,7 +1463,7 @@ test('Batch C: lockMode blocks ?mode=demo, TON Connect enforces mainnet chain an
 
   // v17.0 14-day per-second unlock + instant cashout consistency checks
   const dataSrc = readFileSync(join(JS_DIR, 'data.js'), 'utf8');
-  assert.ok(dataSrc.includes("version: 'v17.0'"), 'PROTOCOL_SPECS must declare v17.0');
+  assert.ok(dataSrc.includes("version: 'v17.3'"), 'PROTOCOL_SPECS must declare v17.3');
   assert.ok(dataSrc.includes('immediateUnlockPct: 20') && dataSrc.includes('linearVestingDays: 14') && dataSrc.includes('minStakeA9: 100'));
   const wvSrc = readFileSync(join(JS_DIR, 'pages/wealthverse.js'), 'utf8');
   assert.ok(wvSrc.includes('14 天逐秒解锁'), 'wealthverse rewards view must describe 14-day per-second unlock');

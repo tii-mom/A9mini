@@ -10,7 +10,7 @@ Cloudflare Worker / D1 提供 v17.3 轮次读取、`ton_proof` 钱包会话、�
 - 每个钱包最多同时持有 3 笔仍有效的待支付订单；到期的未支付订单不再占用该数量名额和商城库存预留，相关发卡额度由后台到期处理释放。已支付订单不计入该待支付数量限制，也不设累计购箱次数上限；其他库存、渠道额度与安全门禁仍适用。重复提交可使用同一幂等键取回原订单，不同订单内容不得复用同一键。
 - `src/payout-daemon.mjs` 使用 `A9_PRESALE_HOT_WALLET_ADDRESS`、持久账本和 TonCenter 启动。执行模式另需明确配置商城签名钱包、A9 JettonMaster 及既有执行确认。旧推广热钱包配置无法启动推广扫描或出账。
 - 无扫描游标时，TonCenter v3 从账本起点按逻辑时间升序补扫，不再只取最新 30 笔。`A9_PRESALE_SCAN_START_UTIME` 可指定已核实的最早账本时间（Unix 秒，默认 `0` 从创世开始）；不可填晚于仍可能付款的旧单时间。每批入账全部处理成功后才保存连续安全前缀，追平历史后才释放过期预留；RPC 异常、坏页和未终局交易均不得跳过。
-- 配置链上 verifier 时，`PENDING` 出账在签名前先只读核对既有 `queryId`：已确认则直接闭环，等待或 RPC 异常则不广播，仅明确未上链或已终局失败才允许广播。真实 TonCenter 对无记录的判定仍保留 300 秒安全等待，首次付款也可能因此延后。恢复旧快照后须先保持只读并核对链上：本次防重发覆盖快照中已经存在的出账及 `queryId`；快照早于出账创建、缺失 `queryId` 的情形仍需人工对账，不能直接恢复自动签名。
+- 发币和退款在签名前按入账、订单与尝试序号核对链上记录。新单首次完整扫描无记录即可发送，重试也必须预检。扫描失败或不完整继续等待。旧版随机编号无法还原全部历史尝试，无明确到账证据时转人工对账。恢复快照必须先切只读，尤其要人工核对快照之后的所有收支再恢复签名。
 - 老客户端调用 `POST /api/promo/intent` 或 `POST /api/prediction/activate` 通过鉴权后收到 `410 PROMO_A9_RETIRED`。`GET /api/promo/balance/:wallet` 与 `GET /api/promo/claim/:id` 继续提供当前绑定钱包的历史账目。旧单响应标为 `payable: false`，没有付款地址。
 
 ## 推广冲关卡
@@ -69,7 +69,7 @@ Cloudflare Worker / D1 提供 v17.3 轮次读取、`ton_proof` 钱包会话、�
 
 - 已有库先核对迁移记录并按顺序补齐。[0025](migrations/0025_promo_to_quest_cards_v2.sql) 增加发卡额度与任务、通关返佣上限、告警状态及合成配方快照字段，并回填切换前已完成订单的待发返佣；[0026](migrations/0026_wallet_sessions.sql) 增加钱包证明挑战、钱包会话、6 位邀请码与旧身份映射审计（待换绑、未绑定及冲突记录需人工核查，已记账或状态不明的旧返佣保留历史记录供核查）；[0027](migrations/0027_admin_audit_logs.sql) 增加管理审计留痕；[0028](migrations/0028_payout_and_chest_job_leases.sql) 增加出账与发卡任务分布式租约、Webhook 幂等去重与写入幂等键；[0029](migrations/0029_query_indexes_and_cleanup.sql) 增加热查询组合索引并清理冗余单列索引；[0030](migrations/0030_market_orders_created_at_indexes.sql) 补齐用户市场订单按 `created_at DESC` 排序的组合索引。
 - [0031](migrations/0031_quest_card_batch_supply_and_anchors.sql) 建立首批创世发行六个硬上限池、原子计数和管理员链上存证登记。`GET /api/cards/supply-transparency` 只返回聚合统计、SHA-256 和持仓 Merkle Root；管理员经 `POST /api/admin/cards/supply-anchors` 登记已广播的交易哈希，写入 `admin_audit_logs`。旧库缺少 0031 时公开查询返回 `migrationRequired`，所有直发失败关闭。
-- 空库按仓库的 `migrations/0001…0031` 清单顺序初始化。本地测试通过 `schema.sql` 建空库校验表、索引和触发器一致。`node ops/scripts/d1-backup-drill.mjs` 另会创建非空订单、入账和待出账，备份后由本地模拟链确认付款，再恢复旧快照，断言对账完成且恢复后广播次数为 `0`；这是隔离 SQLite 与模拟链演练，不代表主网实测。远端是否已应用以该环境迁移记录为依据；远程迁移须先备份、演练恢复并获得授权。
+- 空库按仓库的 `migrations/0001…0032` 清单顺序初始化。本地测试通过 `schema.sql` 建空库校验表、索引和触发器一致。`node ops/scripts/d1-backup-drill.mjs` 另会创建非空订单、入账和待出账，备份后由本地模拟链确认付款，再恢复旧快照，断言对账完成且恢复后广播次数为 `0`；这是隔离 SQLite 与模拟链演练，不代表主网实测。远端是否已应用以该环境迁移记录为依据；远程迁移须先备份、演练恢复并获得授权。
 - 运维与弹性机制：`src/payout-daemon.mjs` 对已完成 A9 出账通过 `LEFT JOIN hot_wallet_payout_debits` 增量补漏并带分布式租约；`src/d1-http-client.mjs` 为每次请求设独立超时预算并仅对可重试瞬断做有限退避；`src/toncenter.mjs` 跨调用共享基于 `apiBase` 的节流窗口；市场列表与用户订单支持基于复合游标 (`nextCursor`) 与边界限制的稳定分页。
 - 钱包灰度写操作使用 `A9_PILOT_MODE=allowlist` 和 `A9_PILOT_ALLOWLIST_WALLETS`，地址以逗号分隔。解析规则：按逗号切分、去首尾空白、忽略空项（支持尾随逗号），friendly / raw / testOnly 等同一地址的写法会归一到 `wc:hex64` 后比较。空名单合法但拒绝全部受保护写操作；出现无法解析的非空条目时，运行期对全部写操作失败关闭，部署时 `validateDeployEnv()` 直接返回 `PILOT_ALLOWLIST_INVALID` 并给出条目序号（不回显地址）。生产默认空名单，旧 Telegram ID 名单已退役、不再参与任何放行判断。
 - 迁移 [0027](migrations/0027_admin_audit_logs.sql) 建立 `admin_audit_logs`：记录管理端写操作与鉴权失败（`action/path/method/actor_hint/client_ip/status_code/detail_json/created_at`）。`detail_json` 只按允许字段清单组装，token、Cookie、Authorization、钱包证明与原始请求体一律不落库。普通旁路审计失败不改变已成功业务的响应；市场资金管理处置要求审计与资金状态原子提交，审计失败则全部回滚。

@@ -214,7 +214,8 @@ export async function handleQuestCardsRoutes(ctx) {
       headers,
       payload: body || {},
       nowSec,
-      run: async () => ok(await questCardEngine.createListing({
+      run: async (operationId) => ok(await questCardEngine.createListing({
+        operationId,
         userId: identity.accountId,
         walletAddress,
         cardId: body?.cardId,
@@ -271,9 +272,10 @@ export async function handleQuestCardsRoutes(ctx) {
       scope: 'POST:/api/market/listings/lock',
       userId: identity.accountId,
       headers,
-      payload: { listingId, ...(body || {}) },
+      payload: { ...(body || {}), listingId },
       nowSec,
-      run: async () => ok(await questCardEngine.lockListingForBuy({
+      run: async (operationId) => ok(await questCardEngine.lockListingForBuy({
+        operationId,
         listingId,
         buyerUserId: identity.accountId,
         buyerWalletAddress: walletAddress,

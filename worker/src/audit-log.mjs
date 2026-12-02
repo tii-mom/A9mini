@@ -11,6 +11,7 @@ export const AUDIT_DETAIL_ALLOWLIST = Object.freeze([
   'walletKey', 'walletAddress', 'network', 'revokedCount', 'alreadyLoggedOut',
   'reason', 'code', 'target', 'actorRole', 'sessionScope', 'rejectedAt',
   'listingId', 'decision', 'agreementRef', 'resolutionEventId',
+  'batchId', 'anchorKind', 'snapshotSeq', 'roundId', 'chainTxHash', 'payloadSha256',
 ]);
 
 /** 这些键一旦出现说明调用方混入了凭证，直接拒绝整条 detail。 */
