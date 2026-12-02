@@ -21,9 +21,9 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
     ['/team', 'team', 'is-green', L('战队', 'Squad'), L('邀请返佣与任务箱', 'Referrals & task chests')],
   ];
   const outcomes = [
-    ['pass', L('通关', 'Passed'), L('退 100% 本金', '100% principal back'), L('20% 奖金秒提，80% 在 14 天内逐秒解锁。', '20% of rewards available now. The other 80% unlocks over 14 days.')],
-    ['miss', L('未通关', 'Missed'), L('退 95% 或 90% 本金', '95% or 90% principal back'), L('头矿 6H 锁仓退 95%，普通时段退 90%。', '95% for the first 6 hours, 90% for later locks.')],
-    ['halt', L('异常中止', 'Aborted'), L('可领回 100% 本金', '100% principal refundable'), L('轮次 7 天未结算时，可发起中止并取回全部本金。', 'After 7 days without settlement, you can end the round and reclaim all principal.')],
+    ['pass', L('通关', 'Passed'), L('退 100% 本金', '100% principal back'), L('奖金 20% 秒提，80% 分 14 天逐秒解锁。', '20% instant; 80% vests over 14 days.')],
+    ['miss', L('未通关', 'Missed'), L('退 95% / 90% 本金', '95% / 90% principal back'), L('头矿 6H 退 95%，普通时段退 90%。', '95% for First 6H, 90% for Standard.')],
+    ['halt', L('异常中止', 'Aborted'), L('退 100% 本金', '100% principal back'), L('7 天未结算可中止并全额退本。', 'Abort after 7 days unsettled for 100% refund.')],
   ];
   const attachedFees = [
     [L('锁仓', 'Lock A9'), PROTOCOL_SPECS.stakeGasGram],
@@ -86,10 +86,10 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
         <li><strong>${L('结算', 'Settle')}</strong><span>${L('金库查结果', 'Results in Vault')}</span></li>
       </ol>
       <div class="guide-stamp-board">
-        <strong>${L('12 个时段，至少 8 个达标', 'At least 8 of 12 slots must qualify')}</strong>
-        <small>${L('每段 1 小时，均价达到目标价即达标。', 'An hour qualifies if its average price reaches the target.')}</small>
+        <strong>${L('12 个时段至少 8 格达标', 'At least 8 of 12 slots qualify')}</strong>
+        <small>${L('每小时均价 ≥ 目标价记 1 格。', 'Hourly avg ≥ target = 1 slot.')}</small>
       </div>
-      <p>${L('每 1 A9 算 1 份，单轮奖金封顶 5×。锁仓期提前解押退 85% 本金，销毁 15%。', 'Each A9 counts equally. Rewards cap at 5× principal. Early exit returns 85% of principal and burns 15%.')}</p>
+      <p>${L('每 1 A9 算 1 份，单轮封顶 5×；锁仓期提前解押退 85%（烧 15%）。', '1 A9 = 1 share, 5× cap. Early exit returns 85% (-15% burn).')}</p>
     </section>
 
     <section class="card guide-panel">
@@ -99,36 +99,35 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
           <div class="guide-result ${tone}"><span>${status}</span><div><strong>${amount}</strong><small>${caption}</small></div></div>
         `).join('')}
       </div>
-      <p>${L('3 折急提只处理尚未解锁的奖金，这部分领 30%，销毁 70%。', 'Instant cashout applies to still-locked rewards. Receive 30% of that portion and burn 70%.')}</p>
+      <p>${L('3 折急提仅针对未解锁奖金：领 30%、烧 70%。', 'Instant cashout applies to unvested rewards only: 30% now, 70% burned.')}</p>
       <a class="btn btn-secondary btn-sm" href="#/rewards">${L('前往金库', 'Open Vault')} ›</a>
     </section>
 
     <section class="card guide-panel" id="guide-quest-card-fusion">
       <h2>${L('冲关卡阶梯合成', 'Quest Card Stepped Forge')}</h2>
-      ${fusionRowsHtml ? `<dl class="guide-fees">${fusionRowsHtml}</dl>` : `<p>${L('合成配方暂不可用，请刷新后重试。', 'Fusion recipes are unavailable. Refresh and try again.')}</p>`}
-      <p>${L('10 张同档卡合成 1 张高一档卡。', 'Fuse 10 cards of the same tier into 1 card of the next tier.')}</p>
+      ${fusionRowsHtml ? `<dl class="guide-fees">${fusionRowsHtml}</dl>` : `<p>${L('合成配方暂不可用，请刷新重试。', 'Fusion recipes unavailable. Refresh to retry.')}</p>`}
       <ul class="guide-list">
-        <li>${L('合成费以 A9 支付，另付链上网络费。', 'Pay the fusion fee in A9 and the network fee separately.')}</li>
-        <li>${L('同档同属性才能合成，严禁混用可交易卡与绑定卡。', 'Only cards of the same tier and tradability can be fused—never mix tradable and bound cards.')}</li>
-        <li>${L('新人绑定 T1 合出的绑定 T2 不可挂售、不可继续合成 T3；冲关使用时需自带 1,000 A9 本金，并占总 3 槽中的 1 槽（不占免费槽）。', 'Bound T2 forged from newbie bound T1 is non-listable and cannot forge to T3; staking requires 1,000 A9 of your own principal and uses 1 of 3 total slots (not the free slot).')}</li>
+        <li>${L('10 张同档同属性卡合 1 张高一档卡，不可混用可交易与绑定卡。', 'Fuse 10 same-tier, same-type cards into 1 higher-tier card; no mixing tradable & bound.')}</li>
+        <li>${L('合成费以 A9 支付，链上网络费另计。', 'Fusion fee paid in A9; network gas separate.')}</li>
+        <li>${L('绑定 T2 不可售、不可再合 T3；参赛需自备 1,000 A9 并占 1 槽（不占免费槽）。', 'Bound T2 cannot be sold or forged to T3; staking requires 1,000 A9 and uses 1 of 3 slots (not the free slot).')}</li>
       </ul>
       <a class="btn btn-secondary btn-sm" href="#/market?tab=fuse">${L('前往阶梯合成台', 'Open Card Forge')} ›</a>
     </section>
 
     <section class="card guide-panel">
       <h2>${L('签名前看费用', 'Fees before you sign')}</h2>
-      <h3>${L('链上操作 · 网络手续费（多退）', 'On-chain actions · network fee (refundable excess)')}</h3>
+      <h3>${L('链上操作 · 网络费（多退）', 'On-chain actions · network gas (excess refunded)')}</h3>
       <dl class="guide-fees">${feeRows(attachedFees)}</dl>
-      <p>${L('扣除链上费用和必要留存后，可退余量原路返回。', 'Refundable excess returns after network fees and required reserves.')}</p>
+      <p>${L('扣除链上实耗与留存后余量原路退回。', 'Unused gas returns automatically.')}</p>
       <h3>${L('宝箱固定费用', 'Fixed chest fees')}</h3>
       <dl class="guide-fees">${feeRows(fixedFees)}</dl>
-      <p>${L('配送费计入订单总价，配送完成后不按实际成本退差。钱包网络费另计。', 'Delivery is added to the chest price. Once delivered, the fixed fee is final. Wallet network fees are separate.')}</p>
+      <p>${L('配送费计入总价不退差，钱包网络费另计。', 'Delivery is included in total and non-refundable once delivered; wallet gas separate.')}</p>
     </section>
 
     <section class="card guide-panel">
       <h2>${L('战队与推广奖励', 'Squad & referral rewards')}</h2>
       <ul class="guide-list">
-        <li>${L('好友购箱或通关可获得冲关卡返佣，按渠道、按卡档限量，发放后在「金库」查看；可交易卡也可在市场卖出。', 'Earn Quest Cards (capped per channel and tier) when invited friends buy chests or pass a round. View cards in Vault and sell tradable cards on the Market.')}</li>
+        <li>${L('好友购箱或通关返冲关卡（按渠道、按卡档限量），发至金库，可交易卡可挂售。', 'Friends’ chest purchases or passes earn Quest Cards (capped per channel and tier), sent to Vault; tradable cards can be sold.')}</li>
       </ul>
       <a class="btn btn-secondary btn-sm" href="#/team/invite">${L('查看邀请明细', 'View invite details')} ›</a>
     </section>

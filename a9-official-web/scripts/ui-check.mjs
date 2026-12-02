@@ -220,11 +220,36 @@ try {
               assert.ok(await page.locator('.modal-sheet').evaluate(element => element.scrollWidth <= element.clientWidth + 1));
               await page.locator('#q-sheet-close').click();
             }
+            if (route === 'round') {
+              const howTo = page.locator('#quest-stage-view > .q-hero details.q-how-to');
+              assert.equal(await howTo.count(), 1, 'stage hero has collapsible how-to');
+              assert.equal(await howTo.evaluate(e => e.open), false, 'stage hero how-to is collapsed by default');
+              assert.equal(await page.locator('#quest-stage-view > .q-hero > .q-hero-slogan, #quest-stage-view > .q-hero > .q-hero-phase-copy, #quest-stage-view > .q-hero > .q-risk-line').count(), 0, 'stage hero keeps slogan/phase/risk inside details');
+              assert.equal(await howTo.locator('.q-hero-slogan').count(), 1);
+              assert.equal(await howTo.locator('.q-risk-line').count(), 1);
+            }
             if (route === 'market') {
               await assertChestAuditSeparated(page);
+              const mallSub = (await page.locator('#q-mall-head-card > p').innerText()).trim();
+              assert.equal(mallSub, language === 'zh-CN' ? '固定 A9 额度直发 + 冲关卡' : 'Fixed A9 + Quest Cards');
+              assert.equal(await page.locator('.q-chest-card').count(), 6);
+              const cardChildren = await page.locator('.q-chest-card').evaluateAll(els => els.map(e => e.children.length));
+              assert.ok(cardChildren.every(n => n === 4), `each chest card must keep exactly 4 elements: ${JSON.stringify(cardChildren)}`);
+              assert.equal(await page.locator('.q-chest-card .q-per, .q-chest-card [data-sku-price-split]').count(), 0, 'outer chest cards have no verbose sub-rows');
               if (width >= 960) {
                 assert.equal(await page.locator('.q-chest-grid').evaluate(e => getComputedStyle(e).gridTemplateColumns.split(' ').length), 3);
                 assert.equal(await page.locator('.q-chest-grid > *').count(), 6);
+              }
+              if ([320, 1440].includes(width) && language === 'zh-CN' && theme === 'light') {
+                await page.locator('.q-chest-card').first().click();
+                await page.locator('.modal-sheet').waitFor({ state: 'visible' });
+                await assertDialogLayout(page, width, height);
+                assert.equal((await page.locator('#q-buy-chest-price').innerText()).trim(), '0.99 GRAM');
+                assert.equal((await page.locator('#q-buy-delivery-fee').innerText()).trim(), '0.06 GRAM');
+                assert.equal((await page.locator('#q-buy-total-pay').innerText()).trim(), '1.05 GRAM');
+                const buyText = await page.locator('.modal-sheet').innerText();
+                assert.ok(buyText.includes('0.03 GRAM'), 'buy sheet discloses 0.03 GRAM refund fee');
+                await page.locator('#q-sheet-close').click();
               }
             }
             if (route === 'market?tab=cards' && width >= 1440) {

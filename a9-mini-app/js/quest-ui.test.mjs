@@ -475,7 +475,7 @@ test('quest-ui: prototype parity checks (target gap, fixed chest payout, team vo
   renderInternalMarket(chestRoot, () => {});
   await new Promise((r) => setTimeout(r, 15));
   assert.match(chestRoot.innerHTML, /黄金宝箱/);
-  assert.match(chestRoot.innerHTML, /固定 10,000 A9/);
+  assert.match(chestRoot.innerHTML, /data-fixed-a9="1">10,000 A9/);
   assert.doesNotMatch(chestRoot.innerHTML, /最大加赠额|随机加赠|平均加赠/);
 
   // 3. Team 5-tier ladder renders volume & TG member thresholds
@@ -666,7 +666,7 @@ test('docs/16 #3 & #6: chest-view covers full Worker PRESALE_STATUS enums, recov
   root.isConnected = false;
   assert.doesNotMatch(root.innerHTML, /状态待核实/);
   assert.match(root.innerHTML, /id="q-chest-waiting-banner"/);
-  assert.match(root.innerHTML, /固定[\s\S]{0,40}1,500 A9/, 'card face shows fixed A9 payout, not random bonus');
+  assert.match(root.innerHTML, /data-fixed-a9="1">1,500 A9/, 'card face shows fixed A9 payout, not random bonus');
   assert.match(root.innerHTML, /1\.020000001 GRAM/);
   assert.doesNotMatch(root.innerHTML, /平均加赠约/, 'fixed A9 catalog must not show random bonus text');
   assert.doesNotMatch(root.innerHTML, /保底约 \+10\.17%/, 'card face stays compact with no ratio denominator');
@@ -1948,17 +1948,18 @@ test('ux batch 3 #1: Chest card face shows fixed A9 payout while buy sheet keeps
   renderInternalMarket(root, () => {});
   await new Promise((r) => setTimeout(r, 25));
 
-  // Card face shows fixed A9 amount (no random-bonus range or ratio)
-  assert.match(root.innerHTML, /固定[\s\S]{0,40}1,500 A9/);
+  // Card face shows minimalist fixed A9 amount (no random-bonus range, ratio, or split sub-rows)
+  assert.match(root.innerHTML, /data-fixed-a9="1">1,500 A9/);
+  assert.doesNotMatch(root.innerHTML, /data-sku-price-split="1"/);
   assert.doesNotMatch(root.innerHTML, /平均加赠约/);
   assert.doesNotMatch(root.innerHTML, /保底约 \+10\.17%/);
 
-  // Opening buy sheet shows fixed A9 payout + guaranteed quest card breakdown (no bonus ratio denominators)
+  // Opening buy sheet shows slim fixed A9 payout + guaranteed quest card breakdown
   skuBtn.onclick();
   const modalHtml = byId.get('modal-root')?.innerHTML || '';
-  assert.match(modalHtml, /固定到账 A9/);
+  assert.match(modalHtml, /固定 A9/);
   assert.match(modalHtml, /附赠冲关卡/);
-  assert.match(modalHtml, /固定 A9 额度直发钱包/);
+  assert.match(modalHtml, /A9 直发钱包/);
   assert.doesNotMatch(modalHtml, /15\.25%/);
   assert.doesNotMatch(modalHtml, /10\.17%/);
   root.isConnected = false;

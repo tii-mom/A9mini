@@ -565,15 +565,16 @@ test('Evidence 3: Vault 3 buckets + same-ticket Normal Claim vs 30% Instant Cash
     renderInternalMarket(cRoot, () => {});
     await new Promise((r) => setTimeout(r, 25));
 
-    assert.match(cRoot.innerHTML, /合计 1\.05 <small>GRAM<\/small>/);
-    assert.match(cRoot.innerHTML, /箱价 0\.99 \+ 配送 0\.06/);
+    assert.match(cRoot.innerHTML, /1\.05 <small>GRAM<\/small>/);
+    assert.match(cRoot.innerHTML, /data-fixed-a9="1">1,500 A9/);
+    assert.doesNotMatch(cRoot.innerHTML, /箱价 0\.99 \+ 配送 0\.06/);
 
     skuBtn.onclick();
     const buyHtml = byId.get('modal-root')?.innerHTML || '';
-    assert.match(buyHtml, /0\.99 GRAM/);
-    assert.match(buyHtml, /0\.06 GRAM/);
-    assert.match(buyHtml, /1\.05 GRAM/);
-    assert.match(buyHtml, /钱包发起费/);
+    assert.match(buyHtml, /id="q-buy-chest-price">0\.99 GRAM/);
+    assert.match(buyHtml, /id="q-buy-delivery-fee">0\.06 GRAM/);
+    assert.match(buyHtml, /id="q-buy-total-pay">1\.05 GRAM/);
+    assert.match(buyHtml, /链上网络费另计/);
     assert.match(buyHtml, /0\.03 GRAM/);
 
     orderBtn.onclick();

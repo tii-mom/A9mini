@@ -466,7 +466,7 @@ function buildQuestCardSupplySheetHtml(resolved) {
         </div>
         <div class="q-kv"><span>${L('批次范围', 'Batch range')}</span><b class="q-num">${escapeHtml(batchRangeLabel)}</b></div>
         <div class="q-kv"><span>${L('可交易冲关卡直发名义上限', 'Tradable Quest Card issuance cap')}</span><b class="q-num">${escapeHtml(nominalCapA9Text)}</b></div>
-        <p class="qc-ledger-note">${L('该 A9 额度为 T1–T5 各档可交易直发冲关卡入场额度的合计，并非代币本金池。', 'This A9 figure is the combined entry quota across T1–T5 tradable direct-issuance cards, not a token principal pool.')}</p>
+        <p class="qc-ledger-note">${L('T1–T5 可交易直发冲关卡入场额度合计，非代币本金池。', 'Combined entry quota of T1–T5 tradable direct cards, not a token pool.')}</p>
         <div class="qc-ledger-kpi-grid">
           <div class="qc-ledger-kpi"><small>${L('可交易五池直发上限', 'Tradable 5-pool cap')}</small><b class="q-num">${escapeHtml(cardUnit(tradableCapCards))}</b></div>
           <div class="qc-ledger-kpi"><small>${L('原始已发', 'Original minted')}</small><b class="q-num">${escapeHtml(cardUnit(tradableMintedCards))}</b></div>
@@ -478,7 +478,7 @@ function buildQuestCardSupplySheetHtml(resolved) {
 
       <section class="qc-supply-section" id="qc-ledger-tiers">
         <h3>${L('按档位查看', 'By Tier')}</h3>
-        <p class="qc-ledger-note">${L('点击任一档位可展开查看合成产出、合成销毁、参赛消耗与有效流通。', 'Tap any tier to inspect fusion outputs, fusion burns, round consumption, and active circulation.')}</p>
+        <p class="qc-ledger-note">${L('点开档位查看合成、消耗与流通明细。', 'Tap any tier for fusion, consumption & circulation.')}</p>
         <div class="qc-ledger-tier-list">${tierRowsHtml}</div>
         <div class="qc-ledger-subhead">${L('新人绑定池（独立核算）', 'Bound Newbie Pool (Tracked Separately)')}</div>
         ${newbieRowHtml}
@@ -515,9 +515,9 @@ function buildQuestCardSupplySheetHtml(resolved) {
         <details class="qc-ledger-rules-details">
           <summary>${L('统计口径与下一批规则', 'Accounting Scope and Next-Batch Rules')}</summary>
           <div class="qc-ledger-rules-body">
-            <p>${L('10 合 1 合成规则：消耗并永久销毁 10 张同档材料卡，产出 1 张高一档成品卡。合成产出不占用第 1 批原始直发张数上限与 340,000,000 A9 直发名义上限。', '10-to-1 fusion permanently burns 10 material cards of the same tier to mint 1 higher-tier card. Fusion outputs do not consume the Batch 1 direct issuance card cap or the 340,000,000 A9 nominal cap.')}</p>
-            <p>${L('下一批发行规则：第二批需在消耗率超过 80% 或进入第 11 轮前，提前 48 小时由 2/3 主网多签上链公示。', 'Next-batch rule: Batch 2 requires on-chain publication by a 2-of-3 mainnet multisig 48 hours in advance when consumption exceeds 80% or before Round 11.')}</p>
-            <p>${L('统计范围区分：可交易五池（T1–T5 合计 360,880 张 / 340,000,000 A9 名义额度）、新人绑定 T1（不可交易，1,000,000 张上限）合称首批六池；其他渠道或防逼空绑定卡独立核算，不占用首批六池上限；待绑钱包旧卡计入对应池有效流通并在明细单列。', 'Scope distinction: Tradable 5 pools (T1–T5, 360,880 cards / 340,000,000 A9 nominal cap) plus Bound Newbie T1 (non-tradable, 1,000,000 cap) form the Batch 1 6 pools. Other bound cards are tracked outside the 6-pool caps. Unbound legacy active cards are included in pool circulation and listed separately.')}</p>
+            <p>${L('10 合 1 合成：销毁 10 张同档卡产 1 张高一档卡，不占第 1 批直发与 340,000,000 A9 上限。', '10-to-1 fusion burns 10 same-tier cards for 1 higher-tier card; excluded from Batch 1 direct & 340,000,000 A9 caps.')}</p>
+            <p>${L('下一批：消耗超 80% 或第 11 轮前，提前 48 小时由 2/3 主网多签上链公示。', 'Batch 2: published on-chain by 2-of-3 multisig 48h ahead at >80% usage or before Round 11.')}</p>
+            <p>${L('首批六池含可交易五池（T1–T5 共 360,880 张 / 340,000,000 A9）与新人绑定 T1（1,000,000 张上限）；其他绑定卡独立核算不占上限。', 'Batch 1 6 pools: 5 tradable pools (T1–T5, 360,880 cards / 340,000,000 A9) + Bound Newbie T1 (1,000,000 cap). Other bound cards are tracked separately.')}</p>
           </div>
         </details>
       </section>
@@ -1341,7 +1341,7 @@ export function mountStakeCardSlots(container, {
         ${pendingBannerHtml}
         ${loadErrorHtml}
         <div class="qc-console-led">
-          <span>${L('选 1–3 张冲关卡定额度 · 需自备等额 A9 和 GRAM', 'Select 1–3 Quest Cards for quota · Bring own A9 & GRAM')}</span>
+          <span>${L('选 1–3 张冲关卡定额度 · 需自备 A9 与 GRAM', 'Select 1–3 cards for quota · bring A9 & GRAM')}</span>
           <span class="qc-console-quota q-num" id="qc-round-slot-badge">${!loaded || loadError ? L('卡槽待核验', 'Slots pending verification') : roundUsage.participated ? L('本轮已参与或待核验 · 每轮限一次', 'Entered or pending · Once per round') : L('每轮一次 · 单次选 1–3 张卡', 'Once per round · Select 1–3 cards')}</span>
         </div>
         <div class="qc-selected-summary" id="qc-selected-summary" aria-live="polite">
@@ -1989,7 +1989,7 @@ export function mountQuestCardMarketPanel(container, {
                 ${serialText ? `<div class="q-small q-muted">${L('唯一编号', 'Unique serial')}: <span class="q-num">${escapeHtml(serialText)}</span></div>` : ''}
                 <div class="q-small q-muted">${L('入场额度', 'Entry quota')}: <b class="q-num">${escapeHtml(meta.faceA9)} A9</b></div>
                 <div class="q-small q-muted">${L('卡源', 'Source')}: ${escapeHtml(formatCardSourceLabel(detailListing.sourceKind || detailListing.source || 'CHEST'))} · ${L('状态', 'Status')}: ${escapeHtml(formatListingStatusLabel(detailListing.status || 'OPEN'))}</div>
-                <div class="q-small q-muted" style="margin-top:3px;">${L('冲关卡不含 A9 本金，参赛需自备等额 A9 和 GRAM。', 'Entry quota only (no A9 principal); bring own A9 & GRAM to enter.')}</div>
+                <div class="q-small q-muted" style="margin-top:3px;">${L('仅提供入场额度，参赛需自备等额 A9 与 GRAM。', 'Entry quota only; bring matching A9 & GRAM to enter.')}</div>
               </div>
             </div>
 
@@ -2938,7 +2938,7 @@ export function mountQuestCardFusionPanel(container, {
             <div><span>${L('全站合成销毁材料卡', 'All-time materials burned by fusion')}</span><b>${supplyCount(supplyData?.conservation?.totalBurnedByFusionCards)}</b></div>
             <div><span>${L(`当前目标 ${r.to} 合成产出`, `Fusion outputs for ${r.to}`)}</span><b>${supplyCount(targetFusionOut)}</b></div>
             <div><span>${L('存证状态', 'Anchor status')}</span><b class="qc-supply-status is-${escapeHtml(supplyResolved.tone)}">${escapeHtml(supplyResolved.label)}</b>${supplyResolved.isDemo ? ` <span class="qc-demo-tag">${L('演示数据', 'Demo')}</span>` : ''}</div>
-            <p>${L('10 合 1，10 张材料永久销毁并产出 1 张成品；成品不占首批原始直发额度。', '10-to-1 fusion permanently burns 10 materials for 1 output. Outputs do not use the first batch original issuance cap.')}</p>
+            <p>${L('10 合 1 销毁 10 张材料产 1 张成品，不占首批直发上限。', '10-to-1 burns 10 materials for 1 output; excluded from Batch 1 direct cap.')}</p>
             <div class="q-btn-row">
               ${supplyResolved.canRetry ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-fusion-supply-retry">${L('重试', 'Retry')}</button>` : ''}
               <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-fusion-supply-open">${L('查看账本', 'View ledger')} ›</button>
@@ -2974,7 +2974,7 @@ export function mountQuestCardFusionPanel(container, {
 
         <details class="qc-forge-help" id="qc-fusion-t4-t5-lock" ${container.querySelector('#qc-fusion-t4-t5-lock')?.open ? 'open' : ''}>
           <summary>${qIcon('info', 15)} ${L('T4 / T5 怎么获得？', 'How to get T4 / T5?')}</summary>
-          <p class="q-small q-muted">${L('可交易卡支持 T1 至 T5 阶梯合成，也可通过宝箱掉落和交易获得。新人绑定白卡只合成绑定 T2，成品可用于冲关。', 'Tradable cards can be forged from T1 to T5 or obtained from chests and trades. Bound newbie T1 cards forge bound T2 cards for Quest entry.')}</p>
+          <p class="q-small q-muted">${L('可交易卡支持 T1–T5 合成、宝箱掉落与交易；新人绑定白卡仅合绑定 T2 用于冲关。', 'Tradable cards forge T1–T5 or drop from chests/trade; bound newbie T1 forges bound T2 for Quest.')}</p>
           <div class="q-btn-row" style="margin-top:8px;">
             <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="qc-lock-goto-mall">${L('去宝箱商城', 'Chest Mall')}</button>
             <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="qc-lock-goto-market">${L('看交易挂单', 'Browse Trade')}</button>
@@ -3382,13 +3382,13 @@ export function mountVaultQuestCardsSection(container, { navigate = null } = {})
           </div>
         `
         : cards.length === 0 ? `
-          <div class="q-small q-muted" style="margin-bottom:8px;">${L('暂无冲关卡。新人可免费领 20 张 T1，每张提供 100 A9 入场额度，每轮最多使用 1 张新人卡，参赛需自备 A9 和 GRAM。', 'No Quest Cards yet. Claim 20 free T1 cards (100 A9 entry quota each, max 1 newbie card per round; bring own A9 and GRAM to enter).')}</div>
+          <div class="q-small q-muted" style="margin-bottom:8px;">${L('暂无冲关卡。新人可免费领 20 张 T1（每张 100 A9 额度，每轮限 1 张，需自备 A9 与 GRAM）。', 'No cards yet. Claim 20 free T1 (100 A9 quota each, max 1/round; bring A9 & GRAM).')}</div>
           <div class="q-btn-row">
             <button type="button" class="q-btn q-btn-red q-btn-sm q-grow" id="qc-vault-claim-nb">${L('领 20 张新人卡', 'Claim 20 Free')}</button>
             <a class="q-btn q-btn-ghost q-btn-sm q-grow" href="#/market?tab=cards">${L('逛冲关卡交易', 'Quest Card Trade')}</a>
           </div>
         ` : `
-          <div class="q-small q-muted" style="margin-bottom:8px;">${L('冲关卡仅提供入场额度，不含 A9 本金；参赛锁仓需自备等额 A9 和 GRAM。', 'Quest Cards provide entry quota only (no A9 principal); bring own A9 and GRAM to stake.')}</div>
+          <div class="q-small q-muted" style="margin-bottom:8px;">${L('冲关卡仅定入场额度，参赛需自备等额 A9 与 GRAM。', 'Cards set entry quota only; bring matching A9 & GRAM.')}</div>
           <div class="qc-summary-row">
             <button type="button" class="qc-sum-pill ${!selectedTier ? 'is-active' : ''}" data-qc-vault-tier="">${L('全部', 'All')} <b>${owned.length}</b></button>
             ${QUEST_CARD_TIERS_LIST.map((t) => `<button type="button" class="qc-sum-pill ${QUEST_CARD_TIER_META[t].cls}${selectedTier === t ? ' is-active' : ''}" data-qc-vault-tier="${t}">${t} <b>${summary[t]?.owned || 0}</b></button>`).join('')}

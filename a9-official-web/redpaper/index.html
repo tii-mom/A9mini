@@ -105,8 +105,7 @@
         <details class="paper-details">
           <summary><span lang="zh-CN">查看完整规则</span><span lang="en">Read the full rules</span></summary>
           <div class="paper-details-content">
-            <p><span lang="zh-CN">目标价为参考均价的 1.30×–2.00×，首轮从 +30% 起。先锁仓 24H，再冲价 12H。冲价期不能加入或退出，每小时均价达到目标价即计 1 次，至少 8 次通关。</span><span lang="en">Targets range from 1.30× to 2.00× the reference average, starting at +30% in round one. The 24H lock is followed by a 12H price push with entry and exit closed. Each hourly average at or above target counts once. The round passes with at least eight qualifying hours.</span></p>
-            <p><span lang="zh-CN">奖池分完为止，每锁 1 A9 算 1 份。</span><span lang="en">Rounds continue until the pool is exhausted. Each A9 locked counts as one share.</span></p>
+            <p><span lang="zh-CN">目标价为参考均价的 1.30×–2.00×（首轮 +30% 起）。先锁仓 24H，再冲价 12H（禁进禁出）；每小时均价 ≥ 目标价计 1 次，满 8/12 通关。每 1 A9 算 1 份，奖池分完为止。</span><span lang="en">Target is 1.30×–2.00× reference avg (+30% in Round 1). 24H lock then 12H push (no entry/exit); hourly avg ≥ target = 1 slot, 8/12 passes. 1 A9 = 1 share until pool runs out.</span></p>
           </div>
         </details>
       </div>
@@ -123,14 +122,12 @@
           <div><strong><span lang="zh-CN">第 1–14 天 · 逐秒解锁</span><span lang="en">Days 1–14 · Per-Second</span></strong><div class="paper-meter" aria-hidden="true"><i class="part-20"></i><i class="part-20"></i><i class="part-20"></i><i class="part-20"></i><i class="part-20"></i></div><p><span lang="zh-CN">余下 80% 每日 +5.71% 按秒解锁</span><span lang="en">Remaining 80% at +5.71%/day per second</span></p></div>
           <div><strong><span lang="zh-CN">随时 · 3 折急提通道</span><span lang="en">Anytime · Early Withdrawal</span></strong><div class="paper-meter" aria-hidden="true"><i class="part-30"></i><i class="part-70"></i></div><p><span lang="zh-CN">未解锁余额 30% 秒提 / 70% 销毁</span><span lang="en">Unvested 30% now / 70% burn</span></p></div>
         </div>
-        <p class="paper-risk" id="principal-risk"><span lang="zh-CN">永不爆仓 · 自动止损：未达 8/12 时段头矿 6H 自动退回 95% 本金（止损 5% 销毁）、6H 后退回 90% 本金（止损 10% 销毁），另烧半池；24H 锁仓期内提前解押退 85%（烧 15%）；7 天超时异常中止 100% 无损退本。</span><span lang="en">No liquidation · Auto Stop-Loss: failed rounds auto-refund 95% (First 6H · -5%) or 90% (Standard · -10%) plus burn half the pool; 24H Lock Early Exit refunds 85% (-15%). If a round goes 7 days without settlement, you can reclaim 100%.</span></p>
+        <p class="paper-risk" id="principal-risk"><span lang="zh-CN">自动止损：未通关头矿 6H 退 95%（烧 5%）、普通退 90%（烧 10%），另烧半池；24H 锁仓期提前解押退 85%（烧 15%）；7 天未结算可中止并 100% 退本。</span><span lang="en">Auto Stop-Loss: missed rounds refund 95% (First 6H, -5%) or 90% (Standard, -10%) + burn half the pool; 24H early exit refunds 85% (-15%); 7-day unsettled abort refunds 100%.</span></p>
         <details class="paper-details">
           <summary><span lang="zh-CN">查看完整合约规则</span><span lang="en">Read the full contract rules</span></summary>
           <div class="paper-details-content">
-            <p><span lang="zh-CN">门槛与上限：最低锁仓 100 A9，全员 1:1 公平分奖，单轮奖金封顶 5× 本金（超额 100% 滚存下轮）。</span><span lang="en">Min &amp; cap: 100 A9 min lock, 1:1 fair split, 5× round reward cap (surplus rolls 100%).</span></p>
-            <p><span lang="zh-CN">第 0 天选择 3 折急提时，合计可领 44% 奖金，销毁 56%。解锁完成后可领全部未领取的奖金。</span><span lang="en">If you cash out on day 0, you receive 44% of the reward in total and 56% is burned. After vesting ends, you can claim all remaining rewards.</span></p>
-            <p><span lang="zh-CN">头矿和普通本金分别按对应比例退还。未通关时，半数奖池销毁，半数滚存。无人锁仓时，奖池全部滚存。</span><span lang="en">Principal from the first 6 hours and later locks is refunded at the respective rates. On a miss, half the pool is burned and half carries over. If no one locks, the full pool carries over.</span></p>
-            <p><span lang="zh-CN">轮次 7 天未结算时，任何人都可发起中止，参与者可取回全部本金。若链上付款失败，可重试领取。</span><span lang="en">After 7 days without settlement, anyone can end the round so participants can reclaim their full principal. If a transfer fails, the claim can be retried.</span></p>
+            <p><span lang="zh-CN">最低锁仓 100 A9，1:1 分奖，单轮封顶 5×（超额滚存）。第 0 天 3 折急提合计领 44% 奖金（烧 56%）。</span><span lang="en">Min 100 A9, 1:1 split, 5× cap (surplus carries over). Day 0 cashout yields 44% total reward (56% burned).</span></p>
+            <p><span lang="zh-CN">未通关半池销毁、半池滚存；无人锁仓全额滚存。7 天未结算可由任何人中止并 100% 退本，转账失败可重试领取。</span><span lang="en">Miss burns half the pool and rolls half; zero stake rolls 100%. Unsettled after 7d: anyone can abort for 100% principal refund; failed transfers can be retried.</span></p>
           </div>
         </details>
       </div>
@@ -152,8 +149,7 @@
         <details class="paper-details">
           <summary><span lang="zh-CN">查看完整合约分配规则</span><span lang="en">Read the full contract allocation rules</span></summary>
           <div class="paper-details-content">
-            <p><span lang="zh-CN">A9 共 10,000,000,000 A9，一次性发行。增发权限永久放弃，合约不支持冻结。</span><span lang="en">All 10,000,000,000 A9 are minted once. Minting permission is permanently renounced, and the contract has no freeze function.</span></p>
-            <p><span lang="zh-CN">国库一次性向轮次合约拨入 8,200,000,000 A9。冲关奖池每轮基础为 700,000,000 A9，团队池每轮基础为 120,000,000 A9，均加上各自滚存。团队奖励按该轮实际发放比例解锁。</span><span lang="en">The treasury funds the round contract once with 8,200,000,000 A9. Each round starts with a base of 700,000,000 A9 for rewards and 120,000,000 A9 for the team, plus carry-over for each. Team rewards unlock in proportion to the round’s actual payout.</span></p>
+            <p><span lang="zh-CN">固定发行 10,000,000,000 A9，增发权永久放弃、无冻结。国库一次性向轮次合约拨入 8,200,000,000 A9（每轮基础奖池 700,000,000 A9 + 团队池 120,000,000 A9 及各自滚存，团队按实际发放比例同步解锁）。</span><span lang="en">Fixed 10,000,000,000 A9; minting renounced, no freeze. Treasury funds the round contract once with 8,200,000,000 A9 (700,000,000 base pool + 120,000,000 team pool per round plus carry-over; team unlocks pro-rata).</span></p>
           </div>
         </details>
       </div>
@@ -221,11 +217,11 @@
         <div class="paper-proof">
           <article>
             <h3><span lang="zh-CN">本金与退款</span><span lang="en">Principal and refunds</span></h3>
-            <p><span lang="zh-CN">从轮次结算或中止记录开始，按同一轮次和凭证核对锁仓本金、退款资格和实际退款交易。</span><span lang="en">Start with settlement or abort records. Match the round and ticket to check locked principal, refund eligibility and the actual refund transaction.</span></p>
+            <p><span lang="zh-CN">按轮次与凭证核对锁仓本金、退款资格及实际链上退款。</span><span lang="en">Match round and ticket to verify locked principal, eligibility, and on-chain refunds.</span></p>
           </article>
           <article>
             <h3><span lang="zh-CN">奖励与领取</span><span lang="en">Rewards and claims</span></h3>
-            <p><span lang="zh-CN">按凭证核对当轮分配、14 天待解锁份额和已确认的领取/急提销毁记录。核对奖励时将退回本金单独列账。</span><span lang="en">Use the ticket to check the allocation, 14D unvested slices and confirmed claim/cashout records. Track returned principal separately from rewards.</span></p>
+            <p><span lang="zh-CN">按凭证核对分配额、14 天待解锁及已领/销毁记录（本金单列）。</span><span lang="en">Check allocation, 14D unvested, and claim/burn records per ticket (principal separate).</span></p>
           </article>
         </div>
         <ul class="paper-tiles">

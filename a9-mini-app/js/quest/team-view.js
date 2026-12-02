@@ -327,8 +327,8 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <button class="q-btn q-btn-glass q-btn-sm q-grow" id="q-copy-invite" type="button" ${inviteLink ? '' : 'disabled'}>${qIcon('copy', 15)} ${L('复制链接', 'Copy link')}</button>
           </div>
           <button class="q-btn q-btn-red q-btn-sm q-btn-block" id="q-generate-squad-poster" type="button" ${posterReady ? '' : 'disabled'}>${qIcon('share', 15)} ${L('生成招募海报', 'Create Recruitment Poster')}</button>
-          ${activeTeamId && !posterReady ? `<p class="q-team-invite-note">${L('拿到 6 位邀请码后即可生成海报。', 'Create a poster once your 6-character invite code is ready.')}</p>` : ''}
-          ${!inviteLink ? `<p class="q-team-invite-note">${L('验证钱包后即可复制专属邀请链接。', 'Verify your wallet to get your invite link.')}</p>` : ''}
+          ${activeTeamId && !posterReady ? `<p class="q-team-invite-note">${L('同步 6 位邀请码后可生成海报。', 'Poster unlocks once your 6-char code syncs.')}</p>` : ''}
+          ${!inviteLink ? `<p class="q-team-invite-note">${L('验证钱包后获取邀请链接。', 'Verify wallet for your invite link.')}</p>` : ''}
         </section>
 
         ${query.inviteOnly ? `<section class="q-card q-invite-details">
@@ -398,7 +398,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
               </div>
             </div>
           `}
-          ${role === 'captain' && !captainPaid ? `<p class="q-team-group-note q-small q-muted">${L('群核验达 50 人且战队满 3 人，可获 3 张可交易 T2 冲关卡。', 'A verified group of 50 and a squad of 3 earn 3 tradable T2 Quest Cards.')}</p>` : ''}
+          ${role === 'captain' && !captainPaid ? `<p class="q-team-group-note q-small q-muted">${L('群满 50 人且战队满 3 人，奖 3×T2 可交易卡。', 'Verified group 50+ & squad 3+ earn 3 tradable T2 cards.')}</p>` : ''}
           ${role === 'none' ? `
             <form id="q-join-team-form" style="margin-bottom:10px;">
               <div class="q-btn-row">
@@ -495,7 +495,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <span class="q-chip q-chip-blue q-num">${L('冲关卡', 'Quest Cards')}</span>
             <span class="q-history-chevron" aria-hidden="true">${qIcon('chevR', 15)}</span>
           </summary>
-          <p class="q-team-group-note q-small q-muted">${L(`锁仓满 ${PROTOCOL_SPECS.minStakeA9} A9 即入池，等权抽取冲关卡奖励（按开放排期公示）。`, `Lock ${PROTOCOL_SPECS.minStakeA9} A9 to enter equal-odds Quest Card draws (published per release schedule).`)}</p>
+          <p class="q-team-group-note q-small q-muted">${L(`锁仓满 ${PROTOCOL_SPECS.minStakeA9} A9 入池，等权抽冲关卡。`, `Lock ${PROTOCOL_SPECS.minStakeA9} A9 to enter equal-odds Quest Card draws.`)}</p>
           ${state.airdrops.length === 0 ? `
             <div class="q-small q-muted">${state.loading ? L('开奖结果同步中…', 'Syncing draws…') : state.airdropError ? L('开奖结果读取失败', 'Draws unavailable') : L('暂无开奖记录', 'No draws yet')}</div>
           ` : `

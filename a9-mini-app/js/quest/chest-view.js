@@ -912,17 +912,16 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           ${chestArtSvg(tier, 132)}
         </div>
         <div class="q-grid2" style="margin:12px 0;">
-          <div class="q-stat"><small>${isFixedA9 ? L('固定到账 A9', 'Fixed A9 Payout') : L('保底', 'Guaranteed')}</small><b class="q-num">${fmtIntOrDash(baseA9)}</b>${baseA9 === null ? '' : '<span>A9</span>'}</div>
+          <div class="q-stat"><small>${isFixedA9 ? L('固定 A9', 'Fixed A9') : L('保底', 'Guaranteed')}</small><b class="q-num">${fmtIntOrDash(baseA9)}</b>${baseA9 === null ? '' : '<span>A9</span>'}</div>
           ${isFixedA9
-            ? `<div class="q-stat"><small>${L('附赠冲关卡（仅入场额度）', 'Quest Cards (Quota Only)')}</small><b class="q-num">${escapeHtml(guaranteedCards || L('可交易冲关卡', 'Tradable Cards'))}</b>${rareDropText ? `<span>${escapeHtml(rareDropText)}</span>` : ''}</div>`
+            ? `<div class="q-stat"><small>${L('附赠冲关卡', 'Quest Cards')}</small><b class="q-num">${escapeHtml(guaranteedCards || L('可交易冲关卡', 'Tradable Cards'))}</b>${rareDropText ? `<span>${escapeHtml(rareDropText)}</span>` : ''}</div>`
             : `<div class="q-stat"><small>${L('最高可得', 'Maximum')}</small><b class="q-num">${fmtIntOrDash(maxTotal)}</b>${maxTotal === null ? '' : `<span>A9 · +${fmtIntOrDash(maxBoost)}</span>`}</div>`}
         </div>
         </div><div class="q-purchase-bill">
         <div class="q-kv"><span>${L('箱价', 'Chest Price')}</span><b class="q-num" id="q-buy-chest-price">${priceText ? `${priceText} GRAM` : '—'}</b></div>
-        <div class="q-kv"><span>${L('配送费', 'Delivery Gas')}</span><b class="q-num" id="q-buy-delivery-fee">${feeText ? `${feeText} GRAM` : '—'}</b></div>
-        <div class="q-kv"><span>${L('商品与配送合计', 'Total Payment')}</span><b class="red q-num" id="q-buy-total-pay">${totalText ? `${totalText} GRAM` : '—'}</b></div>
-        <div class="q-kv"><span>${L('钱包发起费', 'Wallet Tx Fee')}</span><b class="q-num">${L('另计（按链上实耗）', 'Separate (network gas)')}</b></div>
-        <div class="q-kv"><span>${L('异常 / 逾期退款扣费', 'Refund Gas Fee')}</span><b class="q-num">${PROTOCOL_SPECS.refundGasGram.toFixed(2)} GRAM</b></div>
+        <div class="q-kv"><span>${L('配送费', 'Delivery Fee')}</span><b class="q-num" id="q-buy-delivery-fee">${feeText ? `${feeText} GRAM` : '—'}</b></div>
+        <div class="q-kv"><span>${L('合计', 'Total')}</span><b class="red q-num" id="q-buy-total-pay">${totalText ? `${totalText} GRAM` : '—'}</b></div>
+        <div class="q-kv"><span>${L('异常退款扣费', 'Refund Fee')}</span><b class="q-num">${PROTOCOL_SPECS.refundGasGram.toFixed(2)} GRAM</b></div>
         ${evStats?.valid ? `
           <details class="q-details">
             <summary>${L('平均加赠详情', 'Average bonus details')}</summary>
@@ -934,8 +933,8 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         </div></div>
         <div class="q-foot-note">
           ${isFixedA9
-            ? L('固定 A9 额度直发钱包，保底冲关卡与抽中的稀缺卡发至金库；冲关卡不含 A9 本金，仅提供冲关入场额度，参赛锁仓需自备等额 A9 和 GRAM（A9 市值随市场波动，另计）；钱包发起费由 TON 网络另行收取，逾期或异常退款固定扣除 0.03 GRAM。', 'Fixed A9 goes to your wallet. Guaranteed cards and any rare drops go to your Vault. Quest Cards provide entry quota only (no A9 principal); entering a round requires your own matching A9 and GRAM gas (market value fluctuates separately). Wallet tx fee is separate; expired or anomalous refunds deduct 0.03 GRAM.')
-            : L('保底与随机加赠按 A9 代币数量合并直发钱包（A9 市值随市场波动，另计）；钱包发起费由 TON 网络另行收取，逾期或异常退款固定扣除 0.03 GRAM。', 'Base and bonus are sent together in A9 token units (market value fluctuates separately). Wallet tx fee is paid to TON separately; expired or anomalous refunds deduct 0.03 GRAM.')}
+            ? L('A9 直发钱包，冲关卡入金库（仅入场额度）；链上网络费另计，异常退款扣 0.03 GRAM。', 'A9 goes to wallet; Quest Cards go to Vault (entry quota only). Network gas separate; anomalous refunds deduct 0.03 GRAM.')
+            : L('保底与加赠合并直发钱包；链上网络费另计，异常退款扣 0.03 GRAM。', 'Base and bonus go to wallet together. Network gas separate; anomalous refunds deduct 0.03 GRAM.')}
         </div>
         ${blockMsg ? `<div class="q-notice yellow" style="margin-top:10px;">${qIcon('info', 16)}<span>${escapeHtml(blockMsg)}</span></div>` : ''}
       `,
@@ -1177,13 +1176,13 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             ${isPendingPay && !resumeEval.allowed ? `
               <div class="q-notice yellow" id="q-order-check-only-note" style="margin-top:10px;">
                 ${qIcon('shield', 16)}
-                <span>${L('为防止重复扣款，本订单当前仅支持刷新查单，不会再次唤起钱包，也请勿手动补转；若未实际付款，订单到期后将自动失效。', 'To prevent double payment, this order is check-only: wallet will not be reopened and do not transfer manually. Unpaid orders expire automatically.')}</span>
+                <span>${L('防重复扣款：仅支持刷新查单，请勿补转；未付款订单到期自动失效。', 'Check-only to prevent double payment; do not transfer manually. Unpaid orders expire automatically.')}</span>
               </div>
             ` : ''}
             ${isPendingPay && resumeEval.allowed ? `
               <div class="q-notice blue" id="q-order-resume-ready-note" style="margin-top:10px;">
                 ${qIcon('info', 16)}
-                <span>${L('这笔订单尚未付款。继续支付前会先刷新订单。不付款会自动到期。', 'This order is unpaid. Resume checks its status before opening your wallet. Unpaid orders expire automatically.')}</span>
+                <span>${L('订单未付款，续付前先刷新状态；不付款到期自动失效。', 'Unpaid order; status refreshes before payment. Expires automatically if unpaid.')}</span>
               </div>
             ` : ''}
             ${!isPendingPay && desc.group === 'refund' ? `
@@ -1195,12 +1194,12 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             ${supportUrl ? `
               <div class="q-notice blue" id="q-order-support-ready" style="margin-top:10px;">
                 ${qIcon('info', 16)}
-                <span>${L('如需人工协助，请复制上方订单编号联系支持，切勿提供私钥或助记词。', 'Need help? Copy your Order ID above and contact support. Never share your seed phrase or private key.')}</span>
+                <span>${L('如需协助请复制订单编号联系支持，切勿提供私钥或助记词。', 'Copy your Order ID above to contact support. Never share private keys or seed phrases.')}</span>
               </div>
             ` : `
               <div class="q-notice yellow" id="q-order-support-pending" style="margin-top:10px;">
                 ${qIcon('info', 16)}
-                <span>${L('客服支持渠道尚未在当前环境配置。请先复制并保留上方订单编号，待官方支持渠道配置完成后凭单号核查（切勿向任何人提供助记词或私钥）。', 'Support channel is not configured in this environment yet. Copy and save your Order ID above for follow-up once support is configured (never share seed phrases or private keys).')}</span>
+                <span>${L('客服渠道暂未配置，请复制保留订单编号（切勿向任何人提供私钥或助记词）。', 'Support is not configured yet. Save your Order ID above (never share private keys or seed phrases).')}</span>
               </div>
             `}
           </div>
@@ -1437,11 +1436,10 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             <button type="button" class="q-chest-card tier-${escapeHtml(tier)}${featured ? ' featured' : ''}" data-pick-sku="${escapeHtml(sku.skuId)}" style="--tcol:${featured ? pal.trim : pal.body};--tsoft:${pal.soft};">
               <span class="q-art">${chestArtSvg(tier, 48)}</span>
               <span class="q-nm">${escapeHtml(title)}</span>
-              <span class="q-pr q-num">${totalGram ? `${L('合计', 'Total')} ${totalGram} <small>GRAM</small>` : (priceGram ? `${priceGram} <small>GRAM</small>` : '—')}</span>
-              ${priceGram && feeGram ? `<span class="q-per q-num" data-sku-price-split="1">${L(`箱价 ${priceGram} + 配送 ${feeGram}`, `Chest ${priceGram} + Delivery ${feeGram}`)}</span>` : ''}
+              <span class="q-pr q-num">${totalGram ? `${totalGram} <small>GRAM</small>` : (priceGram ? `${priceGram} <small>GRAM</small>` : '—')}</span>
               ${isFixedSku
-                ? `<span class="q-rg q-num" data-fixed-a9="1">${L('固定', 'Fixed')} ${fmtIntOrDash(baseA9)} A9</span>${gCards ? `<span class="q-per">${L('赠卡', 'Cards')}: <b>${escapeHtml(gCards)}</b>${rDrop ? ` · ${escapeHtml(rDrop)}` : ''}</span>` : ''}`
-                : `<span class="q-rg q-num">${baseW === null ? '—' : `<span class="q-sr-only">${L('保底到最高', 'Guaranteed to maximum')}</span>${fmtIntOrDash(baseA9)} – ${fmtIntOrDash(maxTotal)} A9`}</span>${baseW === null ? '' : `<span class="q-range" aria-hidden="true"><i style="width:${baseW}%"></i><em style="left:${baseW}%"></em></span>`}${skuEv?.valid ? `<span class="q-per q-num">${L(`平均加赠约 <b>${fmtApproxA9(skuEv.approxBonusA9)}</b> A9`, `Avg bonus ~<b>${fmtApproxA9(skuEv.approxBonusA9)}</b> A9`)}</span>` : ''}`}
+                ? `<span class="q-rg q-num" data-fixed-a9="1">${fmtIntOrDash(baseA9)} A9</span>`
+                : `<span class="q-rg q-num">${baseW === null ? '—' : `<span class="q-sr-only">${L('保底到最高', 'Guaranteed to maximum')}</span>${fmtIntOrDash(baseA9)} – ${fmtIntOrDash(maxTotal)} A9`}</span>`}
             </button>
           `;
         }).join('')}
@@ -1549,8 +1547,8 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           <p>${!hasCatalog
             ? L('正在读取宝箱。', 'Loading chests.')
             : hasVariableA9Sku
-              ? L('保底 + 纯区间随机加赠，合并一笔直发钱包（另付 0.06 GRAM 配送费）', 'Guaranteed base + random bonus delivered straight to wallet (+0.06 GRAM delivery)')
-              : L('固定 A9 额度直发钱包 + 保底赠可交易冲关卡（另付 0.06 GRAM 配送费）', 'Fixed A9 delivered straight to wallet + guaranteed tradable Quest Cards (+0.06 GRAM delivery)')}</p>
+              ? L('保底 + 随机加赠直发钱包', 'Guaranteed base + random bonus') 
+              : L('固定 A9 额度直发 + 冲关卡', 'Fixed A9 + Quest Cards')}</p>
           <span class="q-art">${chestArtSvg('gold', 78)}</span>
           ${freeBannerHtml}
         </section>
@@ -1567,7 +1565,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             </div>
             <div class="qc-chest-supply-cap">
               <strong class="qc-chest-supply-amount q-num">${escapeHtml(supplyResolved.nominalCapA9Text)}</strong>
-              <span class="qc-chest-supply-cap-lbl">${L('可交易冲关卡直发名义上限', 'Tradable Quest Card issuance cap')}</span>
+              <span class="qc-chest-supply-cap-lbl">${L('可交易卡直发名义上限', 'Tradable card issuance cap')}</span>
             </div>
             <div class="qc-chest-supply-status-row">
               <span class="qc-chest-supply-status is-${escapeHtml(supplyResolved.tone)}" id="qc-chest-supply-status">${escapeHtml(supplyResolved.label)}</span>

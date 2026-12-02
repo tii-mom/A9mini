@@ -713,7 +713,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         <div id="q-instant-cashout-sheet" data-quote-key="${escapeHtml(quote.quoteKey)}">
           <div class="q-notice red" style="margin-bottom:10px;">
             ${qIcon('bolt', 16)}
-            <span>${L('70% 销毁仅作用于尚未解锁的奖金，链上执行后不可撤销；本金 100% 不打折。', '70% burn applies only to unvested rewards and is irreversible on-chain; principal stays 100% intact.')}</span>
+            <span>${L('70% 销毁仅作用于未解锁奖金，链上不可撤销；本金 100% 不打折。', '70% burn applies to unvested rewards only and is irreversible; principal stays 100% intact.')}</span>
           </div>
           <div class="q-ocs" id="q-cashout-side-by-side" style="margin-bottom:10px;">
             <div class="q-oc q-oc-win">
@@ -776,7 +776,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       `
         <div class="q-notice blue" style="margin-bottom:10px;">
           ${qIcon('shield', 16)}
-          <span>${L('为保障合约签名安全，每次交易严格按单张票据逐张签名。', 'For contract safety, each signature executes one ticket at a time.')}</span>
+          <span>${L('每次交易仅签名 1 张票据。', 'Each signature executes one ticket at a time.')}</span>
         </div>
         ${tickets.map((t) => {
           const amount = formatRoundA9(isInstant ? t.instantCashoutTotalRaw : t.claimableTotalRaw);
@@ -925,10 +925,10 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
             }
             if (d.tickets.length === 0) {
               if (hasMoreEarlier) {
-                return `<div class="q-small q-muted" id="q-tickets-empty-unchecked">${L(`已扫描 ${rangeLabel}，暂未发现票据。更早轮次尚未查询，可点击下方加载。`, `No tickets found in ${rangeLabel}. Earlier rounds have not been checked yet.`)}</div>${historyFooterHtml}`;
+                return `<div class="q-small q-muted" id="q-tickets-empty-unchecked">${L(`已扫描 ${rangeLabel}，暂无票据；可点击下方加载更早轮次。`, `No tickets in ${rangeLabel}. Load earlier rounds below.`)}</div>${historyFooterHtml}`;
               }
               if (allRoundsScanned) {
-                return `<div class="q-small q-muted" id="q-tickets-empty-checked">${L(`已查全部轮次（${rangeLabel}），暂无票据。参与锁仓后可查看。`, `Checked all rounds (${rangeLabel}); no tickets found. Tickets appear after locking A9.`)}</div>`;
+                return `<div class="q-small q-muted" id="q-tickets-empty-checked">${L(`已查全部轮次（${rangeLabel}），暂无票据。`, `All rounds scanned (${rangeLabel}); no tickets.`)}</div>`;
               }
               return `<div class="q-small q-muted">${L('暂无票据。参与锁仓后可查看。', 'Tickets appear after locking A9.')}</div>`;
             }
@@ -1049,7 +1049,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
           </div>
           <div class="q-notice blue" id="q-promo-retired-notice" style="margin-bottom:8px;">
             ${qIcon('info', 16)}
-            <span>${L('邀请和任务获得的冲关卡可在「我的冲关卡」查看。', 'Find cards from referrals and tasks in My Quest Cards.')}</span>
+            <span>${L('邀友与任务冲关卡见「我的冲关卡」。', 'Referral & task cards appear in My Quest Cards.')}</span>
           </div>
           ${finiteOrNull(d.promoClaimable) > 0 ? `
             <div class="q-small q-muted" id="q-promo-legacy-readonly">
@@ -1139,7 +1139,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
             })()}
             <details class="q-details">
               <summary>${L('急提规则与双口径说明 ›', 'Cashout rules & denominators ›')}</summary>
-              <div class="q-foot-note" style="margin-top:6px;">${L('通关本金 100% 退回。试算扣除已领金额，尚未解锁的奖金按 30% 秒提、70% 销毁。', 'Passing returns 100% of principal. Estimates deduct past claims. Unvested rewards pay 30% and burn 70%.')}</div>
+              <div class="q-foot-note" style="margin-top:6px;">${L('通关本金 100% 退回；未解锁奖金急提领 30%、销毁 70%。', '100% principal back on pass; unvested cashout pays 30% and burns 70%.')}</div>
             </details>
           ` : ''}
         </section>

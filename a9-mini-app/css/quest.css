@@ -4805,9 +4805,12 @@ html[data-kb-open="true"] .app-tabbar {
 #quest-stage-view > .q-hero .q-track,
 #quest-stage-view > .q-hero .q-track-labels { display: none; }
 #quest-stage-view > .q-hero .q-hero-count { font-size: 36px; margin-block: 6px; }
-#quest-stage-view > .q-hero .q-risk-line { font-size: 12px; line-height: 1.5; margin-block: 8px; }
-.q-how-to { font-size: 13px; }
+#quest-stage-view > .q-hero .q-risk-line { font-size: 12px; line-height: 1.5; margin-block: 6px; }
+.q-how-to { font-size: 13px; margin-top: 4px; }
 .q-how-to summary { cursor: pointer; padding-block: 8px; font-weight: 800; }
+.q-how-to .q-hero-slogan { margin-top: 4px; font-size: 15px; }
+.q-how-to .q-hero-phase-copy { margin-top: 4px; }
+.q-how-to .q-hero-sub { margin-top: 4px; }
 .q-how-to .q-simple-flow { margin-top: 8px; }
 .q-vault-overview { padding: 18px; }
 .q-vault-overview .q-vault-lcd { margin-block: 10px; padding: 12px; }
@@ -5105,19 +5108,17 @@ html[data-surface="telegram"] .q-mall-audit-link { order: -1; }
   html[data-surface="browser"] #q-stage-action-card > .q-stage-slots-desktop { grid-column: 1 / -1; }
   html[data-surface="browser"] .q-stage-side > #q-pool-card { flex: 1 1 auto; display: flex; flex-direction: column; }
   html[data-surface="browser"] .q-stage-side > #q-pool-card .q-race-pool-balances { margin-top: auto; padding-top: 10px; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(240px, .85fr); gap: 6px 28px; padding: 22px 24px; align-items: start; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(240px, .85fr); gap: 8px 28px; padding: 20px 24px; align-items: center; }
   html[data-surface="browser"] #quest-stage-view > .q-hero .q-corner-badge { top: 20px; right: 24px; }
   html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-top { grid-column: 1; grid-row: 1; justify-content: flex-start; gap: 10px; min-height: auto; padding-right: 0; margin: 0; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-count { grid-column: 2; grid-row: 1 / span 2; justify-self: end; align-self: center; text-align: right; font-size: 40px; margin: 0; padding-right: 56px; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-slogan { grid-column: 1; grid-row: 2; margin: 6px 0 0; font-size: 22px; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-phase-copy { grid-column: 1; grid-row: 3; margin: 0; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-sub { grid-column: 2; grid-row: 3; justify-self: end; text-align: right; margin: 0; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-risk-line { grid-column: 1; grid-row: 4; margin: 2px 0 0; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to { grid-column: 2; grid-row: 4 / span 2; justify-self: end; text-align: right; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to .q-simple-flow { text-align: left; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-budget {
-    grid-column: 1;
-    grid-row: 5;
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-count { grid-column: 2; grid-row: 1; justify-self: end; align-self: center; text-align: right; font-size: 40px; margin: 0; padding-right: 56px; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero > .q-hero-sub { grid-column: 1 / -1; margin: 0; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; text-align: left; margin-top: 0; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to .q-hero-slogan { margin: 6px 0 0; font-size: 18px; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to .q-hero-phase-copy { margin: 4px 0 0; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to .q-hero-sub { margin: 4px 0 0; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to .q-risk-line { margin: 4px 0 0; }
+  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to .q-hero-budget {
     justify-content: flex-start;
     gap: 12px;
     width: fit-content;

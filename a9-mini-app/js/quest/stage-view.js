@@ -105,7 +105,7 @@ export function buildChargeFlagStatusText(uiStage, r) {
   if (uiStage === 'warmup' || uiStage === 'stake' || uiStage === 'sealed') {
     return {
       tone: '',
-      text: L(`封盘后进入 12H 冲价：每个 1 小时时段均价 ≥ 目标价记 1 面旗，拿下 ${minQ} 面即通关`, `After lock closes, each hourly average at or above target earns one flag. Win ${minQ} of ${total} flags to pass.`),
+      text: L(`封盘后 12H 冲价：每小时均价 ≥ 目标价记 1 旗，满 ${minQ} 旗通关`, `12H push after close: hourly avg ≥ target = 1 flag; ${minQ}/${total} passes.`),
     };
   }
   if (uiStage === 'passed') {
@@ -289,8 +289,8 @@ export function describeRoundOutcomeSummary(uiStage, r) {
       kind: 'threshold_met_unsettled',
       heroCls: 'q-hero--ink',
       badge: L(`已达 ${minQ}/${total} 门槛 · 待结算`, `${minQ}/${total} Met · Unsettled`),
-      headline: L(`已确认 ${q}/${total} 格达标 · 等待链上最终结算`, `${q}/${total} confirmed · awaiting on-chain settlement`),
-      sub: L('已达到达标门槛，但链上尚未最终结算，最终结果以链上结算凭据为准。', 'Threshold reached, but not yet settled on-chain; final outcome awaits settlement.'),
+      headline: L(`已确认 ${q}/${total} 格达标 · 待链上结算`, `${q}/${total} confirmed · awaiting settlement`),
+      sub: L('已达门槛，结果以链上结算凭据为准。', 'Threshold met; final outcome awaits on-chain settlement.'),
     };
   }
   if (uiStage === 'charge' && rawState === 'ORACLE_PAUSED') {
@@ -298,19 +298,19 @@ export function describeRoundOutcomeSummary(uiStage, r) {
       kind: 'paused',
       heroCls: 'q-hero--ink',
       badge: L('判定暂停', 'Paused'),
-      headline: L('预言机采样暂停 · 等待恢复', 'Oracle sampling paused · awaiting resume'),
-      sub: L('已确认时段保持不变，暂停时段待恢复后继续采集。', 'Confirmed slots remain locked; paused slot resumes once oracle recovers.'),
+      headline: L('预言机采样暂停 · 待恢复', 'Oracle sampling paused'),
+      sub: L('已确认时段保留，恢复后继续采集。', 'Confirmed slots stay locked; paused slot resumes on recovery.'),
     };
   }
   if (uiStage === 'settling') {
     return {
       kind: 'settling_below_threshold',
       heroCls: 'q-hero--ink',
-      badge: L('未达门槛 · 等待结算', 'Below Threshold · Settling'),
+      badge: L('未达门槛 · 待结算', 'Below Threshold · Settling'),
       headline: q !== null
-        ? L(`冲价已结束（${q}/${total}）· 未达 ${minQ}/${total} 门槛 · 等待链上结算`, `Push ended (${q}/${total}) · below ${minQ}/${total} threshold · awaiting settlement`)
-        : L('冲价已结束 · 等待链上结算确认', 'Push ended · awaiting on-chain settlement'),
-      sub: L('12 小时冲价已结束，结果等待链上最终结算凭据确认。', 'The 12-hour push has ended; final outcome awaits on-chain settlement.'),
+        ? L(`冲价结束（${q}/${total}）· 未达 ${minQ}/${total} 门槛 · 待结算`, `Push ended (${q}/${total}) · below ${minQ}/${total} · settling`)
+        : L('冲价已结束 · 待链上结算', 'Push ended · awaiting settlement'),
+      sub: L('12H 冲价已结束，待链上结算确认。', '12H push ended; awaiting on-chain settlement.'),
     };
   }
   if (uiStage === 'charge') {
@@ -321,8 +321,8 @@ export function describeRoundOutcomeSummary(uiStage, r) {
       badge: L(`冲价中 · ${q ?? '—'}/${total}`, `Push Live · ${q ?? '—'}/${total}`),
       headline: need !== null && need > 0
         ? L(`已确认 ${q}/${total} 格 · 还差 ${need} 格达标`, `${q}/${total} confirmed · ${need} more needed`)
-        : L('等待链上结算确认', 'Awaiting on-chain settlement'),
-      sub: L(`12 个 1 小时时段满 ${minQ} 格达标即可进入通关结算。`, `Reach ${minQ} of ${total} hourly slots to qualify for pass settlement.`),
+        : L('等待链上结算', 'Awaiting settlement'),
+      sub: L(`12 时段满 ${minQ} 格达标即可通关。`, `Reach ${minQ} of ${total} hourly slots to pass.`),
     };
   }
   return {
@@ -595,7 +595,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         </div>
 
         <div id="q-stake-summary">${initBill.summaryRows}</div>
-        <div class="q-foot-note">${L('冲关卡仅提供入场额度，锁仓需自备等额 A9 和 GRAM。最低锁仓 100 A9，奖金随总锁仓量变化，最高为本金的 5×。', 'Quest Cards provide entry quota only; bring your own A9 and GRAM. Minimum 100 A9. Rewards vary with total stake and are capped at 5× principal.')}</div>
+        <div class="q-foot-note">${L('冲关卡仅定入场额度，锁仓需自备等额 A9 与 GRAM；最低 100 A9，单轮封顶 5×。', 'Quest Cards set entry quota only; bring matching A9 & GRAM. Min 100 A9, 5× cap.')}</div>
         ${openBlock.blocked ? `
           <div class="q-notice yellow" id="q-stake-block-notice">
             ${qIcon('info', 16)}
@@ -1600,7 +1600,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           <span class="q-fd-badge ${escapeHtml(d.tone)}">${escapeHtml(d.badgeText || d.statusText)}</span>
         </div>
       `;
-    })() : `<div class="q-small q-muted" id="q-flag-tap-hint" style="margin-top:8px;">${L('点击上方任意一格，核对该时段的时间范围、目标价、小时均价与确认状态。', 'Tap any slot above to inspect its time window, target price, hourly average, and confirmation status.')}</div>`;
+    })() : `<div class="q-small q-muted" id="q-flag-tap-hint" style="margin-top:8px;">${L('点选上方时段查看均价与确认状态。', 'Tap any slot to inspect hourly avg & status.')}</div>`;
     const flagStatus = buildChargeFlagStatusText(ui.stage, hr);
     const proof = hr.finalityProof || {};
     const settledAtText = formatShareSnapshotTime(proof.settledAt) || L('待确认', 'Pending');
@@ -1651,7 +1651,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           <div class="q-kv"><span>${L('最终结算时间', 'Settled At')}</span><b class="q-num">${escapeHtml(settledAtText)}</b></div>
           <div class="q-kv"><span>${L('12 格数据摘要', 'Candle Hash')}</span><b class="q-num" style="word-break:break-all;">${proof.candleHash ? escapeHtml(proof.candleHash.length > 22 ? `${proof.candleHash.slice(0, 12)}…${proof.candleHash.slice(-8)}` : proof.candleHash) : L('待确认', 'Pending')}</b></div>
           <div class="q-kv"><span>${L('链上结算凭据', 'Settlement Tx')}</span><b class="q-num" style="word-break:break-all;">${proof.txHash ? escapeHtml(`${proof.txHash.slice(0, 14)}…`) : L('待确认', 'Pending')}</b></div>
-          <div class="q-foot-note">${L('历史战报仅提供只读核验与分享；如需参与本轮，请点击上方“查看当前关”。', 'Historical reports are read-only for verification and sharing. Tap View Current Stage above to inspect the active round.')}</div>
+          <div class="q-foot-note">${L('历史战报仅供只读核验与分享。', 'Historical reports are read-only.')}</div>
         </section>
       </div>
     `;
@@ -2039,7 +2039,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           ? L('本金明细不完整，金额以链上结算为准。', 'Principal details are incomplete. Check the final settlement for the amount.')
           : '';
       const phaseRuleNote = ui.stage === 'stake' && !ui.inFirst6h && BigInt(ex.earlyRaw) > 0n
-        ? L('已锁头矿仓位继续按 5% 止损（退 95%）计算；现在新增的部分按普通仓 10% 止损（退 90%）计算。', 'Existing First-6H lock keeps 5% stop-loss (95% refund); new additions now use Standard 10% stop-loss (90% refund).')
+        ? L('头矿仓仍按 5% 止损（退 95%），新增仓按 10% 止损（退 90%）。', 'First-6H lock keeps 5% stop-loss (95% refund); new lock uses 10% (90%).')
         : '';
       return `
         <section class="q-card" id="q-my-pos-card" data-split-source="${escapeHtml(ex.splitSource)}">
@@ -2063,7 +2063,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             <div class="q-oc q-oc-win">
               <small>${qIcon('trophy', 14)} ${L('已有仓位若达标（≥ 8/12）', 'Existing Position If Passed')}</small>
               <b class="q-num">${ex.winRewardRaw !== null ? escapeHtml(formatEstimatedA9(ex.winRewardRaw, { gain: true })) : '—'}</b>
-              <span>${L('按当前全轮锁仓量估算，最终以结算为准；本金全退', 'Est. from current stake; 100% principal back')}</span>
+              <span>${L('按当前总锁仓估算 · 本金全退', 'Est. from current stake · 100% principal back')}</span>
             </div>
             <div class="q-oc q-oc-lose">
               <small>${qIcon('shield', 14)} ${L('已有仓位若未达标', 'Existing Position If Missed')}</small>
@@ -2238,9 +2238,9 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           <section class="q-starter-guide" id="q-starter-guide" aria-labelledby="q-starter-guide-title">
             <button class="q-starter-guide-close" id="q-starter-guide-dismiss" type="button" aria-label="${L('关闭新人引导', 'Close starter guide')}">${qIcon('x', 14)}</button>
             <div class="q-starter-guide-copy">
-              <b id="q-starter-guide-title">${L('新手最快起步：0.99 GRAM 体验宝箱', 'Start here: 0.99 GRAM Starter Chest')}</b>
-              <span>${L('固定 A9 直发到你钱包，冲关卡发进金库，一步凑齐冲关资格。', 'Fixed A9 goes to your wallet and Quest Cards go to your Vault, helping you get entry-ready.')}</span>
-              <small>${L('青铜箱 0.99 GRAM + 0.06 GRAM 配送费', 'Bronze Chest 0.99 GRAM + 0.06 GRAM delivery')}</small>
+              <b id="q-starter-guide-title">${L('新手起步：0.99 GRAM 体验宝箱', 'Starter: 0.99 GRAM Bronze Chest')}</b>
+              <span>${L('固定 A9 直发钱包，冲关卡入金库，一步凑齐入场资格。', 'Fixed A9 to wallet + Quest Cards to Vault — entry-ready in one step.')}</span>
+              <small>${L('青铜箱 0.99 + 0.06 GRAM 配送', 'Bronze 0.99 + 0.06 GRAM delivery')}</small>
             </div>
             <div class="q-starter-guide-actions">
               <button class="q-btn q-btn-red q-btn-sm" id="q-starter-guide-buy" type="button">${L('去确认青铜箱', 'Review Bronze Chest')}</button>
@@ -2259,22 +2259,22 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             <span class="q-cart-tag">${L(`第 ${pad2(roundId)} 关`, `STAGE ${pad2(roundId)}`)}</span>
             <span class="q-phase-pill">${isLivePulse ? '<i class="q-live-dot"></i>' : ''}${escapeHtml(ui.badgeLabel)}</span>
           </div>
+          <div class="q-hero-count q-num" id="${ui.inFirst6h ? 'early-window-cd' : 'round-cd'}">${ui.inFirst6h ? fmtStageCountdown(ui.earlyCountdownMs) : escapeHtml(cdText)}</div>
+          ${['stake', 'charge'].includes(ui.stage) ? '' : `<div class="q-hero-sub">${escapeHtml(ui.subtitle)}</div>`}
+          <details class="q-how-to"><summary>${L('玩法与风险说明', 'How it works and risks')}</summary>
           <div class="q-hero-label q-hero-slogan">${L('涨价解锁 · 自动止损', 'Price Unlock · Automatic Stop-Loss')}</div>
           <div class="q-hero-phase-copy">${escapeHtml(heroLabelText)}</div>
-          <div class="q-hero-count q-num" id="${ui.inFirst6h ? 'early-window-cd' : 'round-cd'}">${ui.inFirst6h ? fmtStageCountdown(ui.earlyCountdownMs) : escapeHtml(cdText)}</div>
           ${ui.inFirst6h ? `<div class="q-hero-sub">${L('距封盘', 'Lock closes in')} <span id="round-cd">${escapeHtml(cdText)}</span></div>` : ''}
-          ${['stake', 'charge'].includes(ui.stage) ? '' : `<div class="q-hero-sub">${escapeHtml(ui.subtitle)}</div>`}
           <div class="q-risk-line">${L('未通关按 A9 本金自动止损：头矿退 95%，普通退 90%。锁仓期主动提前解押退 85%，扣 15% 销毁。', 'If the round misses, you get back 95% of A9 locked in the first 6 hours and 90% of A9 locked later. Early exit during locking returns 85% and burns 15%.')}</div>
-          <details class="q-how-to"><summary>${L('玩法与风险说明', 'How it works and risks')}</summary>
           <div class="q-simple-flow" aria-label="${L('三步了解玩法', 'Three steps')}">
             <span>${L('1. 锁仓 24 小时', '1. Lock for 24 hours')}</span>
             <span>${L('2. 12 小时涨够 8 段平分本轮奖池', '2. Meet 8 periods in 12 hours to split this round')}</span>
             <span>${L(`3. 没涨够自动退回 ${ui.inFirst6h ? '95%' : '90%'} 本金`, `3. If missed, ${ui.inFirst6h ? '95%' : '90%'} of principal is refunded automatically`)}</span>
           </div>
+          ${roundBudget ? `<div class="q-hero-budget"><span>${roundBudget.label}</span><b class="q-num">${escapeHtml(roundBudget.amount)}</b></div>` : ''}
           <a class="q-hero-rules-link" href="#/rules">${L('规则详情', 'Rule details')} ›</a>
           ${ui.stage === 'stake' && !hasExistingPos ? heroStatPreviewHtml : ''}
           </details>
-          ${roundBudget ? `<div class="q-hero-budget"><span>${roundBudget.label}</span><b class="q-num">${escapeHtml(roundBudget.amount)}</b></div>` : ''}
           ${(ui.stage === 'stake' || ui.stage === 'sealed' || ui.stage === 'charge') ? `
             <div class="q-track">
               <div class="q-seg" style="flex:6"><i style="width:${track.s1.toFixed(1)}%"></i></div>
@@ -2297,7 +2297,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
               ${(!isLive || store.state.user.walletVerified) && !local.cardsError && (local.cardsMine || !local.cardsLoading)
                 ? `<a href="#/records" class="q-stage-records-link" id="qc-stage-goto-records">${L('参赛记录', 'Stage records')} ›</a>`
                 : ''}</div>
-              <p class="q-small q-muted">${L('冲关卡提供入场额度，参赛需自备等额 A9 和 GRAM。', 'Quest Cards provide entry quota. Bring matching A9 and GRAM.')}</p>
+              <p class="q-small q-muted">${L('冲关卡定入场额度，需自备等额 A9 与 GRAM。', 'Cards set entry quota; bring matching A9 & GRAM.')}</p>
               ${(() => {
                 if (ui.stage !== 'stake' || (isLive && !store.state.user.walletVerified) || local.cardsError || !local.cardsMine) return '';
                 const { usedSlots, maxSlots, remainingSlots, participated } = computeRoundSlotUsage(local.cardsMine, roundId);
@@ -2395,9 +2395,9 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       };
     }
     const stepExplainText = {
-      lock: L('锁仓窗口共 24 小时（最低 100 A9）：头矿前 6 小时未通关退 95% A9（销毁 5%），普通时段未通关退 90% A9（销毁 10%）；封盘前提前解押退 85% A9（销毁 15%），均按 A9 代币数量计算，不含网络 GRAM Gas 与市值波动。', 'The 24H lock window starts from 100 A9: First-6H lock refunds 95% in A9 if missed (5% burned), Standard refunds 90% (10% burned), and early exit before close refunds 85% (15% burned). All rates are in A9 token units, excluding GRAM gas and market price changes.'),
-      push: L('锁仓封盘后进入 12 小时冲价，期间禁进禁出；每 1 小时均价达到或超过目标价记 1 面旗，拿够 8/12 面即通关分奖。', 'After lock closes, entries and exits stop for the 12H push. Each hourly average at or above target earns one flag — reach 8 of 12 to pass and split the pool.'),
-      win: L('通关：退回全部 A9 本金，奖金 20% 秒提，其余 80% 在 14 天内逐秒解锁（单轮封顶本金 5×）。未通关：按 A9 数量自动退回（头矿退 95%、普通退 90%），锁仓期提前解押退 85%（销毁 15%）；以上均按 A9 数量计，不含网络 GRAM Gas 与 A9 市值波动。', 'If passed: 100% A9 principal back, 20% of rewards instantly and 80% vesting over 14 days (capped at 5× principal). If missed: A9 refunds by tier (95% First 6H, 90% Standard); early exit during lock refunds 85% (15% burned). All rates are in A9 units, excluding GRAM gas and A9 market price changes.'),
+      lock: L('锁仓 24H（最低 100 A9）：头矿 6H 未通关退 95%（烧 5%），普通时段退 90%（烧 10%），封盘前提前解押退 85%（烧 15%）；按 A9 计，不含 Gas 与币价波动。', '24H lock (min 100 A9): First 6H refunds 95% if missed (-5%), Standard 90% (-10%), early exit 85% (-15%). In A9 units, excl. gas & price changes.'),
+      push: L('封盘后 12H 冲价（禁进禁出）：每小时均价 ≥ 目标价记 1 旗，满 8/12 旗通关。', '12H push after close (no entry/exit): hourly avg ≥ target = 1 flag; 8/12 passes.'),
+      win: L('通关：全退本金，奖金 20% 秒提、80% 14 天逐秒解锁（封顶 5×）。未通关退 95%/90%，提前解押退 85%（按 A9 计，不含 Gas 与币价波动）。', 'Pass: 100% principal back; rewards 20% instant + 80% over 14D (5× cap). Miss refunds 95%/90%; early exit 85% (in A9, excl. gas & price).'),
     };
     const stepTitleText = {
       lock: L('锁仓 24 小时', '24H Lock'),

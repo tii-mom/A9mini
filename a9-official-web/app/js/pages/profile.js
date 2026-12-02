@@ -155,7 +155,7 @@ function renderProfileSwitchView({
           <span class="sw-row-icon is-red" aria-hidden="true">${icon('receipt', 16)}</span>
           <div class="sw-menu-left">
             <span class="sw-menu-title">${L('记录', 'Records')}</span>
-            <span class="sw-menu-sub">${L('冲关凭证、宝箱小票与收支账本', 'Quest passes, chest receipts & ledger')}</span>
+            <span class="sw-menu-sub">${L('凭证、小票与账本', 'Passes, receipts & ledger')}</span>
           </div>
           <div class="sw-menu-right">
             ${recordsBadge ? `<span class="sw-menu-amount is-muted" style="white-space:nowrap;">${escapeHtml(recordsBadge)}</span>` : ''}
@@ -166,7 +166,7 @@ function renderProfileSwitchView({
           <span class="sw-row-icon is-green" aria-hidden="true">${icon('book', 16)}</span>
           <div class="sw-menu-left">
             <span class="sw-menu-title">${L('规则与透明', 'Rules & Transparency')}</span>
-            <span class="sw-menu-sub">${L('规则说明、费用明细与合约地址', 'Rules, fees & contract addresses')}</span>
+            <span class="sw-menu-sub">${L('玩法、费用与合约', 'Rules, fees & contracts')}</span>
           </div>
           <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
         </a>
@@ -174,7 +174,7 @@ function renderProfileSwitchView({
           <span class="sw-row-icon is-muted" aria-hidden="true">${icon('settings', 16)}</span>
           <div class="sw-menu-left">
             <span class="sw-menu-title">${L('设置', 'Settings')}</span>
-            <span class="sw-menu-sub">${L('通知提醒、音效、震动与钱包管理', 'Alerts, audio, haptics & wallet')}</span>
+            <span class="sw-menu-sub">${L('提醒、音效与钱包', 'Alerts, sound & wallet')}</span>
           </div>
           <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
         </a>
@@ -389,8 +389,8 @@ export function renderProofDetail(root, navigate, certId) {
             </div>
             <div class="num-xs text-sec" style="line-height:1.5;">
               ${range && range.fromRound && range.toRound
-                ? L(`已扫描第 ${range.fromRound} 至第 ${range.toRound} 轮链上冲关凭证，点击任意凭证查看领奖与解锁详情。`, `Scanned Rounds ${range.fromRound}–${range.toRound} Quest Passes. Tap any pass to view claim & unlock details.`)
-                : L('连接 TON 钱包即可读取链上冲关凭证，点击直达我的奖励页查看详情。', 'Connect TON wallet to load on-chain Quest Passes and jump directly to My Rewards.')}
+                ? L(`已扫描第 ${range.fromRound}–${range.toRound} 轮凭证，点击查看领奖详情。`, `Scanned Rounds ${range.fromRound}–${range.toRound}. Tap any pass for details.`)
+                : L('连接 TON 钱包查看链上冲关凭证。', 'Connect TON wallet to view on-chain Quest Passes.')}
             </div>
           </section>
 
@@ -398,7 +398,7 @@ export function renderProofDetail(root, navigate, certId) {
             <section class="card empty-state">
               <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 34)}</span>
               <div style="font-weight:900;font-size:15px;margin-top:4px;">${L('请先连接钱包', 'Connect Wallet First')}</div>
-              <div class="num-xs text-sec" style="max-width:250px;">${L('连接非托管 TON 钱包后即可查看各轮冲关凭证与解锁状态。', 'Connect your non-custodial TON wallet to view Quest Passes.')}</div>
+              <div class="num-xs text-sec" style="max-width:250px;">${L('连接钱包查看各轮冲关凭证。', 'Connect wallet to view Quest Passes.')}</div>
               <button class="btn btn-primary btn-sm" id="btn-proof-live-connect" style="margin-top:10px;" type="button">${L('连接钱包', 'Connect Wallet')}</button>
             </section>
           ` : loading ? `
@@ -416,7 +416,7 @@ export function renderProofDetail(root, navigate, certId) {
             <section class="card empty-state">
               <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 34)}</span>
               <div style="font-weight:900;font-size:15px;margin-top:4px;">${L('暂无冲关凭证', 'No Quest Passes Yet')}</div>
-              <div class="num-xs text-sec" style="max-width:250px;">${L('完成任意一轮 A9 锁仓入场后，链上将自动铸造冲关凭证。', 'Lock A9 in any round to mint an on-chain Quest Pass.')}</div>
+              <div class="num-xs text-sec" style="max-width:250px;">${L('锁仓入场后自动生成链上凭证。', 'Lock A9 to mint an on-chain pass.')}</div>
               <a class="btn btn-primary btn-sm" style="margin-top:10px;" href="#/round">${icon('bolt', 14)} ${L('查看本轮冲关', 'View Current Round')}</a>
             </section>
           ` : `
@@ -496,7 +496,7 @@ export function renderProofDetail(root, navigate, certId) {
         <div class="card card-hero empty-state">
           <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 34)}</span>
           <div style="font-weight:900;font-size:16px;margin-top:4px;">${L('暂无冲关凭证', 'No Quest Pass Yet')}</div>
-          <div class="num-xs text-muted" style="max-width:250px;">${L('完成任意一轮 A9 锁仓入场后，将自动铸造链上 SBT 锁仓凭证。', 'Complete any round A9 lock entry to mint your on-chain SBT pass.')}</div>
+          <div class="num-xs text-muted" style="max-width:250px;">${L('锁仓入场后自动生成链上凭证。', 'Lock A9 to mint an on-chain pass.')}</div>
           <button class="btn btn-primary btn-sm" style="margin-top:10px;" data-nav="/challenge/confirm" type="button">${icon('bolt', 14)} ${L('立即入场获取凭证', 'Enter to Mint')}</button>
         </div>
         <button class="btn btn-secondary" data-nav="/profile" type="button">${icon('arrowLeft', 15)} ${L('返回我的', 'Back to Me')}</button>
@@ -1053,12 +1053,12 @@ export function renderRecordsPage(root, navigate, _param = null, query = {}) {
             <section class="card empty-state">
               <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 32)}</span>
               <div style="font-size:15px;font-weight:900;margin-top:4px;">${L('连接钱包查看冲关记录', 'Connect Wallet for Quest Records')}</div>
-              <p class="num-xs text-sec" style="margin:0;max-width:260px;">${L('连接非托管 TON 钱包后即可直接查看你的各轮锁仓票据与结算状态。', 'Connect your TON wallet to load your round tickets and settlement history.')}</p>
+              <p class="num-xs text-sec" style="margin:0;max-width:260px;">${L('连接钱包查看各轮票据与结算状态。', 'Connect wallet for tickets & settlement.')}</p>
               <button class="btn btn-primary btn-sm" id="btn-rec-live-connect" style="margin-top:10px;" type="button">${icon('wallet', 14)} ${L('连接钱包', 'Connect Wallet')}</button>
             </section>
           ` : loading ? `
             <div class="sw-menu-group">
-              <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('正在读取链上冲关票据…', 'Loading on-chain quest tickets…')}</span></div></div>
+              <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('读取票据中…', 'Loading tickets…')}</span></div></div>
             </div>
           ` : error ? `
             <div class="sw-menu-group">
@@ -1071,7 +1071,7 @@ export function renderRecordsPage(root, navigate, _param = null, query = {}) {
             <section class="card empty-state">
               <span class="nt-art-badge tone-red" aria-hidden="true">${renderNintendoGateIcon('ticket', 32)}</span>
               <div style="font-size:15px;font-weight:900;margin-top:4px;">${L('暂无冲关记录', 'No Quest Records Yet')}</div>
-              <p class="num-xs text-sec" style="margin:0;max-width:260px;">${L('参与任意一轮 A9 锁仓后，票据记录会直接展示在这里。', 'Lock A9 in any round and your tickets will appear directly here.')}</p>
+              <p class="num-xs text-sec" style="margin:0;max-width:260px;">${L('锁仓参赛后票据将显示在此。', 'Tickets appear here after locking A9.')}</p>
               <a class="btn btn-primary btn-sm" style="margin-top:10px;" href="#/round">${icon('bolt', 14)} ${L('前往冲关', 'Go to Quest')}</a>
             </section>
           ` : `
