@@ -426,6 +426,38 @@ async function withLiveBrowser(t, run) {
   }
 }
 
+test('P2-9 Live DOM: new wallet explicitly links raw Telegram initData and then saves notification preference', async (t) => {
+  await withLiveBrowser(t, async (page) => {
+    await page.evaluate(async () => {
+      window.Telegram = { WebApp: { initData: 'signed-initdata-fixture', initDataUnsafe: { user: { id: 999 } } } };
+      const previousFetch = window.fetch;
+      fixture.linked = false;
+      window.fetch = async (input, opts) => {
+        const path = new URL(input, location.href).pathname, body = opts?.body ? JSON.parse(opts.body) : null;
+        if (path === '/api/me/telegram') { fixture.calls.push(['link-telegram', body]); fixture.linked = true;
+          return Response.json({ ok: true, data: { linked: true, tgUserId: '123' } }); }
+        if (path === '/api/me/notifications') {
+          if (opts?.method === 'POST') fixture.calls.push(['save-notifications', body]);
+          return Response.json({ ok: true, data: { tgUserId: fixture.linked ? '123' : null, settlementPush: opts?.method === 'POST' ? body.settlementPush : false } });
+        }
+        return previousFetch(input, opts);
+      };
+      const { renderSettingsPage } = await import('/js/pages/system.js');
+      renderSettingsPage(document.querySelector('#app'));
+    });
+    await page.locator('#set-link-telegram').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#set-settlement-push-switch').getAttribute('aria-disabled'), 'true');
+    await page.locator('#set-link-telegram').click();
+    await page.waitForFunction(() => document.querySelector('#set-settlement-push-switch')?.getAttribute('aria-disabled') === 'false');
+    assert.equal(await page.locator('#set-tg-status').innerText(), '已核验');
+    await page.locator('#set-settlement-push-switch').press('Enter');
+    await page.waitForFunction(() => fixture.calls.some(([kind]) => kind === 'save-notifications'));
+    assert.deepEqual(await page.evaluate(() => fixture.calls), [
+      ['link-telegram', { initData: 'signed-initdata-fixture' }], ['save-notifications', { settlementPush: true }],
+    ]);
+  });
+});
+
 test('Live DOM · selected cards use the server query ID and no-card or closed gate never sends', async (t) => {
   await withLiveBrowser(t, async (page) => {
     await page.evaluate(async () => {

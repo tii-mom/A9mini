@@ -623,11 +623,11 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
         state.claimingTicketAddr = ticketAddr;
         paint();
         try {
-          await tonConnect.sendV15TicketClaim(ticketAddr);
+          const walletResult = await tonConnect.sendV15TicketClaim(ticketAddr);
           A9Haptic.success();
           A9Audio.confirm();
           showToast(L('已提交领取交易，正在核验链上到账…', 'Claim transaction submitted, awaiting finality…'));
-          const pendingTx = pendingTxManager.start({
+          const pendingTx = pendingTxManager.start({ txId: walletResult?.pendingTxId,
             kind: 'claim',
             title: `第 ${ticket.roundId ?? '—'} 轮奖励领取`,
             titleEn: `Round #${ticket.roundId ?? '—'} Reward Claim`,
@@ -701,8 +701,17 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
         state.claimingTicketAddr = ticketAddr;
         paint();
         try {
-          await tonConnect.sendV15TicketClaim(ticketAddr, BigInt(Date.now()), { instantDiscount: true });
+          const walletResult = await tonConnect.sendV15TicketClaim(ticketAddr, BigInt(Date.now()), { instantDiscount: true });
           A9Haptic.success();
+          const tx = pendingTxManager.start({ txId: walletResult?.pendingTxId,
+            kind: 'claim_instant', explorerAddress: ticketAddr, targetRoute: '/rewards' });
+          void pendingTxManager.pollUntilConfirmed({ txId: tx.id, checkFn: async () => {
+            const wallet = store.state.user.address;
+            if (!wallet) return false;
+            const next = await fetchUserPortfolio(wallet, { fresh: true });
+            return next?.tickets?.some((t) => t.ticketAddress === ticketAddr && t.forfeited === true)
+              ? { confirmed: true } : false;
+          }, onConfirmed: () => loadAll() });
           showToast(L('已提交 3 折急提交易，正在核验链上到账…', 'Instant Cashout submitted, awaiting finality…'));
           await loadAll();
         } catch (e) {
@@ -747,8 +756,17 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
         state.claimingTicketAddr = ticketAddr;
         paint();
         try {
-          await tonConnect.sendV17TicketEarlyExit(ticketAddr);
+          const walletResult = await tonConnect.sendV17TicketEarlyExit(ticketAddr);
           A9Haptic.success();
+          const tx = pendingTxManager.start({ txId: walletResult?.pendingTxId,
+            kind: 'early_exit', explorerAddress: ticketAddr, targetRoute: '/rewards' });
+          void pendingTxManager.pollUntilConfirmed({ txId: tx.id, checkFn: async () => {
+            const wallet = store.state.user.address;
+            if (!wallet) return false;
+            const next = await fetchUserPortfolio(wallet, { fresh: true });
+            return next?.tickets?.some((t) => t.ticketAddress === ticketAddr && t.exited === true)
+              ? { confirmed: true } : false;
+          }, onConfirmed: () => loadAll() });
           showToast(L('已提交提前解押交易，正在核验链上到账…', 'Early Exit submitted, awaiting finality…'));
           await loadAll();
         } catch (e) {

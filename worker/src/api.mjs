@@ -21,7 +21,7 @@ import {
 } from './chest-engine.mjs';
 import { GrowthError, renderOgCardPng, renderOgCardSvg, renderOgLandingHtml } from './growth-engine.mjs';
 import { SocialError, parseStartAppParam, createTelegramBotGroupVerifier } from './social-store.mjs';
-import { AuthError, MemoryIdentityStore, allowedProofDomains, createRequestAuth, expectedChainId, verifyTonProof } from './auth.mjs';
+import { AuthError, MemoryIdentityStore, allowedProofDomains, createRequestAuth, expectedChainId, verifyTonProof, verifyTelegramInitData } from './auth.mjs';
 import { V17RewardError } from './v17-rewards.mjs';
 import {
   QuestCardError,
@@ -48,6 +48,7 @@ import { handleAdminRoutes } from './routes/admin-routes.mjs';
 import { handleChestPresaleRoutes } from './routes/chest-presale-routes.mjs';
 import { handleSocialPredictionRoutes } from './routes/social-prediction-routes.mjs';
 import { handleQuestCardsRoutes } from './routes/quest-cards-routes.mjs';
+import { acquireDeliveryLease, releaseDeliveryLease } from './delivery-lease.mjs';
 
 function ok(data, status = 200) {
   return { status, body: { ok: true, data, ts: Date.now() } };
@@ -361,6 +362,75 @@ function resolveRequestedChestSku(skuId, amount) {
   return null;
 }
 
+export function createIdempotencyRunner(dbHandle = null) {
+  const memIdempotency = new Map();
+  return async function runWithIdempotency({ scope, userId, headers, payload, nowSec, run }) {
+    const rawKey = extractHeader(headers, 'x-idempotency-key');
+    if (!rawKey) return run();
+    if (rawKey.length > 128 || /[\r\n\0]/.test(rawKey)) {
+      return err('BAD_REQUEST', 'invalid X-Idempotency-Key header', 400);
+    }
+    const reqHash = await sha256HexStr(`${scope}:${userId}:${canonicalPayloadForHash(payload ?? null)}`);
+    const memKey = `${scope}\0${userId}\0${rawKey}`;
+    const owner = JSON.stringify({ claim: crypto.randomUUID() });
+    const replay = (row) => {
+      if (row.request_hash !== reqHash) return err('IDEMPOTENCY_CONFLICT', 'idempotency key already used with different payload', 409);
+      if (Number(row.status_code) === 0) return err('IN_PROGRESS', 'this request is still processing; retry with the same key', 409);
+      return { status: Number(row.status_code), body: JSON.parse(row.response_json) };
+    };
+    if (dbHandle) {
+      // Claim before any business side effect. Conditional completion/cleanup belongs only to this claim.
+      try {
+        await dbHandle.prepare('DELETE FROM api_idempotency_keys WHERE scope = ? AND user_id = ? AND idempotency_key = ? AND expires_at <= ?')
+          .bind(scope, userId, rawKey, nowSec).run();
+        const claim = await dbHandle.prepare(`INSERT OR IGNORE INTO api_idempotency_keys
+          (scope,user_id,idempotency_key,request_hash,status_code,response_json,created_at,expires_at)
+          VALUES(?,?,?,?,0,?,?,?)`).bind(scope, userId, rawKey, reqHash, owner, nowSec, nowSec + 86400).run();
+        if (Number(claim?.meta?.changes ?? claim?.changes ?? 0) !== 1) {
+          const row = await dbHandle.prepare('SELECT request_hash,status_code,response_json FROM api_idempotency_keys WHERE scope = ? AND user_id = ? AND idempotency_key = ?')
+            .bind(scope, userId, rawKey).first();
+          return row ? replay(row) : err('IN_PROGRESS', 'request state changed; retry with the same key', 409);
+        }
+      } catch (e) {
+        if (!/no such table:\s*(?:main\.)?api_idempotency_keys\b/i.test(String(e?.message || e))) throw e;
+        return err('IDEMPOTENCY_STORE_UNAVAILABLE', 'persistent idempotency store unavailable', 503);
+      }
+      let completed = false, businessSucceeded = false;
+      try {
+        const out = await run();
+        if (out?.status >= 200 && out.status < 300) {
+          businessSucceeded = true;
+          const saved = await dbHandle.prepare(`UPDATE api_idempotency_keys SET status_code = ?, response_json = ?
+            WHERE scope = ? AND user_id = ? AND idempotency_key = ? AND request_hash = ? AND status_code = 0 AND response_json = ?`)
+            .bind(out.status, JSON.stringify(out.body), scope, userId, rawKey, reqHash, owner).run();
+          completed = Number(saved?.meta?.changes ?? saved?.changes ?? 0) === 1;
+          if (!completed) return err('IN_PROGRESS', 'request ownership changed; retry with the same key', 409);
+        }
+        return out;
+      } finally {
+        if (!businessSucceeded) await dbHandle.prepare(`DELETE FROM api_idempotency_keys
+          WHERE scope = ? AND user_id = ? AND idempotency_key = ? AND request_hash = ? AND status_code = 0 AND response_json = ?`)
+          .bind(scope, userId, rawKey, reqHash, owner).run();
+      }
+    }
+    for (const [key, value] of memIdempotency) if (value.expires_at <= nowSec) memIdempotency.delete(key);
+    const cached = memIdempotency.get(memKey);
+    if (cached) return replay(cached);
+    if (memIdempotency.size >= 4000) return err('IN_PROGRESS', 'idempotency store busy; retry later', 503);
+    const claim = { request_hash: reqHash, status_code: 0, response_json: owner, expires_at: nowSec + 86400 };
+    memIdempotency.set(memKey, claim);
+    try {
+      const out = await run();
+      if (out?.status >= 200 && out.status < 300) {
+        Object.assign(claim, { status_code: out.status, response_json: JSON.stringify(out.body) });
+      }
+      return out;
+    } finally {
+      if (claim.status_code === 0 && memIdempotency.get(memKey) === claim) memIdempotency.delete(memKey);
+    }
+  };
+}
+
 export function createApiRouter({
   env = {},
   stateStore,
@@ -387,85 +457,24 @@ export function createApiRouter({
 }) {
   const dbHandle = identityStore?.db || questCardEngine?.db || chestEngine?.db || presaleEngine?.repo?.db || null;
   const memWebhookUpdates = new Set();
-  const memIdempotency = new Map();
 
   async function claimWebhookUpdateOnce(updateId, nowSec) {
     const id = Number(updateId);
     if (!Number.isSafeInteger(id) || id < 0) return { accepted: false, invalid: true };
-    if (dbHandle) {
-      try {
-        const res = await dbHandle
-          .prepare('INSERT OR IGNORE INTO telegram_webhook_updates (update_id, received_at) VALUES (?, ?)')
-          .bind(id, nowSec)
-          .run();
-        return { accepted: Number(res?.meta?.changes ?? res?.changes ?? 0) === 1, invalid: false };
-      } catch (e) {
-        if (!/no such table:\s*(?:main\.)?telegram_webhook_updates\b/i.test(String(e?.message || e))) throw e;
-      }
-    }
-    if (memWebhookUpdates.has(id)) return { accepted: false, invalid: false };
-    if (memWebhookUpdates.size > 5000) memWebhookUpdates.clear();
-    memWebhookUpdates.add(id);
-    return { accepted: true, invalid: false };
+    const done = async () => dbHandle
+      ? Boolean(await dbHandle.prepare('SELECT update_id FROM telegram_webhook_updates WHERE update_id=?').bind(id).first())
+      : memWebhookUpdates.has(id);
+    if (await done()) return { accepted: false };
+    const lease = await acquireDeliveryLease(dbHandle, `telegram:webhook:${id}`, nowSec);
+    if (!lease) return { accepted: false, inProgress: true };
+    if (await done()) { await releaseDeliveryLease(dbHandle, lease); return { accepted: false }; }
+    return { accepted: true, id, lease };
   }
 
-  async function runWithIdempotency({ scope, userId, headers, payload, nowSec, run }) {
-    const rawKey = extractHeader(headers, 'x-idempotency-key');
-    if (!rawKey) return run();
-    if (rawKey.length > 128 || /[\r\n\0]/.test(rawKey)) {
-      return err('BAD_REQUEST', 'invalid X-Idempotency-Key header', 400);
-    }
-    const reqHash = await sha256HexStr(`${scope}:${userId}:${canonicalPayloadForHash(payload ?? null)}`);
-    if (dbHandle) {
-      try {
-        const existing = await dbHandle
-          .prepare('SELECT request_hash, status_code, response_json, expires_at FROM api_idempotency_keys WHERE scope = ? AND user_id = ? AND idempotency_key = ? LIMIT 1')
-          .bind(scope, userId, rawKey)
-          .first();
-        if (existing && Number(existing.expires_at) > nowSec) {
-          if (existing.request_hash !== reqHash) {
-            return err('IDEMPOTENCY_CONFLICT', 'idempotency key already used with different payload', 409);
-          }
-          return { status: Number(existing.status_code || 200), body: JSON.parse(existing.response_json) };
-        }
-        const out = await run();
-        if (out && out.status >= 200 && out.status < 300) {
-          await dbHandle
-            .prepare(
-              `INSERT INTO api_idempotency_keys (scope, user_id, idempotency_key, request_hash, status_code, response_json, created_at, expires_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(scope, user_id, idempotency_key) DO UPDATE SET
-                 request_hash = excluded.request_hash,
-                 status_code = excluded.status_code,
-                 response_json = excluded.response_json,
-                 created_at = excluded.created_at,
-                 expires_at = excluded.expires_at`,
-            )
-            .bind(scope, userId, rawKey, reqHash, out.status, JSON.stringify(out.body), nowSec, nowSec + 86400)
-            .run();
-        }
-        return out;
-      } catch (e) {
-        if (!/no such table:\s*(?:main\.)?api_idempotency_keys\b/i.test(String(e?.message || e))) throw e;
-      }
-    }
-    const memKey = `${scope}\0${userId}\0${rawKey}`;
-    const cached = memIdempotency.get(memKey);
-    if (cached && cached.expiresAt > nowSec) {
-      if (cached.reqHash !== reqHash) {
-        return err('IDEMPOTENCY_CONFLICT', 'idempotency key already used with different payload', 409);
-      }
-      return { status: cached.status, body: JSON.parse(cached.json) };
-    }
-    const out = await run();
-    if (out && out.status >= 200 && out.status < 300) {
-      if (memIdempotency.size > 4000) memIdempotency.clear();
-      memIdempotency.set(memKey, { reqHash, status: out.status, json: JSON.stringify(out.body), expiresAt: nowSec + 86400 });
-    }
-    return out;
-  }
+  const runWithIdempotency = createIdempotencyRunner(dbHandle);
 
   const handleRequest = async function ({ method, pathname, query = {}, body = null, headers = {}, origin = '', nowSec = Math.floor(Date.now() / 1000) }) {
+    let webhookClaim = null, webhookCompleted = false;
     const auth = createRequestAuth({ env, headers, walletSessions, nowSec });
     async function walletAccount(claimedWallet = null) {
       const wallet = await auth.wallet(claimedWallet);
@@ -517,6 +526,14 @@ export function createApiRouter({
           // 公共 /api/health 永不按请求头提权暴露内部数据库报错或堆栈细节（运维诊断请走受审计的 /api/admin/health）
           const safeChecks = {
             ok: healthy,
+            ready: checks?.ready === true,
+            alive: true,
+            network: checks?.network || env.A9_NETWORK || null,
+            protocolVersion: checks?.protocolVersion || env.A9_PROTOCOL_VERSION || 'v17',
+            phase: checks?.phase || null,
+            chain: checks?.chain || null,
+            runner: checks?.runner || null,
+            reasons: checks?.reasons || [],
             db: checks?.db ? { bound: Boolean(checks.db.bound), ok: Boolean(checks.db.ok) } : undefined,
             cacheAgeSec: checks?.cacheAgeSec ?? null,
             runnerHeartbeats: Array.isArray(checks?.runnerHeartbeats)
@@ -525,19 +542,26 @@ export function createApiRouter({
                   role: r.role,
                   network: r.network,
                   lastSeenAt: r.lastSeenAt,
-                  meta: r.meta ? { status: String(r.meta.status || 'ok') } : null,
+                  meta: r.meta ? { status: String(r.meta.status || 'ok'), executeLive: r.meta.executeLive } : null,
                 }))
               : [],
           };
-          return ok(
+          const result = ok(
             {
               service: 'a9mini-v15-worker',
               status: healthy ? 'ok' : 'degraded',
               version: '17.3.0',
+              alive: true,
+              ready: checks?.ready === true,
               checks: safeChecks,
             },
             healthy ? 200 : 503,
           );
+          if (!healthy) {
+            result.body.ok = false;
+            result.body.error = { code: 'NOT_READY', message: 'service is alive but not ready' };
+          }
+          return result;
         }
         return ok({ service: 'a9mini-v15-worker', status: 'ok', version: '17.3.0' });
       }
@@ -629,6 +653,13 @@ export function createApiRouter({
           : { authenticated: false });
       }
 
+      if (method === 'POST' && pathname === '/api/me/telegram') {
+        const wallet = await auth.wallet();
+        const tg = await verifyTelegramInitData(body?.initData, env.A9_BOT_TOKEN, { nowSec });
+        const binding = await identityStore.linkTelegramRecipient(tg.telegramUserId, wallet.walletAddress, nowSec);
+        return ok({ linked: true, tgUserId: binding.telegramUserId, walletKey: wallet.walletKey });
+      }
+
       if (method === 'GET' && pathname === '/api/me/notifications') {
         const id = await auth.wallet();
         const telegramId = await identityStore.getTelegramUserIdByWallet(id.walletAddress);
@@ -673,17 +704,21 @@ export function createApiRouter({
             return err('BAD_REQUEST', 'invalid telegram webhook update_id', 400);
           }
           if (!dedup.accepted) {
+            if (dedup.inProgress) return err('IN_PROGRESS', 'Telegram update is still processing; retry later', 503);
             return ok({ handled: false, ignored: true, duplicate: true, updateId: Number(body.update_id) });
           }
+          webhookClaim = dedup;
         }
 
         const msg = body?.message || body?.edited_message || null;
         if (!msg?.text || msg?.chat?.id === undefined || msg?.chat?.id === null) {
+          webhookCompleted = true;
           return ok({ handled: false, ignored: true });
         }
 
         const cmdMatch = String(msg.text).trim().match(/^\/(start|status|market|team|profile|rules|help)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
         if (!cmdMatch) {
+          webhookCompleted = true;
           return ok({ handled: false, ignored: true });
         }
 
@@ -892,6 +927,9 @@ export function createApiRouter({
         const sendRes = replySender
           ? await replySender.sendBotReply({ chatId, text: replyText, photoUrl: welcomePhoto, buttonText, buttonUrl, replyToMessageId: command === 'start' ? null : replyToMessageId, inlineKeyboard })
           : { sent: false, reason: 'NO_BROADCASTER' };
+
+        if (!sendRes?.sent) return err('TELEGRAM_DELIVERY_FAILED', 'Telegram reply failed; retry this update', 503);
+        webhookCompleted = true;
 
         return ok({
           handled: true,
@@ -1225,6 +1263,17 @@ export function createApiRouter({
       }
       console.error('[a9-api] unhandled internal error:', e?.stack || e?.message || e);
       return err('INTERNAL_ERROR', 'internal server error', 500);
+    } finally {
+      if (webhookClaim) {
+        try {
+          if (webhookCompleted) {
+            if (dbHandle) await dbHandle.prepare(`INSERT OR IGNORE INTO telegram_webhook_updates(update_id,received_at)
+              SELECT ?,? WHERE EXISTS(SELECT 1 FROM runner_leases WHERE lease_key=? AND owner_id=?)`)
+              .bind(webhookClaim.id, nowSec, webhookClaim.lease.key, webhookClaim.lease.owner).run();
+            else memWebhookUpdates.add(webhookClaim.id);
+          }
+        } finally { await releaseDeliveryLease(dbHandle, webhookClaim.lease); }
+      }
     }
   };
   return async function auditedRequest(request) {

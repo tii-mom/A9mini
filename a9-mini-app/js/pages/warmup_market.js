@@ -1093,10 +1093,10 @@ export function renderInternalMarket(root, navigate, _param = null, query = {}) 
           });
           if (!ok) return;
 
-          await tonConnect.sendV15PresaleTx(order);
+          const walletResult = await tonConnect.sendV15PresaleTx(order);
           A9Haptic.success();
           showToast(L(`已提交购箱交易（订单 ${order.orderId}），正在等待链上确认与 A9 发放…`, `Order ${order.orderId} signed, waiting for on-chain confirmation…`));
-          const pendingTx = pendingTxManager.start({
+          const pendingTx = pendingTxManager.start({ txId: walletResult?.pendingTxId,
             kind: 'presale',
             title: `购买 ${sel?.zh || 'A9 宝箱'}`,
             titleEn: `Buy ${sel?.en || 'A9 Chest'}`,

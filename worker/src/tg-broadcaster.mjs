@@ -13,10 +13,15 @@
 
 import { formatUnits } from './money.mjs';
 import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU } from './chest-engine.mjs';
+import { acquireDeliveryLease, releaseDeliveryLease } from './delivery-lease.mjs';
 
 const TON_NANO = 1_000_000_000n;
 const A9_RAW = 1_000_000_000n;
 const DEFAULT_WHALE_MIN_GRAM = 50n;
+const PERSISTENT_DELIVERY_EXPIRY = 253_402_300_799;
+
+const deliveryRetryDelay = (error) => [400,403].includes(Number(error?.status)) ? 1800
+  : Math.min(600, Math.max(30, Number(error?.retryAfterSec) || 30));
 
 function sleep(ms) {
   if (!ms || ms <= 0) return Promise.resolve();
@@ -77,6 +82,7 @@ export function buildTeamDeepLink({ botHandle = 'A9_TonBot', teamId = null, capt
 export class MemoryBroadcastLog {
   constructor() {
     this.events = new Map();
+    this.pendingDeliveries = new Map();
   }
 
   async has(eventKey) {
@@ -97,6 +103,25 @@ export class MemoryBroadcastLog {
 
   async release(eventKey) {
     return this.events.delete(String(eventKey));
+  }
+
+  async enqueueDelivery(key, payload, nowSec) {
+    payload = { ...payload, queuedAt: nowSec };
+    if (!this.pendingDeliveries.has(key)) this.pendingDeliveries.set(key, { key, payload, createdAt: nowSec, status: 'PENDING' });
+    return this.pendingDeliveries.get(key).payload;
+  }
+  async listPendingDeliveries(nowSec, limit) {
+    for (const row of this.pendingDeliveries.values()) if (row.createdAt <= nowSec - 86400) {
+      row.status = 'DEAD_LETTER'; row.payload.deadLetteredAt ||= nowSec;
+    }
+    return [...this.pendingDeliveries.values()].filter((x) => x.status === 'PENDING' && (x.payload.nextAttemptAt || 0) <= nowSec)
+      .sort((a,b) => (a.payload.nextAttemptAt || 0) - (b.payload.nextAttemptAt || 0)).slice(0, limit);
+  }
+  async completeDelivery(key) { this.pendingDeliveries.delete(key); }
+  async failDelivery(key, error, nowSec) {
+    const row = this.pendingDeliveries.get(key);
+    if (row) Object.assign(row.payload, { nextAttemptAt: nowSec + deliveryRetryDelay(error),
+      attempts: Number(row.payload.attempts || 0) + 1, lastStatus: Number(error?.status || 0) });
   }
 }
 
@@ -136,6 +161,40 @@ export class D1BroadcastLog {
       .bind(String(eventKey))
       .run();
     return Number(res?.meta?.changes ?? res?.changes ?? 0) > 0;
+  }
+
+  async enqueueDelivery(key, payload, nowSec) {
+    payload = { ...payload, queuedAt: nowSec };
+    const json = JSON.stringify(payload);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(json));
+    const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    await this.db.prepare(`INSERT OR IGNORE INTO api_idempotency_keys
+      (scope,user_id,idempotency_key,request_hash,status_code,response_json,created_at,expires_at)
+      VALUES('tg_delivery',?,?,?,0,?,?,?)`)
+      .bind(payload.eventKey, key, hash, json, nowSec, PERSISTENT_DELIVERY_EXPIRY).run();
+    return JSON.parse((await this.db.prepare("SELECT response_json FROM api_idempotency_keys WHERE scope='tg_delivery' AND user_id=? AND idempotency_key=?")
+      .bind(payload.eventKey, key).first()).response_json);
+  }
+  async listPendingDeliveries(nowSec, limit) {
+    await this.db.prepare(`UPDATE api_idempotency_keys SET status_code=410,
+      response_json=json_set(response_json,'$.deadLetteredAt',?)
+      WHERE scope='tg_delivery' AND status_code=0 AND created_at <= ?`).bind(nowSec, nowSec - 86400).run();
+    const rows = await this.db.prepare(`SELECT idempotency_key,response_json FROM api_idempotency_keys
+      WHERE scope='tg_delivery' AND status_code=0 AND expires_at > ?
+        AND COALESCE(json_extract(response_json,'$.nextAttemptAt'),0) <= ?
+      ORDER BY COALESCE(json_extract(response_json,'$.nextAttemptAt'),0),created_at,idempotency_key LIMIT ?`)
+      .bind(nowSec, nowSec, limit).all();
+    return (rows.results || []).map((r) => ({ key: r.idempotency_key, payload: JSON.parse(r.response_json) }));
+  }
+  async completeDelivery(key) {
+    await this.db.prepare("UPDATE api_idempotency_keys SET status_code=200,expires_at=? WHERE scope='tg_delivery' AND idempotency_key=?")
+      .bind(Math.floor(Date.now() / 1000) + 86400, key).run();
+  }
+  async failDelivery(key, error, nowSec) {
+    await this.db.prepare(`UPDATE api_idempotency_keys SET response_json=json_set(response_json,
+      '$.nextAttemptAt',?,'$.attempts',COALESCE(json_extract(response_json,'$.attempts'),0)+1,'$.lastStatus',?)
+      WHERE scope='tg_delivery' AND idempotency_key=? AND status_code=0`)
+      .bind(nowSec + deliveryRetryDelay(error), Number(error?.status || 0), key).run();
   }
 }
 
@@ -208,6 +267,7 @@ export class TelegramBroadcaster {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000),
     });
     const json = await res.json().catch(() => null);
     if (!res.ok || !json?.ok) {
@@ -227,27 +287,70 @@ export class TelegramBroadcaster {
     if (!this._canSend()) return { skipped: true, reason: 'DISABLED', sentCount: 0 };
     if (!targets.length) return { skipped: true, reason: 'NO_TARGETS', sentCount: 0 };
 
-    const claimed = await this.dedupLog.tryClaim(eventKey, eventType, nowSec);
-    if (!claimed) return { skipped: true, reason: 'DUPLICATE', sentCount: 0 };
+    // Root receipts from older versions are also respected. New roots are completed only after every target.
+    if (await this.dedupLog.has(eventKey)) return { skipped: true, reason: 'DUPLICATE', sentCount: 0 };
 
-    let sentCount = 0;
+    let sentCount = 0, pendingTargets = 0;
     for (let i = 0; i < targets.length; i += 1) {
       const target = targets[i];
+      const targetKey = `delivery:${JSON.stringify([eventKey, String(target.chatId)])}`;
+      if (await this.dedupLog.has(targetKey)) continue;
       if (i > 0 && this.delayMs > 0) await sleep(this.delayMs);
       try {
         const msg = await buildPayload(target);
-        await this._sendTelegram({ chatId: target.chatId, ...msg });
-        sentCount += 1;
+        const payload = { eventKey, eventType, chatId: String(target.chatId), ...msg };
+        const queued = await this.dedupLog.enqueueDelivery(targetKey, payload, nowSec);
+        const result = await this._deliverQueued({ key: targetKey, payload: queued }, nowSec);
+        sentCount += result.sent ? 1 : 0;
+        pendingTargets += result.pending ? 1 : 0;
       } catch (e) {
+        pendingTargets++;
         this.logger?.error?.(`[tg-broadcaster] ${eventKey} -> ${target.chatId} failed:`, e?.message || e);
       }
     }
-    try {
-      await this.dedupLog.markSent(eventKey, sentCount);
-    } catch (e) {
-      this.logger?.error?.(`[tg-broadcaster] markSent(${eventKey}) failed:`, e?.message || e);
+    if (!pendingTargets) {
+      await this.dedupLog.tryClaim(eventKey, eventType, nowSec);
+      await this.dedupLog.markSent(eventKey, targets.length);
     }
-    return { skipped: false, eventKey, eventType, sentCount };
+    return { skipped: false, eventKey, eventType, sentCount, pendingTargets };
+  }
+
+  async _deliverQueued({ key, payload }, nowSec) {
+    if (payload.deadLetteredAt || (payload.queuedAt && payload.queuedAt <= nowSec - 86400)) return { pending: true };
+    if ((payload.nextAttemptAt || 0) > nowSec) return { pending: true };
+    const lease = await acquireDeliveryLease(this.dedupLog.db, key, nowSec);
+    if (!lease) return { pending: true };
+    try {
+      if (await this.dedupLog.has(key)) {
+        await this.dedupLog.completeDelivery(key);
+        return { sent: false };
+      }
+      await this._sendTelegram(payload);
+      await this.dedupLog.tryClaim(key, `${payload.eventType}_TARGET`, nowSec);
+      await this.dedupLog.markSent(key, 1);
+      await this.dedupLog.completeDelivery(key);
+      return { sent: true };
+    } catch (error) {
+      await this.dedupLog.failDelivery(key, error, nowSec);
+      throw error;
+    } finally { await releaseDeliveryLease(this.dedupLog.db, lease); }
+  }
+
+  async retryPendingDeliveries({ nowSec = Math.floor(Date.now() / 1000), limit = 10 } = {}) {
+    if (!this._canSend()) return { sentCount: 0, pendingTargets: 0 };
+    const pending = await this.dedupLog.listPendingDeliveries(nowSec, Math.min(50, Math.max(1, limit)));
+    let sentCount = 0, pendingTargets = 0;
+    for (const row of pending) {
+      try {
+        const result = await this._deliverQueued(row, nowSec);
+        sentCount += result.sent ? 1 : 0;
+        pendingTargets += result.pending ? 1 : 0;
+      } catch (error) {
+        pendingTargets++;
+        this.logger?.error?.(`[tg-broadcaster] retry ${row.key} failed:`, error?.message || error);
+      }
+    }
+    return { sentCount, pendingTargets };
   }
 
   async _collectGlobalTargets() {

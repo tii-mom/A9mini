@@ -444,6 +444,16 @@ export class MemoryIdentityStore {
     return (await this.bindVerifiedWallet(tg, walletAddress, nowSec)).binding;
   }
 
+  async linkTelegramRecipient(tg, walletAddress, nowSec) {
+    const id = String(tg), key = addressKey(walletAddress), cur = this.bindings.get(id);
+    if ((cur && (cur.walletKey !== key || cur.pendingWalletKey)) || (this._ownerOf(key) && this._ownerOf(key) !== id))
+      throw new AuthError('TELEGRAM_LINK_CONFLICT', 'Telegram or wallet already linked; account migration is not allowed here', 409);
+    if ([...this.bindings.values()].some((b) => b.pendingWalletKey === key && b.pendingEffectiveAt <= nowSec))
+      throw new AuthError('TELEGRAM_LINK_CONFLICT', 'wallet is reserved for an existing account migration', 409);
+    this._assertNoActiveOrUncertainRebind(id, 'link Telegram');
+    return (await this.bindVerifiedWallet(id, walletAddress, nowSec)).binding;
+  }
+
   /** 纯只读查询当前绑定的钱包地址（绝不触发换绑晋升或余额合并副作用，供他人/推荐人校验使用）。 */
   async getCurrentWalletAddress(tg) {
     const b = this.bindings.get(String(tg));
@@ -717,6 +727,20 @@ export class D1IdentityStore {
   /** Store-level helper (tests / ops tooling). The API only calls it after a verified ton_proof. */
   async bindWallet(tg, walletAddress, nowSec) {
     return (await this.bindVerifiedWallet(tg, walletAddress, nowSec)).binding;
+  }
+
+  async linkTelegramRecipient(tg, walletAddress, nowSec) {
+    const id = String(tg), key = addressKey(walletAddress);
+    this._assertNoActiveOrUncertainRebind(id, 'link Telegram');
+    // Immutable association: do not enter the legacy wallet rebind or balance migration path.
+    await this.db.prepare(`INSERT OR IGNORE INTO wallet_bindings(tg_user_id,wallet_address,wallet_key,bound_at,updated_at)
+      SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM wallet_bindings
+        WHERE pending_wallet_key = ? AND pending_effective_at <= ?)`)
+      .bind(id, walletAddress, key, nowSec, nowSec, key, nowSec).run();
+    const row = await this._row(id);
+    if (!row || row.walletKey !== key || row.pendingWalletKey)
+      throw new AuthError('TELEGRAM_LINK_CONFLICT', 'Telegram or wallet already linked; account migration is not allowed here', 409);
+    return viewBinding(row);
   }
 
   /** 纯只读查询当前绑定的钱包地址（不触发换绑晋升或余额合并副作用）。 */

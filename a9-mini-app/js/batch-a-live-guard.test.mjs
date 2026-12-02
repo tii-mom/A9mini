@@ -11,6 +11,63 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const JS_DIR = dirname(fileURLToPath(import.meta.url));
 const JS_URL = pathToFileURL(JS_DIR).href.replace(/\/+$/, '');
 
+test('P2-7: wallet prompt owns the global signing slot synchronously, hands off by ID and releases on cancellation or error', () => {
+  const result = runScenario({
+    href: 'https://app.a9.lat/?mode=live',
+    injectedConfig: { mode: 'live', network: 'testnet', liveFundsEnabled: true, allowedLiveActions: ['card_market'] },
+  }, `
+    const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+    const { pendingTxManager, renderPendingTxBannerHtml } = await import(JS_URL + '/tx-ux.js');
+    const { store } = await import(JS_URL + '/store.js');
+    const wallet = '0:' + '11'.repeat(32);
+    store.state.user.address = wallet;
+    tonConnect.assertWalletReadyForLiveTx = async () => true;
+    let resolveWallet, sends = 0;
+    tonConnect.ui = { wallet: { account: { address: wallet } }, sendTransaction: () => {
+      sends++; return new Promise((resolve) => { resolveWallet = resolve; });
+    } };
+    const first = tonConnect._sendDirectLiveTx({ messages: [] }, 'fixture', 'card_market');
+    await new Promise(setImmediate);
+    const signing = pendingTxManager.getActive();
+    let secondCode, overwriteCode;
+    try { await tonConnect._sendDirectLiveTx({ messages: [] }, 'fixture', 'card_market'); } catch (e) { secondCode = e.code; }
+    try { pendingTxManager.start({ kind: 'unrelated' }); } catch (e) { overwriteCode = e.code; }
+    pendingTxManager.setStatus('timeout'); pendingTxManager.clear();
+    const retained = pendingTxManager.getActive()?.id === signing.id && pendingTxManager.isLocked();
+    resolveWallet({ boc: 'fixture-boc' });
+    const receipt = await first;
+    const beforeHandoff = pendingTxManager.getActive().status;
+    const tracked = pendingTxManager.start({ txId: receipt.pendingTxId, kind: 'market', refId: 'listing-1' });
+    const sameId = tracked.id === signing.id;
+    pendingTxManager.setStatus('confirmed'); pendingTxManager.clear();
+    const errors = [];
+    class UserRejectsError extends Error {}
+    window.TON_CONNECT_UI = { UserRejectsError };
+    for (const failure of [new UserRejectsError('cancel'), new Error('wallet disconnected')]) {
+      tonConnect.ui.sendTransaction = async () => { throw failure; };
+      try { await tonConnect._sendDirectLiveTx({ messages: [] }, 'fixture', 'card_market'); }
+      catch (e) { errors.push([e.code, pendingTxManager.isLocked(), pendingTxManager.getActive()]); }
+    }
+    let forbiddenSends = 0, denied;
+    tonConnect.ui.sendTransaction = async () => { forbiddenSends++; };
+    try { await tonConnect._sendWalletTransaction({ messages: [] }, 'stake'); } catch (e) { denied = e.code; }
+    console.log(JSON.stringify({ sends, signing: signing.status, secondCode, overwriteCode, retained,
+      beforeHandoff, sameId, handoffStatus: tracked.status, errors,
+      forbiddenSends, denied, unlocked: !pendingTxManager.isLocked(),
+      banner: renderPendingTxBannerHtml(signing).includes('等待签名') }));
+  `);
+  assert.equal(result.sends, 1);
+  assert.equal(result.signing, 'signing');
+  assert.equal(result.secondCode, 'TX_IN_PROGRESS');
+  assert.equal(result.overwriteCode, 'TX_IN_PROGRESS');
+  assert.equal(result.retained, true);
+  assert.equal(result.beforeHandoff, 'confirming');
+  assert.equal(result.sameId, true); assert.equal(result.handoffStatus, 'confirming');
+  assert.deepEqual(result.errors, [['USER_REJECTED', false, null], ['WALLET_TX_FAILED', false, null]]);
+  assert.equal(result.banner, true);
+  assert.equal(result.forbiddenSends, 0); assert.equal(result.denied, 'LIVE_ACTION_DISABLED'); assert.equal(result.unlocked, true);
+});
+
 function runScenario(opts, scriptBody) {
   const bootstrap = `
 const opts = ${JSON.stringify(opts)};
@@ -2900,7 +2957,11 @@ test('M1: card_fuse, official_cap, card_market, stake, claim, and early_exit are
       amountA9Raw: '100000000000',
       roundId: 1,
     });
+    const { pendingTxManager } = await import(JS_URL + '/tx-ux.js');
+    // These are independent allowlist cases, so finish each fixture's tracking before the next send.
+    pendingTxManager.clear();
     const claimRes = await tonConnect.sendV15TicketClaim(${JSON.stringify(rc)});
+    pendingTxManager.clear();
     const earlyRes = await tonConnect.sendV17TicketEarlyExit(${JSON.stringify(rc)});
     console.log(JSON.stringify({
       actions: [stakeRes.action, claimRes.action, earlyRes.action],

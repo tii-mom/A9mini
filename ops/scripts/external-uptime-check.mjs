@@ -14,8 +14,14 @@ export async function checkUptime({
   maxMs = 4000,
   timeoutMs = 8000,
   fetchImpl = globalThis.fetch,
+  expectedNetwork = 'mainnet',
+  expectedProtocolVersion = 'v17',
+  expectedPhase = 'auto',
+  nowSec = Math.floor(Date.now() / 1000),
 } = {}) {
   const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!['mainnet','testnet'].includes(expectedNetwork) || expectedProtocolVersion !== 'v17'
+      || !['auto','readonly','funds'].includes(expectedPhase)) throw new Error('invalid expected network, protocolVersion or phase');
   if (!/^https?:\/\//i.test(cleanBase)) {
     throw new Error('baseUrl must start with http:// or https://');
   }
@@ -47,8 +53,37 @@ export async function checkUptime({
     probeEndpoint('/api/health'),
     probeEndpoint('/api/config'),
   ]);
+  const checks = health.data.checks;
+  if (health.data.alive !== true || health.data.ready !== true || checks?.ready !== true)
+    throw new Error('service is alive but not business-ready');
+  if (config.data.network !== expectedNetwork || checks.network !== expectedNetwork)
+    throw new Error('unexpected network');
+  if (config.data.protocolVersion !== expectedProtocolVersion || checks.protocolVersion !== expectedProtocolVersion)
+    throw new Error('unexpected protocolVersion');
+  if (!['readonly','funds'].includes(checks.phase) || (expectedPhase !== 'auto' && checks.phase !== expectedPhase))
+    throw new Error('unexpected readiness phase');
+  if (config.data.poolState?.dataAvailable !== true || checks.chain?.dataAvailable !== true)
+    throw new Error('chain data unavailable');
+  for (const syncedAt of [config.data.syncedAt, checks.chain.syncedAt]) {
+    const ageSec = (nowSec * 1000 - Number(syncedAt)) / 1000;
+    if (!(Number(syncedAt) > 0) || ageSec < -5 || ageSec > 60) throw new Error('chain data missing or stale');
+  }
+  const roundId = config.data.poolState.currentRoundId;
+  if (!Number.isSafeInteger(roundId) || roundId < 0 || checks.chain.state !== (roundId === 0 ? 'NO_ROUND' : 'AVAILABLE'))
+    throw new Error('invalid round readiness state');
+  if (checks.phase === 'funds' || checks.runner?.required) {
+    const maxAge = Math.min(180, Number(checks.runner?.maxAgeSec || 120));
+    if (checks.runner?.required !== true || checks.runner.status !== 'READY'
+        || !checks.runnerHeartbeats?.some((r) => r.role === 'payout_daemon' && r.network === expectedNetwork
+          && r.meta?.status === 'ok' && r.meta.executeLive !== false && Number(r.lastSeenAt) > 0 && nowSec >= Number(r.lastSeenAt)
+          && nowSec - Number(r.lastSeenAt) <= maxAge)) throw new Error('payout runner not ready');
+  } else if (checks.runner?.status !== 'NOT_REQUIRED' && checks.runner?.status !== 'READY') {
+    throw new Error('missing runner readiness state');
+  }
   return {
     ok: true,
+    ready: true,
+    phase: checks.phase,
     baseUrl: cleanBase,
     health: { status: health.status, latencyMs: health.latencyMs, version: health.data.version || null },
     config: {
@@ -65,6 +100,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   const args = process.argv.slice(2);
   let baseUrl = process.env.A9_UPTIME_URL || '';
   let maxMs = Number(process.env.A9_UPTIME_MAX_MS || 4000);
+  let expectedNetwork = process.env.A9_UPTIME_NETWORK || 'mainnet';
+  let expectedPhase = process.env.A9_UPTIME_PHASE || 'auto';
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === '--base-url' && args[i + 1]) {
       baseUrl = args[i + 1];
@@ -72,10 +109,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     } else if (args[i] === '--max-ms' && args[i + 1]) {
       maxMs = Number(args[i + 1]);
       i += 1;
+    } else if (args[i] === '--network' && args[i + 1]) {
+      expectedNetwork = args[++i];
+    } else if (args[i] === '--phase' && args[i + 1]) {
+      expectedPhase = args[++i];
     }
   }
   try {
-    const result = await checkUptime({ baseUrl, maxMs });
+    const result = await checkUptime({ baseUrl, maxMs, expectedNetwork, expectedPhase });
     console.log(JSON.stringify(result, null, 2));
   } catch (e) {
     console.error(JSON.stringify({ ok: false, error: e?.message || String(e) }));

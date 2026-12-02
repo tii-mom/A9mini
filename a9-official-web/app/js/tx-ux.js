@@ -274,7 +274,7 @@ export class PendingTxManager {
         ss.removeItem(SESSION_PENDING_TX_KEY);
         return null;
       }
-      if (degradeInFlight && (parsed.status === 'signed' || parsed.status === 'confirming')) {
+      if (degradeInFlight && ['signing', 'signed', 'confirming'].includes(parsed.status)) {
         parsed.status = 'timeout';
         parsed.detail = parsed.detail || '页面已重新加载，请前往 Tonviewer 核验该笔链上交易状态。';
         parsed.detailEn = parsed.detailEn || 'Page reloaded; please verify this transaction on Tonviewer.';
@@ -298,7 +298,7 @@ export class PendingTxManager {
 
   _emit() {
     const snap = this.getActive();
-    A9TMA.setClosingConfirmation(Boolean(snap && (snap.status === 'signed' || snap.status === 'confirming')));
+    A9TMA.setClosingConfirmation(Boolean(snap && ['signing', 'signed', 'confirming'].includes(snap.status)));
     for (const fn of this._listeners) {
       try { fn(snap); } catch (_) {}
     }
@@ -312,7 +312,7 @@ export class PendingTxManager {
 
   getActive() {
     if (!this._tx) this._tx = this._readFromSession();
-    if (this._tx && Date.now() - Number(this._tx.startedAt || 0) > PENDING_TX_MAX_AGE_MS) {
+    if (this._tx && this._tx.id !== this._signingId && Date.now() - Number(this._tx.startedAt || 0) > PENDING_TX_MAX_AGE_MS) {
       this._tx = null;
       this._writeToSession(null);
     }
@@ -320,16 +320,40 @@ export class PendingTxManager {
   }
 
   /**
-   * 任意在途链上交易（signed / confirming）存在时即全局锁定，防止不同类型交易互相覆盖并中断前序轮询。
+   * 任意签名或在途交易（signing / signed / confirming）存在时即全局锁定，防止跟踪记录互相覆盖。
    * 保留 kind 入参签名以兼容既有调用方。
    */
   isLocked(_kind = null) {
     const tx = this.getActive();
-    if (!tx) return false;
-    return tx.status === 'signed' || tx.status === 'confirming';
+    return Boolean(this._signingId || (tx && ['signing', 'signed', 'confirming'].includes(tx.status)));
+  }
+
+  _lockedError() {
+    return Object.assign(new Error(L('已有交易正在签名或确认，请先处理原交易', 'A transaction is signing or confirming. Finish it first.')), { code: 'TX_IN_PROGRESS' });
+  }
+
+  beginSigning({ kind = 'tx' } = {}) {
+    if (this.isLocked()) throw this._lockedError();
+    return this.start({ kind, signing: true }).id;
+  }
+
+  completeSigning(id) {
+    if (this._signingId !== id || this._tx?.id !== id) throw this._lockedError();
+    this._signingId = null;
+    this._handoffId = id;
+    this.setStatus('confirming');
+    return this.getActive();
+  }
+
+  releaseSigning(id) {
+    if (this._signingId !== id) return;
+    this._signingId = null;
+    if (this._tx?.id === id) this.clear();
   }
 
   start({
+    txId = null,
+    signing = false,
     kind = 'tx',
     title = '链上交易处理中',
     titleEn = 'Transaction Pending',
@@ -339,10 +363,13 @@ export class PendingTxManager {
     targetRoute = '',
     maxAttempts = 12,
   } = {}) {
+    const current = this.getActive();
+    const handoff = current && current.id === txId && this._handoffId === txId;
+    if (this.isLocked() && !handoff) throw this._lockedError();
     const now = Date.now();
     this._pollSeq += 1;
     this._tx = {
-      id: `${kind}_${now}_${this._pollSeq}`,
+      id: handoff ? current.id : `${kind}_${now}_${this._pollSeq}`,
       kind: String(kind),
       title: String(title),
       titleEn: String(titleEn),
@@ -350,14 +377,16 @@ export class PendingTxManager {
       explorerAddress: String(explorerAddress || ''),
       refId: String(refId || ''),
       targetRoute: String(targetRoute || ''),
-      status: 'signed',
+      status: signing ? 'signing' : handoff ? 'confirming' : 'signed',
       attempt: 0,
       maxAttempts: Math.max(1, Number(maxAttempts) || 12),
       detail: '',
       detailEn: '',
-      startedAt: now,
+      startedAt: handoff ? current.startedAt : now,
       updatedAt: now,
     };
+    if (signing) this._signingId = this._tx.id;
+    this._handoffId = null;
     this._writeToSession(this._tx);
     this._emit();
     return this.getActive();
@@ -366,6 +395,7 @@ export class PendingTxManager {
   setStatus(status, extra = {}) {
     const cur = this.getActive();
     if (!cur) return null;
+    if (this._signingId) return cur;
     const allowed = new Set(['signed', 'confirming', 'confirmed', 'timeout']);
     if (!allowed.has(status)) return cur;
     this._tx = {
@@ -380,6 +410,8 @@ export class PendingTxManager {
   }
 
   clear() {
+    if (this._signingId) return;
+    this._handoffId = null;
     this._pollSeq += 1;
     this._tx = null;
     this._writeToSession(null);
@@ -451,6 +483,12 @@ export const pendingTxManager = new PendingTxManager();
 export function renderPendingTxBannerHtml(tx, network = 'mainnet') {
   if (!tx) return '';
   const statusMap = {
+    signing: {
+      chipCls: 'chip-gold', chipZh: '等待签名', chipEn: 'SIGNING',
+      descZh: '请在钱包中核对并确认，本次签名结束前无法发起其他交易。',
+      descEn: 'Review the transaction in your wallet. Other transactions are locked until signing finishes.',
+      border: 'var(--gold-border)', ic: 'clock', icCls: 'text-gold',
+    },
     signed: {
       chipCls: 'chip-gold',
       chipZh: '已签名',

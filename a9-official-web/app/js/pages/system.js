@@ -13,7 +13,7 @@ import { L, LANGUAGES } from '../i18n.js';
 import { openChoiceSheet } from '../components.js';
 import { tonConnect } from '../tonconnect.js';
 import { renderCurrentRoute, getTheme, toggleTheme, applyHapticsPref, applyMotionPref } from '../app.js';
-import { PROTOCOL_SPECS, formatRoundA9, fetchNotificationPrefs, updateNotificationPrefs, getWalletSession } from '../data.js';
+import { PROTOCOL_SPECS, formatRoundA9, fetchNotificationPrefs, updateNotificationPrefs, linkTelegramNotifications, getWalletSession } from '../data.js';
 import { buildTonviewerUrl, shortAddress } from '../tx-ux.js';
 
 let liveNotifCache = { fetched: false, settlementPush: null, error: null, saving: false };
@@ -141,6 +141,7 @@ export function renderSettingsPage(root) {
             </div>
           </div>
         </div>
+        ${!isDemo && hasSession ? `<button type="button" class="btn btn-secondary" id="set-link-telegram" hidden>${L('关联 Telegram 通知身份', 'Link Telegram for notifications')}</button>` : ''}
         <p class="num-xs text-sec" style="margin:8px 4px 0;">${isDemo
           ? L('演示设置仅在本地生效。', 'Demo preferences apply locally.')
           : L('结算开关保存你的偏好。实际通知取决于服务是否开放。', 'The switch saves your preference. Delivery depends on service availability.')}</p>
@@ -231,10 +232,10 @@ export function renderSettingsPage(root) {
             <span class="sw-row-icon is-blue" aria-hidden="true">${icon('send', 16)}</span>
             <div class="sw-menu-left">
               <span class="sw-menu-title">${L('Telegram 身份核验', 'Telegram Identity')}</span>
-              <span class="sw-menu-sub">${escapeHtml(tgSubText)}</span>
+              <span class="sw-menu-sub" id="set-tg-sub">${escapeHtml(tgSubText)}</span>
             </div>
             <div class="sw-menu-right">
-              <span class="sw-menu-amount ${tgStatusCls}">${tgStatusText}</span>
+              <span class="sw-menu-amount ${tgStatusCls}" id="set-tg-status">${tgStatusText}</span>
               ${isDemo ? '<span class="sw-menu-arrow" aria-hidden="true">›</span>' : ''}
             </div>
           </${isDemo ? 'button' : 'div'}>
@@ -421,9 +422,24 @@ export function renderSettingsPage(root) {
   } else if (hasSession) {
     const settleSw = root.querySelector('#set-settlement-push-switch');
     const settleSub = root.querySelector('#set-settlement-push-sub');
+    const linkButton = root.querySelector('#set-link-telegram');
     const applyLiveUi = () => {
       if (seq !== settingsRenderSeq || root.isConnected === false || !settleSw || settleSw.isConnected === false) return;
       const curOn = Boolean(liveNotifCache.fetched && liveNotifCache.settlementPush === true);
+      const tgStatus = root.querySelector('#set-tg-status'), tgSub = root.querySelector('#set-tg-sub');
+      if (tgStatus) {
+        const verified = liveNotifCache.telegramLinked === true;
+        tgStatus.textContent = verified ? L('已核验', 'Verified') : L('待核验', 'Unverified');
+        tgStatus.classList.toggle('is-green', verified);
+        tgStatus.classList.toggle('is-amber', !verified);
+        if (tgSub) tgSub.textContent = verified
+          ? L('已通过 Telegram 安全身份核验', 'Verified via Telegram Mini App')
+          : L('Telegram 仅用于可选的私聊提醒', 'Telegram is optional for direct alerts');
+      }
+      if (linkButton) {
+        linkButton.hidden = liveNotifCache.telegramLinked !== false;
+        linkButton.disabled = Boolean(liveNotifCache.saving);
+      }
       if (settleSw.classList) {
         settleSw.classList.toggle('on', curOn);
         settleSw.classList.toggle('disabled', Boolean(liveNotifCache.saving));
@@ -466,6 +482,26 @@ export function renderSettingsPage(root) {
     if (!liveNotifCache.fetched && !liveNotifCache.saving) {
       syncLivePrefs();
     }
+
+    if (linkButton) linkButton.onclick = async () => {
+      if (liveNotifCache.saving || walletKey !== getWalletSession()?.walletKey) return;
+      const initData = A9TMA.getRawInitData();
+      if (!initData) { showToast(L('请在 Telegram 小程序内打开此页后关联', 'Open this page inside the Telegram Mini App to link')); return; }
+      liveNotifCache.saving = true;
+      applyLiveUi();
+      try {
+        await linkTelegramNotifications(initData);
+        if (walletKey !== getWalletSession()?.walletKey) return;
+        liveNotifCache = { fetched: false, settlementPush: null, telegramLinked: true, error: null, saving: false };
+        syncLivePrefs();
+        showToast(L('Telegram 身份已验证，可设置提醒并核验战队群', 'Telegram verified. You can set alerts and verify your Squad group.'));
+      } catch (error) {
+        if (walletKey !== getWalletSession()?.walletKey) return;
+        liveNotifCache.saving = false;
+        showToast(error?.message || L('关联失败，请重试', 'Link failed. Please retry.'));
+        applyLiveUi();
+      }
+    };
 
     if (settleSw) {
       const toggleLiveSettle = async () => {

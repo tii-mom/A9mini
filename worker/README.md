@@ -77,7 +77,27 @@ Cloudflare Worker / D1 提供 v17.3 轮次读取、`ton_proof` 钱包会话、�
 - 私人 Telegram 告警使用 `A9_ADMIN_ALERT_TG_ID` 与 `A9_BOT_TOKEN`。未配置目标 ID 时保持静默。Worker 每分钟巡检守护进程是否超过 3 分钟未刷新心跳、商城热钱包可用库存和探测状态、商城订单或发卡任务的 `NEEDS_REVIEW` 队列、活跃轮次是否达到 `stakeCloseAt + observationSeconds`。
 - 库存默认低水位为 `0.10 GRAM` 和 `2,500 A9`，可通过 `A9_HOT_WALLET_MIN_GRAM_NANO` 与 `A9_PRESALE_MIN_A9_RAW` 配置。D1 记录告警状态，同类异常每 30 分钟最多提醒一次，恢复时提醒一次。结算提醒按轮去重，由本地控制台人工发起结算。
 
-## 本地验证
+## 并发请求、签名与 Telegram 恢复
+
+- 通用 `X-Idempotency-Key` 在业务执行前通过 `INSERT OR IGNORE` 原子占用，绑定钱包、操作范围和请求内容。相同键、不同内容返回 `409 IDEMPOTENCY_CONFLICT`；相同内容尚在处理中返回 `409 IN_PROGRESS`，客户端应保留同一键稍后重试。完成响应缓存 24 小时。业务抛错或非 2xx 会清除本次占位；若业务已经成功而缓存响应写入失败，则保留占位防止重做，需核实实际业务结果后处理，不能盲目删除占位并重发。
+- 实盘签名在调用钱包前同步占用 `PendingTxManager` 的 `signing` 单槽。拒签、钱包错误或最终身份检查失败均按本次 ID 释放；成功直接转为 `confirming`。调用页面用回执 `pendingTxId` 接管同一条跟踪记录；其他交易或无匹配 ID 的 `start()` 无法覆盖。所有状态只存 `sessionStorage`，仍不把资金或凭证写入本地偏好存储。
+- `POST /api/me/telegram` 需当前钱包 HttpOnly 会话及受允许的 Origin，请求体仅需 `{initData}`。服务端用本部署 Bot Token 校验 Telegram 签名、有效期及用户 ID，再建立通知关联。小程序与官网共享设置页提供「关联 Telegram 通知身份」按钮，需在 Telegram 内打开；过期凭据需重新打开小程序。关联后可保存通知偏好，并为战队群管理员校验提供已验证 ID。接口不信任裸 Telegram ID，不改变钱包主账户，也不会触发旧账户换绑、历史资金迁移或覆盖其他钱包的关联。
+- Webhook 的 `telegram_webhook_updates` 只记录已成功处理的更新。处理中使用 `runner_leases` 的 120 秒租约；并发重投收到 503 `IN_PROGRESS`，处理异常或回复发送失败收到 5xx 并释放租约，允许 Telegram 重投。进程中断后租约到期可接管，已完成的更新仍返回 `duplicate:true`。
+- 多目标群播报按 `eventKey + chatId` 保存成功回执；失败目标进入 `api_idempotency_keys` 的独立 `tg_delivery` 范围（不是用户请求范围），存投递内容、尝试次数、HTTP 状态和下次尝试时间。Cron 独立于当前轮次及行情 RPC 补跑，每次最多 10 个，仍严格受播报开关控制。一般失败至少等待 30 秒，429 尊重 `retry_after`（最多 600 秒），400/403 等待 30 分钟；成功目标不会随失败目标一起重发。
+- 自动补发最多持续 24 小时。仍失败的目标变为 `status_code=410` 的持久死信，保留内容及失败记录，普通幂等过期清理不会删除它们；需运维核对收件群、权限及消息时效后另行处置。成功任务保留短期队列记录及长期目标回执。旧版只有总事件回执，无法从中可靠重建哪些群已收到，不自动重播这些旧事件。
+- 发送成功到回执落库之间若发生崩溃，或 Telegram 已接收但网络回包丢失，外部接口无法提供绝对的只投递一次保证；本次保证已记录成功的目标不会在普通重试中再次发送。生产需现有 0028 表完整，未增加表或列，不占用迁移 0031。
+
+## 存活与业务就绪探测
+
+`GET /api/health` 的 `alive` 表示进程可响应，`ready` 表示业务可用。Worker 核验配置网络、`v17` 协议、D1、最近 60 秒链上状态，并明确返回 `checks.phase`、`checks.chain` 和 `checks.runner`。RPC 异常、错误协议或资金阶段缺失有效同网心跳时返回 HTTP 503、`ok:false`。只有链上明确返回 `currentRoundId=0` 且数据新鲜才属于合法 `NO_ROUND`，数据缺失不算未开轮。
+
+资金入口全部关闭且没有待处理商城订单时为 `readonly`，Runner 可以为 `NOT_REQUIRED`；开启资金入口或仍有存量待处理订单时为 `funds`，要求生产心跳守卫开启且存在新鲜、同网、非 dry-run 的正常心跳。外部脚本同时核对 health/config，默认预期主网 v17；候选环境必须显式 `--network testnet`，可以用 `--phase readonly` 或 `--phase funds` 固定预期波次。例如：
+
+```bash
+node ops/scripts/external-uptime-check.mjs --base-url https://api.a9.lat --network mainnet --phase readonly
+```
+
+## 本地验证命令
 
 在仓库根目录执行。
 

@@ -622,8 +622,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         }
         return;
       }
-      await tonConnect.sendV15TicketClaim(ticket.ticketAddress, BigInt(Date.now()), { instantDiscount });
-      const tx = pendingTxManager.start({ kind: instantDiscount ? 'claim_instant' : 'claim',
+      const walletResult = await tonConnect.sendV15TicketClaim(ticket.ticketAddress, BigInt(Date.now()), { instantDiscount });
+      const tx = pendingTxManager.start({ txId: walletResult?.pendingTxId, kind: instantDiscount ? 'claim_instant' : 'claim',
         title: `第 ${ticket.roundId} 关 · ${action}`, titleEn: `Stage ${ticket.roundId} claim`,
         amountText: payout, explorerAddress: ticket.ticketAddress, targetRoute: '/rewards' });
       void pendingTxManager.pollUntilConfirmed({

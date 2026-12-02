@@ -94,6 +94,7 @@ export const ENDPOINTS = Object.freeze({
   },
   me: '/api/me',
   meNotifications: '/api/me/notifications',
+  meTelegram: '/api/me/telegram',
   tonProofPayload: '/api/auth/ton-proof/payload',
   tonProofVerify: '/api/auth/ton-proof/verify',
   authSession: '/api/auth/session',
@@ -1567,6 +1568,12 @@ export async function fetchNotificationPrefs() {
 }
 
 /** 更新 Telegram 私聊结算提醒开关（真实持久化到服务端） */
+export async function linkTelegramNotifications(initData) {
+  requireWalletSession();
+  if (config.isDemo || !initData) throw new Error(L('请在 Telegram 小程序内关联身份', 'Open the Telegram Mini App to link your identity'));
+  return request(ENDPOINTS.meTelegram, { method: 'POST', body: { initData } });
+}
+
 export async function updateNotificationPrefs({ settlementPush }) {
   if (config.isDemo) {
     return {

@@ -25,7 +25,7 @@ import {
   formatTonAddress,
 } from './v15-tx.js';
 import { fetchPresaleOrders, fetchMe, requestTonProofPayload, submitTonProof, logoutWalletSession, setWalletSession, getWalletSession } from './data.js';
-import { openTxRiskConfirmModal } from './tx-ux.js';
+import { openTxRiskConfirmModal, pendingTxManager } from './tx-ux.js';
 
 const proofFlowEnabled = () => !config.isDemo;
 /** 真实模式且生产配置已显式开启实盘资金总闸。 */
@@ -732,13 +732,15 @@ class A9TonConnect {
       ...(fromAddr ? { from: fromAddr } : {}),
     };
     try {
-      const res = await this.ui.sendTransaction(outboundTx);
+      const res = await this._sendWalletTransaction(outboundTx, kind);
       return {
         simulated: false,
         boc: res?.boc || null,
+        pendingTxId: res.pendingTxId,
         action: 'demo_v15_presale',
       };
     } catch (e) {
+      if (['TX_IN_PROGRESS', 'LIVE_ACTION_DISABLED'].includes(e?.code)) throw e;
       const msg = String(e?.message || e || '');
       const UserRejectsError = window.TON_CONNECT_UI?.UserRejectsError;
       const rejected = typeof UserRejectsError === 'function' && e instanceof UserRejectsError;
@@ -752,6 +754,26 @@ class A9TonConnect {
   _makeClientHintId() {
     const rand = Math.random().toString(16).slice(2, 10).padEnd(8, '0');
     return `client_${Date.now().toString(16)}_${rand}`;
+  }
+
+  async _sendWalletTransaction(tx, kind) {
+    // Synchronous claim before the first await: no second wallet prompt can enter this slot.
+    const id = pendingTxManager.beginSigning({ kind });
+    let signed = false;
+    try {
+      await this.assertWalletReadyForLiveTx();
+      if (!kind || !config.allowedLiveActions.includes(kind)) {
+        throw Object.assign(new Error(L('当前阶段未开放此签名', 'Signing this action is disabled')), { code: 'LIVE_ACTION_DISABLED' });
+      }
+      if ((tx.from && canonicalWalletKey(tx.from) !== canonicalWalletKey(store.state.user.address))
+          || (tx.network && tx.network !== this.getExpectedChainId())) throw invalidPaymentIntent();
+      const res = await this.ui.sendTransaction(tx);
+      pendingTxManager.completeSigning(id);
+      signed = true;
+      return { ...res, pendingTxId: id };
+    } finally {
+      if (!signed) pendingTxManager.releaseSigning(id);
+    }
   }
 
   /**
@@ -777,15 +799,17 @@ class A9TonConnect {
       ...(fromAddr ? { from: fromAddr } : {}),
     };
     try {
-      const res = await this.ui.sendTransaction(outboundTx);
+      const res = await this._sendWalletTransaction(outboundTx, liveActionKind);
       return {
         simulated: false,
         boc: res?.boc || null,
+        pendingTxId: res.pendingTxId,
         txHash: null,
         clientHintId: this._makeClientHintId(),
         action,
       };
     } catch (e) {
+      if (['TX_IN_PROGRESS', 'LIVE_ACTION_DISABLED'].includes(e?.code)) throw e;
       const msg = String(e?.message || e || '');
       const UserRejectsError = window.TON_CONNECT_UI?.UserRejectsError;
       const rejected = typeof UserRejectsError === 'function' && e instanceof UserRejectsError;

@@ -1,0 +1,232 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createApiRouter, createIdempotencyRunner } from '../src/api.mjs';
+import { D1IdentityStore, MemoryIdentityStore, signTelegramInitData } from '../src/auth.mjs';
+import { D1QuestCardEngine } from '../src/d1-quest-card-store.mjs';
+import { SocialStore } from '../src/social-store.mjs';
+import { TelegramBroadcaster, D1BroadcastLog, MemoryBroadcastLog } from '../src/tg-broadcaster.mjs';
+import { buildReadiness } from '../src/readiness.mjs';
+import { TonCenterClient } from '../src/toncenter.mjs';
+import worker from '../src/cf-worker.mjs';
+import { checkUptime } from '../../ops/scripts/external-uptime-check.mjs';
+import { createSqliteD1, FRESH_SCHEMA, TEST_BOT_TOKEN, TEST_APP_ORIGIN, makeV5R1Wallet, proveWalletSession } from './helpers/test-env.mjs';
+
+const NOW = 1700000000, TEAM = '0:' + '44'.repeat(32);
+const quiet = { error() {}, log() {} };
+const env = { A9_NETWORK: 'testnet', A9_PROTOCOL_VERSION: 'v17', A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN,
+  A9_BOT_TOKEN: TEST_BOT_TOKEN, A9_PILOT_MODE: 'public', A9_CARD_MARKET_ENABLED: '1', A9_TG_WEBHOOK_SECRET: 'fixture-secret' };
+const stateStore = { getTiming: () => ({}), getProtocolState: () => ({ currentRoundId: 0 }), listRounds: () => [] };
+const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+
+async function listingFixture() {
+  const db = createSqliteD1(FRESH_SCHEMA), identityStore = new D1IdentityStore({ db }), wallet = await makeV5R1Wallet();
+  const engine = new D1QuestCardEngine({ db, teamWalletAddress: TEAM });
+  const route = () => createApiRouter({ env, stateStore, identityStore, questCardEngine: engine });
+  const a = route(), b = route(), headers = await proveWalletSession(a, wallet, { nowSec: NOW });
+  const cards = [];
+  for (let i = 0; i < 2; i++) cards.push(await engine.mintCard({ userId: wallet.address, walletAddress: wallet.address, tier: 'T2' }, NOW));
+  const request = (router, card = cards[0]) => router({ method: 'POST', pathname: '/api/market/listings', nowSec: NOW + 1,
+    headers: { ...headers, 'x-idempotency-key': 'same-listing-key' }, body: { cardId: card.cardId, askA9Raw: '100000000000' } });
+  return { db, engine, a, b, cards, request };
+}
+
+test('P2-6: two D1 routers atomically claim one key before listing either card; same payload waits and different payload conflicts', async () => {
+  const f = await listingFixture(), entered = deferred(), resume = deferred();
+  const create = f.engine.createListing.bind(f.engine); let calls = 0;
+  f.engine.createListing = async (...args) => { calls++; entered.resolve(); await resume.promise; return create(...args); };
+  const first = f.request(f.a); await entered.promise;
+  try {
+    const conflict = await f.request(f.b, f.cards[1]);
+    assert.equal(conflict.status, 409); assert.equal(conflict.body.error.code, 'IDEMPOTENCY_CONFLICT');
+    const waiting = await f.request(f.b);
+    assert.equal(waiting.status, 409); assert.equal(waiting.body.error.code, 'IN_PROGRESS');
+    assert.equal(calls, 1);
+  } finally { resume.resolve(); }
+  const result = await first; assert.equal(result.status, 200);
+  assert.deepEqual((await f.request(f.b)).body, result.body);
+  assert.equal((await f.db.prepare('SELECT COUNT(*) n FROM quest_card_listings').first()).n, 1);
+});
+
+test('P2-6: thrown business failure releases the placeholder; a retry can execute and cache success', async () => {
+  const f = await listingFixture(), create = f.engine.createListing.bind(f.engine); let calls = 0;
+  f.engine.createListing = (...args) => { if (++calls === 1) throw new Error('fixture failure'); return create(...args); };
+  assert.equal((await f.request(f.a)).status, 500);
+  assert.equal((await f.db.prepare('SELECT COUNT(*) n FROM api_idempotency_keys WHERE status_code=0').first()).n, 0);
+  assert.equal((await f.request(f.b)).status, 200); assert.equal(calls, 2);
+});
+
+for (const kind of ['memory','sqlite']) {
+test(`P2-6 ${kind}: non-2xx releases its claim and successful response is replayed without executing again`, async () => {
+  const db = kind === 'sqlite' ? createSqliteD1(FRESH_SCHEMA) : null, run = createIdempotencyRunner(db); let calls = 0;
+  const args = { scope: 'fixture', userId: 'u', headers: { 'x-idempotency-key': 'retry-key' }, payload: { a: 1 }, nowSec: NOW,
+    run: async () => { calls++; return calls === 1 ? { status: 503, body: { ok: false } } : { status: 201, body: { ok: true, data: 'once' } }; } };
+  assert.equal((await run(args)).status, 503);
+  assert.equal((await run(args)).status, 201); assert.equal((await run(args)).status, 201); assert.equal(calls, 2);
+});
+}
+
+test('P2-6: response persistence failure keeps the successful business reserved rather than executing it twice', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA), prepare = db.prepare.bind(db); let calls = 0;
+  db.prepare = (sql) => { if (sql.startsWith('UPDATE api_idempotency_keys SET status_code')) throw new Error('database temporarily unavailable'); return prepare(sql); };
+  const run = createIdempotencyRunner(db), args = { scope: 'fixture', userId: 'u', headers: { 'x-idempotency-key': 'once-key' },
+    payload: {}, nowSec: NOW, run: async () => { calls++; return { status: 200, body: { ok: true } }; } };
+  await assert.rejects(run(args));
+  assert.equal((await run(args)).body.error.code, 'IN_PROGRESS'); assert.equal(calls, 1);
+});
+
+function readiness(overrides = {}) {
+  return buildReadiness({ env: { A9_NETWORK: 'mainnet', A9_PROTOCOL_VERSION: 'v17', A9_REQUIRE_RUNNER_HEARTBEAT: '1' },
+    ps: { dataAvailable: true, currentRoundId: 0, syncedAt: NOW * 1000 }, dbOk: true, dbBound: true, nowSec: NOW, ...overrides });
+}
+function uptimeFixture(checks = readiness(), heartbeats = []) {
+  return { health: { alive: true, ready: checks.ready, version: '17.3.0', checks: { ...checks, runnerHeartbeats: heartbeats } },
+    config: { network: checks.network, protocolVersion: checks.protocolVersion, syncedAt: NOW * 1000,
+      poolState: { dataAvailable: true, currentRoundId: checks.chain.state === 'NO_ROUND' ? 0 : 1 } } };
+}
+async function probe(fixture) {
+  return checkUptime({ baseUrl: 'https://fixture.invalid', nowSec: NOW,
+    fetchImpl: async (url) => Response.json({ ok: true, data: url.endsWith('/api/health') ? fixture.health : fixture.config }) });
+}
+test('P2-8: external probe rejects wrong protocol/network, empty or stale chain data and missing funds heartbeat; verified unopened round is valid', async () => {
+  assert.equal((await probe(uptimeFixture())).ok, true);
+  for (const mutate of [
+    (f) => { f.config.protocolVersion = 'wrong-version'; }, (f) => { f.config.network = 'testnet'; },
+    (f) => { f.config.poolState.dataAvailable = false; }, (f) => { f.config.syncedAt = null; },
+    (f) => { f.config.syncedAt -= 61000; }, (f) => { f.health.checks.chain.state = 'AVAILABLE'; },
+    (f) => { f.health.checks.phase = 'funds'; f.health.checks.runner.required = true; f.health.checks.runner.status = 'READY'; },
+  ]) { const f = uptimeFixture(); mutate(f); await assert.rejects(probe(f)); }
+  const funds = readiness({ env: { A9_NETWORK: 'mainnet', A9_PRESALE_OPEN: '1', A9_REQUIRE_RUNNER_HEARTBEAT: '1' } });
+  assert.equal(funds.ready, false); assert.ok(funds.reasons.includes('RUNNER_UNAVAILABLE'));
+  assert.equal(readiness({ chainError: true }).ready, false);
+  assert.equal(readiness({ env: { A9_NETWORK: 'mainnet', A9_PROTOCOL_VERSION: 'v16' } }).ready, false);
+  const fundsEnv = { A9_NETWORK: 'mainnet', A9_PRESALE_OPEN: '1', A9_REQUIRE_RUNNER_HEARTBEAT: '1' };
+  const heartbeat = { role: 'payout_daemon', network: 'mainnet', lastSeenAt: NOW - 5, meta: { status: 'ok', executeLive: true } };
+  const healthyFunds = readiness({ env: fundsEnv, heartbeats: [heartbeat] });
+  assert.equal((await probe(uptimeFixture(healthyFunds, [heartbeat]))).ok, true);
+  for (const bad of [{ ...heartbeat, network: 'testnet' }, { ...heartbeat, lastSeenAt: NOW - 999 },
+    { ...heartbeat, meta: { status: 'invalid' } }, { ...heartbeat, meta: { status: 'ok', executeLive: false } }]) {
+    assert.equal(readiness({ env: fundsEnv, heartbeats: [bad] }).ready, false);
+  }
+});
+
+test('P2-8: actual Worker reports alive but HTTP 503 and ok=false on unavailable chain or wrong protocol', async (t) => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  t.mock.method(TonCenterClient.prototype, 'fetchJettonMasterState', async () => ({ adminRenounced: true }));
+  t.mock.method(TonCenterClient.prototype, 'fetchProtocolState', async () => ({ currentRoundId: 0, poolRemainingRaw: '1', successCount: 0 }));
+  const args = { DB: db, A9_NETWORK: 'testnet', A9_PROTOCOL_VERSION: 'v17', A9_ROUND_CONTROLLER_ADDRESS: '0:' + 'ab'.repeat(32),
+    A9_JETTON_MASTER_ADDRESS: TEAM, A9_TEAM_WALLET_ADDRESS: TEAM, A9_PRESALE_HOT_WALLET_ADDRESS: TEAM,
+    A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_TON_PROOF_DOMAINS: 'app.a9.lat', A9_ALLOWED_ORIGINS: TEST_APP_ORIGIN,
+    TONCENTER_API_BASE: 'https://health-fixture.invalid/api/v2' };
+  const healthy = await worker.fetch(new Request('https://fixture.invalid/api/health'), args);
+  assert.equal(healthy.status, 200); assert.equal((await healthy.json()).data.checks.chain.state, 'NO_ROUND');
+  const wrong = await worker.fetch(new Request('https://fixture.invalid/api/health'), { ...args, A9_PROTOCOL_VERSION: 'v16' });
+  assert.equal(wrong.status, 503); assert.equal((await wrong.json()).ok, false);
+  t.mock.method(TonCenterClient.prototype, 'fetchProtocolState', async () => { throw new Error('RPC failed'); });
+  const bad = await worker.fetch(new Request('https://fixture.invalid/api/health'), { ...args, A9_ROUND_CONTROLLER_ADDRESS: TEAM });
+  const body = await bad.json(); assert.equal(bad.status, 503); assert.equal(body.ok, false); assert.equal(body.data.alive, true);
+});
+
+for (const kind of ['memory','sqlite']) {
+test(`P2-9 ${kind}: new wallet links only signed Telegram identity, then saves alerts and verifies captain admin membership`, async () => {
+  const identityStore = kind === 'sqlite' ? new D1IdentityStore({ db: createSqliteD1(FRESH_SCHEMA) }) : new MemoryIdentityStore();
+  const socialStore = new SocialStore(), wallet = await makeV5R1Wallet(); let verifiedId;
+  const route = createApiRouter({ env, stateStore, identityStore, socialStore, telegramGroupVerifier: async ({ telegramUserId }) => {
+    verifiedId = telegramUserId; return { botInGroup: true, operatorIsAdmin: true, chatId: '-100123', tgMemberCount: 100 };
+  } });
+  const headers = await proveWalletSession(route, wallet, { nowSec: NOW });
+  const link = (body, hdr = headers) => route({ method: 'POST', pathname: '/api/me/telegram', headers: hdr, body, nowSec: NOW });
+  assert.equal(await identityStore.getTelegramUserIdByWallet(wallet.address), null);
+  assert.notEqual((await link({ telegramUserId: '123' })).status, 200);
+  const initData = await signTelegramInitData({ auth_date: NOW, user: { id: 123, first_name: 'fixture' } }, TEST_BOT_TOKEN);
+  assert.notEqual((await link({ initData }, { origin: TEST_APP_ORIGIN })).status, 200);
+  assert.notEqual((await link({ initData: initData.replace('123','999') })).status, 200);
+  const expired = await signTelegramInitData({ auth_date: NOW - 90000, user: { id: 123 } }, TEST_BOT_TOKEN);
+  assert.notEqual((await link({ initData: expired })).status, 200);
+  assert.equal((await link({ initData, telegramUserId: '999' })).body.data.tgUserId, '123');
+  assert.equal((await link({ initData })).status, 200);
+  const pref = await route({ method: 'POST', pathname: '/api/me/notifications', headers, nowSec: NOW, body: { settlementPush: false } });
+  assert.equal(pref.status, 200); assert.equal(pref.body.data.settlementPush, false);
+  await socialStore.createOrBindTeamGroup({ teamId: 'T-fixture', captainWallet: wallet.address, tgGroupHandle: '@fixture_group' }, NOW);
+  const group = await route({ method: 'POST', pathname: '/api/team/verify-tg', headers, nowSec: NOW,
+    body: { teamId: 'T-fixture', captainWallet: wallet.address, telegramUserId: '999' } });
+  assert.equal(group.status, 200); assert.equal(verifiedId, '123');
+  const other = await makeV5R1Wallet(), otherHeaders = await proveWalletSession(route, other, { nowSec: NOW });
+  assert.equal((await link({ initData }, otherHeaders)).body.error.code, 'TELEGRAM_LINK_CONFLICT');
+  assert.equal(await identityStore.getTelegramUserIdByWallet(other.address), null);
+  assert.equal((await identityStore.getBinding('123', NOW, { promotePending: false })).walletKey, wallet.address);
+});
+
+test(`P2-10 ${kind}: webhook reply failure and handler exception release claims; same update can recover and then deduplicate`, async () => {
+  const identityStore = kind === 'sqlite' ? new D1IdentityStore({ db: createSqliteD1(FRESH_SCHEMA) }) : new MemoryIdentityStore();
+  let fail = true, calls = 0;
+  const broadcaster = new TelegramBroadcaster({ botToken: 'fixture', logger: quiet, fetchImpl: async () => {
+    calls++; return Response.json(fail ? { ok: false } : { ok: true, result: { message_id: 1 } }, { status: fail ? 503 : 200 });
+  } });
+  const reply = broadcaster.sendBotReply.bind(broadcaster);
+  broadcaster.sendBotReply = async (args) => {
+    if (fail === 'throw') { calls++; throw new Error('handler failed'); }
+    return reply(args);
+  };
+  const route = createApiRouter({ env, stateStore, identityStore, broadcaster });
+  const send = (id) => route({ method: 'POST', pathname: '/api/telegram/webhook', nowSec: NOW,
+    headers: { 'x-telegram-bot-api-secret-token': 'fixture-secret' },
+    body: { update_id: id, message: { text: '/help', chat: { id: 123 }, from: { id: 123 } } } });
+  assert.equal((await send(1)).status, 503); fail = false;
+  assert.equal((await send(1)).body.data.replied, true);
+  assert.equal((await send(1)).body.data.duplicate, true); assert.equal(calls, 2);
+  fail = 'throw'; assert.equal((await send(2)).status, 500); fail = false;
+  assert.equal((await send(2)).body.data.replied, true); assert.equal(calls, 4);
+});
+
+test(`P2-10 ${kind}: per-target outbox survives broadcaster restart and retries only failed chat after the original event ends`, async () => {
+  const db = kind === 'sqlite' ? createSqliteD1(FRESH_SCHEMA) : null;
+  const log = db ? new D1BroadcastLog({ db }) : new MemoryBroadcastLog(), counts = {}; let fail = true;
+  const make = () => new TelegramBroadcaster({ enabled: true, botToken: 'fixture', dedupLog: db ? new D1BroadcastLog({ db }) : log,
+    delayMs: 0, logger: quiet, fetchImpl: async (_url, init) => {
+      const id = JSON.parse(init.body).chat_id; counts[id] = (counts[id] || 0) + 1;
+      return Response.json(fail && id === '2' ? { ok: false } : { ok: true, result: { message_id: 1 } }, { status: fail && id === '2' ? 503 : 200 });
+    } });
+  const first = await make()._broadcastToTargets({ eventKey: 'round-open:1', eventType: 'ROUND_OPEN',
+    targets: [1,2,3].map((chatId) => ({ chatId })), buildPayload: async () => ({ text: 'fixture' }), nowSec: NOW });
+  assert.equal(first.sentCount, 2); assert.equal(first.pendingTargets, 1);
+  fail = false; assert.equal((await make().retryPendingDeliveries({ nowSec: NOW + 60 })).sentCount, 1);
+  assert.deepEqual(counts, { 1: 1, 2: 2, 3: 1 });
+  assert.equal((await make().retryPendingDeliveries({ nowSec: NOW + 120 })).sentCount, 0);
+});
+}
+
+test('P2-10: concurrent webhook delivery waits on its lease; an abandoned lease expires without swallowing the update', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA), entered = deferred(), resume = deferred(); let calls = 0;
+  const route = createApiRouter({ env, stateStore, identityStore: new D1IdentityStore({ db }), broadcaster: { sendBotReply: async () => {
+    calls++; entered.resolve(); await resume.promise; return { sent: true };
+  } } });
+  const request = (id, time = NOW) => route({ method: 'POST', pathname: '/api/telegram/webhook', nowSec: time,
+    headers: { 'x-telegram-bot-api-secret-token': 'fixture-secret' }, body: { update_id: id, message: { text: '/help', chat: { id: 123 } } } });
+  const first = request(5); await entered.promise;
+  try { assert.equal((await request(5)).status, 503); assert.equal(calls, 1); } finally { resume.resolve(); }
+  assert.equal((await first).status, 200);
+  await db.prepare('INSERT INTO runner_leases VALUES(?,?,?,?)').bind('telegram:webhook:6','dead-worker',NOW+120,NOW).run();
+  assert.equal((await request(6, NOW + 1)).status, 503);
+  assert.equal((await request(6, NOW + 121)).status, 200);
+});
+
+test('P2-10: Cron recovers an old failed target even without a current chain snapshot', async (t) => {
+  const db = createSqliteD1(FRESH_SCHEMA), log = new D1BroadcastLog({ db }), now = Math.floor(Date.now() / 1000);
+  const key = 'delivery:cron-fixture';
+  await log.enqueueDelivery(key, { eventKey: 'old-settlement:1', eventType: 'ROUND_SETTLE', chatId: '123', text: 'fixture' }, now);
+  let sends = 0;
+  t.mock.method(globalThis, 'fetch', async () => { sends++; return Response.json({ ok: true, result: { message_id: 1 } }); });
+  await worker.scheduled({}, { DB: db, A9_NETWORK: 'testnet', A9_BROADCAST_ENABLED: '1', A9_BOT_TOKEN: 'fixture' });
+  assert.equal(sends, 1); assert.equal(await log.has(key), true);
+  assert.equal((await log.listPendingDeliveries(now, 10)).length, 0);
+});
+
+test('P2-10: targets failing for a full day become durable dead letters rather than disappearing during expiry cleanup', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA), log = new D1BroadcastLog({ db });
+  await log.enqueueDelivery('delivery:dead-fixture', { eventKey: 'old:1', eventType: 'ROUND_OPEN', chatId: '1', text: 'fixture' }, NOW);
+  await log.failDelivery('delivery:dead-fixture', { status: 503 }, NOW);
+  assert.equal((await log.listPendingDeliveries(NOW + 86401, 10)).length, 0);
+  await db.prepare('DELETE FROM api_idempotency_keys WHERE expires_at <= ?').bind(NOW + 86401).run();
+  const row = await db.prepare("SELECT status_code,response_json FROM api_idempotency_keys WHERE scope='tg_delivery'").first();
+  assert.equal(row.status_code, 410); assert.equal(JSON.parse(row.response_json).lastStatus, 503);
+});

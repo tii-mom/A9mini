@@ -2,6 +2,7 @@ import { allowedBrowserOrigin, WalletSessions } from './wallet-sessions.mjs';
 // A9 Protocol v15 — Cloudflare Worker production/testnet entrypoint.
 // Automatically switches to D1 persistence when env.DB is bound; falls back to memory locally.
 import { createApiRouter } from './api.mjs';
+import { buildReadiness } from './readiness.mjs';
 import { TonCenterClient } from './toncenter.mjs';
 import { PromoHotWalletEngine } from './promo-hotwallet.mjs';
 import { PresaleHotWalletEngine, retryPaidChestCardJobs, retryPromoCardJobs } from './presale-hotwallet.mjs';
@@ -78,6 +79,7 @@ export function routeNeedsChainState(pathname, request = null, body = null, env 
     return /^\/status(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text);
   }
   return (
+    pathname === '/api/health' ||
     pathname === '/api/config' ||
     pathname === '/api/rounds' ||
     pathname.startsWith('/api/rounds/') ||
@@ -635,6 +637,7 @@ export default {
     // 无链上数据源时不伪造剩余奖池或轮次（P0-G）。
     let ps = { dataAvailable: false, currentRoundId: null, successCount: null, poolRemainingRaw: null, carryRaw: null, teamPoolRemainingRaw: null, teamCarryRaw: null };
     let rounds = [];
+    let chainError = false;
 
     if (tc && rcAddr && routeNeedsChainState(url.pathname, request, body, env)) {
       const cacheKey = `${env.TONCENTER_API_BASE || ''}:${rcAddr}`;
@@ -679,6 +682,7 @@ export default {
           }
           memChainCacheByTarget.set(cacheKey, { fetchedAt: nowSec, ps, rounds });
         } catch {
+          chainError = true;
           // 仅允许在最大容忍窗口（60s）内短时降级读缓存，超时后绝不拿陈旧快照冒充实时状态
           if (cached?.ps && (nowSec - cached.fetchedAt) <= CHAIN_CACHE_STALE_MAX_SEC) {
             ps = cached.ps;
@@ -852,8 +856,17 @@ export default {
         }
       }
       const runnerHeartbeats = dbOk && hasD1 ? await readRunnerHeartbeats() : [];
+      let pendingOrders = false;
+      if (dbOk && hasD1) {
+        try {
+          pendingOrders = Boolean(await env.DB.prepare(`SELECT 1 AS hit FROM presale_orders
+            WHERE status NOT IN ('COMPLETED','REFUNDED','EXPIRED','CANCELLED') LIMIT 1`).first());
+        } catch { dbOk = false; }
+      }
+      const readiness = buildReadiness({ env, ps, dbOk, dbBound: hasD1, heartbeats: runnerHeartbeats, pendingOrders, chainError, nowSec: checkNow });
       return {
-        ok: dbOk,
+        ok: readiness.ready,
+        ...readiness,
         db: { bound: hasD1, ok: dbOk, ...(dbError ? { error: dbError } : {}) },
         cacheAgeSec,
         runnerHeartbeats,
@@ -997,6 +1010,10 @@ export default {
     if (!candCheck.ok) {
       throw new Error(`Candidate scheduled job aborted: missing ${candCheck.missing.join(', ')}`);
     }
+    await buildBroadcaster(env, { hasD1: Boolean(env.DB), socialStore: null, identityStore: null })
+      .retryPendingDeliveries({ nowSec: Math.floor(Date.now() / 1000) }).catch((error) => {
+        console.error('[a9mini-worker] Telegram delivery retry failed:', error?.message || error);
+      });
     if (!env.TONCENTER_API_BASE || !env.A9_ROUND_CONTROLLER_ADDRESS) return;
     const tc = new TonCenterClient({
       apiBase: env.TONCENTER_API_BASE,

@@ -291,6 +291,7 @@ test('API 阶段 0/1 加固总测：幂等键、读写 admin 鉴权与审计、h
     predictionEngine: pred,
     auditLog: new AuditLog({ db }),
     healthChecker: async () => ({ ok: true, db: { bound: true, ok: true, error: 'secret-db-err' }, runnerHeartbeats: [] }),
+    broadcaster: { sendBotReply: async () => ({ sent: true }) },
   });
   const hdr = await proveWalletSession(route, wallet, { nowSec: 5000 });
 
@@ -619,8 +620,11 @@ test('阶段 4（Phase 4）运维脚本：d1-backup-drill 迁移一致性演练�
       ok: true,
       status: 200,
       async json() {
-        if (url.endsWith('/api/health')) return { ok: true, data: { status: 'ok', version: '17.3.0' } };
-        return { ok: true, data: { network: 'mainnet', protocolVersion: 'v17', poolState: { dataAvailable: true } } };
+        const syncedAt = Date.now();
+        if (url.endsWith('/api/health')) return { ok: true, data: { status: 'ok', version: '17.3.0', alive: true, ready: true,
+          checks: { ready: true, network: 'mainnet', protocolVersion: 'v17', phase: 'readonly',
+            chain: { dataAvailable: true, state: 'NO_ROUND', syncedAt }, runner: { required: false, status: 'NOT_REQUIRED' }, runnerHeartbeats: [] } } };
+        return { ok: true, data: { network: 'mainnet', protocolVersion: 'v17', syncedAt, poolState: { dataAvailable: true, currentRoundId: 0 } } };
       },
     }),
   });

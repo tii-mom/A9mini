@@ -220,11 +220,13 @@ export async function handleSocialPredictionRoutes(ctx) {
     const { identity, binding, walletAddress } = await walletAccount(body?.captainWallet || null);
     if (!pilotAllows(env, identity.accountId)) return pilotDenied();
     const verifier = telegramGroupVerifier || createTelegramBotGroupVerifier(env.A9_BOT_TOKEN);
+    const telegramId = await identityStore.getTelegramUserIdByWallet(walletAddress);
+    if (!telegramId) return err('TELEGRAM_NOT_LINKED', '请先在提醒设置中关联并验证 Telegram 身份', 409);
     const team = await socialStore.verifyTeamGroupBinding(
       {
         teamId: body?.teamId,
         captainWallet: walletAddress,
-        telegramUserId: await identityStore.getTelegramUserIdByWallet(walletAddress),
+        telegramUserId: telegramId,
         telegramVerifier: verifier,
       },
       nowSec,

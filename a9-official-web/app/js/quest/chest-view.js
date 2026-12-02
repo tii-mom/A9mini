@@ -1013,7 +1013,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
 
           confirmedUnsentOrders.delete(unsentKey);
           try {
-            await tonConnect.sendV15PresaleTx(order);
+            const walletResult = await tonConnect.sendV15PresaleTx(order);
           } catch (sendErr) {
             if (isExplicitWalletRejection(sendErr) && orderKey(order)) {
               confirmedUnsentOrders.set(unsentKey, { network: config.network, at: Date.now() });
@@ -1027,7 +1027,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           state.waitingOrderId = newOrderId;
           paint();
 
-          const tx = pendingTxManager.start({
+          const tx = pendingTxManager.start({ txId: walletResult?.pendingTxId,
             kind: 'presale',
             title: `${title} 支付与发币确认`,
             titleEn: `${title} Payout Confirming`,
@@ -1285,7 +1285,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             const latest = await refreshPayableOrder(fresh);
             if (!latest || !confirmedUnsentOrders.delete(unsentKey)) return;
             try {
-              await tonConnect.sendV15PresaleTx(latest);
+              const walletResult = await tonConnect.sendV15PresaleTx(latest);
             } catch (sendErr) {
               if (isExplicitWalletRejection(sendErr)) {
                 confirmedUnsentOrders.set(unsentKey, { network: config.network, at: Date.now() });
@@ -1297,7 +1297,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             trackedOrderIds.add(targetId);
             state.waitingOrderId = targetId;
             paint();
-            const tx = pendingTxManager.start({
+            const tx = pendingTxManager.start({ txId: walletResult?.pendingTxId,
               kind: 'presale',
               title: `${title} 继续支付确认`,
               titleEn: `${title} Payout Confirming`,

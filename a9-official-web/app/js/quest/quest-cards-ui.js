@@ -1946,7 +1946,7 @@ export function mountQuestCardMarketPanel(container, {
           expiresAt: preparation.expiresAt,
           userAddress: walletAddress(),
         });
-        pendingTxManager.start({
+        pendingTxManager.start({ txId: paid?.pendingTxId,
           kind: 'market',
           title: L('冲关卡购卡付款确认', 'Quest Card Purchase'),
           titleEn: 'Quest Card Purchase',
@@ -2429,7 +2429,7 @@ export function mountQuestCardFusionPanel(container, {
             note: L('该卡绑定账户。', 'This card is bound to your account.'),
           });
           if (!accepted) return;
-          await tonConnect.sendA9OfficialCapTransfer({
+          const walletResult = await tonConnect.sendA9OfficialCapTransfer({
             userJettonWallet: portfolio.jettonWallet,
             teamWallet: payment.recipient,
             amountA9Raw: payment.amountRaw,
@@ -2438,7 +2438,7 @@ export function mountQuestCardFusionPanel(container, {
             userAddress: wallet,
           });
           startedTrack = true;
-          pendingTxManager.start({
+          pendingTxManager.start({ txId: walletResult?.pendingTxId,
             kind: 'official_cap',
             title: L(`官方封顶购卡 · ${tier}`, `Official Cap Card · ${tier}`),
             titleEn: `Official Cap Card · ${tier}`,
@@ -2568,7 +2568,7 @@ export function mountQuestCardFusionPanel(container, {
               paymentIntent.tier !== from || paymentIntent.requiredCount !== inputCount || !['v2', 'v3'].includes(paymentIntent.recipeVersion)) {
             throw new Error(L('付款信息已更新，请核对原单', 'Payment terms changed. Review the existing order.'));
           }
-          await tonConnect.sendA9FusionFeeTransfer({
+          const walletResult = await tonConnect.sendA9FusionFeeTransfer({
             userJettonWallet,
             teamWallet: teamWalletAddr,
             fusionFeeA9Raw: feeRaw,
@@ -2577,7 +2577,7 @@ export function mountQuestCardFusionPanel(container, {
             userAddress: wallet,
           });
           startedFusionTx = true;
-          pendingTxManager.start({
+          pendingTxManager.start({ txId: walletResult?.pendingTxId,
             kind: 'fusion',
             title: L(`${from}→${to} 冲关卡合成确认`, `${from}->${to} Fusion`),
             titleEn: `${from}->${to} Fusion`,

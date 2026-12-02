@@ -1,6 +1,6 @@
 // AUTO-GENERATED — do not edit by hand.
 // Source: a9-mini-app/js/data.js (single source of truth for ENDPOINTS / PROTOCOL_SPECS)
-// Source sha256: 232a924cd969f0eec53be0ef24a15926ea901f6fa20ff2ec97c7b20a5a50cc7a
+// Source sha256: 636ccc33615063e1bbecf8ca5127da453e0a6c629aed6327ae10a2bb5753de4a
 // Regenerate: node scripts/sync-shared.mjs
 
 export const PROTOCOL_SPECS = Object.freeze({
@@ -84,6 +84,7 @@ export const ENDPOINTS = Object.freeze({
   },
   me: '/api/me',
   meNotifications: '/api/me/notifications',
+  meTelegram: '/api/me/telegram',
   tonProofPayload: '/api/auth/ton-proof/payload',
   tonProofVerify: '/api/auth/ton-proof/verify',
   authSession: '/api/auth/session',

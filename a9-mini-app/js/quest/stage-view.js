@@ -1199,7 +1199,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           }
           const signing = await prepareQuestCardStakeSigning(createdIntentId, wallet);
           signingStarted = true;
-          await tonConnect.sendV15StakeA9({
+          const walletResult = await tonConnect.sendV15StakeA9({
             userJettonWallet,
             roundController,
             userAddress: wallet,
@@ -1211,7 +1211,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           txSubmitted = true;
           A9Haptic.success();
           renderSubmittedOrderBox({ intentId: createdIntentId, amountA9Raw, wallet, roundId, verified: false });
-          const tx = pendingTxManager.start({
+          const tx = pendingTxManager.start({ txId: walletResult?.pendingTxId,
             kind: 'stake',
             title: `第 ${roundId ?? '—'} 关锁仓`,
             titleEn: `Stage ${roundId ?? '—'} Lock`,
@@ -1427,9 +1427,9 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             paint();
             return;
           }
-          await tonConnect.sendV17TicketEarlyExit(origTicketAddr);
+          const walletResult = await tonConnect.sendV17TicketEarlyExit(origTicketAddr);
           A9Haptic.success();
-          const tx = pendingTxManager.start({
+          const tx = pendingTxManager.start({ txId: walletResult?.pendingTxId,
             kind: 'early_exit',
             title: `第 ${ticket.roundId ?? '—'} 关提前解押`,
             titleEn: `Stage ${ticket.roundId ?? '—'} Early Exit`,

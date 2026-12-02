@@ -1893,9 +1893,12 @@ await test('W2-6: /api/user/:wallet scans historical tickets beyond 6 rounds, /a
 
   // 3) cf-worker /api/health returns live D1 probe & runnerHeartbeats
   const hRes = await cfWorker.fetch(new Request('https://api.a9.lat/api/health'), { DB: db, A9_NETWORK: 'testnet' });
-  assert.equal(hRes.status, 200);
+  assert.equal(hRes.status, 503);
   const hBody = await hRes.json();
-  assert.equal(hBody.data.status, 'ok');
+  assert.equal(hBody.ok, false);
+  assert.equal(hBody.data.alive, true);
+  assert.equal(hBody.data.ready, false);
+  assert.equal(hBody.data.status, 'degraded');
   assert.equal(hBody.data.checks.db.ok, true);
   assert.equal(hBody.data.checks.runnerHeartbeats.length, 1);
   assert.equal(hBody.data.checks.runnerHeartbeats[0].runnerId, 'd1');
