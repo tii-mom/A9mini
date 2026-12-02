@@ -6,7 +6,7 @@
 
 import { config } from './config.js';
 import { store } from './store.js';
-import { getEffectiveUserId, serverNowMs, formatRoundA9, formatQuestCardReward } from './data.js';
+import { serverNowMs, formatRoundA9, formatQuestCardReward } from './data.js';
 import { deriveRoundUiState, deriveRoundReportStatus } from './round-state.js';
 import { A9TMA, A9Haptic } from './tma.js';
 import { escapeHtml, formatNum, showToast, copyText, openModal, closeModal } from './components.js';
@@ -40,6 +40,7 @@ export function resolveWebShareOrigin(network, href) {
 }
 
 export function webShareOrigin() {
+  if (config.isDemo && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)) return window.location.origin;
   if (typeof document !== 'undefined' && document.documentElement?.dataset?.entry === 'official' && config.network === 'mainnet') return 'https://a9.lat';
   return resolveWebShareOrigin(config.network, window.location.href);
 }
@@ -91,17 +92,20 @@ export function buildTmaDeepLink(startParam) {
 }
 
 export function getShareRef() {
-  if (!config.isDemo) return store.state.user.referralCode || '';
-  const uid = getEffectiveUserId(store.state.user);
-  if (uid) return uid;
-  const short = (store.state.user.shortAddress || '').replace(/[^a-zA-Z0-9]/g, '');
-  return short || 'a9';
+  return store.state.user.referralCode || '';
 }
 
-export function buildWebInviteLink(ref = getShareRef()) {
+export function buildWebInviteLink(ref = getShareRef(), teamId = null) {
   if (!/^[A-Z0-9]{6}$/i.test(ref)) return '';
   const origin = webShareOrigin();
-  return origin ? `${origin}/?ref=${encodeURIComponent(ref.toUpperCase())}` : '';
+  if (!origin) return '';
+  const url = new URL('/', origin);
+  url.searchParams.set('ref', ref.toUpperCase());
+  if (TEAM_ID_PATTERN.test(teamId || '')) {
+    url.searchParams.set('from', 'squad');
+    url.searchParams.set('team', teamId);
+  }
+  return url.href;
 }
 
 /** Worker 动态 OG 短链：/c/:type/:id?ref=<uid> */

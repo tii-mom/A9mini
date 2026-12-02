@@ -2264,7 +2264,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           <div class="q-hero-count q-num" id="${ui.inFirst6h ? 'early-window-cd' : 'round-cd'}">${ui.inFirst6h ? fmtStageCountdown(ui.earlyCountdownMs) : escapeHtml(cdText)}</div>
           ${ui.inFirst6h ? `<div class="q-hero-sub">${L('距封盘', 'Lock closes in')} <span id="round-cd">${escapeHtml(cdText)}</span></div>` : ''}
           ${['stake', 'charge'].includes(ui.stage) ? '' : `<div class="q-hero-sub">${escapeHtml(ui.subtitle)}</div>`}
-          <div class="q-risk-line">${L('封顶风险一眼看清：前 6 小时入场最多亏 5%，之后最多亏 10%，绝不爆仓。', 'Risk at a glance: miss in the first 6 hours and lose up to 5%; later, up to 10%. No liquidation.')}</div>
+          <div class="q-risk-line">${L('未通关按 A9 本金自动止损：头矿退 95%，普通退 90%。锁仓期主动提前解押退 85%，扣 15% 销毁。', 'If the round misses, you get back 95% of A9 locked in the first 6 hours and 90% of A9 locked later. Early exit during locking returns 85% and burns 15%.')}</div>
           <details class="q-how-to"><summary>${L('玩法与风险说明', 'How it works and risks')}</summary>
           <div class="q-simple-flow" aria-label="${L('三步了解玩法', 'Three steps')}">
             <span>${L('1. 锁仓 24 小时', '1. Lock for 24 hours')}</span>
@@ -2293,17 +2293,18 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         <div class="q-stage-workspace">
           <aside class="q-stage-side">
             <section class="q-card q-stage-action-card" id="q-stage-action-card" aria-label="${L('我的参赛', 'My participation')}">
-              <h3>${L('我的参赛', 'My participation')}</h3>
+              <div class="q-stage-action-heading"><h3>${L('我的参赛', 'My participation')}</h3>
               ${(!isLive || store.state.user.walletVerified) && !local.cardsError && (local.cardsMine || !local.cardsLoading)
-                ? `<a href="#/records" class="qc-market-link q-stage-records-desktop" id="qc-stage-goto-records-desktop">${L('参赛记录', 'Stage records')} ›</a>`
-                : ''}
+                ? `<a href="#/records" class="q-stage-records-link" id="qc-stage-goto-records">${L('参赛记录', 'Stage records')} ›</a>`
+                : ''}</div>
               <p class="q-small q-muted">${L('冲关卡提供入场额度，参赛需自备等额 A9 和 GRAM。', 'Quest Cards provide entry quota. Bring matching A9 and GRAM.')}</p>
               ${(() => {
-                if ((isLive && !store.state.user.walletVerified) || local.cardsError || (!local.cardsMine && local.cardsLoading)) return '';
-                const slotUsage = computeRoundSlotUsage(local.cardsMine, roundId);
-                return ui.stage === 'stake' && slotUsage.usedSlots > 0
-                  ? `<div class="qc-stage-slot-links q-small q-muted q-stage-slots-desktop"><span>${L('每轮限一次 · 本轮已参与或待核验', 'Once per round · Entered or pending')}</span></div>`
-                  : '';
+                if (ui.stage !== 'stake' || (isLive && !store.state.user.walletVerified) || local.cardsError || !local.cardsMine) return '';
+                const { usedSlots, maxSlots, remainingSlots, participated } = computeRoundSlotUsage(local.cardsMine, roundId);
+                return `<div class="qc-stage-slot-links q-small q-muted q-stage-slots-desktop" id="qc-stage-slot-summary">
+                  <span>${L(`本轮卡槽：已用 ${usedSlots}/${maxSlots} · 剩余 ${remainingSlots}`, `Round slots: ${usedSlots}/${maxSlots} used · ${remainingSlots} left`)}</span>
+                  ${participated ? `<span>${L('每轮限一次 · 本轮已参与或待核验', 'Once per round · Entered or pending')}</span>` : ''}
+                </div>`;
               })()}
               ${heroCtaHtml}
             </section>
@@ -2335,14 +2336,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
               </div>
             `;
           }
-          if (!local.cardsMine && local.cardsLoading) return '';
-          const slotUsage = computeRoundSlotUsage(local.cardsMine, roundId);
-          return `
-            <div class="qc-stage-slot-links" id="qc-stage-slot-summary">
-              ${ui.stage === 'stake' && slotUsage.usedSlots > 0 ? `<span>${L('每轮限一次 · 本轮已参与或待核验', 'Once per round · Entered or pending')}</span>` : ''}
-              <a href="#/records" class="qc-market-link" id="qc-stage-goto-records">${L('参赛记录', 'Stage records')} ›</a>
-            </div>
-          `;
+          return '';
         })()}
 
 
@@ -2378,7 +2372,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     if (starterCardsBtn) starterCardsBtn.onclick = () => navigate('/market?tab=cards');
     const stageCardsRetry = root.querySelector('#qc-stage-cards-retry');
     if (stageCardsRetry) stageCardsRetry.onclick = () => void loadAuxData();
-    root.querySelectorAll('#qc-stage-goto-records, #qc-stage-goto-records-desktop').forEach((link) => {
+    root.querySelectorAll('#qc-stage-goto-records').forEach((link) => {
       link.onclick = (e) => { e.preventDefault(); navigate('/records'); };
     });
     if (pendingScrollSelector) {

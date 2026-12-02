@@ -117,22 +117,25 @@ export function showToast(message, type = 'success') {
 }
 
 function legacyCopy(str) {
+  const active = document.activeElement;
+  let ta;
   try {
-    const ta = document.createElement('textarea');
+    ta = document.createElement('textarea');
     ta.value = str;
     ta.setAttribute('readonly', '');
     ta.style.cssText = 'position:fixed;left:-9999px;opacity:0;';
     document.body.appendChild(ta);
     ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    return ok;
+    return document.execCommand('copy');
   } catch (_) {
     return false;
+  } finally {
+    ta?.remove();
+    active?.focus?.({ preventScroll: true });
   }
 }
 
-export function copyText(text, label) {
+export async function copyText(text, label, { onFailure } = {}) {
   A9Haptic.light();
   const str = String(text ?? '');
   const prefix = label || L('已复制', 'Copied');
@@ -140,18 +143,19 @@ export function copyText(text, label) {
   const toastMsg = oneLine.length > 36 || str.includes('\n')
     ? prefix
     : `${prefix}: ${oneLine}`;
-  if (navigator.clipboard?.writeText) {
-    navigator.clipboard.writeText(str).then(
-      () => showToast(toastMsg),
-      () => {
-        legacyCopy(str);
-        showToast(toastMsg);
-      }
-    );
-  } else {
-    legacyCopy(str);
-    showToast(toastMsg);
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(str);
+      return showToast(toastMsg);
+    }
+  } catch {
+    // Some embedded browsers deny clipboard access. Try the compatibility path.
   }
+  if (legacyCopy(str)) return showToast(toastMsg);
+  if (onFailure) return onFailure();
+
+  openModal(`<h3>${L('请手动复制', 'Copy manually')}</h3><p>${L('长按或选中下方内容复制。', 'Press and hold or select the text to copy.')}</p><p style="user-select:all;overflow-wrap:anywhere" tabindex="0">${escapeHtml(str)}</p><button type="button" class="q-btn q-btn-ghost" id="a9-copy-close">${L('关闭', 'Close')}</button>`);
+  document.getElementById('a9-copy-close')?.addEventListener('click', closeModal);
 }
 
 const MODAL_FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';

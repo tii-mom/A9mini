@@ -78,7 +78,7 @@ test('four poster scenes render full-size Canvas art with a locally drawn QR cod
 test('poster landing URLs require real scene identifiers and preserve ref/from/chest query values', () => {
   assert.equal(
     buildViralPosterUrl('assist', { ref: 'ab12cd', chestId: 'chest-123' }),
-    'https://app.a9.lat/?ref=AB12CD&from=assist&chest=chest-123',
+    'http://localhost/?ref=AB12CD&from=assist&chest=chest-123',
   );
   assert.equal(buildViralPosterUrl('round', { ref: 'AB12CD' }), '');
   assert.equal(buildViralPosterUrl('squad', { ref: 'AB12CD' }), '');
@@ -105,5 +105,6 @@ test('wallet guide and Vault controls use the approved beginner steps and explic
   assert.match(vault, /q-vault-cashout-compare/);
   assert.match(vault, /现在急提实拿/);
   assert.match(vault, /等满 14 天多拿/);
-  assert.match(vault, /领取已解锁（本金 \+ 实时解锁奖金）/);
+  assert.match(vault, /选择要领取的轮次/);
+  assert.match(vault, /领取第 /);
 });

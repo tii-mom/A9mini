@@ -1472,6 +1472,7 @@ if (config.apiOverrideRejected && config.apiOverrideError) {
 }
 
 const startParsed = A9TMA.parseStartParam();
+if (startParsed?.type === 'invalid-poster') showToast(L('海报目标无效，请向好友索取新链接。', 'Invalid poster destination. Ask your friend for a new link.'), 'amber');
 const rawRef = new URLSearchParams(window.location.search).get('ref') || '';
 const inviteCode = /^[A-Za-z0-9]{6}$/.test(rawRef) ? rawRef.toUpperCase() : null;
 if (inviteCode || startParsed?.ref) store.setReferrerId(inviteCode || startParsed.ref);

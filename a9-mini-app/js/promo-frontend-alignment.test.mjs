@@ -324,6 +324,8 @@ test('invalid live fusion recipes stop new fusion while earlier payments can sti
     const { store } = await import(JS_URL + '/store.js');
     const { renderUserGuide } = await import(JS_URL + '/pages/user-guide.js');
     const { resolveQuestCardFusionRecipes, mountQuestCardFusionPanel } = await import(JS_URL + '/quest/quest-cards-ui.js');
+    const { setWalletSession } = await import(JS_URL + '/data.js');
+    setWalletSession({ walletKey: '0:' + '11'.repeat(32), network: 'testnet' });
     const configs = [
       null, { toTier: 'T6', inputCount: 10, feeA9Raw: '5000000000' },
       { toTier: 'T2', inputCount: 1, feeA9Raw: '5000000000' },

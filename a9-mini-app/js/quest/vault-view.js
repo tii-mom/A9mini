@@ -870,7 +870,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
               <button class="q-btn q-btn-white is-blue q-btn-block" id="q-vault-connect" type="button">${qIcon('wallet', 18)} ${L('连接钱包查看金库', 'Connect Wallet')}</button>
             ` : `
               <button class="q-btn q-btn-white is-blue q-btn-block" id="q-vault-claim-hero" type="button" ${isReadOnlyLive || isBusyAny || claimableTickets.length === 0 ? 'disabled' : ''}>
-                ${qIcon('unlock', 18)} ${isReadOnlyLive ? L('只读 · 暂不可领', 'Read-Only') : isBusyAny ? L('核验中…', 'Verifying…') : L('领取已解锁（本金 + 实时解锁奖金）', 'Claim Unlocked (Principal + Vested Rewards)')}
+                ${qIcon('unlock', 18)} ${isReadOnlyLive ? L('只读 · 暂不可领', 'Read-Only') : isBusyAny ? L('核验中…', 'Verifying…') : claimableTickets.length > 1 ? L('选择要领取的轮次', 'Choose a round to claim') : L('领取当前可领金额', 'Claim available amount')}
               </button>
             `}
           </div>
@@ -976,7 +976,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                 : st === 'aborted'
                   ? L('可领取 100% 本金', 'Refund 100%')
                   : st === 'passed'
-                    ? L('领取已解锁（本金 + 实时解锁奖金）', 'Claim Unlocked (Principal + Vested Rewards)')
+                    ? escapeHtml(L(`领取第 ${t.roundId ?? '—'} 关`, `Claim Stage ${t.roundId ?? '—'}`))
                     : L('领取已解锁本金', 'Claim Unlocked Principal');
               const ledgerItems = acc.forfeited
                 ? [

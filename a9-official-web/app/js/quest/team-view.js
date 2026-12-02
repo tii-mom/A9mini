@@ -16,7 +16,6 @@ import { L } from '../i18n.js';
 import { tonConnect } from '../tonconnect.js';
 import {
   buildWebInviteLink,
-  buildStartAppLink,
   buildBotAddGroupUrl,
   getBotHandle,
   isBotHandleConfigured,
@@ -258,7 +257,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             : role === 'none' ? L('尚未加入战队', 'No squad yet') : L('A9 冲关小队', 'A9 Squad'));
     const refCode = getShareRef();
     const posterReady = Boolean(activeTeamId && /^[A-Z0-9]{6}$/i.test(String(refCode || '')));
-    const inviteLink = config.isDemo ? buildStartAppLink('invite', activeTeamId, refCode) : buildWebInviteLink(refCode);
+    const inviteLink = buildWebInviteLink(refCode, activeTeamId);
     const shareCopy = activeTeamId
       ? L(
           `加入我的 A9 战队（#${activeTeamId}），一起冲关。`,

@@ -261,7 +261,25 @@ export const A9TMA = {
     const telegramStart = new URLSearchParams(current.rawData || launchParams.rawData || '').get('start_param');
     const rawParam = String(tg?.initDataUnsafe?.start_param || urlParams.get('startapp')
       || current.start || launchParams.start || telegramStart || '').trim().slice(0, 128);
-    if (!rawParam) return null;
+    if (!rawParam) {
+      const ref = urlParams.get('ref') || '';
+      const scene = urlParams.get('from');
+      if (!scene || !/^[a-z0-9]{6}$/i.test(ref)) return null;
+      const team = urlParams.get('team') || '';
+      const chest = urlParams.get('chest') || '';
+      const round = urlParams.get('round') || '';
+      if (scene === 'squad' && /^(?:G|T|TM|TEAM)-[a-z0-9-]{1,32}$/i.test(team)) {
+        return { type: 'invite', teamId: team, ref, route: '/team?invite=' + encodeURIComponent(team) };
+      }
+      if (scene === 'assist' && /^[a-z0-9_-]{1,80}$/i.test(chest)) {
+        return { type: 'chest', chestId: chest, ref, route: '/internal/market' };
+      }
+      if (scene === 'round' && /^[1-9][0-9]{0,9}$/.test(round) && Number(round) <= 4294967295) {
+        return { type: 'round', roundId: round, ref, route: '/round?dl=round&round=' + round, scrollTarget: 'race' };
+      }
+      if (scene === 'chest') return { type: 'market', ref, route: '/market' };
+      return { type: 'invalid-poster', ref, route: '/round' };
+    }
     const sanitizeToken = (v, maxLen = 64) => String(v || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, maxLen);
 
     const safeRaw = sanitizeToken(rawParam, 64);

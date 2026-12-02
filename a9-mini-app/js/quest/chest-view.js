@@ -41,11 +41,12 @@ import {
   fmtRawGramOrDash,
   openQuestSheet,
 } from './quest-ui.js';
-import { fetchQuestCardSupplyTransparency } from '../data.js';
 import {
   mountQuestCardMarketPanel,
   mountQuestCardFusionPanel,
   openQuestCardSupplySheet,
+  resolveSupplyTransparencyState,
+  createSupplyTransparencyLoader,
 } from './quest-cards-ui.js';
 
 let chestViewSeq = 0;
@@ -627,13 +628,16 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     ordersError: null,
     ordersRefreshing: false,
     myChests: null,
-    supplyTransparency: null,
     buying: false,
     openingFree: false,
     waitingOrderId: activePendingPresale?.kind === 'presale' && initialWallet.connected ? (activePendingPresale.refId || activePendingPresale.id) : null,
     waitingOrder: null,
     waitingOrders: [],
   };
+
+  const supply = createSupplyTransparencyLoader(() => {
+    if (!cleanupIfInactive()) paint();
+  });
 
   const revealQueue = [];
   let theaterOpen = false;
@@ -1377,7 +1381,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
 
     const starterReward = formatQuestCardReward(starterChest?.rewardCards);
     const freeBannerHtml = starterChest ? `
-      <div class="q-row" style="margin-top:12px;padding:10px 12px;border-radius:14px;background:var(--q-surface-2);">
+      <div class="q-row" style="margin-top:12px;padding:10px 12px;border-radius:14px;background:var(--q-surface-2);color:var(--q-ink);">
         <span class="q-badge gold">${qIcon('chest', 16)}</span>
         <div class="q-grow">
           <b style="display:block;font-size:13px;">${escapeHtml(L(starterChest.labelZh || '免费任务宝箱', starterChest.labelEn || 'Free Task Chest'))}</b>
@@ -1547,14 +1551,32 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             : hasVariableA9Sku
               ? L('保底 + 纯区间随机加赠，合并一笔直发钱包（另付 0.06 GRAM 配送费）', 'Guaranteed base + random bonus delivered straight to wallet (+0.06 GRAM delivery)')
               : L('固定 A9 额度直发钱包 + 保底赠可交易冲关卡（另付 0.06 GRAM 配送费）', 'Fixed A9 delivered straight to wallet + guaranteed tradable Quest Cards (+0.06 GRAM delivery)')}</p>
-          <div class="qc-chest-supply" id="qc-chest-supply">
-            <span>${L('第 1 批 · 可交易额度 340,000,000 A9', 'Batch 1 · Tradable cap 340,000,000 A9')}</span>
-            <span>${state.supplyTransparency?.anchors?.length ? L('已上链存证', 'On-chain anchored') : L('待多签存证', 'Awaiting multisig anchor')}</span>
-            <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-chest-supply-open">${L('查看账本', 'View ledger')} ›</button>
-          </div>
           <span class="q-art">${chestArtSvg('gold', 78)}</span>
           ${freeBannerHtml}
         </section>
+
+        ${(() => {
+          const supplyResolved = resolveSupplyTransparencyState(supply.state);
+          return `
+        <section class="qc-chest-supply" id="qc-chest-supply" data-supply-state="${escapeHtml(supplyResolved.code)}" data-supply-demo="${supplyResolved.isDemo ? '1' : '0'}" aria-label="${L('冲关卡发行公示', 'Quest Card Issuance Notice')}">
+          <div class="qc-chest-supply-main">
+            <div class="qc-chest-supply-top">
+              <span class="qc-chest-supply-title">${L('冲关卡发行公示', 'Quest Card Issuance Notice')}</span>
+              <span class="qc-chest-supply-batch">${escapeHtml(supplyResolved.batchRangeLabel)}</span>
+              ${supplyResolved.isDemo ? `<span class="qc-demo-tag" id="qc-chest-supply-demo-tag">${L('演示数据', 'Demo')}</span>` : ''}
+            </div>
+            <div class="qc-chest-supply-cap">
+              <strong class="qc-chest-supply-amount q-num">${escapeHtml(supplyResolved.nominalCapA9Text)}</strong>
+              <span class="qc-chest-supply-cap-lbl">${L('可交易冲关卡直发名义上限', 'Tradable Quest Card issuance cap')}</span>
+            </div>
+            <div class="qc-chest-supply-status-row">
+              <span class="qc-chest-supply-status is-${escapeHtml(supplyResolved.tone)}" id="qc-chest-supply-status">${escapeHtml(supplyResolved.label)}</span>
+              ${supplyResolved.canRetry ? `<button type="button" class="qc-chest-supply-retry" id="qc-chest-supply-retry">${L('重试', 'Retry')}</button>` : ''}
+            </div>
+          </div>
+          <button type="button" class="qc-chest-supply-open" id="qc-chest-supply-open"><span>${L('查看账本', 'View ledger')}</span><span aria-hidden="true">›</span></button>
+        </section>`;
+        })()}
 
         ${fromStake ? (() => {
           const rid = finiteOrNull(store.state.round?.currentRound);
@@ -1715,8 +1737,10 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         switchSubTab(btn.dataset.chestTab);
       };
     });
+    const supplyRetryBtn = root.querySelector('#qc-chest-supply-retry');
+    if (supplyRetryBtn) supplyRetryBtn.onclick = () => void supply.load({ repaint: true });
     const supplyButton = root.querySelector('#qc-chest-supply-open');
-    if (supplyButton) supplyButton.onclick = () => openQuestCardSupplySheet(state.supplyTransparency);
+    if (supplyButton) supplyButton.onclick = () => openQuestCardSupplySheet(supply.state, { onRetry: () => supply.load({ repaint: true }) });
     if (subtabHost && activeSubTab === 'cards') {
       void mountQuestCardMarketPanel(subtabHost, {
         navigate,
@@ -1795,7 +1819,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     if (ordersRefreshBtn && isLive) {
       ordersRefreshBtn.onclick = () => {
         const snap = getWalletSnapshot();
-        if (snap.connected) void syncOrdersForWallet(snap.address, { fresh: true, reason: 'manual' });
+        if (snap.connected) return syncOrdersForWallet(snap.address, { fresh: true, reason: 'manual' });
       };
     }
 
@@ -1863,15 +1887,12 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
 
   const loadAux = async () => {
     const reqAuxSeq = ++auxSeq;
+    const supplyRequest = supply.load({ repaint: true });
     await resolveCatalog();
     if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
-    try {
-      state.supplyTransparency = await fetchQuestCardSupplyTransparency();
-      state.supplyTransparency.demo = Boolean(config.isDemo);
-    } catch {
-      state.supplyTransparency = null;
-    }
     paint();
+    await supplyRequest;
+    if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
     if (!autoSkuOpened && initialSkuId) {
       autoSkuOpened = true;
       const sku = state.skus.find((item) => item.skuId === initialSkuId)

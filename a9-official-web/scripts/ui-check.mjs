@@ -200,7 +200,8 @@ try {
               await assertSupplyStrip(page, '#qc-chest-supply', width);
               const supply = await page.locator('#qc-chest-supply').boundingBox();
               const art = await page.locator('#q-mall-head-card .q-art').boundingBox();
-              assert.ok(supply.x + supply.width <= art.x + 1 || supply.y + supply.height <= art.y + 1,
+              assert.ok(supply.x + supply.width <= art.x + 1 || art.x + art.width <= supply.x + 1
+                || supply.y + supply.height <= art.y + 1 || art.y + art.height <= supply.y + 1,
                 `chest supply strip overlaps chest art: ${JSON.stringify({ supply, art })}`);
             }
             if (route === 'market?tab=cards') await assertSupplyStrip(page, '#qc-supply-cap-bar', width);
@@ -210,7 +211,7 @@ try {
               await page.locator('.modal-sheet').waitFor({ state: 'visible' });
               await assertDialogLayout(page, width, height);
               const modalText = await page.locator('.modal-sheet').innerText();
-              assert.ok(modalText.includes('SHA-256') && modalText.includes('Merkle Root'));
+              assert.ok((modalText.includes('liveSnapshotDigest') || modalText.includes('SHA-256')) && modalText.includes('Merkle Root'));
               assert.ok(modalText.includes('340,000,000 A9'));
               assert.ok(await page.locator('.modal-sheet').evaluate(element => element.scrollWidth <= element.clientWidth + 1));
               await page.locator('#q-sheet-close').click();
@@ -240,9 +241,9 @@ try {
             assert.deepEqual(clipped, [], 'clipped control labels');
             if (route === 'round') {
               if (width < 960) {
-                assert.equal(await page.locator('#qc-stage-goto-records-desktop').isVisible(), false);
-                assert.equal(await page.locator('#quest-stage-view > #qc-stage-slot-summary #qc-stage-goto-records').isVisible(), true);
-                assert.equal(await page.locator('#q-stage-action-card > h3').count(), 1);
+                assert.equal(await page.locator('#qc-stage-goto-records-desktop').count(), 0);
+                assert.equal(await page.locator('#q-stage-action-card #qc-stage-goto-records').isVisible(), true);
+                assert.equal(await page.locator('#q-stage-action-card .q-stage-action-heading > h3').count(), 1);
                 if (height <= 700) assert.equal(await page.locator('#quest-stage-view > .q-hero .q-hero-count').evaluate(e => getComputedStyle(e).fontSize), '30px');
               }
               if (width < 640 && height <= 700) {
@@ -385,8 +386,8 @@ try {
           await ready(page);
           assert.equal(await page.locator('html').getAttribute('data-surface'), 'telegram');
           assert.equal(await page.locator('#web-nav-column').count(), 0);
-          assert.equal(await page.locator('#qc-stage-goto-records-desktop').isVisible(), false);
-          assert.equal(await page.locator('#quest-stage-view > #qc-stage-slot-summary #qc-stage-goto-records').isVisible(), true);
+          assert.equal(await page.locator('#qc-stage-goto-records-desktop').count(), 0);
+          assert.equal(await page.locator('#q-stage-action-card #qc-stage-goto-records').isVisible(), true);
           if (width === 320) assert.equal(await page.locator('#quest-stage-view > .q-hero .q-hero-count').evaluate(e => getComputedStyle(e).fontSize), '30px');
           const dock = await page.locator('#app-tabbar').boundingBox();
           assert.ok(dock.y >= height - 130 && dock.width <= 416);
@@ -404,18 +405,17 @@ try {
     const context = await contextFor({ demo: true });
     const page = await context.newPage();
     await ready(page);
-    await check('stage records switch position across desktop breakpoint and preserve back history', async () => {
-      assert.equal(await page.locator('#qc-stage-goto-records-desktop').isVisible(), true);
-      assert.equal(await page.locator('#qc-stage-goto-records').isVisible(), false);
+    await check('stage records stay visible across desktop breakpoint and preserve back history', async () => {
+      assert.equal(await page.locator('#qc-stage-goto-records-desktop').count(), 0);
+      assert.equal(await page.locator('#q-stage-action-card #qc-stage-goto-records').isVisible(), true);
       await page.setViewportSize({ width: 390, height: 844 });
-      await page.locator('#qc-stage-goto-records').waitFor({ state: 'visible' });
-      assert.equal(await page.locator('#qc-stage-goto-records-desktop').isVisible(), false);
+      await page.locator('#q-stage-action-card #qc-stage-goto-records').waitFor({ state: 'visible' });
       await page.setViewportSize({ width: 960, height: 900 });
-      await page.locator('#qc-stage-goto-records-desktop').click();
+      await page.locator('#q-stage-action-card #qc-stage-goto-records').click();
       await page.waitForURL('**/#/records');
       await page.goBack();
       await page.locator('#q-stage-action-card').waitFor();
-      assert.equal(await page.locator('#qc-stage-goto-records-desktop').isVisible(), true);
+      assert.equal(await page.locator('#q-stage-action-card #qc-stage-goto-records').isVisible(), true);
     });
     await context.close();
   }

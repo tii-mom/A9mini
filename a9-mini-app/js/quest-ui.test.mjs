@@ -3495,8 +3495,9 @@ test('P2-2, P1-5 & P2-4: hanging signing timeout/unlock, 10-to-1 gate copy, pend
   const marketHost = makeRoot();
   mountQuestCardMarketPanel(marketHost, {});
   await new Promise((r) => setTimeout(r, 40));
-  assert.match(marketHost.innerHTML, /可交易已发 \/ 剩余[\s\S]*?待同步 \/ 待同步/);
-  assert.match(marketHost.innerHTML, /新人绑定池（1,000,000）已发 \/ 剩余[\s\S]*?待同步 \/ 待同步/);
+  assert.match(marketHost.innerHTML, /可交易已发 \/ 剩余[\s\S]*?— \/ —/);
+  assert.match(marketHost.innerHTML, /新人绑定池（1,000,000）已发 \/ 剩余[\s\S]*?— \/ —/);
+  assert.match(marketHost.innerHTML, /账本待同步/);
   assert.doesNotMatch(marketHost.innerHTML, />0 \/ 0</, 'missing pools must NOT render misleading 0 / 0');
   marketHost.isConnected = false;
 
@@ -3510,7 +3511,7 @@ test('P2-2, P1-5 & P2-4: hanging signing timeout/unlock, 10-to-1 gate copy, pend
     anchors: [{ anchorKind: 'GENESIS_CAP_COMMITMENT', chainTxHash: sampleHash, anchoredAt: 1733100000 }],
   });
   assert.match(modalRoot.innerHTML, new RegExp('https://testnet\\.tonviewer\\.com/transaction/' + sampleHash));
-  assert.match(modalRoot.innerHTML, /创世上限承诺/);
+  assert.match(modalRoot.innerHTML, /首批上限存证/);
   assert.match(modalRoot.innerHTML, /UTC/);
   assert.doesNotMatch(modalRoot.innerHTML, /1733100000/);
 
@@ -3521,5 +3522,156 @@ test('P2-2, P1-5 & P2-4: hanging signing timeout/unlock, 10-to-1 gate copy, pend
     anchors: [{ anchorKind: 'SUPPLY_SNAPSHOT', chainTxHash: sampleHash, anchoredAt: 1733100000 }],
   });
   assert.match(modalRoot.innerHTML, new RegExp('https://tonviewer\\.com/transaction/' + sampleHash));
-  assert.match(modalRoot.innerHTML, /流通存证快照/);
+  assert.match(modalRoot.innerHTML, /流通快照存证/);
+});
+
+test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps, per-tier conservation with fusion/round consumption, and chest-view layout separation', async () => {
+  setupInteractiveDomStubs('live', false);
+  const { store } = await import('./store.js');
+  const { createSupplyTransparencyLoader, resolveSupplyTransparencyState, openQuestCardSupplySheet } = await import('./quest/quest-cards-ui.js');
+  const { renderInternalMarket } = await import('./quest/chest-view.js');
+  const { CHEST_MALL_CATALOG } = await import('../../worker/src/chest-engine.mjs');
+
+  store.update((s) => {
+    s.settings.language = 'zh-CN';
+    s.round.protocolConfig = { network: 'mainnet' };
+    s.round.chestMall = { openEnabled: false, skus: Object.values(CHEST_MALL_CATALOG), critTiers: [] };
+  });
+
+  const validHash = 'cd'.repeat(32);
+  const digestLive = '11'.repeat(32);
+  const merkleLive = '22'.repeat(32);
+  const digestSnap = '33'.repeat(32);
+  const merkleSnap = '44'.repeat(32);
+
+  // Sample with fusion outputs, fusion burns, round consumption, newbie bound T1, other bound, and unbound legacy
+  const samplePools = [
+    { poolKey: 'T1_TRADABLE', tier: 'T1', tradable: true, maxSupply: 300000, mintedCount: 120, remainingCount: 299880, fusionMintedCount: 0, burnedByFusionCount: 20, consumedInRoundCount: 10, activeCirculatingCount: 90, unboundLegacyActiveCount: 3 },
+    { poolKey: 'T2_TRADABLE', tier: 'T2', tradable: true, maxSupply: 50000, mintedCount: 30, remainingCount: 49970, fusionMintedCount: 2, burnedByFusionCount: 0, consumedInRoundCount: 5, activeCirculatingCount: 27, unboundLegacyActiveCount: 0 },
+    { poolKey: 'T3_TRADABLE', tier: 'T3', tradable: true, maxSupply: 10000, mintedCount: 10, remainingCount: 9990, fusionMintedCount: 0, burnedByFusionCount: 0, consumedInRoundCount: 2, activeCirculatingCount: 8, unboundLegacyActiveCount: 0 },
+    { poolKey: 'T4_TRADABLE', tier: 'T4', tradable: true, maxSupply: 800, mintedCount: 4, remainingCount: 796, fusionMintedCount: 0, burnedByFusionCount: 0, consumedInRoundCount: 1, activeCirculatingCount: 3, unboundLegacyActiveCount: 0 },
+    { poolKey: 'T5_TRADABLE', tier: 'T5', tradable: true, maxSupply: 80, mintedCount: 0, remainingCount: 80, fusionMintedCount: 0, burnedByFusionCount: 0, consumedInRoundCount: 0, activeCirculatingCount: 0, unboundLegacyActiveCount: 0 },
+    { poolKey: 'T1_NEWBIE_BOUND', tier: 'T1', tradable: false, maxSupply: 1000000, mintedCount: 500, remainingCount: 999500, fusionMintedCount: 0, burnedByFusionCount: 10, consumedInRoundCount: 40, activeCirculatingCount: 450, unboundLegacyActiveCount: 0 },
+  ];
+  const tradable5 = samplePools.filter((p) => p.tradable);
+  assert.equal(tradable5.reduce((s, p) => s + p.maxSupply, 0), 360880);
+  for (const p of samplePools) {
+    assert.equal(p.mintedCount + p.remainingCount, p.maxSupply);
+    assert.equal(p.mintedCount + p.fusionMintedCount - p.burnedByFusionCount - p.consumedInRoundCount, p.activeCirculatingCount);
+  }
+
+  const basePayload = {
+    batch: { batchId: 'batch_1', startRound: 1, endRound: 10, tradableOriginalNominalCapA9: '340000000' },
+    pools: samplePools,
+    conservation: {
+      tradableMaxSupplyCards: 360880,
+      tradableOriginalMintedCards: 164,
+      tradableRemainingCards: 360716,
+      tradableActiveCirculatingCards: 128,
+      newbieBoundMaxSupplyCards: 1000000,
+      newbieBoundMintedCards: 500,
+      newbieBoundRemainingCards: 999500,
+      batchActiveCirculatingCards: 578,
+      otherBoundActiveCirculatingCards: 1,
+      otherBoundFusionMintedCards: 1,
+      unboundLegacyActiveCards: 3,
+      activeCirculatingCards: 579,
+      totalBurnedByFusionCards: 30,
+      totalConsumedInRoundCards: 58,
+    },
+    otherBound: { activeCirculatingCount: 1, fusionMintedCount: 1 },
+    liveSnapshotDigest: digestLive,
+    currentMerkleRoot: merkleLive,
+    anchors: [],
+  };
+
+  // Verify all 7 states
+  assert.equal(resolveSupplyTransparencyState({ loading: true, error: null, data: null }).label, '正在读取账本');
+  const errState = resolveSupplyTransparencyState({ loading: false, error: new Error('timeout'), data: null });
+  assert.equal(errState.label, '账本读取失败');
+  assert.equal(errState.canRetry, true);
+  assert.equal(resolveSupplyTransparencyState({ loading: false, error: null, data: { migrationRequired: true } }).label, '账本待同步');
+  assert.equal(resolveSupplyTransparencyState({ loading: false, error: null, data: basePayload }).label, '待多签存证');
+  assert.equal(resolveSupplyTransparencyState({
+    loading: false, error: null,
+    data: { ...basePayload, anchors: [{ anchorKind: 'SUPPLY_SNAPSHOT', roundId: 3, snapshotSeq: 12, chainTxHash: validHash, payloadSha256: digestSnap, merkleRoot: merkleSnap, anchoredAt: 1764000000 }] },
+  }).label, '已有流通快照');
+  assert.equal(resolveSupplyTransparencyState({
+    loading: false, error: null,
+    data: { ...basePayload, anchors: [{ anchorKind: 'GENESIS_CAP_COMMITMENT', chainTxHash: validHash, payloadSha256: digestSnap, anchoredAt: 1764000000 }] },
+  }).label, '首批上限已存证');
+  assert.equal(resolveSupplyTransparencyState({ loading: false, error: null, data: { ...basePayload, demo: true } }).isDemo, true);
+
+  const invalidSnapshot = { anchorKind: 'SUPPLY_SNAPSHOT', snapshotSeq: 13, chainTxHash: 'invalid' };
+  const validSnapshot = { anchorKind: 'SUPPLY_SNAPSHOT', snapshotSeq: 12, chainTxHash: validHash };
+  assert.equal(resolveSupplyTransparencyState({ ...basePayload, anchors: [invalidSnapshot] }).code, 'awaiting_anchor');
+  const mixed = resolveSupplyTransparencyState({ ...basePayload, anchors: [invalidSnapshot, validSnapshot] });
+  assert.equal(mixed.latestSnapshotAnchor, validSnapshot);
+
+  let finishRead;
+  let paints = 0;
+  let supplyRequests = 0;
+  globalThis.fetch = async () => {
+    supplyRequests += 1;
+    return new Promise((resolve) => { finishRead = resolve; });
+  };
+  const supply = createSupplyTransparencyLoader(() => { paints += 1; });
+  const pageRead = supply.load();
+  const ledgerRead = supply.load({ repaint: true });
+  assert.equal(ledgerRead, pageRead);
+  assert.equal(supply.state.loading, true);
+  assert.equal(supplyRequests, 1);
+  finishRead({ ok: true, status: 200, async json() { return { ok: true, data: basePayload }; } });
+  const resolvedRead = await ledgerRead;
+  assert.equal(resolvedRead.data, basePayload);
+  assert.equal(resolvedRead.loading, false);
+  assert.equal(paints, 1);
+
+  // Verify ledger modal sections order, zero values vs unknown, separated digests, and 360,880 / 1,000,000
+  const modalRoot = document.getElementById('modal-root');
+  openQuestCardSupplySheet({
+    loading: false,
+    error: null,
+    isDemo: false,
+    data: {
+      ...basePayload,
+      anchors: [
+        { anchorKind: 'GENESIS_CAP_COMMITMENT', chainTxHash: validHash, payloadSha256: digestSnap, anchoredAt: 1764000000 },
+        { anchorKind: 'SUPPLY_SNAPSHOT', roundId: 3, snapshotSeq: 12, chainTxHash: validHash, payloadSha256: digestSnap, merkleRoot: merkleSnap, anchoredAt: 1764050000 },
+      ],
+    },
+  });
+  const html = modalRoot.innerHTML;
+  assert.ok(html.indexOf('id="qc-ledger-overview"') < html.indexOf('id="qc-ledger-tiers"'));
+  assert.ok(html.indexOf('id="qc-ledger-tiers"') < html.indexOf('id="qc-ledger-anchors"'));
+  assert.ok(html.indexOf('id="qc-ledger-anchors"') < html.indexOf('id="qc-ledger-rules"'));
+  assert.match(html, /340,000,000 A9/);
+  assert.match(html, /360,880 张/);
+  assert.match(html, /1,000,000 张上限/);
+  assert.match(html, /剩余直发 = 直发张数上限 − 原始已发/);
+  assert.match(html, /data-qc-ledger-tier="T5"[\s\S]*?0 \/ 80/);
+  assert.match(html, /当前账本摘要 \(liveSnapshotDigest\)/);
+  assert.match(html, /历史快照摘要 \(payloadSha256\)/);
+  assert.match(html, new RegExp(`data-qc-copy-hash="${digestLive}"`));
+  assert.match(html, new RegExp(`data-qc-copy-hash="${digestSnap}"`));
+  assert.match(html, /80%[\s\S]*?第 11 轮[\s\S]*?48 小时[\s\S]*?2\/3/);
+
+  // Verify chest-view moves #qc-chest-supply outside #q-mall-head-card while preserving #/rules#audit
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/api/cards/supply-transparency')) {
+      return { ok: true, status: 200, async json() { return { ok: true, data: basePayload, ts: Date.now() }; } };
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, data: [], ts: Date.now() }; } };
+  };
+  const chestRoot = makeRoot();
+  renderInternalMarket(chestRoot, () => {});
+  await new Promise((r) => setTimeout(r, 35));
+  const heroEnd = chestRoot.innerHTML.indexOf('</section>', chestRoot.innerHTML.indexOf('id="q-mall-head-card"'));
+  const supplyStart = chestRoot.innerHTML.indexOf('id="qc-chest-supply"');
+  assert.ok(heroEnd > 0 && supplyStart > heroEnd, '#qc-chest-supply must be placed outside and below #q-mall-head-card');
+  assert.match(chestRoot.innerHTML, /href="#\/rules#audit"/);
+  assert.match(chestRoot.innerHTML, /冲关卡发行公示/);
+  assert.match(chestRoot.innerHTML, /340,000,000 A9/);
+  assert.match(chestRoot.innerHTML, /待多签存证/);
+  chestRoot.isConnected = false;
 });

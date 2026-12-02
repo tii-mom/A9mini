@@ -597,6 +597,7 @@ export function applyDemoInitialState(state) {
   state.user.tgBound = true;
   state.user.address = 'UQ_9921_A9_TERMINAL_489f';
   state.user.shortAddress = 'UQ...489f';
+  state.user.referralCode = 'A9DEMO';
   state.user.tonBalance = 1250.5;
   setDemoAvailableRaw(state.user, 48200n * DEMO_A9_SCALE);
   state.user.promoClaimableA9 = 96500;
