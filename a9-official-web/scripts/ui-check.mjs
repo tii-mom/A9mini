@@ -224,9 +224,19 @@ try {
               const howTo = page.locator('#quest-stage-view > .q-hero details.q-how-to');
               assert.equal(await howTo.count(), 1, 'stage hero has collapsible how-to');
               assert.equal(await howTo.evaluate(e => e.open), false, 'stage hero how-to is collapsed by default');
-              assert.equal(await page.locator('#quest-stage-view > .q-hero > .q-hero-slogan, #quest-stage-view > .q-hero > .q-hero-phase-copy, #quest-stage-view > .q-hero > .q-risk-line').count(), 0, 'stage hero keeps slogan/phase/risk inside details');
-              assert.equal(await howTo.locator('.q-hero-slogan').count(), 1);
-              assert.equal(await howTo.locator('.q-risk-line').count(), 1);
+              const panel = howTo.locator('.q-how-panel');
+              assert.equal(await panel.isVisible(), false);
+              await howTo.locator('summary').press('Enter');
+              assert.equal(await panel.isVisible(), true);
+              assert.equal(await panel.locator('.q-how-steps li').count(), 3);
+              assert.deepEqual(await panel.locator('.q-how-refunds dd').allTextContents(), ['95%', '90%', '85%']);
+              assert.deepEqual(await panel.locator('.q-how-refunds > div:has(.q-how-current) dd').allTextContents(), ['95%']);
+              assert.match(await panel.locator('.q-how-round').innerText(), /700,000,000 A9/);
+              assert.match(await panel.locator('.q-how-steps').innerText(), /8\/12|8 of 12/);
+              assert.equal(await panel.locator('.q-how-link').getAttribute('href'), '#/rules');
+              assert.ok(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
+              await howTo.locator('summary').press('Enter');
+              assert.equal(await panel.isVisible(), false);
             }
             if (route === 'market') {
               await assertChestAuditSeparated(page);

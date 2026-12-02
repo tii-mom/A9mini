@@ -16,8 +16,8 @@ const migrationRoot = resolve(root, 'worker/migrations');
 const mainFile = fileURLToPath(import.meta.url);
 
 export function localRuntimeConfig(port) {
-  // 候选 runtime-config 必须显式注入测试 Bot 句柄，钱包回跳才不会回落到正式 Bot。
-  return { mode: 'live', lockMode: true, network: 'testnet', apiBase: `http://127.0.0.1:${port}`, liveFundsEnabled: false, botHandle: 'A9_TestnetBot' };
+  // 候选 runtime-config 必须显式注入测试 Bot 句柄与空动作白名单，钱包回跳才不会回落到正式 Bot。
+  return { mode: 'live', lockMode: true, network: 'testnet', apiBase: `http://127.0.0.1:${port}`, liveFundsEnabled: false, allowedLiveActions: [], botHandle: 'A9_TestnetBot' };
 }
 export function resolveLocalDataDir(path) {
   const out = resolve(path);
@@ -100,14 +100,18 @@ export async function startLocalCandidate({ port = 8097, dataDir = resolve(homed
       liveFundsEnabled:false,A9_PRESALE_OPEN:'0',A9_CHEST_OPEN_ENABLED:'0',A9_BROADCAST_ENABLED:'0',
       workerBundleSha256:createHash('sha256').update(buildResult.outputFiles[0].text).digest('hex'),dataDir};
     server=createServer(async(req,res)=>{
-      const send=(code,body,type='application/json; charset=utf-8')=>{res.writeHead(code,{'content-type':type,'cache-control':'no-store','x-a9-environment':'local-v17-candidate','x-content-type-options':'nosniff'});res.end(body);};
+      const send=(code,body,type='application/json; charset=utf-8',extra={})=>{res.writeHead(code,{'content-type':type,'cache-control':'no-store','x-a9-environment':'local-v17-candidate','x-content-type-options':'nosniff',...extra});res.end(body);};
       try{
         const path=new URL(req.url,origin).pathname;
         if(!['GET','HEAD'].includes(req.method))return send(403,JSON.stringify({ok:false,error:{code:'LOCAL_CANDIDATE_READ_ONLY'}}));
         if(path==='/__candidate/status')return send(200,JSON.stringify(status));
         if(path.startsWith('/api/')||path.startsWith('/c/')){
-          const response=await mf.dispatchFetch(origin+req.url,{method:req.method,headers:{origin}});
-          return send(response.status,Buffer.from(await response.arrayBuffer()),response.headers.get('content-type')||'application/json');
+          const forwardHeaders={origin};
+          if(typeof req.headers.cookie==='string'&&req.headers.cookie)forwardHeaders.cookie=req.headers.cookie;
+          const response=await mf.dispatchFetch(origin+req.url,{method:req.method,headers:forwardHeaders});
+          const setCookies=typeof response.headers.getSetCookie==='function'?response.headers.getSetCookie():(response.headers.get('set-cookie')?[response.headers.get('set-cookie')]:[]);
+          const extra=setCookies.length?{'set-cookie':setCookies}:{};
+          return send(response.status,Buffer.from(await response.arrayBuffer()),response.headers.get('content-type')||'application/json',extra);
         }
         if(path==='/js/runtime-config.js')return send(200,'window.__A9_CONFIG__ = '+JSON.stringify(localRuntimeConfig(port))+';','text/javascript; charset=utf-8');
         const file=resolve(appRoot,'.'+decodeURIComponent(path==='/'?'/index.html':path));

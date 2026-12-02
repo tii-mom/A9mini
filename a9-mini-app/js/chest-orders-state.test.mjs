@@ -764,12 +764,12 @@ test('Quest Card chest receipt displays the issued cards and preserves historica
     rewardA9Raw: '0',
     issuedCards: [{ tier: 'T1', tradable: false }, { tier: 'T1', tradable: false }],
   });
-  assert.match(theaterLog.at(-1).html, /q-th-amount">2×T1/);
+  assert.match(theaterLog.at(-1).html, /q-th-amount q-num">2×T1/);
   assert.doesNotMatch(theaterLog.at(-1).html, /0 A9|去市场卖出/);
   theaterLog.at(-1).closeBtn.onclick();
 
   showFreeChestReward({ chest: { tier: 'bronze' }, destination: 'PENDING_VAULT', rewardA9Raw: '300000000000' });
-  assert.match(theaterLog.at(-1).html, /q-th-amount">300 A9/);
+  assert.match(theaterLog.at(-1).html, /q-th-amount q-num">300 A9/);
   theaterLog.at(-1).closeBtn.onclick();
 
   assert.equal(formatPromoReward({ rewardMode: 'QUEST_CARDS', cards: [{ tier: 'T3', count: 2 }] }, '0'), '2×T3');

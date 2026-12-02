@@ -1503,18 +1503,60 @@ img {
   margin: 0 auto;
 }
 
-.q-viral-poster-canvas {
-  max-height: min(54vh, 620px);
-  object-fit: contain;
-  background: var(--paper-tray);
+.share-sheet { display: grid; gap: 12px; min-width: 0; }
+.share-sheet-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.share-sheet-head h2 { margin: 0; font-size: var(--fs-lg, 18px); line-height: 1.25; }
+.share-sheet-head .icon-btn { flex: none; min-width: 44px; min-height: 44px; }
+.share-image-preview {
+  display: grid;
+  place-items: center;
+  min-height: 88px;
+  padding: 8px;
+  border-radius: var(--radius-md, 12px);
+  background: var(--card-soft);
 }
-
-.q-viral-poster-url {
+.share-image-preview [hidden] { display: none; }
+.share-image {
   display: block;
-  margin: 8px 0;
-  overflow-wrap: anywhere;
-  color: var(--ink-soft);
+  width: auto;
+  height: min(40dvh, 385px);
+  max-width: 100%;
+  object-fit: contain;
+  border-radius: 8px;
 }
+.share-image-preview p,
+.share-sheet-note,
+.share-sheet-empty { margin: 0; font-size: 12px; color: var(--ink-soft); }
+.share-sheet-note strong { color: var(--nt-red-ink); margin-inline-end: 6px; }
+.share-format {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-md, 12px);
+  background: var(--card-soft);
+}
+.share-format button, .share-cancel {
+  min-height: 44px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md, 12px);
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 750;
+  cursor: pointer;
+}
+.share-format button[aria-pressed="true"] { border-color: var(--card-border); background: var(--card-bg); color: var(--ink); }
+.share-format small { font-size: 11px; color: var(--ink-soft); }
+.share-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.share-actions .q-btn { justify-content: center; min-height: 44px; min-width: 0; }
+.share-actions .share-native { grid-column: 1 / -1; }
+.share-cancel { justify-self: center; padding-inline: 18px; }
+.share-sheet :is(a, button):focus-visible { outline: 2px solid var(--nt-red-ink); outline-offset: 2px; }
+.share-link-card { overflow: hidden; border: 2px solid var(--ink); border-radius: var(--radius-md, 12px); }
+.share-link-card strong { display: block; padding: 18px; background: var(--nt-red); color: #fff; }
+.share-link-card img { display: block; width: 100%; height: auto; }
+.share-link-card img[hidden], .share-link-card strong[hidden] { display: none; }
 
 .tc-wallet-guide {
   border-top: 1px solid var(--card-border);

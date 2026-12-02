@@ -406,11 +406,21 @@ test('vault & worker preview: 1,000 A9 fixed reward sample on Day 0/7/14, partia
   assert.equal(aborted.burnedPrincipalRaw, '0');
 });
 
-test('quest-ui: team-view distinguishes captain, member, and none roles with proper TG bind permissions', async () => {
+test('quest-ui: team-view distinguishes captain, member, and none roles with proper TG bind permissions', async (t) => {
   setupBrowserStubs('live', false);
   const { store } = await import('./store.js');
   const { renderTeamView } = await import('./quest/team-view.js');
-  store.update((s) => { s.user.connected = true; s.user.address = 'EQ_TEST_SQUAD_WALLET'; });
+  const { getWalletSession, setWalletSession } = await import('./data.js');
+  const prevSession = getWalletSession();
+  const prevUser = { ...store.state.user };
+  t.after(() => {
+    setWalletSession(prevSession);
+    store.update(s => Object.assign(s.user, prevUser));
+  });
+  setWalletSession({ walletKey: 'EQ_TEST_SQUAD_WALLET', network: '-3' });
+  store.update(s => Object.assign(s.user, {
+    connected: true, walletVerified: true, walletChain: '-3', address: 'EQ_TEST_SQUAD_WALLET', referralCode: 'ABCD23',
+  }));
 
   for (const [role, teamPayload, expectMarker] of [
     ['captain', { teamId: 'TM-1', name: 'Alpha Squad', role: 'captain', bindStatus: 'unbound' }, '绑定 / 核验电报群'],
@@ -606,7 +616,7 @@ test('docs/16 #1 & #2: unified BigInt calculation matches Worker on 200/101/100 
   assert.match(stageRoot.innerHTML, /\+101 A9/);
   assert.match(stageRoot.innerHTML, /95\.95 A9/);
   assert.match(stageRoot.innerHTML, /5\.05 A9/);
-  assert.match(stageRoot.innerHTML, /头矿已结束 · 本次锁入未达标退 90%/);
+  assert.match(stageRoot.innerHTML, /普通时段未通关<span class="q-how-current">当前时段<\/span>[^\n]*\s+<dd class="q-num">90%<\/dd>/);
   assert.doesNotMatch(stageRoot.innerHTML, /id="q-open-early-exit"/, 'server canEarlyExit=false must not be overridden');
 });
 
@@ -2460,7 +2470,13 @@ test('rc1-01 & rc1-04: unified teamId format, Page A -> Page B invite roundtrip 
   assert.equal(buildTeamInviteStartParam('TEAM-' + 'X'.repeat(32), 'R'.repeat(48)), '');
 
   // 4. Page B receiver renders #q-team-invite-card & #q-share-invite calls A9TMA.shareInvite (NOT openXShareSheet)
-  store.update((s) => { s.user.connected = true; s.user.address = 'EQ_INVITE_B'; s.user.referralCode = 'ABCD23'; });
+  const { getWalletSession, setWalletSession } = await import('./data.js');
+  const prevSession = getWalletSession();
+  const prevUser = { ...store.state.user };
+  setWalletSession({ walletKey: 'EQ_INVITE_B', network: '-3' });
+  store.update(s => Object.assign(s.user, {
+    connected: true, walletVerified: true, walletChain: '-3', address: 'EQ_INVITE_B', referralCode: 'ABCD23',
+  }));
   globalThis.fetch = async (url) => ({
     ok: true, status: 200,
     async json() {
@@ -2471,7 +2487,7 @@ test('rc1-01 & rc1-04: unified teamId format, Page A -> Page B invite roundtrip 
   let tgShareCalls = 0;
   const origShareInvite = A9TMA.shareInvite;
   const origTelegram = window.Telegram;
-  window.Telegram = { WebApp: { initData: 'fixture' } };
+  window.Telegram = { WebApp: { initData: 'fixture', openTelegramLink() {} } };
   A9TMA.shareInvite = () => { tgShareCalls += 1; };
   const shareBtn = makeEl('q-share-invite');
   const root = makeRoot();
@@ -2486,6 +2502,8 @@ test('rc1-01 & rc1-04: unified teamId format, Page A -> Page B invite roundtrip 
     assert.equal(tgShareCalls, 1, 'Telegram share button must call A9TMA.shareInvite');
     assert.equal(byId.get('modal-root')?.innerHTML || '', '', 'Telegram share button must NOT open X share sheet');
   } finally {
+    setWalletSession(prevSession);
+    store.update(s => Object.assign(s.user, prevUser));
     A9TMA.shareInvite = origShareInvite;
     window.Telegram = origTelegram;
     root.isConnected = false;

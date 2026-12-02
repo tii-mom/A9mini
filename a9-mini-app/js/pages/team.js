@@ -564,8 +564,7 @@ function openTeamInviteShareModal({ teamId = null, navigate = null, initialTab =
         dlBtn.onclick = () => {
           A9Haptic.success();
           const fname = posterTpl === 'chest' ? 'A9-Unboxing-Card.png' : posterTpl === 'win' ? 'A9-Round-Pass-Card.png' : 'A9-Price-Push-Card.png';
-          downloadPosterPng(cv, fname);
-          showToast(L('高清海报已保存', 'Poster saved'));
+          void downloadPosterPng(cv, fname).catch(() => showToast(L('图片暂时无法保存', 'Unable to save image'), 'amber'));
         };
       }
       const pTgBtn = document.getElementById('btn-modal-poster-tg');
@@ -1423,8 +1422,7 @@ export function renderInviteShare(root) {
     root.querySelector('#btn-dl-poster').onclick = () => {
       A9Haptic.success();
       const name = template === 'story' ? 'A9-Story-9x16.png' : template === 'chest' ? 'A9-Unboxing-Card.png' : template === 'win' ? 'A9-Round-Pass-Card.png' : 'A9-Price-Push-Card.png';
-      downloadPosterPng(canvas, name);
-      showToast(L('高清海报已保存', 'Poster saved'));
+      void downloadPosterPng(canvas, name).catch(() => showToast(L('图片暂时无法保存', 'Unable to save image'), 'amber'));
     };
     const storyBtn = root.querySelector('#btn-tg-story-share');
     if (storyBtn) {

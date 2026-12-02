@@ -61,11 +61,27 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
       : '';
 
   root.innerHTML = `<article class="user-guide anim-page-enter">
-    <header class="guide-hero">
-      <h1>${L('规则与透明', 'Rules & Transparency')}</h1>
-      ${config.isDemo || !store.fundsEnabled ? `<small>${config.isDemo
-        ? L('演示模式 · 使用模拟数据', 'Demo mode · simulated data')
-        : L('实盘只读 · 资金操作暂未开放', 'Live read-only · fund actions unavailable')}</small>` : ''}
+    <header class="guide-quickstart card">
+      <div class="guide-hero">
+        <h1>${L('规则与透明', 'Rules & Transparency')}</h1>
+        <div class="guide-pass-count q-num">≥ 8 / 12</div>
+        <p>${L('达标时段即通关', 'Qualifying hours to pass')}</p>
+        <div class="guide-pass-slots" aria-hidden="true">
+          ${Array.from({ length: 12 }, (_, index) => `<i${index < 8 ? ' class="is-filled"' : ''}></i>`).join('')}
+        </div>
+      </div>
+      <div class="guide-quickstart-flow">
+        <h2>${L('通关条件', 'How to Pass')}</h2>
+        <ol class="guide-track">
+          <li><strong>24H</strong><span>${L('锁仓', 'Lock')}</span><small>${L('最低 100 A9', 'From 100 A9')}</small></li>
+          <li><strong>12H</strong><span>${L('冲价', 'Price push')}</span><small>${L('封盘禁进禁出', 'Positions locked')}</small></li>
+          <li><strong>${L('结算', 'Settle')}</strong><span>${L('金库查结果', 'Results in Vault')}</span></li>
+        </ol>
+        <p>${L('每小时均价达到目标价记 1 格。每 1 A9 算 1 份，奖金封顶 5×。锁仓期提前解押退 85%，烧 15%。', 'Each hour at or above the target counts once. 1 A9 = 1 share, with rewards capped at 5×. Early exit during locking returns 85% and burns 15%.')}</p>
+        ${config.isDemo || !store.fundsEnabled ? `<p class="guide-mode-state">${config.isDemo
+          ? L('演示模式 · 使用模拟数据', 'Demo mode · simulated data')
+          : L('实盘只读 · 资金操作暂未开放', 'Live read-only · fund actions unavailable')}</p>` : ''}
+      </div>
     </header>
     ${statusNoticeHtml}
 
@@ -77,20 +93,6 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
           <span class="guide-tile-arrow" aria-hidden="true">›</span>
         </a>`).join('')}
     </nav>
-
-    <section class="card guide-panel">
-      <h2>${L('通关条件', 'How to Pass')}</h2>
-      <ol class="guide-track">
-        <li><strong>24H</strong><span>${L('锁仓', 'Lock')}</span><small>${L('最低 100 A9', 'From 100 A9')}</small></li>
-        <li><strong>12H</strong><span>${L('冲价', 'Price push')}</span><small>${L('封盘禁进禁出', 'Positions locked')}</small></li>
-        <li><strong>${L('结算', 'Settle')}</strong><span>${L('金库查结果', 'Results in Vault')}</span></li>
-      </ol>
-      <div class="guide-stamp-board">
-        <strong>${L('12 个时段至少 8 格达标', 'At least 8 of 12 slots qualify')}</strong>
-        <small>${L('每小时均价 ≥ 目标价记 1 格。', 'Hourly avg ≥ target = 1 slot.')}</small>
-      </div>
-      <p>${L('每 1 A9 算 1 份，单轮封顶 5×；锁仓期提前解押退 85%（烧 15%）。', '1 A9 = 1 share, 5× cap. Early exit returns 85% (-15% burn).')}</p>
-    </section>
 
     <section class="card guide-panel">
       <h2>${L('结算结果', 'Settlement Outcomes')}</h2>

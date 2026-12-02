@@ -1,4 +1,5 @@
 import { WalletSessions, cookieValue, authCookie, allowedBrowserOrigin, ATTEMPT_COOKIE, SESSION_COOKIE, REFERRAL_COOKIE, LOGIN_TTL, SESSION_TTL } from './wallet-sessions.mjs';
+import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
 // A9 Protocol v15 — Unified API router (compatible with Cloudflare Worker & Node HTTP).
 // Uses `await` on all storage/engine calls to support both sync in-memory engines and async D1 stores.
 import { buildV15ConfigPayload, mapV15RoundDetail, computeTicketClaimPreview } from './v15-indexer.mjs';
@@ -270,7 +271,7 @@ async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSe
   if (typeof runnerHeartbeatReader !== 'function') {
     return { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: 'runner heartbeat reader unavailable' };
   }
-  const maxStaleSec = Math.max(30, Number(env.A9_RUNNER_HEARTBEAT_MAX_STALE_SEC || 120));
+  const maxStaleSec = resolveRunnerHeartbeatMaxAgeSec(env);
   let rows = [];
   try {
     rows = (await runnerHeartbeatReader()) || [];
@@ -287,23 +288,14 @@ async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSe
   let recentInventoryLowReason = null;
   let recentInventoryLowAt = 0;
   for (const r of matched) {
-    const rowNet = String(r.network || '').trim().toLowerCase();
-    if (expectedNetwork && rowNet !== expectedNetwork) continue;
-    let meta = r.meta && typeof r.meta === 'object' ? r.meta : null;
-    if (!meta && typeof r.meta_json === 'string' && r.meta_json.trim()) {
-      try { meta = JSON.parse(r.meta_json); } catch { continue; }
-    }
-    const ts = Number(r.lastSeenAt ?? r.last_seen_at ?? r.lastOkAt ?? r.last_ok_at ?? r.lastTickAt ?? 0);
-    const isFresh = Number.isFinite(ts) && ts > 0 && (nowSec - ts) <= maxStaleSec;
-    if (meta && meta.executeLive === false) continue;
-    if (isFresh && ts >= recentInventoryLowAt && flow && meta?.inventory?.[flow]?.ok === false) {
+    const check = evaluateRunnerHeartbeat(r, { roles, expectedNetwork, nowSec, maxAgeSec: maxStaleSec });
+    if (!check.ok) continue;
+    const { ts, meta } = check;
+    if (ts >= recentInventoryLowAt && flow && meta?.inventory?.[flow]?.ok === false) {
       recentInventoryLowAt = ts;
       recentInventoryLowReason = meta.inventory[flow].reason || 'LOW_INVENTORY';
     }
-    const status = String(r.status ?? meta?.status ?? 'ok').toLowerCase();
-    // P1-2: 仅认可 status === 'ok' 且非 DRY-RUN（executeLive !== false）的同网心跳
-    if (status !== 'ok') continue;
-    if (Number.isFinite(ts) && ts > newestOkAt) {
+    if (ts > newestOkAt) {
       newestOkAt = ts;
       newestMeta = meta;
     }
@@ -627,6 +619,10 @@ export function createApiRouter({
       }
 
       if (method === 'GET' && pathname === '/api/rounds') {
+        const ps = stateStore?.getProtocolState?.() || null;
+        if (ps && ps.dataAvailable === false) {
+          return err('CHAIN_UNAVAILABLE', '链上轮次状态暂不可用，请稍后重试', 503);
+        }
         const list = stateStore.listRounds().map((item) =>
           mapV15RoundDetail(item.roundId, item.round, item.candles, nowSec, stateStore.getTiming()),
         );
@@ -795,10 +791,17 @@ export function createApiRouter({
           const curId = Number(ps?.currentRoundId || 0);
           const item = curId > 0 ? stateStore?.getRound?.(curId) : null;
           const detail = item ? mapV15RoundDetail(curId, item.round, item.candles, nowSec, stateStore.getTiming()) : null;
-          if (!ps?.dataAvailable || !detail) {
+          if (!ps?.dataAvailable) {
             replyText = tBot(
-              '当前链上轮次数据待核验（尚未开轮或正在同步 TonCenter 节点，绝不展示模拟数值）。请稍后再试或进入冲关页核验。',
-              'On-chain round data is pending verification (no active round yet or syncing; never shows mock values). Retry later or open the Quest status page.'
+              '当前链上轮次数据待核验（暂未连接到链上节点，绝不展示模拟数值）。请稍后再试或进入冲关页核验。',
+              'On-chain round data is pending verification (chain RPC unavailable; never shows mock values). Retry later or open the Quest status page.'
+            );
+            buttonText = tBot('查看轮次状态', 'View Round Status');
+            buttonUrl = `https://t.me/${botHandle}?startapp=round`;
+          } else if (!detail) {
+            replyText = tBot(
+              '已核验链上合约：首轮尚未开启。请等待官方开轮通知或进入冲关页查看规则。',
+              'Verified on-chain: the first round has not opened yet. Check the Quest page for rules and launch updates.'
             );
             buttonText = tBot('查看轮次状态', 'View Round Status');
             buttonUrl = `https://t.me/${botHandle}?startapp=round`;
@@ -1190,10 +1193,10 @@ export function createApiRouter({
         const ref = String(query.ref ?? '').replace(/[^a-zA-Z0-9_:-]/g, '').slice(0, 128);
         if (type === 'chest') {
           const chest = chestEngine ? await chestEngine.getChest(id) : null;
-          const title = chest ? `A9 Chest Mall · ${chest.labelEn} (${chest.currentAssists}/${chest.requiredAssists} Assists)` : 'A9 Chest Mall · Co-Op Gift & Starter Chest';
+          const title = chest ? `A9 · ${chest.labelEn}` : 'A9 · Chest assist';
           const description = chest
-            ? `Connect active TON wallet to assist (${chest.currentAssists}/${chest.requiredAssists}) and instantly open your own Bronze Starter Chest.`
-            : 'Connect active TON wallet to assist your friend and instantly open your own Bronze Starter Chest.';
+            ? `${chest.currentAssists}/${chest.requiredAssists} friends have helped. Open A9 to view this chest.`
+            : 'Open A9 to check this chest and see how you can help.';
           const html = renderOgLandingHtml({
             type: 'chest',
             id,
@@ -1212,15 +1215,15 @@ export function createApiRouter({
         const item = rId ? stateStore.getRound(rId) : null;
         const detail = item ? mapV15RoundDetail(rId, item.round, item.candles, nowSec, stateStore.getTiming()) : null;
         const budgetA9 = formatWholeA9FromRaw(detail?.rewardBudgetRaw);
-        const roundLabel = rId ? `Round #${rId}` : 'Live Status';
+        const roundLabel = rId ? `Stage ${rId} report` : 'Quest report';
         // 无真实链上数据源时，绝不输出硬编码的固定奖池数字（P0-G）。
         const description = detail
-          ? `12H 8/12 Price-Unlock Slots${budgetA9 ? ` · ${budgetA9} A9 Pool` : ''} · 100% On-Chain TON TEP-74`
-          : 'A9 Protocol on TON · On-chain round data pending verification';
+          ? `${detail.qualifiedCandles ?? '—'}/${detail.candleCount || 12} qualified hours${budgetA9 ? ` · ${budgetA9} A9 pool` : ''}. View the public report.`
+          : 'Round data pending verification. Open A9 to view the report.';
         const html = renderOgLandingHtml({
           type,
           id,
-          title: `A9 Protocol · ${roundLabel} (${type.toUpperCase()})`,
+          title: `A9 · ${roundLabel}`,
           description,
           imageUrl: `${imgBase}/c/img/${type}/${encodeURIComponent(id)}.png`,
           tgDeepLink: ogWebEntry(type, id, ref, env),

@@ -326,17 +326,27 @@ export function buildShareAngles(type, id, ctx = {}) {
  */
 export function openXShareSheet({ type = 'round', id = '1', context = {} } = {}) {
   A9Haptic.light();
-  const ogUrl = buildOgShareUrl(type, id);
+  const isRound = type === 'round' || type === 'bet' || type === 'burn' || type === 'proof';
+  const roundId = Number(context.roundId ?? (type === 'proof' ? null : id));
+  const cardType = type === 'proof' || type === 'bet' ? 'round' : type;
+  const cardId = isRound && roundId > 0 ? roundId : id;
+  const demoUrl = new URL(window.location.pathname, window.location.origin);
+  demoUrl.searchParams.set('mode', 'demo');
+  demoUrl.searchParams.set('startapp', `${cardType}_${cardId}`);
+  const ogUrl = config.isDemo ? demoUrl.href : buildOgShareUrl(cardType, cardId);
+  const imageOrigin = config.apiBase || window.location.origin;
+  const imageUrl = `${imageOrigin}/c/img/${encodeURIComponent(cardType)}/${encodeURIComponent(String(cardId))}.png`;
+  const previewTitle = isRound ? L(`A9 第 ${cardId} 关战报`, `A9 Stage ${cardId} report`) : L('A9 宝箱', 'A9 Chest');
   const angles = buildShareAngles(type, id, context);
   let activeKey = angles[0].key;
 
   openModal(`
-    <div class="sheet-handle"></div>
-    <div class="row-between">
-      <div class="card-title">${icon('xBrand', 15, 'text-green')} ${L('分享到 X（带动态战报卡）', 'Share to X (Live OG Card)')}</div>
-      <button class="icon-btn" id="x-share-close" aria-label="Close">${icon('x', 15)}</button>
+    <div class="share-sheet">
+    ${shareSheetHeader(L('分享到 X', 'Share to X'), 'x-share-close')}
+    <div class="share-link-card">
+      <strong id="x-card-fallback">${escapeHtml(config.isDemo ? L(`${previewTitle} · 演示`, `${previewTitle} · Demo`) : previewTitle)}</strong>
+      ${!config.isDemo && imageOrigin.startsWith('https://') ? `<img id="x-card-img" alt="${escapeHtml(previewTitle)}" width="1200" height="630" hidden>` : ''}
     </div>
-    <div class="num-xs text-muted">${L('选择观点切角，文案可自由编辑，发布时自动附带 1200×630 动态战报大图。', 'Pick an angle and edit freely. Attaches a live 1200x630 OG card automatically.')}</div>
 
     <div class="seg-tabs" id="x-angle-tabs">
       ${angles.map(a => `<button class="seg-tab ${a.key === activeKey ? 'active' : ''}" data-x-angle="${a.key}" type="button">${a.label}</button>`).join('')}
@@ -344,17 +354,22 @@ export function openXShareSheet({ type = 'round', id = '1', context = {} } = {})
 
     <textarea id="x-share-textarea" class="share-textarea" rows="4" aria-label="${L('编辑分享文案', 'Edit share copy')}"></textarea>
 
-    <div class="sub-tile">
-      <div class="num-xs text-muted" style="margin-bottom:3px;">${L('动态 OG 卡片短链', 'Dynamic OG Card URL')}</div>
-      <div class="num-xs mono" style="word-break:break-all;color:var(--text-primary);">${escapeHtml(ogUrl)}</div>
-    </div>
-
-    <div class="col-gap" style="gap:10px;">
+    <div class="share-actions">
       <button class="btn btn-primary" id="x-share-post" type="button">${icon('xBrand', 15)} ${L('前往 X 发布', 'Post on X')}</button>
-      <button class="btn btn-secondary" id="x-share-copy" type="button">${icon('copy', 15)} ${L('复制 OG 卡片链接', 'Copy OG Card Link')}</button>
+      <button class="btn btn-secondary" id="x-share-copy" type="button">${icon('copy', 15)} ${L('复制链接', 'Copy link')}</button>
+    </div>
     </div>
   `);
 
+  const previewImage = document.getElementById('x-card-img');
+  if (previewImage) {
+    previewImage.onload = () => {
+      previewImage.hidden = false;
+      const fallback = document.getElementById('x-card-fallback');
+      if (fallback) fallback.hidden = true;
+    };
+    previewImage.src = imageUrl;
+  }
   const textarea = document.getElementById('x-share-textarea');
   if (textarea) textarea.value = angles[0].text;
 
@@ -385,7 +400,7 @@ export function openXShareSheet({ type = 'round', id = '1', context = {} } = {})
   const copyBtn = document.getElementById('x-share-copy');
   if (copyBtn) {
     copyBtn.onclick = () => {
-      copyText(ogUrl, L('已复制 OG 卡片链接', 'Copied OG card link'));
+      copyText(ogUrl, L('链接已复制', 'Link copied'));
     };
   }
 }
@@ -403,9 +418,9 @@ export function triggerStoryShare({ canvas, type = 'round', id = '1', text = '',
     return;
   }
   const apiOrigin = config.apiBase || window.location.origin;
-  const resolvedMediaUrl = mediaUrl || (apiOrigin.startsWith('https://')
+  const resolvedMediaUrl = !config.isDemo && (mediaUrl || (apiOrigin.startsWith('https://')
     ? `${apiOrigin}/c/img/${encodeURIComponent(type)}/${encodeURIComponent(String(id ?? '1'))}.png?ratio=9x16`
-    : null);
+    : null));
   const res = A9TMA.shareToStory({
     mediaUrl: resolvedMediaUrl,
     text,
@@ -420,47 +435,104 @@ export function triggerStoryShare({ canvas, type = 'round', id = '1', text = '',
   }
 }
 
+function shareSheetHeader(title, closeId) {
+  return `
+    <div class="sheet-handle"></div>
+    <div class="share-sheet-head">
+      <h2 class="card-title">${escapeHtml(title)}</h2>
+      <button class="icon-btn" id="${closeId}" type="button" aria-label="${L('关闭', 'Close')}">${icon('x', 16)}</button>
+    </div>`;
+}
+
+function attachShareImage({ scope, title, filename, render, download }) {
+  const canvas = scope.querySelector('canvas');
+  const image = scope.querySelector('img');
+  const status = scope.querySelector('[role="status"]');
+  const save = scope.querySelector('[data-share-save]');
+  const formats = [...scope.querySelectorAll('[data-share-format]')];
+  function update(story) {
+    for (const button of formats) button.setAttribute('aria-pressed', String(button.dataset.shareFormat === (story ? 'story' : 'feed')));
+    try {
+      if (!render(canvas, story)) throw new Error('Poster unavailable');
+      image.src = canvas.toDataURL('image/png');
+      image.alt = title;
+      image.hidden = false;
+      status.hidden = true;
+      save.disabled = false;
+    } catch {
+      image.hidden = true;
+      status.textContent = L('图片暂时无法生成，可以复制链接。', 'Image unavailable. You can still copy the link.');
+      status.hidden = false;
+      save.disabled = true;
+    }
+  }
+  for (const button of formats) button.onclick = () => update(button.dataset.shareFormat === 'story');
+  save.onclick = () => {
+    void download(canvas, `${filename}-${canvas.height === 1920 ? 'story' : 'feed'}.png`).catch(() => {
+      showToast(L('保存失败，可以长按图片保存。', 'Save failed. Touch and hold the image to save it.'), 'amber');
+    });
+  };
+  update(false);
+}
+
+function shareImageControls(copyId, saveId, extra = '') {
+  return `
+    <div class="share-format" role="group" aria-label="${L('图片比例', 'Image size')}">
+      <button type="button" data-share-format="feed" aria-pressed="true">${L('动态', 'Feed')} <small>4:5</small></button>
+      <button type="button" data-share-format="story" aria-pressed="false">${L('快拍', 'Story')} <small>9:16</small></button>
+    </div>
+    <div class="share-actions">
+      <button class="q-btn q-btn-red" id="${saveId}" data-share-save type="button" disabled>${icon('download', 16)} ${L('分享图片', 'Share image')}</button>
+      <button class="q-btn q-btn-ghost" id="${copyId}" type="button">${icon('copy', 16)} ${L('复制链接', 'Copy link')}</button>
+      ${extra}
+    </div>`;
+}
+
+const shareImagePreview = (imageId = '') => `
+  <div class="share-image-preview">
+    <canvas hidden></canvas>
+    <img class="share-image" ${imageId ? `id="${imageId}"` : ''} alt="" hidden>
+    <p role="status">${L('正在生成图片…', 'Creating image…')}</p>
+  </div>`;
+
 export async function openViralPosterSheet({ type = 'chest', context = {} } = {}) {
   const { buildViralPosterUrl, downloadPosterPng, renderViralPoster } = await import('./poster.js');
   const ref = String(context.ref || getShareRef()).toUpperCase();
   if (!/^[A-Z0-9]{6}$/.test(ref)) {
-    showToast(L('验证钱包后才能生成 6 位邀请短码', 'Verify your wallet to generate a 6-character invite code'), 'amber');
+    showToast(L('验证钱包后才能生成邀请码', 'Verify your wallet to create an invite code'), 'amber');
     return { available: false, reason: 'MISSING_REF' };
   }
   const url = buildViralPosterUrl(type, { ...context, ref });
   if (!url) {
-    showToast(L('海报链接参数待核验', 'Poster link parameters need verification'), 'amber');
+    showToast(L('分享链接暂不可用', 'Share link is unavailable'), 'amber');
     return { available: false, reason: 'INVALID_SCENE' };
   }
 
+  const title = {
+    chest: L('分享开箱战报', 'Share your unboxing'),
+    round: L('分享通关战报', 'Share your result'),
+    assist: L('邀请好友助力', 'Ask friends to help'),
+    squad: L('分享战队邀请', 'Share squad invite'),
+  }[type];
   openModal(`
-    <div class="sheet-handle"></div>
-    <div class="row-between">
-      <div class="card-title">${icon('share', 15, 'text-red')} ${L('生成裂变海报', 'Create Share Poster')}</div>
-      <button class="icon-btn" id="q-viral-poster-close" type="button" aria-label="${L('关闭', 'Close')}">${icon('x', 15)}</button>
-    </div>
-    <canvas id="q-viral-poster-canvas" width="1080" height="1920" hidden></canvas>
-    <img class="poster-canvas q-viral-poster-canvas" id="q-viral-poster-image" alt="${L('裂变海报预览', 'Share poster preview')}">
-    <div class="q-small q-muted">${L('手机端可直接长按图片保存到相册', 'On mobile, touch and hold the image to save it.')}</div>
-    <div class="q-small mono q-viral-poster-url" id="q-viral-poster-url">${escapeHtml(url)}</div>
-    <div class="q-btn-row">
-      <button class="q-btn q-btn-red q-grow" id="q-viral-poster-download" type="button">${icon('download', 15)} ${L('下载 PNG', 'Download PNG')}</button>
-      <button class="q-btn q-btn-ghost q-grow" id="q-viral-poster-copy" type="button">${icon('copy', 15)} ${L('复制短链', 'Copy link')}</button>
+    <div class="share-sheet" id="q-viral-poster-sheet">
+      ${shareSheetHeader(title, 'q-viral-poster-close')}
+      ${shareImagePreview('q-viral-poster-image')}
+      <p class="share-sheet-note">${L('手机可长按图片保存。', 'Touch and hold the image to save it.')}</p>
+      ${shareImageControls('q-viral-poster-copy', 'q-viral-poster-download')}
     </div>
   `);
-
-  const canvas = document.getElementById('q-viral-poster-canvas');
-  const output = renderViralPoster(canvas, type, { ...context, ref });
-  const preview = document.getElementById('q-viral-poster-image');
-  if (preview && output) preview.src = canvas.toDataURL('image/png');
-  const closeBtn = document.getElementById('q-viral-poster-close');
-  if (closeBtn) closeBtn.onclick = closeModal;
-  const downloadBtn = document.getElementById('q-viral-poster-download');
-  if (downloadBtn && output) downloadBtn.onclick = () => {
-    downloadPosterPng(canvas, `A9-${type}-${ref}.png`).catch(() => showToast(L('保存失败，请长按图片保存', 'Save failed. Touch and hold the image to save it.'), 'amber'));
-  };
-  const copyBtn = document.getElementById('q-viral-poster-copy');
-  if (copyBtn) copyBtn.onclick = () => copyText(url, L('海报短链已复制', 'Poster link copied'));
+  const scope = document.getElementById('q-viral-poster-sheet');
+  document.getElementById('q-viral-poster-close').onclick = closeModal;
+  document.getElementById('q-viral-poster-copy').onclick = () => copyText(url, L('链接已复制', 'Link copied'));
+  let output;
+  attachShareImage({
+    scope, title, filename: `A9-${type}`, download: downloadPosterPng,
+    render: (canvas, story) => {
+      output = renderViralPoster(canvas, type, { ...context, ref }, { story });
+      return output;
+    },
+  });
   return output ? { available: true, output } : { available: false, reason: 'RENDER_FAILED' };
 }
 
@@ -495,7 +567,6 @@ export function buildRoundReportSharePayload(roundView, { origin = null, pathnam
   const isDemoCard = Boolean(config.isDemo || roundView.source === 'fixture');
   // A2: 分享、首页、历史战报共用 round-state.js 的统一派生，杜绝 7/12 结算被写成已达 8/12 门槛。
   const report = deriveRoundReportStatus(roundView, serverNowMs());
-  const total = report.total;
   const statusText = report.statusText;
   const scoreText = report.scoreText;
   const targetStr = fmtUsdOrDash(roundView.targetPrice);
@@ -522,101 +593,99 @@ export function buildRoundReportSharePayload(roundView, { origin = null, pathnam
     available: true,
     roundId: rid,
     startParam,
+    kind: report.kind,
     shareUrl,
     tmaLink,
     webLink,
     isDemoCard,
     statusText,
     scoreText,
+    qualified: report.qualified,
+    threshold: report.threshold,
+    total: report.total,
     targetStr,
     dataAsOfText,
     text,
   };
 }
 
-/**
- * 固定轮次战报公开分享弹层：
- * - 支持原生 Telegram 分享、旧客户端降级复制链接、取消分享（不触发外发）与历史数据不可用态；
- * - 明确展示数据截至时间与演示标注；绝不附带任何个人资产或钱包信息。
- */
+function reportSocialLink(payload) {
+  if (!payload.isDemoCard && config.apiBase?.startsWith('https://')) {
+    return buildOgShareUrl('round', payload.roundId, '');
+  }
+  return payload.shareUrl;
+}
+
+/** Fixed-round public report. The export uses only the same public snapshot as the link. */
 export function openRoundReportShareSheet(roundView, opts = {}) {
   A9Haptic.light();
   const payload = buildRoundReportSharePayload(roundView, opts);
-
-  if (!payload.available) {
-    openModal(`
-      <div class="sheet-handle"></div>
-      <div class="row-between">
-        <div class="card-title">${icon('share', 15, 'text-red')} ${L('分享战报', 'Share Report')}</div>
-        <button class="icon-btn" id="q-report-share-close" type="button" aria-label="${L('关闭', 'Close')}">${icon('x', 15)}</button>
-      </div>
-      <div class="q-notice yellow" id="q-report-share-unavailable" style="margin:12px 0;">
-        <span>${escapeHtml(payload.message)}</span>
-      </div>
-      <button class="btn btn-secondary" id="q-report-share-cancel" type="button">${L('取消', 'Cancel')}</button>
-    `);
-    const closeBtn = document.getElementById('q-report-share-close');
-    const cancelBtn = document.getElementById('q-report-share-cancel');
-    if (closeBtn) closeBtn.onclick = closeModal;
-    if (cancelBtn) cancelBtn.onclick = closeModal;
-    return { available: false, payload };
-  }
-
-  const nativeSupported = Boolean(A9TMA.isTelegram() && typeof window !== 'undefined' && typeof window.Telegram?.WebApp?.openTelegramLink === 'function');
-
-  openModal(`
-    <div class="sheet-handle"></div>
-    <div class="row-between">
-      <div class="card-title">${icon('share', 15, 'text-red')} ${L(`分享第 ${payload.roundId} 关战报`, `Share Stage ${payload.roundId} Report`)}</div>
-      <button class="icon-btn" id="q-report-share-close" type="button" aria-label="${L('关闭', 'Close')}">${icon('x', 15)}</button>
-    </div>
-    ${payload.isDemoCard ? `
-      <div class="q-notice yellow" id="q-report-share-demo-badge" style="margin:8px 0;">
-        <span>${L('演示战报卡：当前内容来自本地演示样例，非链上真实数据。', 'Demo report card: local demo fixture, not live on-chain data.')}</span>
-      </div>
-    ` : ''}
-    <div class="sub-tile" id="q-report-share-preview" data-share-round="${payload.roundId}" data-share-demo="${payload.isDemoCard ? '1' : '0'}" style="margin:10px 0;">
-      <div class="row-between" style="margin-bottom:4px;">
-        <strong>${L(`第 ${payload.roundId} 关战报`, `Stage ${payload.roundId} Report`)}</strong>
-        <span class="chip">${escapeHtml(payload.statusText)}</span>
-      </div>
-      <div class="num-xs text-sec" style="line-height:1.55;">${escapeHtml(payload.scoreText)} · ${L('目标价', 'Target')} ${escapeHtml(payload.targetStr)}</div>
-      <div class="num-xs text-muted" id="q-report-share-asof" style="margin-top:4px;">${L('数据截至', 'Data as of')}: <b class="q-num">${escapeHtml(payload.dataAsOfText)}</b></div>
-      <div class="num-xs mono" id="q-report-share-url" style="margin-top:6px;word-break:break-all;color:var(--text-primary);">${escapeHtml(payload.shareUrl)}</div>
-    </div>
-    <div class="num-xs text-muted" style="margin-bottom:10px;">
-      ${L('公开战报仅包含该轮公开判定信息，不包含个人余额、票据、订单或钱包身份。', 'Public report contains only round verification data—never personal balances, tickets, orders, or wallet identity.')}
-    </div>
-    <div class="col-gap" style="gap:8px;">
-      ${nativeSupported ? `<button class="btn btn-primary" id="q-report-share-native" type="button">${icon('share', 15)} ${L('转发到 Telegram', 'Share in Telegram')}</button>` : ''}
-      <button class="btn ${nativeSupported ? 'btn-secondary' : 'btn-primary'}" id="q-report-share-copy" type="button">${icon('copy', 15)} ${nativeSupported ? L('复制第 ' + payload.roundId + ' 关链接', 'Copy Stage ' + payload.roundId + ' Link') : L('复制战报链接（兼容旧客户端）', 'Copy Report Link')}</button>
-      <button class="btn btn-secondary" id="q-report-share-cancel" type="button">${L('取消分享', 'Cancel')}</button>
-    </div>
-  `);
-
+  const title = payload.available
+    ? L(`分享第 ${payload.roundId} 关战报`, `Share Stage ${payload.roundId} report`)
+    : L('分享战报', 'Share report');
   const onClose = () => {
     closeModal();
-    if (typeof opts.onCancel === 'function') opts.onCancel();
+    opts.onCancel?.();
   };
-  const closeBtn = document.getElementById('q-report-share-close');
-  const cancelBtn = document.getElementById('q-report-share-cancel');
-  if (closeBtn) closeBtn.onclick = onClose;
-  if (cancelBtn) cancelBtn.onclick = onClose;
-
-  const nativeBtn = document.getElementById('q-report-share-native');
-  if (nativeBtn) {
-    nativeBtn.onclick = () => {
-      A9Haptic.success();
-      A9TMA.shareInvite(payload.shareUrl, payload.text);
-      closeModal();
+  if (!payload.available) {
+    openModal(`
+      <div class="share-sheet">
+        ${shareSheetHeader(title, 'q-report-share-close')}
+        <p class="share-sheet-empty" id="q-report-share-unavailable">${escapeHtml(payload.message)}</p>
+        <button class="btn btn-secondary" id="q-report-share-cancel" type="button">${L('关闭', 'Close')}</button>
+      </div>`);
+  } else {
+    const telegram = Boolean(A9TMA.isTelegram() && typeof window.Telegram?.WebApp?.openTelegramLink === 'function');
+    const nativeShare = telegram || typeof globalThis.navigator?.share === 'function';
+    const nativeAction = nativeShare
+      ? `<button class="q-btn q-btn-ghost share-native" id="q-report-share-native" type="button">${icon('send', 16)} ${telegram ? L('转发到 Telegram', 'Share in Telegram') : L('转发战报', 'Share report')}</button>`
+      : '';
+    openModal(`
+      <div class="share-sheet" id="q-report-share-sheet">
+        ${shareSheetHeader(title, 'q-report-share-close')}
+        <div id="q-report-share-preview" data-share-round="${payload.roundId}" data-share-demo="${payload.isDemoCard ? '1' : '0'}">
+          ${shareImagePreview()}
+        </div>
+        <p class="share-sheet-note">
+          ${payload.isDemoCard ? `<strong id="q-report-share-demo-badge">${L('演示数据', 'Demo data')}</strong>` : ''}
+          ${L('任何人都可打开这份公开战报。', 'Anyone with the link can open this public report.')}
+        </p>
+        ${shareImageControls('q-report-share-copy', 'q-report-share-save', nativeAction)}
+        <button class="share-cancel" id="q-report-share-cancel" type="button">${L('取消', 'Cancel')}</button>
+      </div>`);
+    const shareUrl = reportSocialLink(payload);
+    const copy = () => copyText(shareUrl, L('战报链接已复制', 'Report link copied'));
+    const copyBtn = document.getElementById('q-report-share-copy');
+    if (copyBtn) copyBtn.onclick = copy;
+    const nativeBtn = document.getElementById('q-report-share-native');
+    if (nativeBtn) nativeBtn.onclick = async () => {
+      if (telegram) {
+        A9TMA.shareInvite(shareUrl, payload.text);
+        closeModal();
+        return;
+      }
+      try {
+        await navigator.share({ title, text: payload.text, url: shareUrl });
+      } catch (error) {
+        if (error?.name !== 'AbortError') await copy();
+      }
     };
+    const scope = document.getElementById('q-report-share-sheet');
+    if (scope?.querySelector) void import('./poster.js').then(({ renderRoundReportPoster, downloadPosterPng }) => {
+      if (!scope.isConnected) return;
+      attachShareImage({
+        scope, title: `${title} · ${payload.statusText} · ${payload.scoreText} · ${L('目标价', 'Target')} ${payload.targetStr} · ${L('数据截至', 'Data as of')} ${payload.dataAsOfText}`,
+        filename: `A9-stage-${payload.roundId}`, download: downloadPosterPng,
+        render: (canvas, story) => renderRoundReportPoster(canvas, payload, { story }),
+      });
+    }).catch(() => {
+      const status = scope.querySelector('[role="status"]');
+      if (status) status.textContent = L('图片暂时无法生成，可以复制链接。', 'Image unavailable. You can still copy the link.');
+    });
   }
-
-  const copyBtn = document.getElementById('q-report-share-copy');
-  if (copyBtn) {
-    copyBtn.onclick = () => {
-      copyText(`${payload.text}\n${payload.shareUrl}`, L(`已复制第 ${payload.roundId} 关战报链接`, `Copied Stage ${payload.roundId} report link`));
-    };
+  for (const id of ['q-report-share-close', 'q-report-share-cancel']) {
+    const button = document.getElementById(id);
+    if (button) button.onclick = onClose;
   }
-  return { available: true, payload };
+  return { available: payload.available, payload };
 }

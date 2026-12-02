@@ -33,6 +33,7 @@ const entry = html
   .replace('<html ', '<html data-entry="official" ')
   .replaceAll('./js/', './app/js/')
   .replaceAll('./css/', './app/css/')
+  .replace('https://app.a9.lat/assets/brand/social-card.png', 'https://a9.lat/assets/brand/social-card.png')
   .replace(/<script src="\.\/app\/js\/runtime-config\.js[^\"]*"><\/script>/, '<script src="./js/runtime-config.js"></script>')
   .replace('<title>A9</title>', '<link rel="canonical" href="https://a9.lat/" />\n  <title>A9</title>');
 files.set('index.html', Buffer.from(entry));

@@ -602,73 +602,203 @@ body.quest-shell-active {
   opacity: 0.94;
 }
 
-.q-hero-slogan {
-  max-width: 100%;
-  margin-top: 9px;
-  font-size: 18px;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-
-.q-hero-phase-copy {
-  margin-top: 5px;
-  font-size: 12px;
-  font-weight: 750;
-  line-height: 1.35;
-  opacity: 0.92;
-  overflow-wrap: anywhere;
-}
-
-.q-simple-flow {
-  display: grid;
-  gap: 5px;
-  margin-top: 12px;
-  padding: 10px 11px;
-  border: 1px solid rgba(255, 255, 255, 0.48);
-  border-radius: 10px;
-  background: rgba(20, 23, 32, 0.22);
-  font-size: 12px;
-  font-weight: 750;
-  line-height: 1.4;
-}
-
-.q-simple-flow span,
-.q-risk-line { overflow-wrap: anywhere; }
-
-.q-risk-line {
+.q-how-to {
   margin-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.34);
+}
+.q-how-to > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 800;
+}
+.q-how-to > summary::-webkit-details-marker { display: none; }
+.q-how-to > summary svg { flex: none; }
+.q-how-to[open] > summary svg { transform: rotate(90deg); }
+.q-view .q-how-to > summary:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.q-how-to > summary:active { opacity: 0.86; }
+
+.q-how-panel {
+  padding: clamp(12px, 2vw, 20px);
+  border-radius: var(--q-r-md);
+  background: var(--q-surface);
+  color: var(--q-ink);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.q-how-panel :is(h3, h4, p, ol, dl, dd) { margin: 0; }
+.q-how-panel h3 { font-size: 15px; line-height: 1.3; }
+
+.q-how-round {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid var(--q-line);
+}
+.q-how-round > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.q-how-round dt { color: var(--q-ink-2); font-size: 11px; }
+.q-how-round dd { font-weight: 800; overflow-wrap: anywhere; }
+
+.q-how-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.q-how-round + .q-how-columns { margin-top: 14px; }
+
+.q-how-steps {
+  display: grid;
+  gap: 10px;
+  padding: 8px 0 0 20px;
+}
+.q-how-steps li::marker { color: var(--q-red-ink); font-weight: 800; }
+.q-how-steps span {
+  display: block;
+  margin-top: 2px;
+  color: var(--q-ink-2);
+  font-size: 12px;
+}
+.q-how-panel .q-how-refunds { margin-top: 5px; }
+.q-how-refunds > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--q-line);
+}
+.q-how-refunds dt { font-weight: 700; }
+.q-how-current {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 5px;
+  border-radius: var(--q-r-sm);
+  background: var(--q-surface-2);
+  color: var(--q-ink-2);
   font-size: 11px;
-  font-weight: 700;
-  line-height: 1.4;
-  opacity: 0.94;
+}
+.q-how-refunds dt small,
+.q-how-note {
+  display: block;
+  margin-top: 7px;
+  color: var(--q-ink-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+.q-how-refunds dt small { margin-top: 2px; }
+.q-how-refunds dd { font-size: 18px; font-weight: 850; line-height: 1; }
+.q-how-refunds > div:last-child dd { color: var(--q-red-ink); }
+.q-how-panel .q-how-note { margin-top: 7px; }
+
+.q-purchase-grid { display: grid; gap: 10px; margin-bottom: 12px; }
+.q-purchase-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1.5px solid var(--q-line);
+  border-radius: var(--q-r-lg);
+  background: color-mix(in srgb, var(--chest-spotlight, var(--q-yellow-soft)) 16%, var(--q-surface));
+  color: var(--q-ink);
+}
+.q-purchase-total span:not(.q-purchase-art) { display: block; font-size: 12px; font-weight: 800; color: var(--q-ink-2); }
+.q-purchase-total b { display: block; font-size: clamp(20px, 5.5vw, 31px); line-height: 1.12; overflow-wrap: anywhere; }
+.q-purchase-art { display: grid; flex: 0 0 auto; place-items: center; }
+.q-purchase-product .q-stat { overflow-wrap: anywhere; }
+@media (min-width: 640px) {
+  .q-purchase-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-.q-hero-rules-link {
+.q-how-example {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: var(--q-r-sm);
+  background: var(--q-surface-2);
+}
+.q-how-example h4 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  font-size: 13px;
+}
+.q-how-example h4 span,
+.q-how-example-values dt,
+.q-how-example-values small {
+  color: var(--q-ink-2);
+  font: 550 11px/1.4 var(--font-sans);
+}
+.q-how-example-values {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.q-how-panel .q-how-example-values { margin-top: 7px; }
+.q-how-example-values > div + div { padding-left: 8px; border-left: 1px solid var(--q-line); }
+.q-how-example-values dd {
+  margin-top: 2px;
+  font-size: 15px;
+  font-weight: 850;
+  overflow-wrap: anywhere;
+}
+.q-how-example-values small { display: block; margin-top: 2px; }
+
+.q-how-link {
   display: inline-flex;
   align-items: center;
-  min-height: 36px;
-  margin-top: 3px;
-  color: #FFFFFF;
-  font-size: 11px;
+  min-height: 44px;
+  gap: 2px;
+  color: var(--q-red-ink);
+  font-size: 12px;
   font-weight: 800;
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+.q-how-link svg { flex: none; }
 
-.q-hero-budget {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid rgba(255, 255, 255, 0.38);
-  font-size: 11px;
-  line-height: 1.35;
+.q-report-result { display: grid; gap: 10px; }
+.q-report-result .q-card-h { margin: 0; }
+.q-report-result .q-card-h h2 { margin: 0; font-size: 16px; }
+.q-report-summary {
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px;
+  border-radius: var(--q-r-md);
+  background: var(--q-red);
+  color: #FFF;
+}
+.q-report-score { display: flex; align-items: baseline; gap: 8px; font-weight: 900; line-height: 1; }
+.q-report-score strong { font-size: clamp(36px, 9vw, 62px); }
+.q-report-score span { font-size: clamp(23px, 6vw, 38px); opacity: 0.9; }
+.q-report-meta { margin: 0; color: var(--q-ink-2); font-size: 12px; overflow-wrap: anywhere; }
+.q-report-summary .q-report-meta { color: inherit; }
+.q-report-status { align-self: center; }
+.q-report-status h3 { margin: 0 0 6px; font-size: 17px; }
+.q-report-actions .q-btn { min-height: 44px; justify-content: center; }
+#q-report-proof-card .q-num { overflow-wrap: anywhere; }
+@media (min-width: 640px) {
+  .q-report-result { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+  .q-report-result > :is(.q-card-h, .q-report-actions) { grid-column: 1 / -1; }
 }
 
-.q-hero-budget span { min-width: 0; }
-.q-hero-budget b { text-align: right; overflow-wrap: anywhere; }
+@media (min-width: 640px) {
+  .q-how-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(20px, 3vw, 36px); }
+  .q-how-columns > div + div { padding-left: 18px; border-left: 1px solid var(--q-line); }
+}
 
 .q-starter-guide {
   position: relative;
@@ -1363,6 +1493,17 @@ body.quest-shell-active {
 .q-vault-cashout-lines > div { display: grid; gap: 2px; font-size: 11px; line-height: 1.4; }
 .q-vault-cashout-lines span { color: var(--q-ink-2); }
 .q-vault-cashout-lines b { color: var(--q-ink); overflow-wrap: anywhere; }
+.q-vault-cashout-fees { margin: 0 0 8px; font-size: 11px; color: var(--q-ink-2); }
+.q-cashout-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.q-cashout-summary > div { display: grid; align-content: start; gap: 5px; border: 1px solid var(--q-line); border-radius: var(--q-r-md); padding: 12px; min-width: 0; }
+.q-cashout-now { background: var(--q-blue-soft); color: var(--q-blue-ink); }
+.q-cashout-wait { background: var(--q-surface-2); color: var(--q-ink); }
+.q-cashout-summary small { font-size: 12px; font-weight: 800; }
+.q-cashout-summary b { font-size: clamp(16px, 4vw, 24px); line-height: 1.15; overflow-wrap: anywhere; }
+.q-cashout-summary span { color: var(--q-ink-2); font-size: 12px; }
+@media (max-width: 360px) {
+  .q-cashout-summary { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* ---------------- 宝箱 Chest Mall（高彩度金币黄主卡 + 玩具货架） ---------------- */
 .q-mall-hero {
@@ -1771,10 +1912,33 @@ body.quest-shell-active {
 .q-th-chest { position: relative; z-index: 2; transition: transform 0.45s cubic-bezier(0.3, 1.4, 0.5, 1); }
 .q-theater.shaking .q-th-chest { animation: qShake 0.14s linear infinite; }
 .q-theater.revealed .q-th-chest { transform: translateY(-22px) scale(0.84); }
-.q-th-result { position: relative; z-index: 3; width: 100%; max-width: 360px; text-align: center; margin-top: 12px; }
-.q-th-amount { font: 900 42px/1.1 var(--font-sans); margin: 10px 0 4px; font-variant-numeric: tabular-nums; }
-.q-th-split { font: 700 13px var(--font-sans); opacity: 0.9; }
-.q-th-note { font-size: 12px; opacity: 0.78; margin: 10px 0 18px; line-height: 1.5; }
+.q-th-result {
+  position: relative;
+  z-index: 3;
+  width: 100%;
+  max-width: 410px;
+  max-height: 68dvh;
+  overflow-y: auto;
+  padding: 13px;
+  border: 2px solid var(--q-stroke);
+  border-radius: var(--q-r-lg);
+  background: var(--q-surface);
+  color: var(--q-ink);
+  box-shadow: var(--q-shadow);
+  text-align: left;
+}
+.q-th-summary { padding: 13px; background: var(--q-red); color: #FFF; border-radius: var(--q-r-md); }
+.q-th-summary small { font-size: 12px; font-weight: 750; }
+.q-th-amount { font-size: clamp(26px, 7vw, 40px); font-weight: 900; line-height: 1.15; margin-top: 4px; overflow-wrap: anywhere; }
+.q-th-split { margin-top: 10px; font-size: 13px; font-weight: 750; }
+.q-th-note { color: var(--q-ink-2); font-size: 12px; margin: 8px 0 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.q-th-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.q-th-actions .q-btn { flex: 1 1 125px; min-height: 44px; justify-content: center; }
+.q-th-actions #q-theater-close { flex-basis: 100%; }
+@media (max-height: 650px) {
+  .q-theater .q-th-chest { max-height: 118px; flex: 0 0 118px; }
+  .q-theater .q-th-chest > svg { display: block; width: 118px; height: 118px; }
+}
 
 /* ---------------- 动画 ---------------- */
 @keyframes qViewIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
@@ -2501,16 +2665,19 @@ body.quest-shell-active .guide-hero h1 {
   color: #FFFFFF;
   text-shadow: 0 2px 0 rgba(0, 0, 0, 0.22);
 }
-body.quest-shell-active .guide-hero small {
-  display: inline-flex;
-  margin-top: 8px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  border: 1.5px solid rgba(255, 255, 255, 0.72);
-  background: rgba(0, 0, 0, 0.22);
-  color: #FFFFFF;
-  font-size: 11px;
-  font-weight: 800;
+.guide-quickstart { display: grid; gap: 14px; }
+.guide-quickstart .guide-hero { display: grid; align-content: start; gap: 7px; }
+.guide-pass-count { font-size: clamp(28px, 8vw, 48px); font-weight: 900; line-height: 1; margin-top: 6px; }
+.guide-quickstart .guide-hero p { margin: 0; color: inherit; font-size: 13px; font-weight: 800; }
+.guide-pass-slots { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; margin-top: 4px; }
+.guide-pass-slots i { height: 7px; border-radius: 3px; border: 1px solid rgba(255, 255, 255, 0.7); }
+.guide-pass-slots .is-filled { background: #FFF; }
+.guide-quickstart-flow { min-width: 0; align-self: center; }
+.guide-quickstart-flow h2 { margin: 0 0 7px; font-size: 16px; }
+.guide-quickstart-flow p { margin: 9px 0 0; color: var(--q-ink-2); font-size: 12px; }
+.guide-quickstart-flow .guide-mode-state { padding-top: 8px; border-top: 1px solid var(--q-line); }
+@media (min-width: 640px) {
+  .guide-quickstart { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
 }
 body.quest-shell-active .card.card-hero {
   border-radius: var(--q-r-xl);
@@ -2986,8 +3153,6 @@ html[data-kb-open="true"] .app-tabbar {
   .q-hero-ctas { margin-top: 11px; gap: 8px; }
   .q-hero-dcell small { white-space: normal; line-height: 1.25; }
   .q-hero-dcell b { font-size: 14.5px; }
-  .q-hero-slogan { font-size: 16px; }
-  .q-simple-flow { padding: 9px; font-size: 11px; }
   .q-stat { padding-inline: 9px; }
   .q-hero-ctas .q-btn,
   .q-tk-actions .q-btn {
@@ -3946,6 +4111,8 @@ html[data-kb-open="true"] .app-tabbar {
     align-items: start;
   }
   .qc-panel .q-notice > .q-btn { grid-column: 2; justify-self: start; }
+  .qc-panel .q-notice:has(> [data-qc-wallet]) { grid-template-columns: minmax(0, 1fr); }
+  .qc-panel .q-notice > [data-qc-wallet] { grid-column: 1; }
   .qc-newbie-pack { flex-wrap: wrap; align-items: flex-start; }
   .qc-newbie-pack > .q-btn { width: 100%; }
   .qc-detail-body { flex-direction: column; }
@@ -4787,7 +4954,19 @@ html[data-kb-open="true"] .app-tabbar {
 #q-tickets-card [data-q-tk-poster] { white-space: normal; }
 .q-team-invite-view > :not(.q-team-hero):not(.q-team-invite-panel):not(.q-invite-details) { display: none; }
 .q-team-invite-view .q-team-rebates { display: none; }
-.q-invite-details code { display: block; padding: 12px; overflow-wrap: anywhere; background: var(--q-surface-2); border-radius: var(--q-r-sm); }
+.q-invite-identity {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0 12px;
+}
+.q-invite-identity > div { flex: 1 1 122px; min-width: 0; padding: 10px 12px; background: var(--q-surface-2); border: 1px solid var(--q-line); border-radius: var(--q-r-md); }
+.q-invite-identity > div:last-child { background: var(--q-red-soft); color: var(--q-red-ink); }
+.q-invite-identity dt { font-size: 12px; font-weight: 750; }
+.q-invite-identity dd { margin: 4px 0 0; font-size: clamp(17px, 4.6vw, 24px); font-weight: 900; line-height: 1.17; overflow-wrap: anywhere; }
+.q-invite-controls { margin-top: 9px; }
+.q-invite-controls .q-btn { min-width: 0; justify-content: center; }
+.q-invite-status { margin: 6px 0 12px; color: var(--q-ink-2); font-size: 13px; }
 
 /* Page hierarchy shared by the website and Telegram app. */
 .q-stage-workspace { display: flex; flex-direction: column; gap: 16px; }
@@ -4805,13 +4984,6 @@ html[data-kb-open="true"] .app-tabbar {
 #quest-stage-view > .q-hero .q-track,
 #quest-stage-view > .q-hero .q-track-labels { display: none; }
 #quest-stage-view > .q-hero .q-hero-count { font-size: 36px; margin-block: 6px; }
-#quest-stage-view > .q-hero .q-risk-line { font-size: 12px; line-height: 1.5; margin-block: 6px; }
-.q-how-to { font-size: 13px; margin-top: 4px; }
-.q-how-to summary { cursor: pointer; padding-block: 8px; font-weight: 800; }
-.q-how-to .q-hero-slogan { margin-top: 4px; font-size: 15px; }
-.q-how-to .q-hero-phase-copy { margin-top: 4px; }
-.q-how-to .q-hero-sub { margin-top: 4px; }
-.q-how-to .q-simple-flow { margin-top: 8px; }
 .q-vault-overview { padding: 18px; }
 .q-vault-overview .q-vault-lcd { margin-block: 10px; padding: 12px; }
 .q-vault-overview .q-v-strip { margin-block: 8px; }
@@ -4828,7 +5000,6 @@ html[data-kb-open="true"] .app-tabbar {
 .q-team-invite-panel .q-btn-white { background: var(--q-red); color: #FFFFFF; }
 .q-team-invite-panel .q-btn-glass { background: var(--q-surface); color: var(--q-ink); border-color: var(--q-stroke); }
 .q-team-invite-panel .q-team-invite-note { color: var(--q-ink-2); }
-.q-team-invite-panel #q-generate-squad-poster { margin-top: 10px; }
 .q-team-hero { padding: 18px; }
 .q-team-hero .q-hero-count { margin-bottom: 0; }
 .q-team-legacy { font-size: 12px; }
@@ -5084,7 +5255,6 @@ html[data-surface="telegram"] .q-mall-audit-link { order: -1; }
   html[data-surface="browser"] body.quest-shell-active .modal-root { align-items: center; padding: 32px; }
   html[data-surface="browser"] body.quest-shell-active .modal-sheet { max-width: 520px; }
   html[data-surface="browser"] body.quest-shell-active .modal-sheet.q-sheet-wide { width: min(100%, 840px); max-width: 840px; }
-  html[data-surface="browser"] .q-purchase-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
   html[data-surface="browser"] .q-purchase-bill .q-kv { padding-block: 14px; }
   html[data-surface="browser"] .q-sheet-wide .qc-fuse-confirm-v2 { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 16px 24px; align-items: start; }
   html[data-surface="browser"] .q-sheet-wide .qc-fuse-confirm-head { grid-column: 1; grid-row: 1 / span 3; }
@@ -5114,22 +5284,6 @@ html[data-surface="telegram"] .q-mall-audit-link { order: -1; }
   html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-count { grid-column: 2; grid-row: 1; justify-self: end; align-self: center; text-align: right; font-size: 40px; margin: 0; padding-right: 56px; }
   html[data-surface="browser"] #quest-stage-view > .q-hero > .q-hero-sub { grid-column: 1 / -1; margin: 0; }
   html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to { grid-column: 1 / -1; grid-row: 2; justify-self: stretch; text-align: left; margin-top: 0; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to .q-hero-slogan { margin: 6px 0 0; font-size: 18px; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to .q-hero-phase-copy { margin: 4px 0 0; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to .q-hero-sub { margin: 4px 0 0; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to .q-risk-line { margin: 4px 0 0; }
-  html[data-surface="browser"] #quest-stage-view > .q-hero .q-how-to .q-hero-budget {
-    justify-content: flex-start;
-    gap: 12px;
-    width: fit-content;
-    max-width: 100%;
-    margin: 8px 0 0;
-    padding: 7px 13px;
-    border-top: 0;
-    border-radius: 10px;
-    background: rgba(0, 0, 0, 0.2);
-    font-size: 12px;
-  }
   html[data-surface="browser"] #quest-stage-view > .q-hero .q-hero-datarow,
   html[data-surface="browser"] #quest-stage-view > .q-hero .q-finish-meter { grid-column: 1 / -1; }
   html[data-surface="browser"] .q-race-chart-canvas { height: clamp(300px, 23vw, 340px); aspect-ratio: auto; }
@@ -5190,9 +5344,6 @@ html[data-surface="telegram"] .q-mall-audit-link { order: -1; }
   html[data-surface="browser"] .qc-order-right { display: flex; align-items: center; justify-content: flex-end; gap: 24px; }
   html[data-surface="browser"] #quest-team-view { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   html[data-surface="browser"] #q-team-invite-panel { grid-column: 2; grid-row: 2; }
-  html[data-surface="browser"] #q-team-invite-panel .q-team-invite-actions .q-btn { flex: 0 1 160px; }
-  html[data-surface="browser"] #q-team-invite-panel #q-generate-squad-poster { width: auto; min-width: 180px; max-width: 260px; }
-  html[data-surface="browser"] #q-team-invite-panel #q-generate-squad-poster:disabled { background: var(--q-surface-3); color: var(--q-ink-3); border-color: var(--q-line); box-shadow: none; opacity: 1; }
   html[data-surface="browser"] #q-captain-tg-card { grid-column: 1; grid-row: 2; }
   html[data-surface="browser"] #q-captain-tg-card .q-btn-row { justify-content: flex-start; }
   html[data-surface="browser"] #q-captain-tg-card #q-open-bind-tg { flex: 0 1 auto; min-width: 180px; }
@@ -5264,8 +5415,7 @@ html[data-surface="telegram"] .q-mall-audit-link { order: -1; }
 .q-sheet-body button,
 button.q-chip,
 a.q-chip,
-.qc-market-link,
-.q-hero-rules-link { min-width: 44px; min-height: 44px; }
+.qc-market-link { min-width: 44px; min-height: 44px; }
 .qc-icon-btn { display: inline-grid; place-items: center; flex-shrink: 0; }
 .qc-sort-options button { font-size: var(--fs-sm); }
 .qc-shelf-bar { flex-wrap: wrap; gap: 10px; }
@@ -5274,6 +5424,13 @@ a.q-chip,
 .qc-summary-row { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-inline: contain; padding-bottom: 4px; scrollbar-width: thin; }
 .qc-tier-tabs > button,
 .qc-summary-row > button { flex: 0 0 auto; white-space: nowrap; }
+@media (max-width: 420px) {
+  #qc-market-panel .qc-tier-tabs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px; }
+  #qc-market-panel .qc-tier-tabs > button { min-width: 44px; min-height: 44px; padding-inline: 3px; }
+}
+@media (max-width: 350px) {
+  #qc-market-panel .qc-tier-tabs { margin-inline: -5px; gap: 1px; }
+}
 .qc-sum-pill { font-size: var(--fs-sm); color: var(--q-ink); }
 [data-theme="dark"] .qc-sum-pill:not(.is-active) { color: var(--q-ink); background: var(--q-surface-2); }
 [data-theme="dark"] .q-stage-action-card .q-btn-white { background: var(--q-red); color: #FFFFFF; }
@@ -5285,7 +5442,6 @@ a.q-chip,
 .q-flag { min-height: 44px; }
 .q-bill-cards { margin-block: 4px; }
 .q-amt-summary label { line-height: 1.5; }
-.q-how-to .q-hero-datarow { margin-top: 12px; }
 .q-view :is(.q-card, .qc-panel) { scroll-margin-top: 90px; }
 .web-document-links { justify-content: center; flex-wrap: wrap; padding: 16px 16px calc(104px + var(--wv-safe-bottom, 0px)); }
 .web-document-links a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding-inline: 8px; }
@@ -5317,12 +5473,8 @@ a.q-chip,
   #quest-stage-view { gap: 8px; }
   #quest-stage-view > .q-hero { padding: 8px 12px; }
   #quest-stage-view > .q-hero .q-hero-top { margin-bottom: 4px; }
-  #quest-stage-view > .q-hero .q-hero-slogan { font-size: 15px; margin-block: 2px; }
   #quest-stage-view > .q-hero .q-hero-count { font-size: 30px; margin-block: 0; line-height: 1.1; }
   #quest-stage-view > .q-hero .q-hero-sub { font-size: 11px; margin-top: 2px; }
-  #quest-stage-view > .q-hero .q-risk-line { font-size: 11px; line-height: 1.3; margin-block: 4px 2px; }
-  #quest-stage-view > .q-hero .q-how-to { font-size: 12px; }
-  #quest-stage-view > .q-hero .q-hero-budget { display: none; }
   #q-stage-action-card { padding: 6px 12px 10px; }
   #q-stage-action-card > .q-small { display: none; }
   #q-stage-action-card .q-hero-ctas { margin-top: 2px; }

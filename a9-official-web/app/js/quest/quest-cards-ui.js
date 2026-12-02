@@ -1552,6 +1552,13 @@ function formatOrderCreatedAt(value) {
     : date.toLocaleString(L('zh-CN', 'en-US'));
 }
 
+function cardWalletPrompt(title) {
+  if (config.isDemo || hasWalletSession()) return '';
+  const connected = Boolean(store.state.user.connected);
+  const action = connected ? L('验证钱包', 'Verify wallet') : L('连接钱包', 'Connect wallet');
+  return `<div class="q-notice blue" role="status"><span class="q-grow">${escapeHtml(title)}</span><button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-wallet>${action}</button></div>`;
+}
+
 /** 3. 市场 Tab 第二子页：冲关卡交易（先看卡，再看价 · 买卡 / 卖卡 / 订单） */
 export function mountQuestCardMarketPanel(container, {
   navigate = null,
@@ -1589,34 +1596,47 @@ export function mountQuestCardMarketPanel(container, {
   const walletAddress = () => store.state.user.address || null;
   const teamWallet = () => resolveTeamWalletAddress(marketData);
 
-  const loadHall = async () => {
-    marketData = await fetchQuestCardMarket({ tier: null, roundId: roundId() });
-  };
   let nextOrderOffset = null;
-  const loadOrders = async (offset = 0) => {
-    const res = await listMarketUserOrders({ limit: 50, offset });
-    orders = offset ? [...new Map([...orders, ...res.items].map((order) => [order.listingId, order])).values()] : res.items;
-    nextOrderOffset = res.nextOffset;
-  };
-  const loadMine = async () => {
-    [mine] = await Promise.all([fetchMyQuestCards(), loadOrders()]);
-    if (!marketData) await loadHall();
-  };
+  let loadSequence = 0;
   const load = async () => {
+    const sequence = ++loadSequence;
+    const tab = activeTradeTab;
+    const privateTab = tab !== 'hall';
     loading = true;
     loadError = null;
+    nextOrderOffset = null;
     paint();
     try {
-      await supply.load();
-      if (activeTradeTab === 'hall') await loadHall();
-      else if (activeTradeTab === 'list') await loadMine();
-      else await loadOrders();
-    } catch (e) {
-      loadError = describeCardLoadError(e);
-      showToast(e?.message || L('冲关卡交易加载失败', 'Failed to load Quest Card Trade'), 'error');
+      if (privateTab && !config.isDemo && !hasWalletSession()) return;
+      if (tab === 'hall') {
+        const [listings] = await Promise.all([
+          fetchQuestCardMarket({ tier: null, roundId: roundId() }), supply.load(),
+        ]);
+        if (sequence === loadSequence) marketData = listings;
+      } else {
+        const [page, inventory, listings] = await Promise.all([
+          listMarketUserOrders({ limit: 50, offset: 0 }),
+          tab === 'list' ? fetchMyQuestCards() : null,
+          tab === 'list' && !marketData ? fetchQuestCardMarket({ tier: null, roundId: roundId() }).catch(() => null) : null,
+        ]);
+        if (sequence !== loadSequence) return;
+        orders = page.items;
+        nextOrderOffset = page.nextOffset;
+        mine = inventory;
+        if (listings) marketData = listings;
+      }
+    } catch {
+      if (sequence === loadSequence) {
+        loadError = {
+          reason: tab === 'hall' ? L('在售挂单读取失败', 'Listings unavailable') : tab === 'list' ? L('库存和寄售记录读取失败', 'Inventory and listings unavailable') : L('订单读取失败', 'Orders unavailable'),
+          nextStep: L('请检查网络后重试读取。', 'Check your connection and try again.'),
+        };
+      }
     } finally {
-      loading = false;
-      paint();
+      if (sequence === loadSequence) {
+        loading = false;
+        paint();
+      }
     }
   };
 
@@ -1778,7 +1798,11 @@ export function mountQuestCardMarketPanel(container, {
 
   /** 卖卡：按类型聚合库存（100 张普通卡仍为 1 行），分别计数可寄售/绑定/已挂单/已锁定，稀有编号卡可展开选编号 */
   const listHtml = () => {
-    const cards = mine?.cards || [];
+    const walletPrompt = cardWalletPrompt(L('验证钱包后查看可寄售的冲关卡。', 'Verify your wallet to view listable cards.'));
+    if (walletPrompt) return walletPrompt;
+    if (loading) return `<p class="q-small q-muted" role="status">${L('读取名下冲关卡中…', 'Loading your Quest Cards…')}</p>`;
+    if (loadError || !mine) return '';
+    const cards = mine.cards;
     const { groups } = groupQuestCardInventory(cards);
     const listable = groups.filter((g) => g.status === 'OWNED' && g.canList);
     const sellerActiveListings = orders.filter((o) => o.role === 'seller' && (o.status === 'OPEN' || o.status === 'LOCKED'));
@@ -1828,8 +1852,7 @@ export function mountQuestCardMarketPanel(container, {
       </div>
       <div class="qc-list-section">
         <h4>${L('可寄售', 'Listable')} <span class="q-num">${countListable}</span></h4>
-        ${loading ? `<div class="q-small q-muted">${L('读取名下冲关卡中…', 'Loading your Quest Cards…')}</div>`
-          : listable.length === 0 ? `<div class="q-small q-muted">${L('暂无可寄售冲关卡。', 'No listable Quest Cards yet.')}</div>`
+        ${listable.length === 0 ? `<div class="q-small q-muted">${L('暂无可寄售冲关卡。', 'No listable Quest Cards yet.')}</div>`
           : `<div class="qc-shelf">${listable.map(groupRow).join('')}</div>`}
       </div>
       <div class="qc-list-section">
@@ -1910,6 +1933,10 @@ export function mountQuestCardMarketPanel(container, {
   };
 
   const ordersHtml = () => {
+    const walletPrompt = cardWalletPrompt(L('验证钱包后查看买入和卖出的订单。', 'Verify your wallet to view your buy and sell orders.'));
+    if (walletPrompt) return walletPrompt;
+    if (loading) return `<p class="q-small q-muted" role="status">${L('读取订单中…', 'Loading orders…')}</p>`;
+    if (loadError) return '';
     const actionCountBuyer = orders.filter((o) => o.role === 'buyer' && orderPriority(o) <= 1).length;
     const actionCountSeller = orders.filter((o) => o.role === 'seller' && orderPriority(o) <= 1).length;
     const rows = orders
@@ -1925,8 +1952,7 @@ export function mountQuestCardMarketPanel(container, {
         </div>
         <button type="button" class="qc-icon-btn" id="qc-market-refresh" aria-label="${L('刷新订单', 'Refresh orders')}">${qIcon('refresh', 14)}</button>
       </div>
-      ${loading ? `<div class="q-small q-muted" style="padding:14px 0;">${L('读取订单中…', 'Loading orders…')}</div>`
-        : rows.length === 0 ? `<div class="q-small q-muted" style="padding:14px 0;">${L('当前筛选下暂无订单。', 'No orders in this view.')}</div>`
+      ${rows.length === 0 ? `<div class="q-small q-muted" style="padding:14px 0;">${L('当前筛选下暂无订单。', 'No orders in this view.')}</div>`
         : `<div class="qc-shelf">${rows.map((o) => {
           const meta = QUEST_CARD_TIER_META[o.tier];
           const tierLabel = meta ? L(meta.zh, meta.en) : (o.tier || L('冲关卡', 'Quest Card'));
@@ -2173,6 +2199,16 @@ export function mountQuestCardMarketPanel(container, {
 
     bindCardImageFallbacks(container);
 
+    const walletButton = container.querySelector('[data-qc-wallet]');
+    if (walletButton) walletButton.onclick = () => tonConnect.openConnectModal();
+    const selectedTab = container.querySelector('.qc-tier-tabs [aria-selected="true"]');
+    if (selectedTab) {
+      const strip = selectedTab.parentElement;
+      const bounds = strip.getBoundingClientRect();
+      const selected = selectedTab.getBoundingClientRect();
+      if (selected.right > bounds.right) strip.scrollLeft += selected.right - bounds.right;
+      else if (selected.left < bounds.left) strip.scrollLeft -= bounds.left - selected.left;
+    }
     const returnFusionBtn = container.querySelector('#qc-return-fusion-btn');
     if (returnFusionBtn && typeof onReturnToFusion === 'function') {
       returnFusionBtn.onclick = () => onReturnToFusion();
@@ -2191,9 +2227,13 @@ export function mountQuestCardMarketPanel(container, {
     }
     const moreOrders = container.querySelector('#qc-more-orders');
     if (moreOrders) moreOrders.onclick = async () => {
+      const sequence = loadSequence;
       moreOrders.disabled = true;
       try {
-        await loadOrders(nextOrderOffset);
+        const page = await listMarketUserOrders({ limit: 50, offset: nextOrderOffset });
+        if (sequence !== loadSequence || !container.isConnected) return;
+        orders = [...new Map([...orders, ...page.items].map(order => [order.listingId, order])).values()];
+        nextOrderOffset = page.nextOffset;
         paint();
       } catch (error) {
         showToast(error.message, 'error');
@@ -2205,14 +2245,15 @@ export function mountQuestCardMarketPanel(container, {
     container.querySelectorAll('[data-qc-trade-tab]').forEach((btn) => {
       btn.onclick = () => {
         const next = btn.dataset.qcTradeTab;
-        if (!['hall', 'list', 'orders'].includes(next)) return;
+        if (next === activeTradeTab || !['hall', 'list', 'orders'].includes(next)) return;
         A9Haptic.light();
         detailListing = null;
         detailConflict = null;
         lockedOrderForDetail = null;
         activeTradeTab = next;
+        const previousHash = window.location.hash;
         onTradeTabChange?.(next);
-        void load();
+        if (window.location.hash === previousHash) void load();
       };
     });
     container.querySelectorAll('[data-qc-tier]').forEach((btn) => {
@@ -2633,6 +2674,7 @@ export function mountQuestCardFusionPanel(container, {
   let livePortfolio = null;
   let loaded = false;
   let loadError = null;
+  let paymentReadFailed = false;
   let busyTier = null;
   let pendingPayments = [];
   const supply = createSupplyTransparencyLoader(() => paint());
@@ -2647,14 +2689,17 @@ export function mountQuestCardFusionPanel(container, {
 
 
   const load = async () => {
+    loaded = false;
     loadError = null;
+    paymentReadFailed = false;
+    paint();
     await supply.load();
     if (config.isDemo || hasWalletSession()) {
       try {
         mine = await fetchMyQuestCards();
-      } catch (error) {
+      } catch {
         mine = null;
-        loadError = describeCardLoadError(error);
+        loadError = { reason: L('材料库存读取失败', 'Material inventory unavailable'), nextStep: L('请重新读取材料。', 'Retry to reload your materials.') };
       }
     }
     if (!config.isDemo && hasWalletSession()) {
@@ -2664,7 +2709,7 @@ export function mountQuestCardFusionPanel(container, {
         pendingPayments = res.items;
       } catch {
         pendingPayments = [];
-        loadError ??= { reason: L('个人付款记录读取失败', 'Payment records unavailable'), nextStep: L('请重试读取原单。', 'Retry to reload your orders.') };
+        paymentReadFailed = true;
       }
       const wallet = store.state.user.address;
       if (wallet) {
@@ -2777,7 +2822,8 @@ export function mountQuestCardFusionPanel(container, {
     const remainAfter = Math.max(0, have - required);
 
     const needsWallet = !config.isDemo && !hasWalletSession();
-    const statusRightText = needsWallet ? L('连接钱包后查看材料', 'Connect a wallet to view materials') : !loaded
+    const inventoryKnown = !needsWallet && loaded && !loadError && Array.isArray(mine?.cards);
+    const statusRightText = needsWallet ? L('验证钱包后查看材料', 'Verify a wallet to view materials') : !loaded
       ? L('读取中…', 'Loading…')
       : loadError
         ? L('库存读取失败', 'Read failed')
@@ -2791,12 +2837,16 @@ export function mountQuestCardFusionPanel(container, {
       ? { ok: true, kind: 'ok', balanceRaw: null, shortfallRaw: '0' }
       : evaluateFusionFeeBalance(livePortfolio, r?.feeA9Raw);
 
-    const primaryCtaHtml = !r ? '' : loadError
+    const primaryCtaHtml = !r ? '' : needsWallet
+      ? cardWalletPrompt(L('验证钱包后可查看合格材料。', 'Verify your wallet to view eligible materials.'))
+      : loadError
       ? `<button type="button" class="q-btn q-btn-red q-btn-block" id="qc-fusion-retry">${qIcon('refresh', 15)} ${L('重新读取', 'Reload inventory')}</button>`
       : !canFuse
         ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" disabled>${L('合成暂未开放', 'Fusion closed')}</button>`
         : !loaded
           ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" disabled>${L('读取材料中…', 'Loading materials…')}</button>`
+          : paymentReadFailed
+            ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" disabled>${L('等待核对原单', 'Awaiting order check')}</button>`
           : !ready
             ? bound
               ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" disabled>${L('新人白卡不足', 'More newbie cards needed')}</button>`
@@ -2812,6 +2862,7 @@ export function mountQuestCardFusionPanel(container, {
 
     container.innerHTML = `
       <div class="qc-panel qc-forge-v2" id="qc-fusion-panel">
+        ${paymentReadFailed ? `<div class="q-notice red" role="status"><span class="q-grow">${L('个人付款记录读取失败。请核对原单后再操作。', 'Could not load payment records. Check existing orders before continuing.')}</span><button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-payments-retry">${L('重试读取', 'Retry')}</button></div>` : ''}
         ${pendingPayments.length > 0 ? `
           <div class="qc-forge-pending-list" id="qc-forge-pending-list">
             ${pendingPayments.map((payment) => `
@@ -2856,7 +2907,7 @@ export function mountQuestCardFusionPanel(container, {
               const tMeta = QUEST_CARD_TIER_META[recipe.to];
               const isSelected = recipe.to === r.to;
               const count = recipe.from === 'T1' && selectedBound ? boundCount : recipe.have;
-              const pillText = loadError ? `—/${recipe.inputCount}` : (count >= recipe.inputCount ? L('可合成', 'Ready') : `${count}/${recipe.inputCount}`);
+              const pillText = !inventoryKnown ? `—/${recipe.inputCount}` : (count >= recipe.inputCount ? L('可合成', 'Ready') : `${count}/${recipe.inputCount}`);
               return `
                 <button type="button" class="qc-target-btn${isSelected ? ' is-active' : ''}" role="tab" aria-selected="${isSelected ? 'true' : 'false'}" data-qc-target="${recipe.to}" ${busyTier ? 'disabled' : ''}>
                   <img class="qc-target-thumb" data-qc-img="1" src="${escapeHtml(tMeta.artPath)}" alt="" loading="lazy" />
@@ -2905,7 +2956,7 @@ export function mountQuestCardFusionPanel(container, {
           <div class="qc-forge-mat-box">
             <div class="qc-forge-mat-head">
               <span>${L('我的合格材料', 'Eligible materials')}</span>
-              <b class="q-num" id="qc-forge-eligible-count">${needsWallet || !loaded || loadError ? '—' : have} / ${required} ${L('张', '')}</b>
+              <b class="q-num" id="qc-forge-eligible-count">${inventoryKnown ? have : '—'} / ${required} ${L('张', '')}</b>
             </div>
             <div class="qc-forge-progress" aria-hidden="true"><i style="width:${progress}%"></i></div>
             <div class="qc-forge-mat-sub">
@@ -2918,7 +2969,7 @@ export function mountQuestCardFusionPanel(container, {
                   ? L('只计可用且允许合成的新人绑定白卡。', 'Only owned, fusable bound newbie T1 cards count.')
                   : L('只计同档可用且允许合成的可交易卡。', 'Only owned, fusable tradable cards of the same tier count.')}</p>
                 <dl class="qc-fee-list">
-                  <div><dt>${L('合格可用', 'Eligible')}</dt><dd class="q-num">${needsWallet || !loaded || loadError ? '—' : bd.eligible} ${L('张', '')}</dd></div>
+                  <div><dt>${L('合格可用', 'Eligible')}</dt><dd class="q-num">${inventoryKnown ? bd.eligible : '—'} ${L('张', '')}</dd></div>
                   ${bd.ineligible > 0 ? `<div><dt>${L('不符合当前配方', 'Ineligible for this recipe')}</dt><dd class="q-num">${bd.ineligible} ${L('张', '')}</dd></div>` : ''}
                   ${bd.listed > 0 ? `<div><dt>${L('已挂单（不可合成）', 'Listed (ineligible)')}</dt><dd class="q-num">${bd.listed} ${L('张', '')}</dd></div>` : ''}
                   ${bd.locked > 0 ? `<div><dt>${L('已锁定（不可合成）', 'Locked (ineligible)')}</dt><dd class="q-num">${bd.locked} ${L('张', '')}</dd></div>` : ''}
@@ -2967,7 +3018,7 @@ export function mountQuestCardFusionPanel(container, {
         `}
 
         ${!config.isDemo && isCardFeatureEnabled('officialCapEnabled') ? ['T4', 'T5'].map((tier) => `
-          <button type="button" class="q-btn q-btn-ghost q-btn-sm" style="margin-top:8px;" data-qc-official-cap="${tier}" ${loadError || busyTier ? 'disabled' : ''}>
+          <button type="button" class="q-btn q-btn-ghost q-btn-sm" style="margin-top:8px;" data-qc-official-cap="${tier}" ${needsWallet || !loaded || loadError || paymentReadFailed || busyTier ? 'disabled' : ''}>
             ${L('官方购卡', 'Official card purchase')} · ${tier}
           </button>
         `).join('') : ''}
@@ -3119,6 +3170,10 @@ export function mountQuestCardFusionPanel(container, {
       };
     });
 
+    const walletButton = container.querySelector('[data-qc-wallet]');
+    if (walletButton) walletButton.onclick = () => tonConnect.openConnectModal();
+    const paymentRetry = container.querySelector('#qc-payments-retry');
+    if (paymentRetry) paymentRetry.onclick = () => void load();
     const fusionRetryBtn = container.querySelector('#qc-fusion-retry');
     if (fusionRetryBtn) fusionRetryBtn.onclick = () => {
       fusionRetryBtn.disabled = true;

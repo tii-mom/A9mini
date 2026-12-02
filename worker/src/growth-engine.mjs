@@ -906,68 +906,89 @@ function escapeXml(str) {
     .replace(/"/g, '&quot;');
 }
 
-/** Generate warm cotton paper (#F5F0E6) + coral red (#E8453C) 1200x630 SVG card. */
-export function renderOgCardSvg({
-  type = 'round',
-  roundId = null,
-  hasData = true,
-  state = 'UNVERIFIED',
-  qualified = null,
-  totalSlots = 12,
-  targetUsd = '—',
-  budgetA9 = null,
-  subtitle = '',
-}) {
-  const isChest = type === 'chest';
-  const verified = isChest ? Boolean(hasData) : Boolean(hasData && roundId);
-  const isBurn = !isChest && verified && (type === 'burn' || state === 'FAILED_PERMANENT');
-  const accent = isBurn ? '#D94860' : '#E8453C';
-  const qualNum = verified && Number.isInteger(qualified) ? qualified : null;
-  const safeTotal = Math.max(1, Number(totalSlots) || (isChest ? 2 : 12));
-  const roundLabel = roundId ? `#${roundId}` : 'PENDING';
-  const chestLabel = String(targetUsd || 'A9 CHEST').trim() || 'A9 CHEST';
-  const titleMap = {
-    round: verified ? `A9 ROUND ${roundLabel} · ${qualNum ?? '—'}/${safeTotal} SLOTS` : `A9 ROUND ${roundLabel} · DATA PENDING`,
-    burn: verified ? `A9 ROUND ${roundLabel} · AUTO STOP-LOSS · 95%/90% REFUND` : `A9 ROUND ${roundLabel} · DATA PENDING`,
-    proof: verified ? `A9 ROUND ${roundLabel} · ON-CHAIN LOCK PROOF` : `A9 ROUND ${roundLabel} · DATA PENDING`,
-    bet: verified ? `A9 ROUND ${roundLabel} · 12H PASS vs FAIL` : `A9 ROUND ${roundLabel} · DATA PENDING`,
-    chest: verified ? `A9 CHEST · ${chestLabel}` : 'A9 CHEST · RANDOM BONUS',
-  };
-  const title = titleMap[type] || titleMap.round;
-  const poolPart = budgetA9 ? `Pool ${budgetA9} A9` : 'Pool Pending Verification';
-  const chestSub = verified
-    ? `${state || `${qualNum ?? 0}/${safeTotal} ASSISTS`} · ${budgetA9 ? `${budgetA9} A9 Reward` : 'Free Chest Assist'}`
-    : 'Connect Active TON Wallet to Assist & Open 200 A9 Starter Chest';
-  const sub = subtitle || (isChest
-    ? chestSub
-    : (!verified
-        ? 'On-Chain Data Pending Verification · TON TEP-74'
-        : (isBurn ? 'Auto Stop-Loss · 95%/90% Refunded On-Chain · Witnessed on TON' : `Target ${targetUsd || '—'} · ${poolPart} · 5x Cap`)));
+const CARD_INK = '#141720';
+const CARD_RED = '#E60012';
+const CARD_WHITE = '#FFFFFF';
+const CARD_MUTED = '#485468';
+const CARD_SURFACE = '#F4F5F8';
 
-  const barCount = 12;
-  const filledBars = qualNum === null
-    ? 0
-    : (isChest ? Math.min(barCount, Math.round((qualNum / safeTotal) * barCount)) : Math.min(barCount, qualNum));
-  const bars = [];
-  for (let i = 0; i < barCount; i += 1) {
-    const x = 60 + i * 90;
-    const fill = i < filledBars ? '#2DA069' : (isBurn ? '#D94860' : '#E4DDD0');
-    bars.push(`<rect x="${x}" y="380" width="74" height="92" rx="10" fill="${fill}" />`);
+function socialCardLayout({
+  type = 'round', roundId = null, hasData = true, state = 'UNVERIFIED',
+  qualified = null, totalSlots = 12, targetUsd = '—', budgetA9 = null, ratio = '16x9',
+} = {}) {
+  const story = ratio === '9x16';
+  const width = story ? 1080 : 1200;
+  const height = story ? 1920 : 630;
+  const chest = type === 'chest';
+  const redpaper = type === 'redpaper';
+  const brand = type === 'brand' || redpaper;
+  const verified = Boolean(hasData && (chest || roundId));
+  const total = Number.isInteger(totalSlots) && totalSlots > 0 ? totalSlots : 12;
+  const count = verified && Number.isInteger(qualified) && qualified >= 0 && qualified <= total ? qualified : null;
+  const failed = !chest && verified && ['FAILED_PERMANENT', 'FAILED', 'FAILED_SETTLED'].includes(state);
+  const passed = !chest && verified && ['SUCCEEDED', 'PASSED', 'SETTLED_PASSED'].includes(state);
+  const heading = redpaper ? 'A9 REDPAPER' : chest ? (verified ? targetUsd : 'A9 Chest') : (roundId ? `Stage ${roundId}` : 'A9 Quest');
+  const category = brand ? 'TON' : chest ? 'CHEST ASSIST' : 'ROUND REPORT';
+  const value = redpaper ? '8 / 12' : brand ? 'A9' : count === null ? '—' : `${count} / ${total}`;
+  const caption = redpaper ? 'QUALIFYING HOURS TO PASS' : brand ? 'PRICE UNLOCK' : chest ? 'FRIENDS WHO HELPED' : 'QUALIFIED HOURS';
+  const status = brand ? '24H Lock' : chest
+    ? (verified ? 'Help a friend open this chest' : 'Chest unavailable')
+    : (!verified ? 'DATA PENDING' : failed ? 'Missed · Auto stop-loss' : passed ? 'Passed & settled' : 'Round progress');
+  const primary = brand ? '12H Price Push' : chest
+    ? (budgetA9 && verified ? `${budgetA9} A9 Reward` : 'Quest Card rewards')
+    : (failed ? '95% / 90% principal back' : (verified && /^\$\d/.test(targetUsd) ? `Target ${targetUsd}` : 'Target pending'));
+  const secondary = redpaper ? 'RULES, RISKS AND FEES' : chest ? 'Open A9 to view details' : (verified && budgetA9 ? `Pool ${budgetA9} A9` : '8 / 12 hourly slots to pass');
+
+  const commands = [];
+  const rect = (x, y, w, h, radius, color) => commands.push({ x, y, w, h, radius, color });
+  const text = (x, y, maxWidth, size, color, content) => commands.push({ x, y, maxWidth, size, color, content: String(content) });
+  rect(0, 0, width, height, 0, CARD_SURFACE);
+  rect(30, 37, width - 60, height - 70, 34, CARD_INK);
+  rect(35, 30, width - 70, height - 70, 29, CARD_WHITE);
+  const heroY = story ? 294 : 125;
+  const heroH = story ? 590 : 350;
+  const heroW = story ? 920 : 580;
+  const headerY = story ? 177 : 56;
+  rect(80, headerY, 82, 50, 17, CARD_RED);
+  text(100, headerY + 12, 52, 26, CARD_WHITE, 'A9');
+  text(182, headerY + 14, 790, 25, CARD_INK, category);
+  rect(80, heroY, heroW, heroH, 31, CARD_RED);
+  for (let row = 0; row < 4; row += 1) {
+    for (let col = 0; col < 5; col += 1) rect(80 + heroW - 112 + col * 16, heroY + 22 + row * 16, 3, 3, 1, '#FF8290');
   }
-  const footerText = isChest
-    ? 'ACTIVE TON WALLET ASSIST · 0 TRANSFER · INSTANT 200 A9 STARTER CHEST'
-    : '8 / 12 HOURLY SLOTS TO PASS · 100% ON-CHAIN TON TEP-74';
+  text(112, heroY + (story ? 83 : 40), heroW - 64, story ? 61 : 48, CARD_WHITE, heading);
+  text(112, heroY + (story ? 220 : 118), heroW - 64, story ? 163 : 108, CARD_WHITE, value);
+  text(116, heroY + (story ? 438 : 263), heroW - 72, story ? 33 : 28, CARD_WHITE, caption);
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
-  <rect width="1200" height="630" fill="#F5F0E6"/>
-  <rect x="28" y="34" width="1144" height="568" rx="32" fill="#D8CEBC"/>
-  <rect x="28" y="26" width="1144" height="568" rx="32" fill="#FFFFFF" stroke="#E4DDD0" stroke-width="2"/>
-  <text x="60" y="108" fill="${accent}" font-family="monospace" font-size="28" font-weight="700" letter-spacing="4">A9 PROTOCOL // TON</text>
-  <text x="60" y="210" fill="#2B2523" font-family="sans-serif" font-size="52" font-weight="700">${escapeXml(title)}</text>
-  <text x="60" y="276" fill="#675E58" font-family="monospace" font-size="28">${escapeXml(sub)}</text>
-  ${bars.join('\n  ')}
-  <text x="60" y="546" fill="#9A8F86" font-family="monospace" font-size="24">${escapeXml(footerText)}</text>
-</svg>`;
+  const infoX = story ? 80 : 704;
+  const infoY = story ? 1000 : 148;
+  const infoW = story ? 920 : 414;
+  text(infoX, infoY, infoW, story ? 43 : 31, CARD_INK, status);
+  text(infoX, infoY + (story ? 89 : 67), infoW, story ? 48 : 35, CARD_INK, primary);
+  text(infoX, infoY + (story ? 183 : 136), infoW, story ? 35 : 25, CARD_MUTED, secondary);
+  const cells = chest ? Math.min(total, 12) : 12;
+  const filled = count === null ? 0 : Math.round(cells * count / total);
+  const cellW = (infoW - (cells - 1) * 7) / cells;
+  if (count !== null) {
+    for (let i = 0; i < cells; i += 1) {
+      rect(infoX + i * (cellW + 7), infoY + (story ? 298 : 234), cellW, story ? 32 : 22, 6, i < filled ? CARD_RED : '#E4E7EF');
+    }
+  }
+  const footerY = story ? 1526 : 504;
+  rect(80, footerY, width - 160, story ? 160 : 71, 24, CARD_SURFACE);
+  text(106, footerY + (story ? 62 : 25), width - 220, story ? 33 : 23, CARD_INK, redpaper ? 'READ THE REDPAPER' : brand ? 'OPEN A9' : chest ? 'OPEN A9 TO HELP' : 'OPEN A9 TO VIEW THE REPORT');
+  return { width, height, commands };
+}
+
+/** SVG links are kept for older clients. PNG and SVG use the same card layout. */
+export function renderOgCardSvg(options) {
+  const { width, height, commands } = socialCardLayout(options);
+  const shapes = commands.map(({ x, y, w, h, radius, color, content, maxWidth, size }) => {
+    if (content === undefined) return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${radius}" fill="${color}"/>`;
+    const fontSize = Math.min(size, maxWidth / (Math.max(1, content.length) * 0.62));
+    return `<text x="${x}" y="${y + fontSize}" fill="${color}" font-family="system-ui,sans-serif" font-size="${fontSize}" font-weight="800">${escapeXml(content)}</text>`;
+  });
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">\n${shapes.join('\n')}\n</svg>`;
 }
 
 /** Generate OG / Twitter Card HTML landing page with PNG og:image & Telegram Mini App deep-link. */
@@ -980,12 +1001,14 @@ export function renderOgLandingHtml({ type, id, title, description, imageUrl, tg
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>${safeTitle}</title>
   <meta name="description" content="${safeDesc}" />
   <meta property="og:type" content="website" />
   <meta property="og:title" content="${safeTitle}" />
   <meta property="og:description" content="${safeDesc}" />
   <meta property="og:image" content="${safeImg}" />
+  <meta property="og:image:alt" content="${safeTitle}" />
   <meta property="og:image:width" content="${width}" />
   <meta property="og:image:height" content="${height}" />
   <meta name="twitter:card" content="summary_large_image" />
@@ -994,11 +1017,11 @@ export function renderOgLandingHtml({ type, id, title, description, imageUrl, tg
   <meta name="twitter:image" content="${safeImg}" />
   <meta http-equiv="refresh" content="1;url=${safeLink}" />
 </head>
-<body style="background:#F5F0E6;color:#2B2523;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;">
-  <div style="text-align:center;padding:28px;background:#FFFFFF;border:2px solid #E4DDD0;border-bottom:6px solid #D8CEBC;border-radius:24px;max-width:520px;">
+<body style="background:#F4F5F8;color:#141720;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;">
+  <div style="text-align:center;margin:20px;padding:28px;background:#FFFFFF;border:2px solid #141720;border-bottom:6px solid #141720;border-radius:24px;max-width:520px;">
     <h2>${safeTitle}</h2>
-    <p style="color:#675E58;">${safeDesc}</p>
-    <a href="${safeLink}" style="display:inline-block;margin-top:16px;padding:12px 24px;border-radius:14px;background:#E8453C;border-bottom:4px solid #B82D25;color:#fff;text-decoration:none;font-weight:700;">Open A9 Web</a>
+    <p style="color:#485468;">${safeDesc}</p>
+    <a href="${safeLink}" style="display:inline-block;margin-top:16px;padding:12px 24px;border-radius:14px;background:#E60012;border-bottom:4px solid #99000B;color:#fff;text-decoration:none;font-weight:700;">Open A9 Web</a>
   </div>
 </body>
 </html>`;
@@ -1045,6 +1068,9 @@ const FONT_5X7 = {
   X: [0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11],
   Y: [0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04],
   Z: [0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f],
+  ',': [0x00, 0x00, 0x00, 0x00, 0x0c, 0x0c, 0x08],
+  '·': [0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00],
+  '&': [0x0c, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0d],
   '#': [0x0a, 0x0a, 0x1f, 0x0a, 0x1f, 0x0a, 0x0a],
   '/': [0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10],
   '.': [0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, 0x0c],
@@ -1108,157 +1134,55 @@ async function zlibCompress(raw) {
  * Render an OG / Story PNG raster card (returns Uint8Array).
  * Default: 1200x630 (X / TG OG Card). Pass ratio: '9x16' for 1080x1920 (TG Story).
  */
-export async function renderOgCardPng({
-  type = 'round',
-  roundId = null,
-  hasData = true,
-  state = 'UNVERIFIED',
-  qualified = null,
-  totalSlots = 12,
-  targetUsd = '--',
-  budgetA9 = null,
-  ratio = '16x9',
-} = {}) {
-  const portrait = ratio === '9x16';
-  const width = portrait ? 1080 : 1200;
-  const height = portrait ? 1920 : 630;
+export async function renderOgCardPng(options) {
+  const { width, height, commands } = socialCardLayout(options);
   const stride = 1 + width * 3;
   const raw = new Uint8Array(height * stride);
+  const rgb = (color) => color.slice(1).match(/../g).map(value => parseInt(value, 16));
 
-  const isChest = type === 'chest';
-  const verified = isChest ? Boolean(hasData) : Boolean(hasData && roundId);
-  const isBurn = !isChest && verified && (type === 'burn' || state === 'FAILED_PERMANENT');
-  const accent = isBurn ? [0xd9, 0x48, 0x60] : [0xe8, 0x45, 0x3c];
-  const green = [0x2d, 0xa0, 0x69];
-  const mutedBar = isBurn ? [0xf2, 0xd4, 0xd9] : [0xe4, 0xdd, 0xd0];
-  const white = [0x2b, 0x25, 0x23]; // cocoa ink text on warm cotton paper
-  const silver = [0x67, 0x5e, 0x58];
-
-  // 1. Background fill (#F5F0E6 warm cotton paper)
-  for (let y = 0; y < height; y += 1) {
-    const rowOff = y * stride;
-    raw[rowOff] = 0; // PNG filter type 0 (None)
-    for (let x = 0; x < width; x += 1) {
-      const p = rowOff + 1 + x * 3;
-      raw[p] = 0xf5;
-      raw[p + 1] = 0xf0;
-      raw[p + 2] = 0xe6;
-    }
-  }
-
-  const fillRect = (x0, y0, w, h, rgb) => {
-    const xStart = Math.max(0, Math.floor(x0));
-    const yStart = Math.max(0, Math.floor(y0));
-    const xEnd = Math.min(width, Math.floor(x0 + w));
-    const yEnd = Math.min(height, Math.floor(y0 + h));
+  const fillRect = (x0, y0, w, h, color) => {
+    const xStart = Math.round(x0);
+    const yStart = Math.round(y0);
+    const xEnd = Math.min(width, Math.round(x0 + w));
+    const yEnd = Math.min(height, Math.round(y0 + h));
     for (let y = yStart; y < yEnd; y += 1) {
       let p = y * stride + 1 + xStart * 3;
       for (let x = xStart; x < xEnd; x += 1) {
-        raw[p] = rgb[0];
-        raw[p + 1] = rgb[1];
-        raw[p + 2] = rgb[2];
-        p += 3;
+        raw[p++] = color[0];
+        raw[p++] = color[1];
+        raw[p++] = color[2];
       }
     }
   };
 
-  const drawText = (text, x, y, scale, rgb) => {
-    const str = String(text || '').toUpperCase();
-    let cx = x;
-    for (let i = 0; i < str.length; i += 1) {
-      const glyph = FONT_5X7[str[i]] || FONT_5X7[' '];
+  const fillRoundedRect = ({ x, y, w, h, radius }, color) => {
+    const r = Math.min(radius, Math.floor(w / 2), Math.floor(h / 2));
+    fillRect(x, y + r, w, h - 2 * r, color);
+    for (let row = 0; row < r; row += 1) {
+      const inset = r - Math.sqrt(r * r - (r - row - 0.5) ** 2);
+      fillRect(x + inset, y + row, w - 2 * inset, 1, color);
+      fillRect(x + inset, y + h - row - 1, w - 2 * inset, 1, color);
+    }
+  };
+
+  for (const command of commands) {
+    const color = rgb(command.color);
+    if (command.content === undefined) {
+      fillRoundedRect(command, color);
+      continue;
+    }
+    const text = command.content.toUpperCase().replaceAll('—', '-');
+    const scale = Math.max(1, Math.min(command.size / 7, command.maxWidth / (6 * text.length)));
+    for (let i = 0; i < text.length; i += 1) {
+      const glyph = FONT_5X7[text[i]] || FONT_5X7[' '];
       for (let row = 0; row < 7; row += 1) {
-        const bits = glyph[row];
         for (let col = 0; col < 5; col += 1) {
-          if (bits & (1 << (4 - col))) {
-            fillRect(cx + col * scale, y + row * scale, scale, scale, rgb);
+          if (glyph[row] & (1 << (4 - col))) {
+            fillRect(command.x + (i * 6 + col) * scale, command.y + row * scale, scale, scale, color);
           }
         }
       }
-      cx += 6 * scale;
     }
-  };
-
-  // 2. Outer accent frame
-  const pad = portrait ? 44 : 28;
-  const bw = 4;
-  fillRect(pad, pad, width - pad * 2, bw, accent);
-  fillRect(pad, height - pad - bw, width - pad * 2, bw, accent);
-  fillRect(pad, pad, bw, height - pad * 2, accent);
-  fillRect(width - pad - bw, pad, bw, height - pad * 2, accent);
-
-  const roundLabel = roundId ? `#${roundId}` : 'PENDING';
-  const chestLabel = String(targetUsd || 'A9 CHEST').replace(/[^0-9A-Za-z #./:-]/g, '').trim() || 'A9 CHEST';
-  const chestState = String(state || 'CHEST ASSIST').replace(/[^0-9A-Za-z #./:-]/g, '').trim() || 'CHEST ASSIST';
-  const headlineMap = {
-    round: `ROUND ${roundLabel}`,
-    burn: `ROUND ${roundLabel} BURN`,
-    proof: `ROUND ${roundLabel} PROOF`,
-    bet: `ROUND ${roundLabel} BET`,
-    chest: chestLabel,
-  };
-  const headline = isChest
-    ? (verified ? chestLabel : 'A9 CHEST')
-    : (verified ? (headlineMap[type] || headlineMap.round) : `ROUND ${roundLabel}`);
-  const qualNum = verified && Number.isInteger(qualified) ? qualified : null;
-  const safeTotal = Math.max(1, Number(totalSlots) || (isChest ? 2 : 12));
-  const barCount = 12;
-  const filledBars = qualNum === null
-    ? 0
-    : (isChest ? Math.min(barCount, Math.round((qualNum / safeTotal) * barCount)) : Math.min(barCount, qualNum));
-  const slotText = isChest
-    ? (verified ? chestState : 'RANDOM BONUS')
-    : (verified && qualNum !== null ? `${qualNum}/${safeTotal} SLOTS` : 'DATA PENDING');
-  const cleanTarget = verified ? (String(targetUsd || '--').replace(/[^0-9.$-]/g, '') || '--') : '--';
-  const cleanBudget = verified && budgetA9 ? String(budgetA9).replace(/[^0-9A-Za-z.]/g, '') : null;
-  const poolLine = isChest
-    ? (cleanBudget ? `REWARD ${cleanBudget} A9  FREE BRONZE #1` : 'ASSIST TO CLAIM BRONZE #1')
-    : (cleanBudget ? `POOL ${cleanBudget} A9  5X CAP` : 'ON-CHAIN DATA PENDING');
-  const landscapeMeta = isChest
-    ? (verified
-        ? `${cleanBudget ? `REWARD ${cleanBudget} A9  ` : ''}ASSIST AND CLAIM FREE BRONZE #1`
-        : 'CONNECT ACTIVE TON WALLET TO ASSIST')
-    : (!verified
-        ? 'ON-CHAIN DATA PENDING VERIFICATION'
-        : (isBurn ? 'AUTO STOP-LOSS  95/90 REFUND ON-CHAIN' : `TARGET ${cleanTarget}${cleanBudget ? `  POOL ${cleanBudget} A9  5X CAP` : '  POOL PENDING'}`));
-
-  if (portrait) {
-    // 1080x1920 TG Story vertical layout
-    drawText('A9 PROTOCOL // TON', 96, 160, 6, accent);
-    drawText(headline, 96, 300, isChest ? 10 : 12, white);
-    drawText(slotText, 96, 450, isChest ? 10 : 14, isBurn ? accent : green);
-    drawText(isChest ? 'A9 CHEST MALL' : (!verified ? 'PENDING VERIFICATION' : (isBurn ? 'AUTO STOP-LOSS 95/90' : `TARGET ${cleanTarget}`)), 96, 610, 6, silver);
-    drawText(poolLine, 96, 690, 5, silver);
-
-    // 12H crystal grid: 4 columns x 3 rows
-    const cellW = 204;
-    const cellH = 160;
-    const gap = 24;
-    const gridX = 96;
-    const gridY = 820;
-    for (let i = 0; i < barCount; i += 1) {
-      const col = i % 4;
-      const row = Math.floor(i / 4);
-      const fill = i < filledBars ? green : mutedBar;
-      fillRect(gridX + col * (cellW + gap), gridY + row * (cellH + gap), cellW, cellH, fill);
-    }
-
-    drawText(isChest ? 'ACTIVE WALLET ASSIST  0 TRANSFER' : '8/12 HOURLY SLOTS TO PASS', 96, 1560, 5, silver);
-    drawText('100% ON-CHAIN TON TEP-74', 96, 1640, 5, accent);
-  } else {
-    // 1200x630 X / Telegram OG landscape layout
-    drawText('A9 PROTOCOL // TON', 64, 72, 4, accent);
-    drawText(`${headline}  ${slotText}`, 64, 150, isChest ? 6 : 8, white);
-    drawText(landscapeMeta, 64, 250, 4, silver);
-
-    // 12 slot bars across 1072px
-    for (let i = 0; i < barCount; i += 1) {
-      const bx = 64 + i * 90;
-      const fill = i < filledBars ? green : mutedBar;
-      fillRect(bx, 340, 72, 128, fill);
-    }
-
-    drawText(isChest ? 'ACTIVE TON WALLET ASSIST  0 TRANSFER  FREE BRONZE #1' : '8/12 HOURLY SLOTS TO PASS  100% ON-CHAIN TEP-74', 64, 526, 3, silver);
   }
 
   // 3. Encode PNG

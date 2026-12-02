@@ -374,8 +374,9 @@ await test('Dynamic OG card routes /c/round/1 and /c/img/burn/2.svg render valid
   const svg = await route({ method: 'GET', pathname: '/c/img/burn/2.svg' });
   assert.equal(svg.status, 200);
   assert.ok(svg.rawBody.includes('<svg'));
-  assert.ok(svg.rawBody.includes('AUTO STOP-LOSS · 95%/90% REFUND'));
-  assert.ok(svg.rawBody.includes('8 / 12 HOURLY SLOTS TO PASS'));
+  assert.ok(svg.rawBody.includes('Missed · Auto stop-loss'));
+  assert.ok(svg.rawBody.includes('95% / 90% principal back'));
+  assert.ok(svg.rawBody.includes('8 / 12 hourly slots to pass'));
 });
 
 await test('TonCenterClient encodes/decodes TON address BOC and reads user JettonWallet + StakeTicket', async () => {
@@ -1879,7 +1880,7 @@ await test('W2-6: /api/user/:wallet scans historical tickets beyond 6 rounds, /a
   // Insert fresh heartbeat -> intent succeeds
   await db
     .prepare('INSERT INTO runner_heartbeats (runner_id, role, network, last_seen_at, meta_json) VALUES (?, ?, ?, ?, ?)')
-    .bind('d1', 'payout_daemon', 'testnet', nowSec - 10, JSON.stringify({ status: 'ok' }))
+    .bind('d1', 'payout_daemon', 'testnet', nowSec - 10, JSON.stringify({ status: 'ok', executeLive: true }))
     .run();
   const allowed = await router({
     method: 'POST',
@@ -3198,11 +3199,14 @@ await test('Perf-2: cf-worker sets short public Cache-Control only on allowliste
   const WALLET = '0:' + '33'.repeat(32);
   const PUBLIC_CC = 'public, max-age=5, s-maxage=5, stale-while-revalidate=15';
 
-  for (const path of ['/api/config', '/api/rounds', '/api/chests/crit-feed', '/api/v17/airdrop/draws']) {
+  for (const path of ['/api/config', '/api/chests/crit-feed', '/api/v17/airdrop/draws']) {
     const res = await cfWorker.fetch(new Request(`https://a9.example${path}`), env);
     assert.equal(res.status, 200, `${path} should return 200`);
     assert.equal(res.headers.get('cache-control'), PUBLIC_CC, `${path} should carry public short edge cache`);
   }
+  const roundsNoChain = await cfWorker.fetch(new Request('https://a9.example/api/rounds'), env);
+  assert.equal(roundsNoChain.status, 503, '/api/rounds without chain source must fail closed with 503');
+  assert.equal(roundsNoChain.headers.get('cache-control'), 'no-store', '503 /api/rounds must not be edge-cached');
 
   const freshCfg = await cfWorker.fetch(new Request('https://a9.example/api/config?fresh=1'), env);
   assert.equal(freshCfg.status, 200);

@@ -859,13 +859,30 @@ export default {
       }
       const runnerHeartbeats = dbOk && hasD1 ? await readRunnerHeartbeats() : [];
       let pendingOrders = false;
+      const missingMigrations = [];
       if (dbOk && hasD1) {
         try {
           pendingOrders = Boolean(await env.DB.prepare(`SELECT 1 AS hit FROM presale_orders
             WHERE status NOT IN ('COMPLETED','REFUNDED','EXPIRED','CANCELLED','DUST_IGNORED','PAYMENT_EXCEPTION','NEEDS_REVIEW') LIMIT 1`).first());
         } catch { dbOk = false; }
       }
-      const readiness = buildReadiness({ env, ps, dbOk, dbBound: hasD1, heartbeats: runnerHeartbeats, pendingOrders, chainError, nowSec: checkNow });
+      if (dbOk && hasD1) {
+        try {
+          const tableRows = await env.DB.prepare(`SELECT name FROM sqlite_master
+            WHERE type = 'table' AND name IN ('auth_wallet_sessions','quest_card_batch_caps','quest_card_supply_anchors','d1_migrations')`).all();
+          const present = new Set((tableRows?.results || []).map((r) => String(r?.name || '')));
+          if (!present.has('auth_wallet_sessions')) missingMigrations.push('MIGRATION_0026_MISSING');
+          if (!present.has('quest_card_batch_caps') || !present.has('quest_card_supply_anchors')) {
+            missingMigrations.push('MIGRATION_0031_MISSING');
+          }
+          if (present.has('d1_migrations')) {
+            const m0032 = await env.DB.prepare(`SELECT 1 AS hit FROM d1_migrations
+              WHERE name = '0032_reconcile_genesis_card_counts.sql' LIMIT 1`).first();
+            if (!m0032) missingMigrations.push('MIGRATION_0032_MISSING');
+          }
+        } catch { dbOk = false; }
+      }
+      const readiness = buildReadiness({ env, ps, dbOk, dbBound: hasD1, heartbeats: runnerHeartbeats, pendingOrders, chainError, missingMigrations, nowSec: checkNow });
       return {
         ok: readiness.ready,
         ...readiness,

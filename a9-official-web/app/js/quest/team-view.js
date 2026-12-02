@@ -13,7 +13,7 @@ import { config } from '../config.js';
 import { A9Haptic, A9TMA } from '../tma.js';
 import { escapeHtml, copyText, showToast, closeModal } from '../components.js';
 import { L } from '../i18n.js';
-import { tonConnect } from '../tonconnect.js';
+import { canonicalWalletKey, tonConnect } from '../tonconnect.js';
 import {
   buildWebInviteLink,
   buildBotAddGroupUrl,
@@ -33,6 +33,8 @@ import {
   formatQuestCardReward,
   formatEstimatedA9,
   getEffectiveUserId,
+  getWalletSession,
+  fetchMe,
   fetchMyChests,
   fetchPromoBalance,
   fetchWalletTeam,
@@ -125,6 +127,20 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     inlineJoinError: '',
     selectedTierIdx: null,
     lastWallet: store.state.user.connected ? store.state.user.address : null,
+  };
+
+  const verifiedWallet = () => {
+    const { address, walletChain, walletVerified } = store.state.user;
+    const session = getWalletSession();
+    return Boolean(walletVerified && session?.walletKey === canonicalWalletKey(address)
+      && String(session.network) === String(walletChain));
+  };
+  const inviteState = (link) => {
+    if (!store.state.user.connected || !store.state.user.address) return 'connect';
+    if (isLive && !verifiedWallet()) return 'verify';
+    if (state.loading) return 'loading';
+    if (state.teamError || !/^[A-Z0-9]{6}$/i.test(getShareRef())) return 'retry';
+    return link ? 'ready' : 'code-only';
   };
 
   const openBindTgSheet = () => {
@@ -246,8 +262,14 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             ? L('战队读取失败', 'Squad unavailable')
             : role === 'none' ? L('尚未加入战队', 'No squad yet') : L('A9 冲关小队', 'A9 Squad'));
     const refCode = getShareRef();
-    const posterReady = Boolean(activeTeamId && /^[A-Z0-9]{6}$/i.test(String(refCode || '')));
     const inviteLink = buildWebInviteLink(refCode, activeTeamId);
+    const access = inviteState(inviteLink);
+    const inviteLabels = {
+      connect: [L('连接钱包后可获取专属邀请码。', 'Connect your wallet to get your invite code.'), L('连接钱包', 'Connect wallet')],
+      verify: [L('验证钱包归属后可获取邀请码。', 'Verify wallet ownership to get your invite code.'), L('验证钱包归属', 'Verify wallet')],
+      loading: [L('正在读取战队和邀请码…', 'Loading your squad and invite code…')],
+      retry: [L('邀请信息暂时无法读取。', 'Your invitation details are unavailable.'), L('重新读取', 'Try again')],
+    };
     const shareCopy = activeTeamId
       ? L(
           `加入我的 A9 战队（#${activeTeamId}），一起冲关。`,
@@ -315,32 +337,30 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           <h2 class="q-hero-count">${escapeHtml(teamName)}</h2>
           ${state.teamError ? `<button type="button" class="q-btn q-btn-white is-blue q-btn-sm" id="q-team-retry">${qIcon('refresh', 15)} ${L('重试', 'Retry')}</button>` : ''}
         </section>
-        <section class="q-card q-team-invite-panel" id="q-team-invite-panel">
-          <h3>${L('邀请与海报', 'Invitations and posters')}</h3>
-          <dl class="q-team-rebates">
-            <div><dt>${L('好友购箱返佣', 'Chest rebate')}</dt><dd class="q-num">${L('冲关卡', 'Cards')}</dd></div>
-            <div><dt>${L('好友通关返佣', 'Pass rebate')}</dt><dd class="q-num">${L('冲关卡', 'Cards')}</dd></div>
-            <div><dt>${L('每次购箱助力', 'Assists per chest')}</dt><dd class="q-num">3</dd></div>
-          </dl>
-          <div class="q-btn-row q-team-invite-actions">
-            <button class="q-btn q-btn-white is-blue q-btn-sm q-grow" id="q-share-invite" type="button" ${inviteLink ? '' : 'disabled'}>${qIcon('share', 15)} ${L('分享邀请', 'Share invite')}</button>
-            <button class="q-btn q-btn-glass q-btn-sm q-grow" id="q-copy-invite" type="button" ${inviteLink ? '' : 'disabled'}>${qIcon('copy', 15)} ${L('复制链接', 'Copy link')}</button>
-          </div>
-          <button class="q-btn q-btn-red q-btn-sm q-btn-block" id="q-generate-squad-poster" type="button" ${posterReady ? '' : 'disabled'}>${qIcon('share', 15)} ${L('生成招募海报', 'Create Recruitment Poster')}</button>
-          ${activeTeamId && !posterReady ? `<p class="q-team-invite-note">${L('同步 6 位邀请码后可生成海报。', 'Poster unlocks once your 6-char code syncs.')}</p>` : ''}
-          ${!inviteLink ? `<p class="q-team-invite-note">${L('验证钱包后获取邀请链接。', 'Verify wallet for your invite link.')}</p>` : ''}
+        <section class="q-card q-team-invite-panel${query.inviteOnly ? ' q-invite-details' : ''}" id="q-team-invite-panel" data-invite-state="${access}" aria-labelledby="q-invite-heading">
+          <h3 id="q-invite-heading">${L('邀请好友', 'Invite friends')}</h3>
+          ${access === 'ready' || access === 'code-only' ? `
+            <dl class="q-invite-identity">
+              ${activeTeamId ? `<div><dt>${L('战队', 'Squad')}</dt><dd>${escapeHtml(teamName)}</dd></div>` : ''}
+              <div><dt>${isLive ? L('邀请码', 'Invite code') : L('演示邀请码', 'Demo invite code')}</dt><dd class="q-num">${escapeHtml(refCode.toUpperCase())}</dd></div>
+            </dl>
+            ${access === 'code-only' ? `
+              <p class="q-invite-status" role="status">${L('当前环境无法生成邀请链接，可复制邀请码。', 'Invite links are unavailable here. You can copy your code.')}</p>
+              <button class="q-btn q-btn-red q-btn-block" id="q-copy-code" type="button">${qIcon('copy', 15)} ${L('复制邀请码', 'Copy invite code')}</button>
+            ` : `
+            <button class="q-btn q-btn-red q-btn-block" id="q-share-invite" type="button">${qIcon('share', 16)} ${L('分享邀请', 'Share invite')}</button>
+            <div class="q-btn-row q-team-invite-actions q-invite-controls">
+              <button class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-copy-invite" type="button">${qIcon('copy', 15)} ${L('复制链接', 'Copy link')}</button>
+              ${activeTeamId ? `<button class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-generate-squad-poster" type="button">${qIcon('team', 15)} ${L('生成招募海报', 'Create squad poster')}</button>` : ''}
+            </div>
+            `}
+            ${access === 'ready' && !activeTeamId ? `<p class="q-team-invite-note">${L('加入战队后可生成招募海报。', 'Join a squad to create its recruitment poster.')}</p>` : ''}
+            <p class="q-team-invite-note">${L('好友购箱、通关可返冲关卡。每次购箱计 3 次助力。', 'Earn Quest Cards when friends buy chests or pass. Each chest counts as 3 assists.')}</p>
+          ` : `
+            <p class="q-invite-status" role="status">${inviteLabels[access][0]}</p>
+            ${access !== 'loading' ? `<button class="q-btn q-btn-red q-btn-block" id="${access === 'retry' ? 'q-invite-retry' : 'q-invite-wallet'}" type="button">${inviteLabels[access][1]}</button>` : ''}
+          `}
         </section>
-
-        ${query.inviteOnly ? `<section class="q-card q-invite-details">
-          <h2>${L('邀请好友加入战队', 'Invite friends to your squad')}</h2>
-          <p>${escapeHtml(teamName)}</p>
-          <h3>${L('邀请链接', 'Invitation link')}</h3>
-          ${inviteLink ? `<code>${escapeHtml(inviteLink)}</code>` : `<p role="status">${L('验证钱包后获取专属邀请链接。', 'Verify your wallet to get your invitation link.')}</p>`}
-          <h3>${L('邀请码', 'Invitation code')}</h3>
-          <p>${posterReady ? escapeHtml(refCode) : L('邀请码待同步', 'Invitation code pending')}</p>
-          ${!posterReady ? `<button class="q-btn q-btn-ghost" id="q-invite-retry" type="button">${L('重新同步', 'Retry sync')}</button>` : ''}
-          <p>${L('上方可复制链接或生成海报，海报可预览并保存。', 'Copy your link or create a poster above to preview and save it.')}</p>
-        </section>` : ''}
 
         <section class="q-card q-report-slim" id="q-team-round-report-card" data-current-round="${escapeHtml(String(finiteOrNull(store.state.round?.currentRound) ?? ''))}">
           <div class="q-row q-grow" style="min-width:0;">
@@ -618,6 +638,10 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
       paint();
       void loadAll();
     };
+    const walletBtn = root.querySelector('#q-invite-wallet');
+    if (walletBtn) walletBtn.onclick = () => tonConnect.openConnectModal();
+    const codeBtn = root.querySelector('#q-copy-code');
+    if (codeBtn) codeBtn.onclick = () => copyText(refCode.toUpperCase(), L('邀请码已复制', 'Invite code copied'));
     const copyBtn = root.querySelector('#q-copy-invite');
     if (copyBtn) {
       copyBtn.onclick = () => {
@@ -628,12 +652,20 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
 
     const shareBtn = root.querySelector('#q-share-invite');
     if (shareBtn) {
-      shareBtn.onclick = () => {
-        if (!inviteLink) return;
+      shareBtn.onclick = async () => {
+        if (inviteState(inviteLink) !== 'ready') return;
         A9Haptic.light();
-        if (A9TMA.isTelegram()) A9TMA.shareInvite(inviteLink, shareCopy);
-        else if (navigator.share) void navigator.share({ text: shareCopy, url: inviteLink }).catch(() => {});
-        else copyText(inviteLink, L('邀请链接已复制', 'Invite link copied'));
+        try {
+          if (A9TMA.isTelegram() && typeof window.Telegram?.WebApp?.openTelegramLink === 'function') {
+            A9TMA.shareInvite(inviteLink, shareCopy);
+          } else if (typeof navigator.share === 'function') {
+            await navigator.share({ text: shareCopy, url: inviteLink });
+          } else {
+            await copyText(inviteLink, L('邀请链接已复制', 'Invite link copied'));
+          }
+        } catch (error) {
+          if (error?.name !== 'AbortError') showToast(L('分享未完成，可点「复制链接」发送。', 'Could not share. Use Copy link to send your invitation.'), 'amber');
+        }
       };
     }
 
@@ -675,7 +707,11 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     });
 
     const inviteRetry = root.querySelector('#q-invite-retry');
-    if (inviteRetry) inviteRetry.onclick = () => void loadAll();
+    if (inviteRetry) inviteRetry.onclick = () => {
+      state.loading = true;
+      paint();
+      void loadAll();
+    };
 
     const bindTgBtn = root.querySelector('#q-open-bind-tg');
     if (bindTgBtn) bindTgBtn.onclick = () => {
@@ -714,15 +750,25 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
       state.lastWallet = addr;
       state.selectedTierIdx = null;
     }
-    const [chRes, prRes, srRes, adRes, teamRes] = await Promise.allSettled([
+    const currentSession = getWalletSession();
+    const readOwnTeam = isLive && verifiedWallet();
+    const needsCode = readOwnTeam && !/^[A-Z0-9]{6}$/i.test(getShareRef());
+    const [chRes, prRes, srRes, adRes, teamRes, meRes] = await Promise.allSettled([
       fetchMyChests(),
-      (isLive && addr) ? fetchPromoBalance(addr) : Promise.resolve(null),
+      readOwnTeam ? fetchPromoBalance(addr) : Promise.resolve(null),
       fetchMyStakeReferrals(30),
       fetchRoundAirdropDraws({ limit: 8 }),
-      (isLive && addr) ? fetchWalletTeam(addr) : Promise.resolve(null),
+      readOwnTeam ? fetchWalletTeam(addr) : Promise.resolve(null),
+      needsCode ? fetchMe({ fresh: true }) : Promise.resolve(null),
     ]);
     if (seq !== teamViewSeq || reqLoadSeq !== loadSeq || !root.isConnected) return;
     if (isLive && addr !== (store.state.user.connected ? store.state.user.address : null)) return;
+    if (isLive && currentSession !== getWalletSession()) return;
+    const me = meRes.status === 'fulfilled' ? meRes.value : null;
+    if (needsCode && me && me.walletKey === currentSession.walletKey
+      && String(me.network) === String(currentSession.network) && /^[A-Z0-9]{6}$/i.test(me.referralCode)) {
+      store.update(s => { s.user.referralCode = me.referralCode.toUpperCase(); });
+    }
     state.team = teamRes.status === 'fulfilled' ? teamRes.value : null;
     state.teamError = teamRes.status === 'rejected';
     if (chRes.status === 'fulfilled' && chRes.value) state.chestsData = chRes.value;

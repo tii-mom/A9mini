@@ -54,8 +54,8 @@ test('four poster scenes render full-size Canvas art with a locally drawn QR cod
   const cases = [
     ['chest', { totalA9Raw: String(700_000_000n * 1_000_000_000n), cardReward: '2 张 T2', tierLabel: '青铜箱' }, '700,000,000 A9'],
     ['round', { roundId: 27, rewardA9Raw: String(12_345n * 1_000_000_000n), qualifiedSegments: 9 }, '12,345 A9'],
-    ['assist', { chestId: 'chest-123', remainingFriends: 2, progressPct: 50 }, '帮我点一下'],
-    ['squad', { teamId: 'TM-0001', teamName: `红白战队${String.fromCodePoint(0x1f600)}`, memberCount: 42 }, '加入 红白战队'],
+    ['assist', { chestId: 'chest-123', remainingFriends: 2, progressPct: 50 }, '帮我拆宝箱'],
+    ['squad', { teamId: 'TM-0001', teamName: `红白战队${String.fromCodePoint(0x1f600)}`, memberCount: 42 }, '红白战队'],
   ];
 
   for (const [type, context, expectedText] of cases) {
@@ -68,10 +68,13 @@ test('four poster scenes render full-size Canvas art with a locally drawn QR cod
     const text = recorder.texts.join(' ');
     assert.ok(text.includes(expectedText), `${type} poster should contain its scene content`);
     assert.doesNotMatch(text, /\p{Extended_Pictographic}/u);
-    if (type === 'assist') assert.match(text, /本地演示助力进度/);
-    if (type === 'squad') assert.match(text, /演示人数 42/);
+    assert.match(text, /演示数据/);
+    if (type === 'assist') assert.match(text, /好友助力进度 50%/);
+    if (type === 'squad') assert.match(text, /战队成员 42/);
     assert.equal(new URL(result.url).searchParams.get('ref'), 'AB12CD');
     assert.equal(new URL(result.url).searchParams.get('from'), type);
+    const feed = renderViralPoster(recorder.canvas, type, { ...context, ref: 'AB12CD' }, { story: false });
+    assert.deepEqual([feed.width, feed.height, feed.url], [1080, 1350, result.url]);
   }
 });
 

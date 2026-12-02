@@ -111,7 +111,9 @@ export function buildChargeFlagStatusText(uiStage, r) {
   if (uiStage === 'passed') {
     return {
       tone: 'win',
-      text: L('链上已结算通关', 'Passed and settled on-chain'),
+      text: config.isDemo || r.source === 'fixture'
+        ? L('模拟结算通关', 'Passed in the simulation')
+        : L('链上已结算通关', 'Passed and settled on-chain'),
     };
   }
   if (uiStage === 'failed') {
@@ -257,12 +259,14 @@ export function describeRoundOutcomeSummary(uiStage, r) {
   const minQ = finiteOrNull(r?.minQualifiedCandles) ?? PROTOCOL_SPECS.passRequired;
   const q = finiteOrNull(r?.qualifiedCandles);
   const rawState = String(r?.rawState || '').toUpperCase();
+  const simulated = config.isDemo || r?.source === 'fixture';
+  const awaitingSettlement = simulated ? L('待模拟结算', 'Awaiting simulated settlement') : L('待链上结算', 'Awaiting on-chain settlement');
   if (uiStage === 'passed') {
     return {
       kind: 'settled_passed',
       heroCls: 'q-hero--green',
       badge: L('已结算通关', 'Passed & Settled'),
-      headline: L('链上已结算通关', 'Passed and settled on-chain'),
+      headline: simulated ? L('模拟结算通关', 'Passed in the simulation') : L('链上已结算通关', 'Passed and settled on-chain'),
       sub: L('本金全退，通关奖金按 20% 秒提 + 14 天逐秒解锁释放。', 'Full principal back; rewards unlock 20% instantly + 14-day linear vesting.'),
     };
   }
@@ -271,7 +275,7 @@ export function describeRoundOutcomeSummary(uiStage, r) {
       kind: 'settled_failed',
       heroCls: 'q-hero--gray',
       badge: L('已结算未通关', 'Missed & Settled'),
-      headline: L('已结算未通关 · 自动止损退本', 'Missed & settled · auto stop-loss'),
+      headline: simulated ? L('模拟结算未通关', 'Missed in the simulation') : L('已结算未通关 · 自动止损退本', 'Missed & settled · auto stop-loss'),
       sub: L('头矿 6H 退 95% 本金，普通时段退 90% 本金。', 'First 6H refunds 95% principal; Standard refunds 90%.'),
     };
   }
@@ -289,8 +293,8 @@ export function describeRoundOutcomeSummary(uiStage, r) {
       kind: 'threshold_met_unsettled',
       heroCls: 'q-hero--ink',
       badge: L(`已达 ${minQ}/${total} 门槛 · 待结算`, `${minQ}/${total} Met · Unsettled`),
-      headline: L(`已确认 ${q}/${total} 格达标 · 待链上结算`, `${q}/${total} confirmed · awaiting settlement`),
-      sub: L('已达门槛，结果以链上结算凭据为准。', 'Threshold met; final outcome awaits on-chain settlement.'),
+      headline: L(`已达门槛 · ${awaitingSettlement}`, `Threshold met · ${awaitingSettlement}`),
+      sub: L('已达通关门槛，结算后可查看最终结果。', 'The threshold has been met. The final result is available after settlement.'),
     };
   }
   if (uiStage === 'charge' && rawState === 'ORACLE_PAUSED') {
@@ -309,8 +313,8 @@ export function describeRoundOutcomeSummary(uiStage, r) {
       badge: L('未达门槛 · 待结算', 'Below Threshold · Settling'),
       headline: q !== null
         ? L(`冲价结束（${q}/${total}）· 未达 ${minQ}/${total} 门槛 · 待结算`, `Push ended (${q}/${total}) · below ${minQ}/${total} · settling`)
-        : L('冲价已结束 · 待链上结算', 'Push ended · awaiting settlement'),
-      sub: L('12H 冲价已结束，待链上结算确认。', '12H push ended; awaiting on-chain settlement.'),
+        : L(`冲价已结束 · ${awaitingSettlement}`, `Push ended · ${awaitingSettlement}`),
+      sub: L('12 小时冲价已结束，结算后可查看最终结果。', 'The 12-hour push has ended. The final result is available after settlement.'),
     };
   }
   if (uiStage === 'charge') {
@@ -321,7 +325,7 @@ export function describeRoundOutcomeSummary(uiStage, r) {
       badge: L(`冲价中 · ${q ?? '—'}/${total}`, `Push Live · ${q ?? '—'}/${total}`),
       headline: need !== null && need > 0
         ? L(`已确认 ${q}/${total} 格 · 还差 ${need} 格达标`, `${q}/${total} confirmed · ${need} more needed`)
-        : L('等待链上结算', 'Awaiting settlement'),
+        : L('达标时段待确认', 'Qualifying slots pending'),
       sub: L(`12 时段满 ${minQ} 格达标即可通关。`, `Reach ${minQ} of ${total} hourly slots to pass.`),
     };
   }
@@ -553,7 +557,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         </div>`}
 
         <div class="q-amt-box${calculator ? '' : ' q-amt-summary'}">
-          ${calculator ? '' : `<label for="q-stake-input">${L('本次锁仓 · 由所选冲关卡决定', 'Lock amount · Set by selected cards')}</label>`}
+          ${calculator ? '' : `<label for="q-stake-input">${L('所选卡锁仓总额', 'Lock amount for selected cards')}</label>`}
           <input id="q-stake-input" ${calculator ? '' : 'readonly'} placeholder="${L('请选择冲关卡', 'Select cards')}" inputmode="decimal" autocomplete="off" value="${!calculator ? '' : escapeHtml(readAmount(defaultVal) === null ? String(defaultVal) : formatAmount(readAmount(defaultVal)))}" aria-label="${L('锁仓数量 A9', 'Lock amount A9')}" />
           <span>A9</span>
         </div>
@@ -1535,26 +1539,34 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const rep = local.historyReport;
     if (!rep || !rep.ok || !rep.view) {
       const st = rep?.status || 'error';
-      const titleByStatus = {
-        not_found: L(`未找到第 ${reqId} 关战报`, `Stage ${reqId} Report Not Found`),
-        round_mismatch: L(`第 ${reqId} 关战报轮号不匹配`, `Stage ${reqId} Round Mismatch`),
-        invalid_id: L('轮次编号无效', 'Invalid Stage Number'),
-        error: L(`第 ${reqId} 关战报暂不可用`, `Stage ${reqId} Report Unavailable`),
+      const errors = {
+        not_found: [
+          L(`未找到第 ${reqId} 关战报`, `Stage ${reqId} report not found`),
+          L('请核对分享链接中的关卡编号，或查看当前关。', 'Check the stage number in the shared link or open the current stage.'),
+        ],
+        round_mismatch: [
+          L(`第 ${reqId} 关战报尚未核实`, `Stage ${reqId} report could not be verified`),
+          L('收到的记录属于其他关卡，请重新读取本关战报。', 'The record belongs to a different stage. Try loading this report again.'),
+        ],
+        invalid_id: [
+          L('关卡编号无效', 'Invalid stage number'),
+          L('请重新打开完整的分享链接，或查看当前关。', 'Open the full shared link or go to the current stage.'),
+        ],
+        error: [
+          L(`第 ${reqId} 关战报暂不可用`, `Stage ${reqId} report is unavailable`),
+          L('稍后可重新读取这份战报。', 'Try loading this report again in a moment.'),
+        ],
       };
+      const [title, description] = errors[st] || errors.error;
+      const retryable = st === 'error' || st === 'round_mismatch';
       root.innerHTML = `
         <div class="q-view" id="quest-stage-view" data-report-mode="historical" data-requested-round="${escapeHtml(String(reqId))}" data-returned-round="${escapeHtml(String(rep?.returnedRoundId ?? ''))}" data-current-round="${escapeHtml(String(curRoundId ?? ''))}" data-history-status="${escapeHtml(st)}">
           <section class="q-card" id="q-history-report-error">
-            <div class="q-card-h">
-              <h3>${qIcon('info', 18)} ${escapeHtml(titleByStatus[st] || titleByStatus.error)}</h3>
-              <span class="q-chip q-chip-red">${escapeHtml(st)}</span>
-            </div>
-            <p class="q-small q-muted" style="line-height:1.6;margin:0 0 12px;">${escapeHtml(rep?.errorMessage || L('无法读取该轮战报，不会以当前轮数据替代。', 'Unable to load this round report; current round data will not be substituted.'))}</p>
-            <div class="q-kv"><span>${L('链接请求轮号', 'Requested Stage')}</span><b class="q-num">#${escapeHtml(String(reqId))}</b></div>
-            <div class="q-kv"><span>${L('接口返回轮号', 'Returned Stage')}</span><b class="q-num">${rep?.returnedRoundId != null ? `#${escapeHtml(String(rep.returnedRoundId))}` : L('无 / 待确认', 'None / Pending')}</b></div>
-            <div class="q-kv"><span>${L('当前轮号', 'Current Stage')}</span><b class="q-num">${curRoundId !== null ? `#${escapeHtml(String(curRoundId))}` : L('待确认', 'Pending')}</b></div>
-            <div class="q-btn-row" style="margin-top:12px;">
-              <button class="q-btn q-btn-ghost q-grow" id="q-history-retry" type="button">${qIcon('refresh', 15)} ${L('重试读取', 'Retry')}</button>
-              <button class="q-btn q-btn-red q-grow" id="q-view-current-round" type="button">${escapeHtml(curBtnLabel)}</button>
+            <div class="q-card-h"><h3>${qIcon('info', 18)} ${escapeHtml(title)}</h3></div>
+            <p class="q-report-meta" role="status">${escapeHtml(description)}</p>
+            <div class="q-btn-row q-report-actions">
+              ${retryable ? `<button class="q-btn q-btn-red q-grow" id="q-history-retry" type="button">${qIcon('refresh', 15)} ${L('重试读取', 'Retry')}</button>` : ''}
+              <button class="q-btn ${retryable ? 'q-btn-ghost' : 'q-btn-red'} q-grow" id="q-view-current-round" type="button">${escapeHtml(curBtnLabel)}</button>
             </div>
           </section>
         </div>
@@ -1601,30 +1613,32 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         </div>
       `;
     })() : `<div class="q-small q-muted" id="q-flag-tap-hint" style="margin-top:8px;">${L('点选上方时段查看均价与确认状态。', 'Tap any slot to inspect hourly avg & status.')}</div>`;
-    const flagStatus = buildChargeFlagStatusText(ui.stage, hr);
     const proof = hr.finalityProof || {};
     const settledAtText = formatShareSnapshotTime(proof.settledAt) || L('待确认', 'Pending');
     const isDemoReport = Boolean(config.isDemo || hr.source === 'fixture');
 
     root.innerHTML = `
       <div class="q-view" id="quest-stage-view" data-stage="${escapeHtml(ui.stage)}" data-report-mode="historical" data-requested-round="${escapeHtml(String(reqId))}" data-returned-round="${escapeHtml(String(hr.returnedRoundId ?? reqId))}" data-current-round="${escapeHtml(String(curRoundId ?? ''))}" data-outcome-kind="${escapeHtml(outcome.kind)}">
-        ${isDemoReport ? `<div class="q-notice yellow" id="q-history-demo-notice">${qIcon('info', 16)}<span>${L('演示战报 · 模拟结算', 'Demo report · Simulated settlement')}</span></div>` : ''}
-        ${rep.hasMissingSamples ? `<div class="q-notice yellow" id="q-history-missing-notice">${qIcon('info', 16)}<span>${L(`第 ${reqId} 关存在 ${rep.missingSlotCount} 个时段缺少价格数据。`, `Stage ${reqId} has ${rep.missingSlotCount} hourly slots with missing price data.`)}</span></div>` : ''}
-        <section class="q-hero ${outcome.heroCls}" id="q-history-hero">
-          <span class="q-corner-badge">${qIcon(ui.stage === 'passed' ? 'trophy' : ui.stage === 'failed' || ui.stage === 'aborted' ? 'shield' : 'flag', 21)}</span>
-          <div class="q-hero-top">
-            <span class="q-cart-tag" id="q-report-round-tag">${L(`第 ${pad2(reqId)} 关 · 战报`, `STAGE ${pad2(reqId)} · REPORT`)}</span>
-            <span class="q-phase-pill" id="q-report-status-pill">${escapeHtml(outcome.badge)}</span>
+        <section class="q-card q-report-result" id="q-history-hero" aria-labelledby="q-report-round-tag">
+          <div class="q-card-h">
+            <h2 id="q-report-round-tag">${L(`第 ${pad2(reqId)} 关 · 战报`, `STAGE ${pad2(reqId)} · REPORT`)}</h2>
+            ${isDemoReport ? `<span class="q-chip" id="q-history-demo-notice">${L('演示战报', 'Demo report')}</span>` : ''}
           </div>
-          <div class="q-hero-label" id="q-report-headline">${escapeHtml(outcome.headline)}</div>
-          <div class="q-hero-count q-num" id="q-report-score">${qualified !== null ? `${qualified} / ${slotCount}` : '— / 12'}</div>
-          <div class="q-hero-sub" id="q-report-updated">${L('已确认达标格数', 'Confirmed qualifying slots')} · ${L('门槛', 'Threshold')} ${threshold}/${slotCount} · ${L('数据更新于', 'Updated')} <b class="q-num">${escapeHtml(updatedAtText)}</b></div>
-          <div class="q-hero-ctas">
-            <button class="q-btn q-btn-white q-grow" id="q-view-current-round" type="button">${qIcon('chevR', 16)} ${escapeHtml(curBtnLabel)}</button>
-            <button class="q-btn q-btn-glass" id="q-share-round-report" type="button">${qIcon('share', 16)} ${L('分享战报', 'Share')}</button>
+          <div class="q-report-summary">
+            <div class="q-report-score" id="q-report-score"><strong class="q-num">${qualified ?? '—'}</strong><span class="q-num"> / ${slotCount}</span></div>
+            <p class="q-report-meta">${L('已确认达标时段', 'Confirmed qualifying slots')} · ${L('通关门槛', 'Pass threshold')} ${threshold}/${slotCount}</p>
+          </div>
+          <div class="q-report-status">
+            <h3 id="q-report-headline">${escapeHtml(outcome.headline)}</h3>
+            <p class="q-report-meta" id="q-report-updated">${L('数据更新于', 'Data as of')} <b class="q-num">${escapeHtml(updatedAtText)}</b></p>
+          </div>
+          <div class="q-btn-row q-report-actions">
+            <button class="q-btn q-btn-red q-grow" id="q-share-round-report" type="button">${qIcon('share', 16)} ${L('分享战报', 'Share report')}</button>
+            <button class="q-btn q-btn-ghost q-grow" id="q-report-verify" type="button" aria-controls="q-report-proof-card">${qIcon('shield', 16)} ${isDemoReport ? L('查看判定依据', 'View evidence') : L('核验战报', 'Verify report')}</button>
           </div>
         </section>
 
+        ${rep.hasMissingSamples ? `<div class="q-notice yellow" id="q-history-missing-notice">${qIcon('info', 16)}<span>${L(`第 ${reqId} 关存在 ${rep.missingSlotCount} 个时段缺少价格数据。`, `Stage ${reqId} has ${rep.missingSlotCount} hourly slots with missing price data.`)}</span></div>` : ''}
         <section class="q-card" id="q-race-card">
           <div class="q-card-h">
             <h3><span class="q-badge red">${qIcon('flag', 16)}</span> ${L(`第 ${reqId} 关 · 12 时段判定`, `Stage ${reqId} · 12-Slot Verification`)}</h3>
@@ -1633,31 +1647,33 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           <div id="q-race-plot">${racePriceChart(hr, isDemoReport, pickedCandle ? Number(pickedCandle.index) : null)}</div>
           <div class="q-flags" role="group" aria-label="${L(`第 ${reqId} 关 12 个冲价时段`, `Stage ${reqId} hourly slots`)}">${flagsHtml}</div>
           ${flagDetailHtml}
-          <div class="q-flag-status ${flagStatus.tone}" id="q-flag-status">
-            ${qIcon(flagStatus.tone === 'win' ? 'trophy' : flagStatus.tone === 'lose' ? 'shield' : 'info', 17)}
-            <span>${escapeHtml(flagStatus.text)}</span>
-          </div>
+          <p class="q-foot-note">${escapeHtml(outcome.sub)}</p>
         </section>
 
-        <section class="q-card" id="q-report-proof-card">
+        <section class="q-card" id="q-report-proof-card" tabindex="-1" aria-labelledby="q-report-proof-title">
           <div class="q-card-h">
-            <h3>${qIcon('shield', 18)} ${L(`第 ${reqId} 关 · 结算凭据与字段来源`, `Stage ${reqId} · Settlement Proof`)}</h3>
-            <span class="q-chip">${L('只读核验', 'Read-only')}</span>
+            <h3 id="q-report-proof-title">${qIcon('shield', 18)} ${isDemoReport ? L('演示判定依据', 'Simulation evidence') : L('结算凭据', 'Settlement evidence')}</h3>
           </div>
           <div class="q-kv"><span>${L('战报轮号', 'Report Stage')}</span><b class="q-num">#${escapeHtml(String(reqId))}</b></div>
           <div class="q-kv"><span>${L('目标价', 'Target Price')}</span><b class="q-num">${escapeHtml(fmtUsdOrDash(hr.targetPrice))}</b></div>
           <div class="q-kv"><span>${L('基准参考价', 'Baseline Price')}</span><b class="q-num">${escapeHtml(fmtUsdOrDash(hr.roundBasePrice))}</b></div>
           <div class="q-kv"><span>${L('数据更新于', 'Data Updated')}</span><b class="q-num">${escapeHtml(updatedAtText)}</b></div>
           <div class="q-kv"><span>${L('最终结算时间', 'Settled At')}</span><b class="q-num">${escapeHtml(settledAtText)}</b></div>
-          <div class="q-kv"><span>${L('12 格数据摘要', 'Candle Hash')}</span><b class="q-num" style="word-break:break-all;">${proof.candleHash ? escapeHtml(proof.candleHash.length > 22 ? `${proof.candleHash.slice(0, 12)}…${proof.candleHash.slice(-8)}` : proof.candleHash) : L('待确认', 'Pending')}</b></div>
-          <div class="q-kv"><span>${L('链上结算凭据', 'Settlement Tx')}</span><b class="q-num" style="word-break:break-all;">${proof.txHash ? escapeHtml(`${proof.txHash.slice(0, 14)}…`) : L('待确认', 'Pending')}</b></div>
-          <div class="q-foot-note">${L('历史战报仅供只读核验与分享。', 'Historical reports are read-only.')}</div>
+          <div class="q-kv"><span>${L('12 格数据摘要', 'Candle Hash')}</span><b class="q-num" style="word-break:break-all;">${escapeHtml(proof.candleHash || L('待确认', 'Pending'))}</b></div>
+          ${isDemoReport ? '' : `<div class="q-kv"><span>${L('链上结算凭据', 'Settlement transaction')}</span><b class="q-num" style="word-break:break-all;">${escapeHtml(proof.txHash || L('待确认', 'Pending'))}</b></div>`}
         </section>
+        <button class="q-btn q-btn-ghost q-btn-block" id="q-view-current-round" type="button">${escapeHtml(curBtnLabel)} ${qIcon('chevR', 16)}</button>
       </div>
     `;
 
     const curBtn = root.querySelector('#q-view-current-round');
     if (curBtn) curBtn.onclick = goToCurrentRound;
+    const verifyBtn = root.querySelector('#q-report-verify');
+    if (verifyBtn) verifyBtn.onclick = () => {
+      const proofCard = root.querySelector('#q-report-proof-card');
+      proofCard?.focus?.({ preventScroll: true });
+      proofCard?.scrollIntoView?.({ block: 'start' });
+    };
     const shareBtn = root.querySelector('#q-share-round-report');
     if (shareBtn) shareBtn.onclick = () => openRoundReportShareSheet(hr);
     const pickSlot = (idx, selector) => {
@@ -2080,13 +2096,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       `;
     })() : '';
 
-    const heroLabelText = ui.stage === 'stake'
-      ? (ui.inFirst6h
-          ? L('头矿剩余 · 5% 止损', 'First 6H remaining · 5% stop-loss')
-          : L('头矿已结束 · 本次锁入未达标退 90%', 'First 6H ended · New lock 90% refund if missed'))
-      : (ui.stage === 'charge' && r.rawState !== 'ORACLE_PAUSED'
-          ? L('冲价剩余', 'Time left in price push')
-          : ui.title);
+    const currentLockLabel = `<span class="q-how-current">${L('当前时段', 'Current window')}</span>`;
 
     // 主卡收益与未通关退本预览：有仓位时与仓位卡共用同一份 sharedPosCalc，严禁按当前时段比例覆盖已有分仓结果。
     let heroStatPreviewHtml = '';
@@ -2120,17 +2130,18 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         if (exampleCalc.status === 'ok' && exampleCalc.addition.newShareRewardRaw !== null) {
           const add = exampleCalc.addition;
           heroStatPreviewHtml = `
-            <div class="q-hero-divider"></div>
-            <div class="q-hero-datarow" id="q-hero-pos-preview">
-              <div class="q-hero-dcell">
-                <small>${L('100 A9 示例 · 若通关', '100 A9 example · Pass')}</small>
-                <b class="q-num">${escapeHtml(formatEstimatedA9(add.newShareRewardRaw, { gain: true }))}</b>
-              </div>
-              <div class="q-hero-dcell end">
-                <small>${L('100 A9 示例 · 若未通关', '100 A9 example · Miss')}</small>
-                <b class="q-num">${L(`退 ${escapeHtml(formatRoundA9(add.failRefundRaw))}`, `Refund ${escapeHtml(formatRoundA9(add.failRefundRaw))}`)}</b>
-                <span class="q-hero-dsub q-num">${L(`销毁 ${escapeHtml(formatRoundA9(add.failBurnRaw))}`, `Burn ${escapeHtml(formatRoundA9(add.failBurnRaw))}`)}</span>
-              </div>
+            <div class="q-how-example" id="q-hero-pos-preview">
+              <h4>${L('100 A9 示例', 'Example for 100 A9')} <span>${ui.inFirst6h ? L('头矿锁仓', 'First 6H lock') : L('普通锁仓', 'Standard lock')}</span></h4>
+              <dl class="q-how-example-values">
+                <div>
+                  <dt>${L('通关预计奖金', 'Estimated reward on a pass')}</dt>
+                  <dd class="q-num">${escapeHtml(formatEstimatedA9(add.newShareRewardRaw, { gain: true }))}<small>${L('另退 100 A9 本金', 'Plus 100 A9 principal back')}</small></dd>
+                </div>
+                <div>
+                  <dt>${L('未通关退本', 'Principal back on a miss')}</dt>
+                  <dd class="q-num">${L(`退 ${formatRoundA9(add.failRefundRaw)}`, `Return ${formatRoundA9(add.failRefundRaw)}`)}<small>${L(`销毁 ${formatRoundA9(add.failBurnRaw)}`, `Burn ${formatRoundA9(add.failBurnRaw)}`)}</small></dd>
+                </div>
+              </dl>
             </div>
           `;
         }
@@ -2263,19 +2274,45 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           </div>
           <div class="q-hero-count q-num" id="${ui.inFirst6h ? 'early-window-cd' : 'round-cd'}">${ui.inFirst6h ? fmtStageCountdown(ui.earlyCountdownMs) : escapeHtml(cdText)}</div>
           ${['stake', 'charge'].includes(ui.stage) ? '' : `<div class="q-hero-sub">${escapeHtml(ui.subtitle)}</div>`}
-          <details class="q-how-to" data-round-id="${roundId ?? ''}"${riskDetailsOpen ? ' open' : ''}><summary>${L('玩法与风险说明', 'How it works and risks')}</summary>
-          <div class="q-hero-label q-hero-slogan">${L('涨价解锁 · 自动止损', 'Price Unlock · Automatic Stop-Loss')}</div>
-          <div class="q-hero-phase-copy">${escapeHtml(heroLabelText)}</div>
-          ${ui.inFirst6h ? `<div class="q-hero-sub">${L('距封盘', 'Lock closes in')} <span id="round-cd">${escapeHtml(cdText)}</span></div>` : ''}
-          <div class="q-risk-line">${L('未通关按 A9 本金自动止损：头矿退 95%，普通退 90%。锁仓期主动提前解押退 85%，扣 15% 销毁。', 'If the round misses, you get back 95% of A9 locked in the first 6 hours and 90% of A9 locked later. Early exit during locking returns 85% and burns 15%.')}</div>
-          <div class="q-simple-flow" aria-label="${L('三步了解玩法', 'Three steps')}">
-            <span>${L('1. 锁仓 24 小时', '1. Lock for 24 hours')}</span>
-            <span>${L('2. 12 小时涨够 8 段平分本轮奖池', '2. Meet 8 periods in 12 hours to split this round')}</span>
-            <span>${L(`3. 没涨够自动退回 ${ui.inFirst6h ? '95%' : '90%'} 本金`, `3. If missed, ${ui.inFirst6h ? '95%' : '90%'} of principal is refunded automatically`)}</span>
-          </div>
-          ${roundBudget ? `<div class="q-hero-budget"><span>${roundBudget.label}</span><b class="q-num">${escapeHtml(roundBudget.amount)}</b></div>` : ''}
-          <a class="q-hero-rules-link" href="#/rules">${L('规则详情', 'Rule details')} ›</a>
-          ${ui.stage === 'stake' && !hasExistingPos ? heroStatPreviewHtml : ''}
+          <details class="q-how-to" data-round-id="${roundId ?? ''}"${riskDetailsOpen ? ' open' : ''}>
+            <summary>${L('玩法与风险说明', 'How it works and risks')}${qIcon('chevR', 16)}</summary>
+            <div class="q-how-panel">
+              ${ui.inFirst6h || roundBudget ? `
+              <dl class="q-how-round">
+                ${ui.inFirst6h ? `<div><dt>${L('距封盘', 'Lock closes in')}</dt><dd class="q-num" id="round-cd">${escapeHtml(cdText)}</dd></div>` : ''}
+                ${roundBudget ? `<div><dt>${escapeHtml(roundBudget.label)}</dt><dd class="q-num">${escapeHtml(roundBudget.amount)}</dd></div>` : ''}
+              </dl>` : ''}
+              <div class="q-how-columns">
+                <div>
+                  <h3>${L('怎么通关', 'How to pass')}</h3>
+                  <ol class="q-how-steps">
+                    <li><strong>${L('24 小时锁仓期', '24-hour lock window')}</strong><span>${L('用冲关卡选额度，锁入等额 A9。', 'Choose your quota with Quest Cards and lock the matching A9.')}</span></li>
+                    <li><strong>${L('冲价 12 小时', '12-hour price push')}</strong><span>${L(`封盘后不能加入或退出。每小时均价达到目标价记 1 次，至少 ${threshold}/${slotCount} 次达标通关。`, `Entries and exits close. An hour qualifies if its average price reaches the target. Pass with ${threshold} of ${slotCount} or more.`)}</span></li>
+                    <li><strong>${L('通关后领本金和奖金', 'Claim after a pass')}</strong><span>${L('退 100% 本金，奖金按锁仓份额分配。20% 奖金可立即领，余下 80% 分 14 天逐秒解锁。', 'Get 100% of principal back and a reward based on your share of the total locked. Claim 20% at settlement. The other 80% unlocks every second for 14 days.')}</span></li>
+                  </ol>
+                </div>
+                <div>
+                  <h3>${L('本金退回多少', 'How much principal comes back')}</h3>
+                  <dl class="q-how-refunds">
+                    <div>
+                      <dt>${L('头矿未通关', 'Missed · First 6H lock')}${ui.stage === 'stake' && ui.inFirst6h ? currentLockLabel : ''}<small>${L('前 6 小时锁入，销毁 5%', 'Locked in the first 6 hours. 5% burned.')}</small></dt>
+                      <dd class="q-num">95%</dd>
+                    </div>
+                    <div>
+                      <dt>${L('普通时段未通关', 'Missed · Standard lock')}${ui.stage === 'stake' && !ui.inFirst6h ? currentLockLabel : ''}<small>${L('6 小时后锁入，销毁 10%', 'Locked after the first 6 hours. 10% burned.')}</small></dt>
+                      <dd class="q-num">90%</dd>
+                    </div>
+                    <div>
+                      <dt>${L('主动提前解押', 'Early exit')}<small>${L('仅限锁仓期，销毁 15%', 'During locking only. 15% burned.')}</small></dt>
+                      <dd class="q-num">85%</dd>
+                    </div>
+                  </dl>
+                  <p class="q-how-note">${L('比例按锁入的 A9 数量计算。网络费另计，A9 价格会波动。', 'Percentages apply to the A9 locked. Network fees are separate, and A9 prices can change.')}</p>
+                </div>
+              </div>
+              ${ui.stage === 'stake' && !hasExistingPos ? heroStatPreviewHtml : ''}
+              <a class="q-how-link" href="#/rules">${L('查看完整规则与费用', 'View full rules and fees')}${qIcon('chevR', 14)}</a>
+            </div>
           </details>
           ${(ui.stage === 'stake' || ui.stage === 'sealed' || ui.stage === 'charge') ? `
             <div class="q-track">

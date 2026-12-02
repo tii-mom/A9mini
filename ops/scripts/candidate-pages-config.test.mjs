@@ -17,6 +17,7 @@ test('candidate runtime config is locked to live + lockMode + testnet with funds
   assert.equal(cfg.lockMode, true);
   assert.equal(cfg.network, 'testnet');
   assert.equal(cfg.liveFundsEnabled, false);
+  assert.deepEqual(cfg.allowedLiveActions, []);
   assert.equal(cfg.botHandle, 'A9_TestnetBot');
   assert.deepEqual(cfg.allowedApiOrigins, [API]);
   assert.equal(cfg.stakeProtocolVersion, 'v17');
@@ -30,7 +31,33 @@ test('candidate runtime config is locked to live + lockMode + testnet with funds
   // 渲染结果可被浏览器原样执行并还原同一份配置
   const holder = {};
   new Function('window', js)(holder);
-  assert.deepEqual(holder.__A9_CONFIG__, { ...cfg, allowedApiOrigins: [API] });
+  assert.deepEqual(holder.__A9_CONFIG__, { ...cfg, allowedApiOrigins: [API], allowedLiveActions: [] });
+});
+
+test('candidate runtime config validates allowedLiveActions whitelist and fail-closed defaults', () => {
+  const liveEmpty = buildCandidateRuntimeConfig({ apiOrigin: API, liveFundsEnabled: true });
+  assert.deepEqual(liveEmpty.allowedLiveActions, []);
+
+  const scoped = buildCandidateRuntimeConfig({
+    apiOrigin: API,
+    liveFundsEnabled: true,
+    allowedLiveActions: ['presale', 'stake', 'presale'],
+  });
+  assert.deepEqual(scoped.allowedLiveActions, ['presale', 'stake']);
+  assert.ok(Object.isFrozen(scoped.allowedLiveActions));
+
+  assert.throws(
+    () => buildCandidateRuntimeConfig({ apiOrigin: API, liveFundsEnabled: false, allowedLiveActions: ['presale'] }),
+    /must be empty when liveFundsEnabled is false/,
+  );
+  assert.throws(
+    () => buildCandidateRuntimeConfig({ apiOrigin: API, liveFundsEnabled: true, allowedLiveActions: ['unknown_action'] }),
+    /unsupported action/,
+  );
+  assert.throws(
+    () => buildCandidateRuntimeConfig({ apiOrigin: API, liveFundsEnabled: true, allowedLiveActions: 'presale' }),
+    /must be an array/,
+  );
 });
 
 test('candidate runtime config rejects the production bot handle, invalid handles and non-test inputs', () => {

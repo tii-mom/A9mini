@@ -294,11 +294,19 @@ test('浏览器端到端验收 · 双视口版式、售价在底栏上方、历�
     // 2. 点击 T2 筛选 → 查看摘要 → 打开详情
     await page.locator('[data-qc-tier="T2"]').click();
     await page.locator('#qc-floor-strip:not([hidden])').waitFor();
-    await page.locator('#qc-card-grid .qc-card-item').first().click();
+    const firstCard = page.locator('#qc-card-grid .qc-card-item').first();
+    await firstCard.focus();
+    await firstCard.press('Enter');
     await page.locator('#qc-detail-overlay').waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'qc-detail-close');
+    await page.keyboard.press('Shift+Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'qc-buy-now');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'qc-detail-close');
     assert.ok(await page.locator('#qc-buy-now').isVisible());
     if (captureShots) await page.screenshot({ path: join(shotDir, `${vp.name}-trade-detail.png`) });
-    await page.locator('#qc-detail-close').click();
+    await page.keyboard.press('Escape');
+    assert.equal(await firstCard.evaluate(el => el === document.activeElement), true);
 
     // 3. 切换到合成页 → 验证成品可见 + 无溢出
     await page.locator('[data-chest-tab="fuse"]').click();
@@ -710,4 +718,60 @@ test('Live 阻塞回归 P1-2 · 买卡改价（45 A9 → 48 A9）拒付不发交
       paidRaw: window.fx.lastWalletAmountRaw,
     })), { lock: 1, prepare: 1, wallet: 1, confirm: 1, paidRaw: '48000000000' });
   });
+});
+
+test('访客、未验证、读取失败与成功的空仓位在市场和合成使用各自的提示', async (t) => {
+  await withControlledLiveBrowser(t, async (fusionRecipes) => {
+    window.__A9_CONFIG__ = { mode: 'live', network: 'testnet', apiBase: location.origin };
+    const { store } = await import('/js/store.js');
+    const { setWalletSession } = await import('/js/data.js');
+    const { mountQuestCardMarketPanel, mountQuestCardFusionPanel } = await import('/js/quest/quest-cards-ui.js');
+    const fx = window.fx = { paths: [], orderError: true };
+    store.update(s => { s.round.protocolConfig = { questCards: { fusionRecipes } }; });
+    fx.connected = () => store.update(s => {
+      s.user.connected = true;
+      s.user.address = '0:' + '1'.repeat(64);
+    });
+    fx.verify = () => setWalletSession({ walletKey: store.state.user.address, walletAddress: store.state.user.address, network: '-3' });
+    window.fetch = async (input) => {
+      const path = new URL(input, location.href).pathname;
+      fx.paths.push(path);
+      if (path === '/api/market/orders/mine' && fx.orderError) {
+        return Response.json({ ok: false, error: { code: 'NETWORK' } }, { status: 503 });
+      }
+      const data = path === '/api/cards/mine' ? { cards: [] } : { items: [] };
+      return Response.json({ ok: true, data, ts: Date.now() });
+    };
+    fx.open = (tab) => {
+      const target = document.createElement('div');
+      document.querySelector('#app').replaceChildren(target);
+      if (tab === 'fuse') mountQuestCardFusionPanel(target);
+      else mountQuestCardMarketPanel(target, { initialTradeTab: tab });
+    };
+    fx.open('list');
+  }, async (page) => {
+    assert.equal(await page.locator('[data-qc-wallet]').innerText(), '连接钱包');
+    assert.equal(await page.locator('#qc-sell-counts').count(), 0);
+    await page.locator('[data-qc-trade-tab="orders"]').click();
+    assert.doesNotMatch(await page.locator('#qc-market-panel').innerText(), /暂无订单/);
+    await page.evaluate(() => { window.fx.connected(); window.fx.open('fuse'); });
+    assert.equal(await page.locator('[data-qc-wallet]').innerText(), '验证钱包');
+    await page.waitForFunction(() => window.fx.paths.includes('/api/cards/supply-transparency'));
+    assert.deepEqual(await page.locator('[data-qc-target] small').allTextContents(), Array(4).fill('—/10'));
+    assert.deepEqual(await page.evaluate(() => window.fx.paths.filter(path =>
+      ['/api/cards/mine', '/api/cards/payment-intents', '/api/market/orders/mine'].includes(path))), []);
+    await page.evaluate(() => { window.fx.verify(); window.fx.open('orders'); });
+    await page.locator('#qc-market-error-retry').waitFor();
+    assert.doesNotMatch(await page.locator('#qc-market-panel').innerText(), /暂无订单/);
+    await page.evaluate(() => { window.fx.orderError = false; });
+    await page.locator('#qc-market-error-retry').click();
+    await page.getByText('当前筛选下暂无订单。').waitFor();
+    await page.locator('[data-qc-trade-tab="list"]').click();
+    await page.locator('#qc-sell-counts').waitFor();
+    assert.deepEqual(await page.locator('#qc-sell-counts b').allTextContents(), ['0', '0', '0', '0']);
+    await page.evaluate(() => window.fx.open('fuse'));
+    await page.waitForFunction(() => document.querySelector('[data-qc-target] small')?.textContent === '0/10');
+    assert.deepEqual(await page.locator('[data-qc-target] small').allTextContents(), Array(4).fill('0/10'));
+    assert.equal(await page.locator('#toast-container').innerText(), '');
+  }, FUSION_RECIPES);
 });

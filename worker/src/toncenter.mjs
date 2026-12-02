@@ -174,8 +174,9 @@ export class TonCenterClient {
   }
 
   /**
-   * Read JettonMaster.get_jetton_data() and strictly distinguish exact addr_none$00 (renounced)
-   * from active admin address or malformed BOCs.
+   * Read JettonMaster.get_jetton_data() and strictly distinguish exact addr_none$00 / TVM null /
+   * empty TVM list (renounced) from active admin address or malformed stack items.
+   * Never infer renouncement from mintable === 0 alone.
    */
   async fetchJettonMasterState(jettonMasterAddress) {
     const s = await this.runGetMethod(jettonMasterAddress, 'get_jetton_data');
@@ -188,21 +189,35 @@ export class TonCenterClient {
       throw new Error('get_jetton_data returned invalid supply or mintable flag');
     }
     const addrItem = s[2];
-    const addrBoc = Array.isArray(addrItem) && (addrItem[0] === 'slice' || addrItem[0] === 'cell')
-      ? addrItem[1]?.bytes
-      : null;
-    if (typeof addrBoc !== 'string' || !addrBoc) {
-      throw new Error('get_jetton_data missing admin_address slice BOC');
+    if (!Array.isArray(addrItem) || addrItem.length < 1) {
+      throw new Error('get_jetton_data missing admin_address stack item');
     }
-    const roots = parseBoc(addrBoc);
-    if (roots.length !== 1) throw new Error('get_jetton_data admin_address BOC must have 1 root');
-    const root = roots[0];
     let adminAddress = null;
-    if (root.bits === 2 && root.refs.length === 0 && root.readBits(0, 2) === 0n) {
+    const itemKind = addrItem[0];
+    if (itemKind === 'list') {
+      const payload = addrItem[1];
+      if (!payload || typeof payload !== 'object' || !Array.isArray(payload.elements) || payload.elements.length !== 0) {
+        throw new Error('get_jetton_data admin_address list must be empty TVM null list');
+      }
       adminAddress = null;
+    } else if (itemKind === 'null') {
+      adminAddress = null;
+    } else if (itemKind === 'slice' || itemKind === 'cell') {
+      const addrBoc = addrItem[1]?.bytes;
+      if (typeof addrBoc !== 'string' || !addrBoc) {
+        throw new Error('get_jetton_data missing admin_address slice BOC');
+      }
+      const roots = parseBoc(addrBoc);
+      if (roots.length !== 1) throw new Error('get_jetton_data admin_address BOC must have 1 root');
+      const root = roots[0];
+      if (root.bits === 2 && root.refs.length === 0 && root.readBits(0, 2) === 0n) {
+        adminAddress = null;
+      } else {
+        adminAddress = decodeAddressFromCellBoc(addrBoc, { testnet: this.testnet });
+        if (!adminAddress) throw new Error('get_jetton_data admin_address is neither addr_none nor addr_std');
+      }
     } else {
-      adminAddress = decodeAddressFromCellBoc(addrBoc, { testnet: this.testnet });
-      if (!adminAddress) throw new Error('get_jetton_data admin_address is neither addr_none nor addr_std');
+      throw new Error(`get_jetton_data unsupported admin_address stack type: ${String(itemKind)}`);
     }
     const mintable = mintableFlag === -1n;
     return {

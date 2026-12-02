@@ -162,10 +162,16 @@ test('Evidence 1: Fresh wallet-free session opens ?startapp=round_2 while curren
 
   const flagBtns = Array.from({ length: 12 }, (_, i) => ({ dataset: { qFlagIdx: String(i + 1) } }));
   const viewCurBtn = makeEl('q-view-current-round');
+  const verifyBtn = makeEl('q-report-verify');
+  const proofEvents = [];
+  const proofCard = makeEl('q-report-proof-card', {
+    focus() { proofEvents.push('focus'); },
+    scrollIntoView() { proofEvents.push('scroll'); },
+  });
   const root = {
     isConnected: true,
     innerHTML: '',
-    querySelector: (sel) => (sel === '#q-view-current-round' ? viewCurBtn : null),
+    querySelector: (sel) => ({ '#q-view-current-round': viewCurBtn, '#q-report-verify': verifyBtn, '#q-report-proof-card': proofCard }[sel] || null),
     querySelectorAll: (sel) => (sel === '[data-q-flag-idx]' ? flagBtns : []),
   };
   const navigated = [];
@@ -178,7 +184,11 @@ test('Evidence 1: Fresh wallet-free session opens ?startapp=round_2 while curren
   assert.match(root.innerHTML, /data-current-round="3"/);
   assert.match(root.innerHTML, /第 02 关 · 战报/);
   assert.match(root.innerHTML, /已结算通关/);
-  assert.match(root.innerHTML, /9 \/ 12/);
+  assert.match(root.innerHTML, /id="q-report-score"><strong[^>]*>9<\/strong><span[^>]*> \/ 12<\/span>/);
+  assert.match(root.innerHTML, /链上已结算通关/);
+  assert.match(root.innerHTML, /0xtx_round_2_settled_proof_abcdef123456/);
+  verifyBtn.onclick();
+  assert.deepEqual(proofEvents, ['focus', 'scroll']);
   assert.match(root.innerHTML, /数据更新于/);
   assert.match(root.innerHTML, /查看当前关（第 3 关）/);
   assert.doesNotMatch(root.innerHTML, /id="q-open-stake"|锁仓参赛/);
@@ -202,7 +212,7 @@ test('Evidence 1: Fresh wallet-free session opens ?startapp=round_2 while curren
   renderStageView(root, (path) => navigated.push(path), null, { dl: 'round', round: '2' });
   await new Promise((r) => setTimeout(r, 30));
   assert.match(root.innerHTML, /STAGE 02 · REPORT/);
-  assert.match(root.innerHTML, /Passed &amp; Settled/);
+  assert.match(root.innerHTML, /Passed and settled on-chain/);
   assert.match(root.innerHTML, /View Current Stage \(Stage 3\)/);
 
   // 主动点击“查看当前关”清除 startapp 并进入第 3 关
@@ -230,6 +240,9 @@ test('Outcome 5 states & historical error states (mismatch, not_found, missing_s
   assert.doesNotMatch(s8Unsettled.badge + s8Unsettled.headline, /已通关/);
 
   assert.equal(describeRoundOutcomeSummary('passed', { qualifiedCandles: 9, minQualifiedCandles: 8 }).kind, 'settled_passed');
+  const fixtureReport = { qualifiedCandles: 9, minQualifiedCandles: 8, source: 'fixture' };
+  assert.match(describeRoundOutcomeSummary('passed', fixtureReport).headline, /模拟结算通关/);
+  assert.doesNotMatch(describeRoundOutcomeSummary('charge', fixtureReport).headline, /链上/);
   assert.equal(describeRoundOutcomeSummary('failed', { qualifiedCandles: 6, minQualifiedCandles: 8 }).kind, 'settled_failed');
   assert.equal(describeRoundOutcomeSummary('aborted', { qualifiedCandles: 3, minQualifiedCandles: 8 }).kind, 'aborted');
 
@@ -275,6 +288,43 @@ test('Outcome 5 states & historical error states (mismatch, not_found, missing_s
   const errRes = await fetchRoundReport(2, { currentRoundId: 3 });
   assert.equal(errRes.ok, false);
   assert.equal(errRes.status, 'error');
+});
+
+test('Historical report errors show a recovery action and retry recovers the same requested stage', async () => {
+  const { makeEl } = makeInteractiveDom('live', false);
+  const { store } = await import('./store.js');
+  const { renderStageView } = await import('./quest/stage-view.js');
+  store.update((s) => { s.settings.language = 'zh-CN'; s.round.currentRound = 3; });
+  const retry = makeEl('q-history-retry');
+  const root = makeEl('history-test-root');
+  const finishRender = () => new Promise(resolve => setTimeout(resolve, 0));
+  const showReport = async (response) => {
+    globalThis.fetch = async () => response;
+    renderStageView(root, () => {}, null, { dl: 'round', round: '99' });
+    await finishRender();
+  };
+  try {
+    await showReport({ ok: false, status: 404, json: async () => ({ ok: false, error: { code: 'NOT_FOUND' } }) });
+    assert.match(root.innerHTML, /未找到第 99 关战报/);
+    assert.doesNotMatch(root.innerHTML, /id="q-history-retry"|链接请求轮号|接口返回轮号|>not_found</);
+    assert.match(root.innerHTML, /查看当前关（第 3 关）/);
+
+    await showReport({ ok: false, status: 503, json: async () => ({ ok: false, error: { message: 'service diagnostic' } }) });
+    assert.match(root.innerHTML, /第 99 关战报暂不可用/);
+    assert.match(root.innerHTML, /id="q-history-retry"/);
+    assert.doesNotMatch(root.innerHTML, /service diagnostic/);
+    globalThis.fetch = async () => ({
+      ok: true, status: 200,
+      json: async () => ({ ok: true, data: makeRoundDetailPayload(99), ts: Date.now() }),
+    });
+    retry.onclick();
+    await finishRender();
+    assert.match(root.innerHTML, /第 99 关 · 战报/);
+    assert.match(root.innerHTML, /链上已结算通关/);
+    assert.equal(store.state.round.currentRound, 3);
+  } finally {
+    root.isConnected = false;
+  }
 });
 
 test('Evidence 2: Out-of-order responses for two historical rounds keep the second requested round on screen and never mutate current round snapshot', async () => {
@@ -515,10 +565,10 @@ test('Evidence 3: Vault 3 buckets + same-ticket Normal Claim vs 30% Instant Cash
     await new Promise((r) => setTimeout(r, 15));
     const l1Html = byId.get('modal-root')?.innerHTML || '';
     assert.match(l1Html, /id="q-cashout-extra-now"/);
-    assert.match(l1Html, /现在多拿（未解锁 30%）/);
+    assert.match(l1Html, /急提多领（未解锁奖金的 30%）/);
     assert.match(l1Html, /\+240 A9/);
     assert.match(l1Html, /id="q-cashout-burn"/);
-    assert.match(l1Html, /永久销毁（未解锁 70%）/);
+    assert.match(l1Html, /永久销毁（未解锁奖金的 70%）/);
     assert.match(l1Html, /560 A9/);
     assert.match(l1Html, /1,440 A9/);
 

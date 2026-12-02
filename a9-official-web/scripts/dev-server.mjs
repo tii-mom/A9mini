@@ -70,7 +70,7 @@ async function serve(req, res) {
     await sessions.revokeAll(wallets[0], '-3', now());
     return json(res, { ok: true });
   }
-  if (url.pathname.startsWith('/api/')) {
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/c/')) {
     calls.push({ method: req.method, path: url.pathname });
     let body = '';
     for await (const chunk of req) body += chunk;
@@ -81,6 +81,11 @@ async function serve(req, res) {
       body: body ? JSON.parse(body) : null, headers });
     // The fixture cookie is a local HTTP transport for real WalletSessions state.
     const extra = out.cookies?.length ? { 'set-cookie': out.cookies } : {};
+    if (out.rawBody !== undefined) {
+      res.writeHead(out.status, { ...extra, 'content-type': out.contentType, 'cache-control': 'no-store' });
+      res.end(out.rawBody);
+      return;
+    }
     return json(res, out.body, out.status, extra);
   }
   const requested = path.resolve(ROOT, '.' + decodeURIComponent(url.pathname));

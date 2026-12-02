@@ -705,32 +705,30 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     const totalStr = formatRoundA9(quote.instantTotalRaw);
     const principalStr = formatRoundA9(quote.claimPrincipalRaw);
     const waitExtraStr = formatRoundA9(quote.waitExtraRaw);
+    const waitTotalStr = formatRoundA9(BigInt(quote.normalClaimRaw) + BigInt(quote.lockedRemainingRaw));
     const gasStr = `${PROTOCOL_SPECS.dualClaimGasGram.toFixed(2)} GRAM`;
 
     openQuestSheet(
       L(`第 ${quote.roundId} 关 · 3 折急提损益账单`, `Stage ${quote.roundId} · Instant Cashout Bill`),
       `
         <div id="q-instant-cashout-sheet" data-quote-key="${escapeHtml(quote.quoteKey)}">
-          <div class="q-notice red" style="margin-bottom:10px;">
-            ${qIcon('bolt', 16)}
-            <span>${L('70% 销毁仅作用于未解锁奖金，链上不可撤销；本金 100% 不打折。', '70% burn applies to unvested rewards only and is irreversible; principal stays 100% intact.')}</span>
-          </div>
-          <div class="q-ocs" id="q-cashout-side-by-side" style="margin-bottom:10px;">
-            <div class="q-oc q-oc-win">
-              <small>${L('现在多拿（未解锁 30%）', 'Extra Now (30% Unvested)')}</small>
-              <b class="q-num" id="q-cashout-extra-now">+${escapeHtml(extraNowStr)}</b>
-              <span>${L(`加普通可领 ${normalClaimStr}`, `Plus ${normalClaimStr} normal claim`)}</span>
+          <div class="q-cashout-summary" id="q-cashout-side-by-side">
+            <div class="q-cashout-now">
+              <small>${L('现在急提 · 预计实得', 'Cash out now · Estimated payout')}</small>
+              <b class="q-num" id="q-cashout-payout">${escapeHtml(totalStr)}</b>
+              <span>${L(`普通可领 ${normalClaimStr} + 未解锁奖金的 30%`, `${normalClaimStr} claimable + 30% of unvested rewards`)}</span>
             </div>
-            <div class="q-oc q-oc-lose">
-              <small>${L('永久销毁（未解锁 70%）', 'Permanently Burned (70%)')}</small>
-              <b class="q-num" id="q-cashout-burn">${escapeHtml(burnStr)}</b>
-              <span>${L('链上销毁不可撤销', 'Irreversible on-chain burn')}</span>
+            <div class="q-cashout-wait">
+              <small>${L('满 14 天 · 普通领取', 'Day 14 · Standard claim')}</small>
+              <b class="q-num">${escapeHtml(waitTotalStr)}</b>
+              <span>${L('以这张票据当前剩余金额计算', 'Based on the current remaining ticket amount')}</span>
             </div>
           </div>
-          <div class="q-kv"><span>${L('本次预计实得总额', 'Total Instant Payout')}</span><b class="q-num green" id="q-cashout-payout">${escapeHtml(totalStr)}</b></div>
+          <div class="q-kv"><span>${L('急提多领（未解锁奖金的 30%）', 'Extra now (30% of unvested rewards)')}</span><b class="q-num" id="q-cashout-extra-now">+${escapeHtml(extraNowStr)}</b></div>
+          <div class="q-kv"><span>${L('永久销毁（未解锁奖金的 70%）', 'Permanently burned (70% of unvested rewards)')}</span><b class="q-num red" id="q-cashout-burn">${escapeHtml(burnStr)}</b></div>
           <div class="q-kv"><span>${L('其中本金（100% 不打折）', 'Principal (100% Intact)')}</span><b class="q-num" id="q-cashout-principal">${escapeHtml(principalStr)}</b></div>
           <div class="q-kv"><span>${L('等到满 14 天还能多领', 'Wait Until Day 14 for Extra')}</span><b class="q-num green" id="q-cashout-wait-extra">+${escapeHtml(waitExtraStr)}</b></div>
-          <div class="q-kv"><span>${L('预付网络费', 'Network Gas')}</span><b class="q-num">${escapeHtml(gasStr)}</b></div>
+          <div class="q-kv"><span>${L('急提预付网络费', 'Attached gas for cashout')}</span><b class="q-num">${escapeHtml(gasStr)}</b></div>
           ${(() => {
             const s7 = simulateTicketCashoutAtDay(freshTicket, 7, quotedAtSec);
             const s14 = simulateTicketCashoutAtDay(freshTicket, 14, quotedAtSec);
@@ -1024,12 +1022,13 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                   </div>
                   ${canInstant ? `
                     <details class="q-details q-vault-cashout-compare">
-                      <summary>${L('急提对比（次级操作）', 'Cashout comparison (secondary)')}</summary>
+                      <summary>${L('对比急提与普通领取', 'Compare cashout and standard claim')}</summary>
                       ${cashoutQuote?.valid ? `
                         <div class="q-vault-cashout-lines">
                           <div><span>${L('现在急提', 'Cash out now')}</span><b>${L(`现在急提实拿 ${formatRoundA9(cashoutQuote.instantTotalRaw)}（销毁 ${formatRoundA9(cashoutQuote.instantBurnRaw)}）`, `Receive ${formatRoundA9(cashoutQuote.instantTotalRaw)} now (burn ${formatRoundA9(cashoutQuote.instantBurnRaw)})`)}</b></div>
-                          <div><span>${L('等满 14 天', 'Wait 14 days')}</span><b>${L(`等满 14 天多拿 ${formatRoundA9(cashoutQuote.waitExtraRaw)}`, `Receive ${formatRoundA9(cashoutQuote.waitExtraRaw)} more after 14 days`)}</b></div>
+                          <div><span>${L('满 14 天普通领取', 'Standard claim at day 14')}</span><b>${L(`等满 14 天多拿 ${formatRoundA9(cashoutQuote.waitExtraRaw)}`, `Receive ${formatRoundA9(cashoutQuote.waitExtraRaw)} more at day 14`)}</b></div>
                         </div>
+                        <p class="q-vault-cashout-fees">${L('预付网络费：急提', 'Attached gas: cashout')} ${PROTOCOL_SPECS.dualClaimGasGram.toFixed(2)} GRAM · ${L('普通领取', 'standard claim')} ${PROTOCOL_SPECS.claimGasGram.toFixed(2)} GRAM</p>
                         <button type="button" class="q-btn q-btn-ghost q-btn-sm" data-q-tk-instant="${escapeHtml(t.ticketAddress)}" ${isReadOnlyLive || isBusy ? 'disabled' : ''}>${L('3 折急提', 'Instant 30%')}</button>
                       ` : `<div class="q-small q-muted">${L('急提数据待核验，暂不可操作。', 'Cashout values are unavailable; action disabled.')}</div>`}
                     </details>

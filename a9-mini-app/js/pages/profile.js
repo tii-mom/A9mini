@@ -657,16 +657,16 @@ export function renderProofDetail(root, navigate, certId) {
       openModal(`
         <div class="sheet-handle"></div>
         <div class="row-between">
-          <div class="card-title">${icon('qr', 15, 'text-gold')} ${L('链上凭证炫耀海报', 'Proof Poster')}</div>
+          <div class="card-title">${icon('share', 15, 'text-red')} ${L('分享参赛凭证', 'Share entry card')}</div>
           <button class="icon-btn" id="flex-close" aria-label="Close" type="button">${icon('x', 15)}</button>
         </div>
         <div class="seg-tabs">
-          <button class="seg-tab ${posterMode === 'flex' ? 'active' : ''}" data-pmode="flex" type="button">${L('凭证战报卡', 'Proof Card')}</button>
-          <button class="seg-tab ${posterMode === 'story' ? 'active' : ''}" data-pmode="story" type="button">${L('9:16 Story 战报', '9:16 Story')}</button>
+          <button class="seg-tab ${posterMode === 'flex' ? 'active' : ''}" data-pmode="flex" type="button">${L('参赛凭证 4:5', 'Entry card 4:5')}</button>
+          <button class="seg-tab ${posterMode === 'story' ? 'active' : ''}" data-pmode="story" type="button">${L('公开战报 9:16', 'Public story 9:16')}</button>
         </div>
         <canvas id="flex-modal-canvas" class="poster-canvas ${posterMode === 'story' ? 'story-aspect' : ''}"></canvas>
         <div class="grid-2">
-          <button class="btn btn-nt-green" id="flex-dl-btn" style="min-height:46px;font-size:14px;" type="button">${icon('download', 15)} ${L('保存高清 PNG', 'Save PNG')}</button>
+          <button class="btn btn-primary" id="flex-dl-btn" style="min-height:46px;font-size:14px;" type="button">${icon('download', 15)} ${L('分享图片', 'Share image')}</button>
           <button class="btn btn-secondary" id="flex-story-btn" style="min-height:46px;font-size:14px;" type="button">${icon('story', 15)} ${L('一键发 TG Story', 'Post TG Story')}</button>
         </div>
       `);
@@ -682,18 +682,18 @@ export function renderProofDetail(root, navigate, certId) {
       });
       document.getElementById('flex-dl-btn').onclick = () => {
         A9Haptic.success();
-        downloadPosterPng(cv, posterMode === 'story' ? `A9-Story-${cert.id}.png` : `A9-Proof-${cert.id}.png`);
-        showToast(L('凭证海报已保存', 'Proof poster saved'));
+        void downloadPosterPng(cv, posterMode === 'story' ? `A9-Story-${cert.round}.png` : `A9-Entry-${cert.round}.png`)
+          .catch(() => showToast(L('图片暂时无法保存', 'Unable to save image'), 'amber'));
       };
       document.getElementById('flex-story-btn').onclick = () => {
         if (posterMode !== 'story') {
           posterMode = 'story';
           openProofModal();
           const nextCv = document.getElementById('flex-modal-canvas');
-          triggerStoryShare({ canvas: nextCv, type: 'proof', id: cert.id, filename: `A9-Story-${cert.id}.png` });
+          triggerStoryShare({ canvas: nextCv, type: 'round', id: cert.round, filename: `A9-Story-${cert.round}.png` });
           return;
         }
-        triggerStoryShare({ canvas: cv, type: 'proof', id: cert.id, filename: `A9-Story-${cert.id}.png` });
+        triggerStoryShare({ canvas: cv, type: 'round', id: cert.round, filename: `A9-Story-${cert.round}.png` });
       };
     };
     openProofModal();

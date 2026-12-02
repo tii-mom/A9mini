@@ -344,7 +344,7 @@ function fmtOrdersSyncClock(tsMs) {
 let activeTheaterDismiss = null;
 
 /** 打开全屏开箱剧场（仅在 Demo 模拟完成或 Live 服务端 COMPLETED 拿到真实结算后调用）。 */
-export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, bonusA9 = 0, settlement = null, cardReward = '', showWalletPayout = false, label = '', note = '', remainingCount = 0, primaryAction = null, secondaryAction = null, onClose = null, onDismissAll = null } = {}) {
+export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, bonusA9 = 0, settlement = null, cardReward = '', showWalletPayout = false, label = '', note = '', remainingCount = 0, primaryAction = null, secondaryAction = null, detailsAction = null, onClose = null, onDismissAll = null } = {}) {
   if (typeof document === 'undefined') return;
   if (typeof activeTheaterDismiss === 'function') {
     activeTheaterDismiss({ silent: true });
@@ -376,15 +376,20 @@ export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, b
     <div class="q-th-title">${escapeHtml(title || L('宝箱已到账', 'CHEST SETTLED'))}${rem > 0 ? ` <span class="q-chip q-chip-yellow" style="margin-left:6px;vertical-align:middle;">${L(`还有 ${rem} 个`, `${rem} more`)}</span>` : ''}</div>
     <div class="q-th-chest">${chestArtSvg(tier, 170)}<div class="q-coins" aria-hidden="true">${coins}</div></div>
     <div class="q-th-result">
-      <span class="q-chip q-chip-yellow">${escapeHtml(label || L('已结算到账', 'Settled'))}</span>
-      <div class="q-th-amount">${escapeHtml(showWalletPayout ? amountText : cardReward || amountText)}</div>
-      ${cardReward && showWalletPayout ? `<div class="q-th-split">${L('冲关卡入金库', 'Quest Cards to Vault')} · ${escapeHtml(cardReward)}</div>` : ''}
+      <div class="q-th-summary">
+        <small>${escapeHtml(label || L('已结算到账', 'Settled'))}</small>
+        <div class="q-th-amount q-num">${escapeHtml(showWalletPayout ? amountText : cardReward || amountText)}</div>
+      </div>
+      ${cardReward && showWalletPayout ? `<div class="q-th-split">${L('冲关卡', 'Quest Cards')} · ${escapeHtml(cardReward)}</div>` : ''}
       ${cardReward ? '' : `<div class="q-th-split">${hasBonus
         ? L(`基础额度 ${baseText} + 额外到账 ${bonusText}`, `Base amount ${baseText} + additional payout ${bonusText}`)
         : L('固定奖励', 'Fixed reward')}</div>`}
       <div class="q-th-note">${escapeHtml(note || L('A9 已直发你的钱包，冲关卡已发进金库。', 'A9 was sent to your wallet and Quest Cards were sent to your Vault.'))}</div>
-      <button class="q-btn q-btn-white q-btn-block" id="q-theater-close" type="button">${qIcon('check', 18, 3)} ${rem > 0 ? L(`收下 · 还有 ${rem} 个`, `Collect · ${rem} more`) : escapeHtml(primaryAction?.label || L('收下', 'Collect'))}</button>
-      ${secondaryAction?.label ? `<button class="q-btn q-btn-glass q-btn-block" id="q-theater-secondary" type="button" style="margin-top:8px;">${escapeHtml(secondaryAction.label)}</button>` : ''}
+      <div class="q-th-actions">
+        <button class="q-btn q-btn-red q-btn-block" id="q-theater-close" type="button">${qIcon('check', 18, 3)} ${rem > 0 ? L(`收下 · 还有 ${rem} 个`, `Collect · ${rem} more`) : escapeHtml(primaryAction?.label || L('收下', 'Collect'))}</button>
+        ${secondaryAction?.label ? `<button class="q-btn q-btn-ghost q-btn-block" id="q-theater-secondary" type="button">${escapeHtml(secondaryAction.label)}</button>` : ''}
+        ${rem === 0 && detailsAction?.label ? `<button class="q-btn q-btn-ghost q-btn-block" id="q-theater-details" type="button">${escapeHtml(detailsAction.label)}</button>` : ''}
+      </div>
     </div>
   `;
   document.body.appendChild(el);
@@ -418,7 +423,7 @@ export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, b
       return;
     }
     if (e.key === 'Tab') {
-      const btns = [el.querySelector('#q-theater-close'), el.querySelector('#q-theater-secondary')].filter(Boolean);
+      const btns = ['#q-theater-close', '#q-theater-secondary', '#q-theater-details'].map(selector => el.querySelector(selector)).filter(Boolean);
       if (btns.length) {
         e.preventDefault();
         const cur = typeof document !== 'undefined' ? document.activeElement : null;
@@ -453,6 +458,13 @@ export function openQuestChestTheater({ tier = 'gold', title = '', baseA9 = 0, b
       secondaryAction.onClick();
     };
   }
+  const detailsBtn = el.querySelector('#q-theater-details');
+  if (detailsBtn && typeof detailsAction?.onClick === 'function') {
+    detailsBtn.onclick = () => {
+      closeTheater();
+      detailsAction.onClick();
+    };
+  }
 }
 
 export function showFreeChestReward(receipt) {
@@ -480,11 +492,15 @@ export function showFreeChestReward(receipt) {
         ? L('可用于冲关锁仓。可交易卡也可去市场卖出。', 'Use the cards for staking. Tradable cards can also be sold on the Market.')
         : L('绑定卡可用于冲关锁仓。', 'Bound cards can be used for staking.'),
       primaryAction: {
-        label: L('马上用刚领的卡去冲关', 'Use the cards I just received'),
+        label: L('用这批卡去冲关', 'Use cards to enter'),
         onClick: () => { if (typeof window !== 'undefined') window.location.hash = '#/round?action=stake'; },
       },
+      detailsAction: {
+        label: L('查看金库', 'View Vault'),
+        onClick: () => { if (typeof window !== 'undefined') window.location.hash = '#/rewards'; },
+      },
       secondaryAction: {
-        label: L('晒出开箱海报（赚好友返佣）', 'Share the chest poster (earn card referrals)'),
+        label: L('分享开箱结果', 'Share chest result'),
         onClick: () => void openViralPosterSheet({ type: 'chest', context: { totalA9Raw: rewardRaw, cardReward, tierLabel: receipt.chest?.name || receipt.chest?.tier } }),
       },
     });
@@ -562,7 +578,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     };
   };
   const buildChestPosterAction = (settlement, title, cardReward = '', totalA9 = null) => ({
-    label: L('晒出开箱海报（赚好友返佣）', 'Share the chest poster (earn card referrals)'),
+    label: L('分享开箱结果', 'Share chest result'),
     onClick: () => void openViralPosterSheet({
       type: 'chest',
       context: { totalA9Raw: settlement?.totalA9Raw, totalA9, cardReward, tierLabel: title },
@@ -687,6 +703,10 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         note: L(`订单 ${oid} 的 A9 已到钱包。`, `A9 for order ${oid} reached your wallet.`) + (order.skuId ? ` ${L('冲关卡', 'Quest Cards')} · ${cardDeliveryLabel(order)}` : ''),
         cardReward: order.skuId ? cardDeliveryLabel(order) : '',
         primaryAction: order.skuId ? buildReturnToStakeAction() : null,
+        detailsAction: {
+          label: L('查看订单', 'View order'),
+          onClick: () => openOrderDetailSheet(order),
+        },
         secondaryAction: buildChestPosterAction(settlement, title, order.skuId ? cardDeliveryLabel(order) : ''),
       },
     });
@@ -907,20 +927,21 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     openQuestSheet(
       title,
       `
-        <div class="q-purchase-grid"><div class="q-purchase-product">
-        <div style="display:grid;place-items:center;padding:8px 0 12px;border-radius:16px;background:radial-gradient(circle at 50% 70%, ${pal.soft}, transparent 70%);">
-          ${chestArtSvg(tier, 132)}
-        </div>
-        <div class="q-grid2" style="margin:12px 0;">
+        <div class="q-purchase-grid" style="--chest-spotlight:${pal.soft};">
+          <div class="q-purchase-total">
+            <div><span>${L('应付合计', 'Total to pay')}</span><b class="q-num" id="q-buy-total-pay">${totalText ? `${totalText} GRAM` : '—'}</b></div>
+            <span class="q-purchase-art" aria-hidden="true">${chestArtSvg(tier, 84)}</span>
+          </div>
+          <div class="q-purchase-product q-grid2">
           <div class="q-stat"><small>${isFixedA9 ? L('固定 A9', 'Fixed A9') : L('保底', 'Guaranteed')}</small><b class="q-num">${fmtIntOrDash(baseA9)}</b>${baseA9 === null ? '' : '<span>A9</span>'}</div>
           ${isFixedA9
             ? `<div class="q-stat"><small>${L('附赠冲关卡', 'Quest Cards')}</small><b class="q-num">${escapeHtml(guaranteedCards || L('可交易冲关卡', 'Tradable Cards'))}</b>${rareDropText ? `<span>${escapeHtml(rareDropText)}</span>` : ''}</div>`
             : `<div class="q-stat"><small>${L('最高可得', 'Maximum')}</small><b class="q-num">${fmtIntOrDash(maxTotal)}</b>${maxTotal === null ? '' : `<span>A9 · +${fmtIntOrDash(maxBoost)}</span>`}</div>`}
+          </div>
         </div>
-        </div><div class="q-purchase-bill">
+        <div class="q-purchase-bill">
         <div class="q-kv"><span>${L('箱价', 'Chest Price')}</span><b class="q-num" id="q-buy-chest-price">${priceText ? `${priceText} GRAM` : '—'}</b></div>
         <div class="q-kv"><span>${L('配送费', 'Delivery Fee')}</span><b class="q-num" id="q-buy-delivery-fee">${feeText ? `${feeText} GRAM` : '—'}</b></div>
-        <div class="q-kv"><span>${L('合计', 'Total')}</span><b class="red q-num" id="q-buy-total-pay">${totalText ? `${totalText} GRAM` : '—'}</b></div>
         <div class="q-kv"><span>${L('异常退款扣费', 'Refund Fee')}</span><b class="q-num">${PROTOCOL_SPECS.refundGasGram.toFixed(2)} GRAM</b></div>
         ${evStats?.valid ? `
           <details class="q-details">
@@ -930,11 +951,11 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           <div class="q-kv"><span>${L('平均到手', 'Avg total')}</span><b class="q-num">${L(`约 ${fmtApproxA9(evStats.approxTotalA9)} A9`, `~${fmtApproxA9(evStats.approxTotalA9)} A9`)}</b></div>
           </details>
         ` : ''}
-        </div></div>
+        </div>
         <div class="q-foot-note">
           ${isFixedA9
-            ? L('A9 直发钱包，冲关卡入金库（仅入场额度）；链上网络费另计，异常退款扣 0.03 GRAM。', 'A9 goes to wallet; Quest Cards go to Vault (entry quota only). Network gas separate; anomalous refunds deduct 0.03 GRAM.')
-            : L('保底与加赠合并直发钱包；链上网络费另计，异常退款扣 0.03 GRAM。', 'Base and bonus go to wallet together. Network gas separate; anomalous refunds deduct 0.03 GRAM.')}
+            ? L('A9 直发钱包，冲关卡入金库（仅入场额度）。链上网络费另计。', 'A9 goes to your wallet. Quest Cards go to Vault and set your entry quota. Network fees are separate.')
+            : L('保底与加赠合并直发钱包。链上网络费另计。', 'Base and bonus go to your wallet together. Network fees are separate.')}
         </div>
         ${blockMsg ? `<div class="q-notice yellow" style="margin-top:10px;">${qIcon('info', 16)}<span>${escapeHtml(blockMsg)}</span></div>` : ''}
       `,
@@ -985,6 +1006,10 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
               label: L('演示开箱', 'Demo Chest'),
               note: L('固定 A9 已模拟到账，冲关卡已加入演示金库。', 'Fixed A9 was credited in Demo. Quest Cards are in your Demo Vault.'),
               primaryAction: cardReward ? buildReturnToStakeAction() : null,
+              detailsAction: {
+                label: L('查看金库', 'View Vault'),
+                onClick: () => navigate('/rewards'),
+              },
               secondaryAction: buildChestPosterAction(null, title, cardReward, receipt.baseA9),
             });
             return;

@@ -111,6 +111,14 @@ html[lang="zh-CN"] .redpaper [lang="en"] {
   box-shadow: var(--shadow-l2);
 }
 
+.paper-overview-start { grid-template-columns: minmax(0, 1fr); align-content: space-between; }
+.paper-start { display: grid; gap: 5px; color: var(--ink); }
+.paper-start > b { font-size: clamp(26px, 5vw, 46px); line-height: 1.1; color: var(--nt-red-ink); }
+.paper-start > span { font-size: 13px; }
+.paper-start-flow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; font-size: 13px; }
+.paper-start-flow > span { display: inline-flex; gap: 5px; align-items: baseline; }
+.paper-pool { display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: 10px; border-top: 1px solid var(--border-subtle); padding-top: 12px; }
+
 .paper-ring {
   display: grid;
   place-items: center;

@@ -1707,7 +1707,9 @@ export async function fetchQuestCardMarket({ tier = null, roundId = null } = {})
     const { store } = await import('./store.js');
     return demo.demoQuestCardMarket(tier, Number(store.state.round?.currentRound) || 3);
   }
-  return request(ENDPOINTS.marketListings(tier, roundId), { fresh: true });
+  const data = await request(ENDPOINTS.marketListings(tier, roundId), { fresh: true });
+  if (!Array.isArray(data?.items)) throw new ApiError('INVALID_LISTINGS', L('挂单数据不完整，请重试', 'Incomplete listings; please retry'));
+  return data;
 }
 
 /** 冲关卡交易：挂单卖 A9 */
@@ -1774,8 +1776,11 @@ export async function listMarketUserOrders({ status = null, limit = 50, offset =
     const q = qs.toString();
     raw = await request(`${ENDPOINTS.marketUserOrders}${q ? `?${q}` : ''}`, { fresh: true });
   }
-  const list = Array.isArray(raw) ? raw : (raw?.items || []);
-  return { items: list.map(normalizeMarketOrder).filter(Boolean), nextOffset: raw?.nextOffset ?? null };
+  const list = Array.isArray(raw) ? raw : raw?.items;
+  if (!Array.isArray(list)) throw new ApiError('INVALID_ORDERS', L('订单数据不完整，请重试', 'Incomplete orders; please retry'));
+  const items = list.map(normalizeMarketOrder);
+  if (items.some(item => !item)) throw new ApiError('INVALID_ORDERS', L('订单数据不完整，请重试', 'Incomplete orders; please retry'));
+  return { items, nextOffset: raw?.nextOffset ?? null };
 }
 
 /** 冲关卡交易：3 分钟原子锁单（前端显示 2 分钟倒计时，返回双消息直付方案） */

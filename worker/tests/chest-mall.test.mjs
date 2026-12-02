@@ -568,13 +568,14 @@ await test('Chest OG PNG (16x9 & 9x16) and SVG render real chest progress withou
     chestEngine: chest,
   });
 
-  // 1) Existing Silver chest SVG: must show label, assist count, reward A9, and proportional green bars (1/2 of 12 => 6 green bars)
+  // 1) Existing Silver chest SVG shows its name, real progress, and full reward amount.
   const svgRes = await router({ method: 'GET', pathname: `/c/img/chest/${b1.chestId}.svg`, nowSec: 5010 });
   assert.equal(svgRes.status, 200);
-  assert.match(svgRes.rawBody, /A9 CHEST · Silver Co-Op Chest/);
-  assert.match(svgRes.rawBody, /1\/2 ASSISTS · 1,000 A9 Reward/);
+  assert.match(svgRes.rawBody, /Silver Co-Op Chest/);
+  assert.match(svgRes.rawBody, />1 \/ 2<\/text>/);
+  assert.match(svgRes.rawBody, /1,000 A9 Reward/);
   assert.doesNotMatch(svgRes.rawBody, /DATA PENDING|ROUND PENDING|16 \/ 24 HOURLY/);
-  assert.equal((svgRes.rawBody.match(/fill="#2DA069"/g) || []).length, 6);
+  assert.equal((svgRes.rawBody.match(/fill="#E4E7EF"/g) || []).length, 1);
 
   // 2) Existing chest PNG (landscape 1200x630 & story 1080x1920): valid PNG header + distinct raster output from missing chest
   const pngLand = await router({ method: 'GET', pathname: `/c/img/chest/${b1.chestId}.png`, nowSec: 5010 });
@@ -590,7 +591,7 @@ await test('Chest OG PNG (16x9 & 9x16) and SVG render real chest progress withou
   // 3) Missing chest SVG still renders friendly fallback without ROUND PENDING / DATA PENDING
   const svgMissing = await router({ method: 'GET', pathname: '/c/img/chest/nonexistent_id.svg', nowSec: 5010 });
   assert.equal(svgMissing.status, 200);
-  assert.match(svgMissing.rawBody, /A9 CHEST · RANDOM BONUS/);
+  assert.match(svgMissing.rawBody, /Chest unavailable/);
   assert.doesNotMatch(svgMissing.rawBody, /DATA PENDING|ROUND PENDING/);
 
   // 4) Pure integer reward chest (SHOP_BOOST Bronze: 1,500 A9 base, zero decimals) renders cleanly in SVG & PNG

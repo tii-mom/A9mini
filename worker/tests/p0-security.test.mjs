@@ -1439,8 +1439,9 @@ await test('P0-G: without chain data source, cf-worker config/rounds/OG cards re
   assert.equal(cfg.data.poolState.currentRoundId, null);
 
   const roundsRes = await cfWorker.fetch(new Request('https://a9.example/api/rounds'), {});
+  assert.equal(roundsRes.status, 503);
   const rounds = await roundsRes.json();
-  assert.deepEqual(rounds.data, []);
+  assert.equal(rounds.error?.code, 'CHAIN_UNAVAILABLE');
 
   const ogHtml = await (await cfWorker.fetch(new Request('https://a9.example/c/round/1'), { A9_PUBLIC_ORIGIN: 'https://a9.example' })).text();
   assert.equal(ogHtml.includes('700,000,000'), false);

@@ -7,6 +7,32 @@ const BOT_HANDLE_RE = /^[A-Za-z0-9_]{5,64}$/;
 
 export const CANDIDATE_TEST_BOT_HANDLE = 'A9_TestnetBot';
 export const CANDIDATE_PAGES_ORIGIN = 'https://a9-v17-testnet-candidate.pages.dev';
+export const ALLOWED_LIVE_ACTION_KINDS = Object.freeze([
+  'presale',
+  'promo',
+  'card_market',
+  'card_fuse',
+  'official_cap',
+  'stake',
+  'claim',
+  'early_exit',
+]);
+
+function normalizeAllowedLiveActions(raw, liveFundsEnabled) {
+  if (raw === undefined) return Object.freeze([]);
+  if (!Array.isArray(raw)) throw new Error('allowedLiveActions must be an array');
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !ALLOWED_LIVE_ACTION_KINDS.includes(item)) {
+      throw new Error(`allowedLiveActions contains unsupported action: ${String(item)}`);
+    }
+    if (!out.includes(item)) out.push(item);
+  }
+  if (!liveFundsEnabled && out.length > 0) {
+    throw new Error('allowedLiveActions must be empty when liveFundsEnabled is false');
+  }
+  return Object.freeze(out);
+}
 
 function normalizeHandle(raw) {
   const s = String(raw || '').replace(/^@+/, '').trim();
@@ -30,12 +56,18 @@ function assertNotProduction(origin, label) {
 }
 
 /**
- * @param {{ apiOrigin: string, liveFundsEnabled?: boolean, botHandle?: string }} input
+ * @param {{ apiOrigin: string, liveFundsEnabled?: boolean, allowedLiveActions?: string[], botHandle?: string }} input
  * @returns Readonly<Record<string, unknown>>
  */
-export function buildCandidateRuntimeConfig({ apiOrigin, liveFundsEnabled, botHandle = CANDIDATE_TEST_BOT_HANDLE } = {}) {
+export function buildCandidateRuntimeConfig({
+  apiOrigin,
+  liveFundsEnabled,
+  allowedLiveActions = [],
+  botHandle = CANDIDATE_TEST_BOT_HANDLE,
+} = {}) {
   // 不给默认值：资金总闸必须由调用方显式声明，缺省即报错（失败关闭）。
   if (typeof liveFundsEnabled !== 'boolean') throw new Error('liveFundsEnabled must be an explicit boolean');
+  const actions = normalizeAllowedLiveActions(allowedLiveActions, liveFundsEnabled);
   const apiBase = assertHttpsOrigin(apiOrigin, 'apiOrigin');
   assertNotProduction(apiBase, 'apiOrigin');
   if (apiBase !== CANDIDATE_PAGES_ORIGIN) throw new Error('apiOrigin must be the candidate Pages origin for same-origin sessions');
@@ -49,6 +81,7 @@ export function buildCandidateRuntimeConfig({ apiOrigin, liveFundsEnabled, botHa
     apiBase,
     allowedApiOrigins: Object.freeze([apiBase]),
     liveFundsEnabled,
+    allowedLiveActions: actions,
     botHandle: handle,
     stakeProtocolVersion: 'v17',
   });

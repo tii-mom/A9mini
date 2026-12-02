@@ -1,6 +1,6 @@
 // AUTO-GENERATED — do not edit by hand.
 // Source: a9-mini-app/js/data.js (single source of truth for ENDPOINTS / PROTOCOL_SPECS)
-// Source sha256: e0007b47f670c711e0e2e6a616281abdb1fe599bf2505eeb8cc5b177ec867e9a
+// Source sha256: a36dc0004d4229290662f0b151084fcfc7d9bea8905270c365420cdaa23991ce
 // Regenerate: node scripts/sync-shared.mjs
 
 export const PROTOCOL_SPECS = Object.freeze({
