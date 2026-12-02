@@ -306,16 +306,20 @@ export function groupQuestCardInventory(cards = [], { tierFilter = null } = {}) 
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /**
- * 链上核验短重试：仅在后端返回明确 ONCHAIN_TX_PENDING 时最多重试 3 次（间隔 4s），
+ * 链上核验短重试：仅在后端返回明确等待或扫描未完状态时最多重试 3 次（间隔 4s），
  * 不再对所有 409（如锁单失效、哈希重放、部分到账）盲目重试。
  */
+export function isOnchainVerificationPending(error) {
+  return ['ONCHAIN_TX_PENDING', 'ONCHAIN_SCAN_INCOMPLETE'].includes(error?.code);
+}
+
 async function retryOnchainPending(task, { onPending } = {}) {
   const maxRetries = 3;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
       return await task();
     } catch (e) {
-      const isPending = e?.code === 'ONCHAIN_TX_PENDING';
+      const isPending = isOnchainVerificationPending(e);
       if (!isPending || attempt >= maxRetries) throw e;
       onPending?.(attempt + 1, maxRetries);
       await sleep(4000);
@@ -1504,7 +1508,7 @@ export function mountQuestCardMarketPanel(container, {
     } catch (e) {
       lastVerifyError = { order, message: e?.message || '' };
       A9Haptic.error();
-      if (e?.code === 'ONCHAIN_TX_PENDING') {
+      if (isOnchainVerificationPending(e)) {
         showToast(L('链上仍在确认中，请稍后在「订单」点击「核验原单」，切勿重复付款', 'Still confirming on-chain. Use Verify Order in Orders — do not pay again.'), 'amber');
       } else {
         showToast(e?.message || L('核验失败，请稍后重试', 'Verification failed'), 'error');
@@ -1970,7 +1974,7 @@ export function mountQuestCardMarketPanel(container, {
           pendingTxManager.clear();
           showToast(L('支付已确认，冲关卡已过户', 'Payment confirmed; Quest Card transferred'));
         } catch (confirmErr) {
-          if (confirmErr?.code === 'ONCHAIN_TX_PENDING') {
+          if (isOnchainVerificationPending(confirmErr)) {
             pendingRecoveryOrder = recoveryCtx;
             pendingTxManager.setStatus('timeout', {
               detail: '冲关卡购卡已提交，请前往「订单」点击「核验原单」，切勿重复付款。',
@@ -2448,7 +2452,7 @@ export function mountQuestCardFusionPanel(container, {
           pendingTxManager.clear();
           showToast(L('付款已核验', 'Payment verified'));
         } catch (error) {
-          if (startedTrack && error?.code === 'ONCHAIN_TX_PENDING') {
+          if (startedTrack && isOnchainVerificationPending(error)) {
             pendingTxManager.setStatus('timeout', {
               detail: '官方封顶购卡已提交，请点击「核验原单」继续核验，切勿重复付款。',
               detailEn: 'Official cap payment submitted; tap Verify Order later without paying again.',
@@ -2604,7 +2608,7 @@ export function mountQuestCardFusionPanel(container, {
         });
       } catch (e) {
         A9Haptic.error();
-        if (startedFusionTx && e?.code === 'ONCHAIN_TX_PENDING') {
+        if (startedFusionTx && isOnchainVerificationPending(e)) {
           pendingTxManager.setStatus('timeout', {
             detail: '合成手续费已提交，请回到合成台点击「核验原单」，切勿重复付款。',
             detailEn: 'Fusion fee submitted; return to the Forge and tap Verify Order without paying again.',
@@ -2612,9 +2616,9 @@ export function mountQuestCardFusionPanel(container, {
         } else if (startedFusionTx) {
           pendingTxManager.clear();
         }
-        showToast(e?.code === 'ONCHAIN_TX_PENDING'
+        showToast(isOnchainVerificationPending(e)
           ? L('支付已提交，请回到合成台点击「核验原单」；切勿重复签名。', 'Payment submitted. Return to the Forge and tap Verify Order; do not sign again.')
-          : (e?.message || L('合成失败，请重试', 'Fusion failed')), e?.code === 'ONCHAIN_TX_PENDING' ? 'amber' : 'error');
+          : (e?.message || L('合成失败，请重试', 'Fusion failed')), isOnchainVerificationPending(e) ? 'amber' : 'error');
         await load();
       } finally {
         busyTier = null;

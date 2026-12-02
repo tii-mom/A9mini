@@ -74,6 +74,10 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
   const presaleWalletName = String(env.A9_PRESALE_HOT_WALLET_NAME || '').trim();
 
   const executeLive = Boolean(executeFlag) && env.OPS_EXECUTE === '1';
+  const scanStartUtime = Number(env.A9_PRESALE_SCAN_START_UTIME ?? 0);
+  if (!Number.isSafeInteger(scanStartUtime) || scanStartUtime < 0) {
+    throw new Error('A9_PRESALE_SCAN_START_UTIME must be a non-negative epoch second');
+  }
   if (executeLive) {
     if (env.OPS_CONFIRM !== 'YES') {
       throw new Error('Refusing live payout daemon without OPS_CONFIRM=YES');
@@ -95,6 +99,7 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
   return {
     network,
     executeLive,
+    scanStartUtime,
     presaleAddr,
     presaleWalletName,
     jettonMasterAddress: String(env.A9_JETTON_MASTER_ADDRESS || '').trim() || null,
@@ -224,6 +229,7 @@ export function createPayoutDaemon({
     tonRefundBroadcaster: resolvedRefundBc,
     payoutVerifier: payoutVerifier || ((p) => tc.verifyOutboundPayout(cfg.presaleAddr, p, { jettonMasterAddress: cfg.jettonMasterAddress })),
     execute: cfg.executeLive && Boolean(resolvedPresaleA9Bc),
+    startUtime: cfg.scanStartUtime,
     logger,
   });
 

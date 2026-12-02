@@ -15,6 +15,7 @@ export class PresalePayoutRunner {
     payoutVerifier = null,
     promoEngine = null,
     execute = false,
+    startUtime = 0,
     logger = console,
   }) {
     if (!engine) throw new Error('PresaleEngine is required');
@@ -26,6 +27,8 @@ export class PresalePayoutRunner {
     this.payoutVerifier = payoutVerifier; // async (payout) => { state, txHash? }
     this.promoEngine = promoEngine;
     this.execute = Boolean(execute);
+    if (!Number.isSafeInteger(startUtime) || startUtime < 0) throw new Error('startUtime must be a non-negative epoch second');
+    this.startUtime = startUtime;
     this.logger = logger;
     this.running = false;
   }
@@ -45,6 +48,7 @@ export class PresalePayoutRunner {
       let txs = [];
       let nextCursor = null;
       let cursorComplete = true;
+      let scanComplete = true;
       const canUseCursor = typeof this.tonCenter.fetchInboundTransfersSince === 'function'
         && typeof this.engine.repo?.getScanCursor === 'function';
       if (canUseCursor) {
@@ -52,12 +56,14 @@ export class PresalePayoutRunner {
         const pageRes = await this.tonCenter.fetchInboundTransfersSince(this.engine.hotWalletAddress, {
           cursorLt: cur?.lt || null,
           cursorHash: cur?.hash || null,
+          startUtime: this.startUtime,
         });
         txs = Array.isArray(pageRes?.transfers) ? pageRes.transfers : [];
         nextCursor = pageRes?.nextCursor || null;
         cursorComplete = pageRes?.canAdvanceCursor !== undefined
           ? Boolean(pageRes.canAdvanceCursor)
           : (pageRes?.reachedCursor !== false && !pageRes?.truncated);
+        scanComplete = pageRes?.scanComplete ?? (!pageRes?.truncated && !pageRes?.hasUnfinalized);
       } else {
         txs = await this.tonCenter.fetchInboundTransfers(this.engine.hotWalletAddress);
       }
@@ -93,12 +99,12 @@ export class PresalePayoutRunner {
         }
       }
       if (!this.execute) return summary;
-      // 仅在扫描未截断、无未终局交易且全部入账均已无错持久化分类后才推进扫描游标并释放过期预留，严防漏单与提前释放
+      // 全部返回入账持久化后保存连续安全前缀；追平历史且无未终局交易后才释放过期预留。
       if (!inboundFailed && !hasUnfinalized && cursorComplete) {
         if (nextCursor && typeof this.engine.repo?.saveScanCursor === 'function') {
           await this.engine.repo.saveScanCursor(this.engine.hotWalletAddress, nextCursor, nowSec);
         }
-        if (typeof this.engine.releaseExpiredOrRefundedReservations === 'function') {
+        if (scanComplete && typeof this.engine.releaseExpiredOrRefundedReservations === 'function') {
           summary.reservationsReleased = await this.engine.releaseExpiredOrRefundedReservations(nowSec, {
             budgetLedger: this.engine.budgetLedger || null,
           });

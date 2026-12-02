@@ -1005,8 +1005,8 @@ export default {
       testnet: String(env.A9_NETWORK || '').trim().toLowerCase() === 'testnet',
     });
     const hasD1 = Boolean(env.DB);
-    if (hasD1 && (env.A9_CARD_FUSE_ENABLED === '1' || env.A9_CARD_OFFICIAL_CAP_ENABLED === '1')
-        && env.A9_TEAM_WALLET_ADDRESS && env.A9_JETTON_MASTER_ADDRESS) {
+    // New-order switches never disable reconciliation of existing obligations.
+    if (hasD1 && env.A9_TEAM_WALLET_ADDRESS && env.A9_JETTON_MASTER_ADDRESS) {
       try {
         const paidCardEngine = new D1QuestCardEngine({
           db: env.DB,
@@ -1041,7 +1041,7 @@ export default {
         console.error('[a9mini-worker] market reconciliation failed:', error?.message || error);
       }
     }
-    if (hasD1 && env.A9_CARD_STAKE_ENABLED === '1') {
+    if (hasD1 && env.A9_ROUND_CONTROLLER_ADDRESS) {
       try {
         await new D1QuestCardEngine({
           db: env.DB,

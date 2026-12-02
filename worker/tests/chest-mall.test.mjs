@@ -227,7 +227,7 @@ await test('Shop Boost Chest: transient creation failure is idempotently backfil
   let broadcastAmount = null;
   await presale.processPayouts(1020, {
     a9Broadcaster: async (p) => { broadcastAmount = p.jettonAmountRaw; return { txHash: 'tx_gold_out' }; },
-    verifier: async () => ({ state: 'CONFIRMED', txHash: 'tx_gold_out' }),
+    verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: 'tx_gold_out' }),
   });
   assert.equal(broadcastAmount, (17_500_000_000_000n + rolledBonusRaw).toString());
 
@@ -280,7 +280,7 @@ await test('Direct paid invitee preserves historical voucher; Captain eligibilit
   await presale.queueConfirmedPayouts(1020);
   await presale.processPayouts(1025, {
     a9Broadcaster: async () => ({ txHash: 'tx_inv_out' }),
-    verifier: async () => ({ state: 'CONFIRMED', txHash: 'tx_inv_out' }),
+    verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: 'tx_inv_out' }),
   });
 
   const router = createApiRouter({
@@ -675,7 +675,7 @@ await test('GET /api/chests/me chestHoldings merges OPENED free chests + dedupli
   await presale.queueConfirmedPayouts(7012);
   await presale.processPayouts(7013, {
     a9Broadcaster: async () => ({ txHash: 'tx_hold_gold_out' }),
-    verifier: async () => ({ state: 'CONFIRMED', txHash: 'tx_hold_gold_out' }),
+    verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: 'tx_hold_gold_out' }),
   });
 
   // 3) COMPLETED INSTANT Silver order (only in presale orders, not in shopChests -> must be included)
@@ -684,7 +684,7 @@ await test('GET /api/chests/me chestHoldings merges OPENED free chests + dedupli
   await presale.queueConfirmedPayouts(7022);
   await presale.processPayouts(7023, {
     a9Broadcaster: async () => ({ txHash: 'tx_hold_silver_out' }),
-    verifier: async () => ({ state: 'CONFIRMED', txHash: 'tx_hold_silver_out' }),
+    verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: 'tx_hold_silver_out' }),
   });
 
   const router = createApiRouter({
@@ -880,7 +880,7 @@ await test('Paid referral 1=3 assists acceleration (Memory + D1) & self + direct
     const ord1 = await presale.createOrderIntent(W_H1, null, 9510, { skuId: 'chest_platinum', openMode: 'BOOST', tgUserId: W_H1, referrerId: W_OWNER });
     await presale.ingestInbound({ txHash: `tx_acc1_${backend}`, finality: 'finalized', to: HOT_WALLET, from: W_H1, valueNano: ord1.payTonNano, memo: ord1.memo }, 9511);
     await presale.queueConfirmedPayouts(9512);
-    await presale.processPayouts(9513, { a9Broadcaster: async () => ({ txHash: `out_acc1_${backend}` }), verifier: async () => ({ state: 'CONFIRMED', txHash: `out_acc1_${backend}` }) });
+    await presale.processPayouts(9513, { a9Broadcaster: async () => ({ txHash: `out_acc1_${backend}` }), verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: `out_acc1_${backend}` }) });
 
     const goldAfter1 = await chest.getChest(goldBefore.chestId);
     assert.equal(goldAfter1.currentAssists, 3);
@@ -896,7 +896,7 @@ await test('Paid referral 1=3 assists acceleration (Memory + D1) & self + direct
       const o = await presale.createOrderIntent(W_OWNER, null, 9520 + (idx === 'b' ? 5 : 0), { skuId: sku, openMode: 'INSTANT', tgUserId: W_OWNER });
       await presale.ingestInbound({ txHash: `tx_self_${idx}_${backend}`, finality: 'finalized', to: HOT_WALLET, from: W_OWNER, valueNano: o.payTonNano, memo: o.memo }, 9521);
       await presale.queueConfirmedPayouts(9522);
-      await presale.processPayouts(9523, { a9Broadcaster: async () => ({ txHash: `out_self_${idx}_${backend}` }), verifier: async () => ({ state: 'CONFIRMED', txHash: `out_self_${idx}_${backend}` }) });
+      await presale.processPayouts(9523, { a9Broadcaster: async () => ({ txHash: `out_self_${idx}_${backend}` }), verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: `out_self_${idx}_${backend}` }) });
     }
 
     // Fill remaining 7 assists on Gold (3 + 7 = 10 -> READY)

@@ -6,6 +6,7 @@
 import { addressAliases, addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { D1V17RewardEngine } from './v17-rewards.mjs';
 import { randomHex } from './auth.mjs';
+import { resolvePartialMarketPayment } from './market-resolution.mjs';
 import {
   QUEST_CARD_TIERS,
   TIER_ORDER,
@@ -115,8 +116,34 @@ export class D1QuestCardEngine {
   }
 
   async _requireOnchainTransfers({ senderAddress, expectedTransfers, minUtime = 0 }) {
+    // Persist continuation in the existing event ledger, so each new Worker/Cron instance
+    // advances the same scan without adding a migration or trusting a client-supplied cursor.
+    const bytes = new TextEncoder().encode(JSON.stringify([addressKey(senderAddress), expectedTransfers, minUtime]));
+    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (x) => x.toString(16).padStart(2, '0')).join('');
+    const eventId = `qscan_${hash}`;
+    const previous = this.requireOnchainVerification
+      ? await this.db.prepare("SELECT detail_json FROM quest_card_events WHERE event_id = ? AND event_type = 'PAYMENT_SCAN_PROGRESS'").bind(eventId).first()
+      : null;
+    let cursor = null;
+    try { cursor = JSON.parse(previous?.detail_json || 'null'); } catch { /* restart invalid progress safely */ }
     return requireOnchainTransfers({
-      verifier: this.onchainTransferVerifier,
+      verifier: typeof this.onchainTransferVerifier === 'function' ? async (args) => {
+        const result = await this.onchainTransferVerifier({ ...args, scanCursor: cursor });
+        if (!result?.rpcError) {
+          const next = result?.scanIncomplete ? JSON.stringify(result.nextCursor) : null;
+          if (next && previous) {
+            await this.db.prepare('UPDATE quest_card_events SET detail_json = ? WHERE event_id = ? AND detail_json = ?')
+              .bind(next, eventId, previous.detail_json).run();
+          } else if (next) {
+            await this.db.prepare("INSERT OR IGNORE INTO quest_card_events(event_id,event_type,actor_user_id,detail_json,created_at) VALUES(?,'PAYMENT_SCAN_PROGRESS',?,?,?)")
+              .bind(eventId, addressKey(senderAddress), next, Math.floor(Date.now() / 1000)).run();
+          } else if (previous) {
+            await this.db.prepare('DELETE FROM quest_card_events WHERE event_id = ? AND detail_json = ?')
+              .bind(eventId, previous.detail_json).run();
+          }
+        }
+        return result;
+      } : null,
       required: this.requireOnchainVerification,
       senderAddress,
       expectedTransfers,
@@ -2272,6 +2299,7 @@ export class D1QuestCardEngine {
     const teamWallet = this._requireTeamWallet();
     const row = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(String(listingId || '').trim()).first();
     if (!row) throw new QuestCardError('LISTING_NOT_FOUND', '未找到对应挂单', 404);
+    if (row.reconcile_status === 'REFUND_REVIEW') throw new QuestCardError('MARKET_REFUND_REVIEW', '该订单正在核对协商退款，禁止继续成交', 409);
     const uid = String(buyerUserId || '').trim();
     // 越权保护（IDOR）：已锁定或已成交订单仅限买家本人确认或查询，严禁未授权用户读取或污染 REFUND_QUEUE
     if (row.buyer_user_id && row.buyer_user_id !== uid) {
@@ -2324,8 +2352,10 @@ export class D1QuestCardEngine {
         if (e?.code === 'PARTIAL_PAYMENT_DETECTED') {
           await this.db.batch([
             this.db
-              .prepare("UPDATE quest_card_listings SET payment_submitted = 1, reconcile_status = 'PARTIAL_PAYMENT', updated_at = ? WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?")
-              .bind(nowSec, row.listing_id, uid),
+              .prepare(`UPDATE quest_card_listings SET payment_submitted = 1, reconcile_status = 'PARTIAL_PAYMENT', updated_at = ?
+                WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ? AND order_memo = ?
+                  AND COALESCE(reconcile_status, '') != 'REFUND_REVIEW'`)
+              .bind(nowSec, row.listing_id, uid, row.order_memo),
             this._eventStmt('PARTIAL_PAYMENT_RECONCILE', row.card_id, uid, {
               listingId: row.listing_id,
               matchedTransfers: e.matchedTransfers || [],
@@ -2353,17 +2383,30 @@ export class D1QuestCardEngine {
       await this._assertTxHashesUnusedD1(txHashesToClaim);
     }
 
+    return this._commitListingTrade(row, { txHash: realTxHash, feeTxHash, txHashes: txHashesToClaim }, nowSec);
+  }
+
+  async resolvePartialMarketPayment(args, nowSec = Math.floor(Date.now() / 1000)) {
+    return resolvePartialMarketPayment(this, args, nowSec);
+  }
+
+  async _commitListingTrade(row, proof, nowSec, extraStatements = []) {
+    const uid = row.buyer_user_id;
+    const realTxHash = proof.txHash;
+    const feeTxHash = proof.feeTxHash || realTxHash;
+    const txHashesToClaim = proof.txHashes;
     // 单批真原子事务：占用全部 txHash + 条件更新挂单 FILLED + 校验 changes() > 0（否则整批回滚） + 过户卡片 + 核销绑定折扣券
     const stmts = [
       ...this._claimTxHashStmts(txHashesToClaim, 'MARKET_FILL', row.listing_id, nowSec),
       this.db
         .prepare(`UPDATE quest_card_listings SET status = 'FILLED', buy_tx_hash = ?, fee_tx_hash = ?, reconcile_status = NULL, updated_at = ? WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?
+          AND order_memo = ? AND COALESCE(reconcile_status, '') != 'REFUND_REVIEW'
           AND EXISTS (SELECT 1 FROM quest_cards WHERE card_id = quest_card_listings.card_id AND status = 'LISTED' AND owner_user_id = quest_card_listings.seller_user_id)
           AND (applied_voucher_id IS NULL OR EXISTS (
             SELECT 1 FROM quest_card_discount_vouchers WHERE voucher_id = quest_card_listings.applied_voucher_id
               AND status = 'LOCKED' AND used_listing_id = quest_card_listings.listing_id
           ))`)
-        .bind(realTxHash, feeTxHash, nowSec, row.listing_id, uid),
+        .bind(realTxHash, feeTxHash, nowSec, row.listing_id, uid, row.order_memo),
       this.db
         .prepare(
           `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
@@ -2383,7 +2426,7 @@ export class D1QuestCardEngine {
     }
 
     try {
-      await this.db.batch(stmts);
+      await this.db.batch([...stmts, ...extraStatements]);
     } catch (e) {
       if (isUniqueConstraintError(e)) throw new QuestCardError('TX_HASH_ALREADY_USED', '该链上交易哈希已被使用，拒绝重放', 409);
       if (isNotNullAbortError(e)) throw new QuestCardError('LOCK_EXPIRED', '并发冲突：挂单状态已变更，已完整回滚', 409);

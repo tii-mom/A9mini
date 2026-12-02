@@ -223,6 +223,10 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
 3. **人工核账后解锁**：通过带 `A9_ADMIN_TOKEN` 的管理接口核查异常记录与 `runner_heartbeats`，确认链上与 D1 完全对平后再恢复开放；
 4. **v17.3 主控合约出账运维巡检**：定期监听链上 `EvClaimPayoutBounced` 事件，排查 `RoundController` 中是否存在长期滞留未核销的 `inFlightPayouts`，并核对 `RoundController` JettonWallet 实际 A9 余额与协议预期池余额是否吻合；若出现第二跳 bounce 退回或队列积压，先走无许可重试（`retry-user-payout` / `retry-payouts`）再结合链上回执人工对账。
 
+恢复旧快照时先切只读，登记快照时间点后的全部链上出入账。`PENDING` 自动出账会先按快照内既有 `queryId` 核对，已上链则闭环不重发；RPC 异常或扫描未完继续等待。快照若早于出账记录创建，缺失的历史 `queryId` 必须人工找回并对账，不能把无记录当作未付款。运行 `node ops/scripts/d1-backup-drill.mjs` 可在本地验证非空快照恢复后的零重复广播；链上证据由本地模拟提供。
+
+合成、官方购卡和插卡开关关闭时，Cron 仍安全收尾已有订单，不会借此创建新单。市场部分到账须用 [Worker 管理处置流程](../worker/README.md#市场部分到账管理处置)：补款核验后成交，或先登记协商记录、冻结成交，再提交实际退款证据释放卡片；后台不会替卖家签名退款。续扫进度与处置回执复用既有事件表，本批无需新迁移。
+
 ## 5. 隔离候选环境准备（测试网）
 
 本节是准备与验收清单，不代表任何远端迁移或部署已执行。候选 Workers 绑定 `a9mini-v17-candidate`，先核对当前版本、D1 标识、环境变量和测试网地址，再按对应环境迁移记录评估待执行文件。远端迁移及候选部署应在备份、隔离恢复演练及人工确认后另行执行；`migrations apply` 会运行所有未应用文件。

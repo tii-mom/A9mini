@@ -1343,6 +1343,25 @@ export class PresaleEngine {
 
           // 2) Broadcast pending / retryable payouts.
           if (p.status === PAYOUT_STATUS.PENDING || p.status === PAYOUT_STATUS.RETRY) {
+            // A restored snapshot can say PENDING even though the chain already paid.
+            // Preflight before claiming/broadcasting; RPC failures and unknown results never authorize a send.
+            if (p.status === PAYOUT_STATUS.PENDING && typeof verifier === 'function') {
+              const prior = await verifier(p, { preflight: true });
+              if (prior?.rpcError || prior?.error || prior?.scanIncomplete
+                  || /UNAVAILABLE|INVALID|TRUNCATED|REPEATED/i.test(String(prior?.reason || ''))) {
+                s.waiting += 1;
+                continue;
+              }
+              if (prior?.state === 'CONFIRMED' && prior.txHash) {
+                await this._markConfirmed(p, prior.txHash, liveNowSec(), logger);
+                s.confirmed += 1;
+                continue;
+              }
+              if (!['NOT_FOUND', 'FAILED'].includes(prior?.state)) {
+                s.waiting += 1;
+                continue;
+              }
+            }
             const broadcaster = p.kind === 'A9' ? a9Broadcaster : refundBroadcaster;
             if (typeof broadcaster !== 'function') {
               s.waiting += 1; // manual refund / payout path; state stays visible

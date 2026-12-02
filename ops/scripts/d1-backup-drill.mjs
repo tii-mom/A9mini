@@ -2,7 +2,7 @@
 /**
  * A9 D1 灾备与完整性恢复演练脚本（纯本地 SQLite 演练，绝不操作 --remote 生产库）。
  * 用法：
- *   node ops/scripts/d1-backup-drill.mjs              # 从 0001..0029 顺序重建临时库并与 schema.sql 比对完整性
+ *   node ops/scripts/d1-backup-drill.mjs              # 从 0001..0030 重建临时库，并演练非空账本恢复对账
  *   node ops/scripts/d1-backup-drill.mjs --db path    # 仅以只读方式对导出 SQLite 备份副本运行 PRAGMA integrity_check
  */
 
@@ -12,6 +12,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { createSqliteFileD1 } from '../../worker/src/d1-http-client.mjs';
+import { D1PresaleStore } from '../../worker/src/d1-growth-store.mjs';
 
 const ROOT_DIR = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const WORKER_DIR = join(ROOT_DIR, 'worker');
@@ -98,6 +100,67 @@ export function runBackupDrill({ dbPath = null } = {}) {
   }
 }
 
+/** Non-empty ledger -> backup -> mock chain pays -> restore old backup -> reconcile without sending again. */
+export async function runPayoutRestoreDrill() {
+  const dir = mkdtempSync(join(tmpdir(), 'a9-funded-restore-'));
+  const livePath = join(dir, 'ledger.sqlite');
+  const backupPath = join(dir, 'before-payment.sqlite');
+  const restoredPath = join(dir, 'restored.sqlite');
+  let db;
+  try {
+    db = createSqliteFileD1(livePath);
+    db.exec(readFileSync(join(WORKER_DIR, 'schema.sql'), 'utf8'));
+    const hotWalletAddress = '0:' + '11'.repeat(32);
+    const buyer = '0:' + '22'.repeat(32);
+    const now = 1700000000;
+    const makeEngine = () => new D1PresaleStore({ db, hotWalletAddress, open: true });
+    let engine = makeEngine();
+    const order = await engine.createOrderIntent(buyer, null, now, { skuId: 'chest_bronze' });
+    await engine.ingestInbound({ txHash: 'drill-inbound', from: buyer, to: hotWalletAddress,
+      valueNano: order.payTonNano, memo: order.memo, finality: 'finalized', utime: now + 1 }, now + 1);
+    await engine.queueConfirmedPayouts(now + 2);
+    const before = await db.prepare('SELECT status FROM presale_payouts').first();
+    assert.equal(before.status, 'PENDING');
+    db.close(); db = null;
+    copyFileSync(livePath, backupPath);
+
+    const paidOnChain = new Map();
+    let broadcasts = 0;
+    const verifier = async (p) => paidOnChain.has(p.queryId)
+      ? { state: 'CONFIRMED', txHash: paidOnChain.get(p.queryId) }
+      : { state: 'NOT_FOUND' };
+    const broadcaster = async (instruction) => {
+      broadcasts += 1;
+      const txHash = 'aa'.repeat(32);
+      paidOnChain.set(instruction.queryId, txHash);
+      return { txHash };
+    };
+    db = createSqliteFileD1(livePath); engine = makeEngine();
+    await engine.processPayouts(now + 600, { a9Broadcaster: broadcaster, verifier });
+    assert.equal((await engine.getOrder(order.orderId)).status, 'COMPLETED');
+    db.close(); db = null;
+
+    copyFileSync(backupPath, restoredPath);
+    db = createSqliteFileD1(restoredPath); engine = makeEngine();
+    const restoredCounts = {};
+    for (const table of ['presale_orders', 'presale_payouts', 'presale_inbound_txs']) {
+      restoredCounts[table] = Number((await db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first()).n);
+      assert.ok(restoredCounts[table] > 0);
+    }
+    const result = await engine.processPayouts(now + 1200, { a9Broadcaster: broadcaster, verifier });
+    assert.equal(result.broadcast, 0);
+    assert.equal(result.confirmed, 1);
+    assert.equal(broadcasts, 1, 'restoring the old snapshot must not broadcast the already-paid payout');
+    assert.equal((await engine.getOrder(order.orderId)).status, 'COMPLETED');
+    assert.equal((await db.prepare('SELECT status FROM presale_payouts').first()).status, 'CONFIRMED');
+    return { ok: true, mode: 'isolated_funded_restore', chainEvidence: 'local_mock_only', restoredCounts,
+      originalBroadcasts: 1, broadcastsAfterRestore: result.broadcast, reconciled: result.confirmed };
+  } finally {
+    db?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const args = process.argv.slice(2);
   let dbPath = null;
@@ -108,5 +171,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     }
   }
   const report = runBackupDrill({ dbPath });
+  if (!dbPath) report.fundedRestore = await runPayoutRestoreDrill();
   console.log(JSON.stringify(report, null, 2));
 }

@@ -261,7 +261,7 @@ await test('Reconciliation #2: referred chest orders reserve CHEST_REFERRAL card
   assert.equal(await presaleEngine.queueConfirmedPayouts(20_010), 1);
   await presaleEngine.processPayouts(20_020, {
     a9Broadcaster: async () => ({ txHash: 'out-crit-1' }),
-    verifier: async () => ({ state: 'CONFIRMED' }),
+    verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED' }),
   });
   assert.equal((await promoEngine.getBalance(W_REF)).claimableRaw, '0');
   const job = await db.prepare("SELECT status, cards_json FROM quest_card_promo_jobs WHERE channel = 'CHEST_REFERRAL' AND source_ref = ?").bind(ord1.orderId).first();
@@ -697,7 +697,7 @@ await test('Blocker P0 #1: exact expiry second cannot oversell 2,500 A9 inventor
   assert.equal(await presaleEngine.queueConfirmedPayouts(exactExpSec + 2), 1);
   await presaleEngine.processPayouts(exactExpSec + 10, {
     a9Broadcaster: async () => ({ txHash: 'out-edge-1' }),
-    verifier: async () => ({ state: 'CONFIRMED', txHash: 'out-edge-1' }),
+    verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: 'out-edge-1' }),
   });
   assert.equal((await presaleEngine.getOrder(ord1.orderId)).status, 'COMPLETED');
 
@@ -996,7 +996,7 @@ async function exerciseDaemonInventory(dbOverride = null) {
     tonCenter: mockTc,
     presaleA9Broadcaster: async (inst) => ({ txHash: `out-${inst.orderId}` }),
     promoBroadcaster: async (inst) => ({ txHash: `promo-${inst.claimId}` }),
-    payoutVerifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash || `out-${p.orderId}` }),
+    payoutVerifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash || `out-${p.orderId}` }),
     logger: { log() {}, error() {} },
   });
   daemon.presaleEngine.randomFn = () => 0.999999;

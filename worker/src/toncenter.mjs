@@ -414,125 +414,61 @@ export class TonCenterClient {
 
   async _fetchInboundTransfersSinceV3(
     hotWalletAddress,
-    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireMasterchainFinality = true } = {},
+    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, startUtime = 0 } = {},
   ) {
-    const stopLt = cursorLt ? BigInt(cursorLt) : null;
-    const seenHashes = new Set();
+    if (!Number.isSafeInteger(startUtime) || startUtime < 0) throw new Error('Invalid inbound scan startUtime');
+    pageSize = Math.min(100, Math.max(1, Math.floor(Number(pageSize) || 50)));
+    maxPages = Math.min(100, Math.max(1, Math.floor(Number(maxPages) || 20)));
+    const stopLt = cursorLt ? BigInt(cursorLt) : 0n;
+    let currentStartLt = stopLt;
     const collected = [];
     let newestCursor = null;
-    let reachedCursor = stopLt === null;
     let truncated = false;
-
-    if (stopLt !== null) {
-      // 有持久游标时：必须使用 TonCenter v3 的 start_lt + sort=asc 范围增量查询。
-      // 既彻底规避 offset 漂移漏单，又绕开 TonCenter v3 无边界 limit=50&sort=desc 的陈旧索引视图。
-      let currentStartLt = stopLt;
-      reachedCursor = true;
-      for (let page = 0; page < maxPages; page += 1) {
-        const params = new URLSearchParams({
-          account: hotWalletAddress,
-          limit: String(pageSize),
-          start_lt: currentStartLt.toString(),
-          sort: 'asc',
-        });
-        const body = await this._requestV3(`/transactions?${params.toString()}`, { method: 'GET' });
-        const rows = Array.isArray(body?.transactions) ? body.transactions : [];
-        if (!rows.length) break;
-
-        let lastRowLt = null;
-        let hitUnconfirmed = false;
-        for (const tx of rows) {
-          const hash = tx?.hash ? String(tx.hash) : null;
-          const ltStr = tx?.lt ? String(tx.lt) : null;
-          if (!hash || !ltStr) continue;
-          const ltBig = BigInt(ltStr);
-          lastRowLt = ltBig;
-
-          // 按 lt 升序消费：一旦遇到尚未进入主链终局块的交易即停止推进，下个 tick 再确认
-          const mcSeqno = Number(tx.mc_block_seqno || 0);
-          if (requireMasterchainFinality && (!Number.isFinite(mcSeqno) || mcSeqno <= 0)) {
-            hitUnconfirmed = true;
-            break;
-          }
-          if (ltBig < stopLt || (ltBig === stopLt && (!cursorHash || hash === cursorHash))) {
-            continue;
-          }
-          newestCursor = { lt: ltStr, hash };
-          if (seenHashes.has(hash)) continue;
-          seenHashes.add(hash);
-
-          const norm = this._normalizeV3InboundTx(tx, hotWalletAddress, { requireMasterchainFinality });
-          if (norm) collected.push(norm);
+    let hasUnfinalized = false;
+    const seenPages = new Set();
+    for (let page = 0; page < maxPages; page += 1) {
+      // A cold scan starts at the explicit ledger epoch (genesis by default), never at the newest page.
+      // Every saved prefix is contiguous; the existing chain_scan_cursors table is sufficient to resume it.
+      const params = new URLSearchParams({ account: hotWalletAddress, limit: String(pageSize),
+        start_lt: currentStartLt.toString(), sort: 'asc' });
+      if (!cursorLt && startUtime > 0) params.set('start_utime', String(startUtime));
+      const body = await this._requestV3(`/transactions?${params}`, { method: 'GET' });
+      if (!body || body.ok === false || body.success === false || body.error
+          || (body.errors && (!Array.isArray(body.errors) || body.errors.length)) || Number(body.code) >= 400
+          || !Array.isArray(body.transactions)
+          || body.transactions.length > pageSize) throw new Error('Invalid inbound transaction page');
+      const rows = body.transactions;
+      const fingerprint = JSON.stringify(rows);
+      if (rows.length && seenPages.has(fingerprint)) throw new Error('Repeated inbound transaction page');
+      seenPages.add(fingerprint);
+      let lastLt = null;
+      for (const tx of rows) {
+        if (!tx?.hash || !/^[1-9]\d*$/.test(String(tx.lt || '')))
+          throw new Error('Invalid inbound transaction boundary');
+        const lt = BigInt(tx.lt);
+        if (lt < currentStartLt || (lastLt !== null && lt <= lastLt))
+          throw new Error('Non-monotonic inbound transaction page');
+        lastLt = lt;
+        if (!Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0) {
+          hasUnfinalized = true;
+          break;
         }
-
-        if (hitUnconfirmed || rows.length < pageSize || lastRowLt === null) break;
-        const nextStart = lastRowLt + 1n;
-        if (nextStart <= currentStartLt) break;
-        currentStartLt = nextStart;
-        if (page === maxPages - 1) truncated = true;
+        if (cursorLt && lt === stopLt) {
+          if (cursorHash && tx.hash !== cursorHash) throw new Error('Inbound cursor hash mismatch');
+          continue;
+        }
+        newestCursor = { lt: String(tx.lt), hash: String(tx.hash) };
+        const normalized = this._normalizeV3InboundTx(tx, hotWalletAddress, { requireMasterchainFinality: true });
+        if (normalized) collected.push(normalized);
       }
-
-      return {
-        transfers: collected,
-        nextCursor: newestCursor,
-        reachedCursor,
-        truncated,
-        // v3 start_lt + sort=asc 按 lt 严格升序连续消费、中间绝无空洞：
-        // 即使达到单次 maxPages 上限触发 truncated=true，也必须推进游标以逐批追平，杜绝死锁。
-        canAdvanceCursor: Boolean(newestCursor),
-      };
+      if (hasUnfinalized || rows.length < pageSize) break;
+      if (lastLt === null) throw new Error('Inbound page has no continuation boundary');
+      currentStartLt = lastLt + 1n;
+      if (page === maxPages - 1) truncated = true;
     }
-
-    // 无游标冷启动：拉取最新一页（限定 limit<=30 避免 TonCenter v3 大窗口缓存陈旧），按 lt 升序返回
-    const coldLimit = Math.min(pageSize, 30);
-    const params = new URLSearchParams({
-      account: hotWalletAddress,
-      limit: String(coldLimit),
-      sort: 'desc',
-    });
-    const body = await this._requestV3(`/transactions?${params.toString()}`, { method: 'GET' });
-    const rows = Array.isArray(body?.transactions) ? body.transactions : [];
-    const ascRows = rows
-      .filter((tx) => tx?.hash && tx?.lt)
-      .slice()
-      .sort((a, b) => {
-        const la = BigInt(String(a.lt));
-        const lb = BigInt(String(b.lt));
-        return la < lb ? -1 : (la > lb ? 1 : 0);
-      });
-    // 按 lt 升序定位冷启动安全游标：遇到第一笔未进入主链终局块的交易即停止推进游标，防止跳过未终局交易
-    for (const tx of ascRows) {
-      const hash = String(tx.hash);
-      const ltStr = String(tx.lt);
-      const mcSeqno = Number(tx.mc_block_seqno || 0);
-      if (requireMasterchainFinality && (!Number.isFinite(mcSeqno) || mcSeqno <= 0)) {
-        break;
-      }
-      newestCursor = { lt: ltStr, hash };
-      if (seenHashes.has(hash)) continue;
-      seenHashes.add(hash);
-      const norm = this._normalizeV3InboundTx(tx, hotWalletAddress, { requireMasterchainFinality });
-      if (norm) collected.push(norm);
-    }
-
-    collected.sort((a, b) => {
-      const la = a.lt ? BigInt(a.lt) : 0n;
-      const lb = b.lt ? BigInt(b.lt) : 0n;
-      if (la < lb) return -1;
-      if (la > lb) return 1;
-      return (a.utime || 0) - (b.utime || 0);
-    });
-
-    const coldTruncated = rows.length >= coldLimit;
-    return {
-      transfers: collected,
-      nextCursor: newestCursor,
-      reachedCursor: !coldTruncated,
-      truncated: coldTruncated,
-      // 冷启动阶段即使历史总交易 >= coldLimit，只要拿到了已终局的 newestCursor 就必须允许首次落库，
-      // 否则游标永远无法初始化并陷入永久 30 笔窗口。
-      canAdvanceCursor: Boolean(newestCursor),
-    };
+    return { transfers: collected, nextCursor: newestCursor, reachedCursor: true, truncated, hasUnfinalized,
+      scanComplete: !truncated && !hasUnfinalized,
+      canAdvanceCursor: Boolean(newestCursor) || (!truncated && !hasUnfinalized) };
   }
 
   /**
@@ -543,15 +479,16 @@ export class TonCenterClient {
    */
   async fetchInboundTransfersSince(
     hotWalletAddress,
-    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireMasterchainFinality = false } = {},
+    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireMasterchainFinality = false, startUtime = 0 } = {},
   ) {
-    if (this.preferV3Inbound) {
+    if (this.preferV3Inbound || startUtime > 0) {
       return this._fetchInboundTransfersSinceV3(hotWalletAddress, {
         cursorLt,
         cursorHash,
         pageSize,
         maxPages,
         requireMasterchainFinality: true,
+        startUtime,
       });
     }
 
@@ -742,102 +679,75 @@ export class TonCenterClient {
    * - 返回每笔命中的真实 txHash 与 partialMatch 标记（便于上层识别双笔直付中的单边到账并进入对账）；
    * - RPC 故障必须返回 rpcError，交由上层 fail-closed 返 503，绝不静默放行前端自报金额。
    */
-  async verifyA9JettonTransfers({ senderAddress, jettonMasterAddress = null, expectedTransfers = [], minUtime = 0, limit = 50, maxPages = 3 } = {}) {
+  async verifyA9JettonTransfers({ senderAddress, jettonMasterAddress = null, expectedTransfers = [], minUtime = 0,
+    limit = 50, maxPages = 3, scanCursor = null } = {}) {
     if (!senderAddress || !Array.isArray(expectedTransfers) || !expectedTransfers.length) {
       return { verified: false, pending: true, reason: 'INVALID_VERIFY_REQUEST', matchedCount: 0, matchedTransfers: [] };
     }
     const pageSize = Math.min(Math.max(1, Math.floor(Number(limit) || 50)), 100);
     const pagesToScan = Math.min(Math.max(1, Math.floor(Number(maxPages) || 3)), 5);
-    const useAscPagination = Number(minUtime) > 0;
-    const allTransfers = [];
+    const start = Math.max(0, Math.floor(Number(minUtime) || 0));
+    const scope = JSON.stringify([addressKey(senderAddress), addressKey(jettonMasterAddress || ''), expectedTransfers, start]);
+    const resume = scanCursor?.scope === scope && Number.isSafeInteger(scanCursor.offset) && scanCursor.offset >= 0
+      ? scanCursor : null;
+    let offset = resume?.offset || 0;
+    const matched = new Map((resume?.matchedTransfers || []).map((x) => [x.index, x]));
+    const used = new Set([...matched.values()].map((x) => TonCenterClient.normalizeTxHashHex(x.txHash)));
+    let scanIncomplete = false;
+    const seenPages = new Set();
     for (let page = 0; page < pagesToScan; page += 1) {
-      const params = new URLSearchParams({
-        owner_address: senderAddress,
-        direction: 'out',
-        sort: useAscPagination ? 'asc' : 'desc',
-        limit: String(pageSize),
-      });
-      if (page > 0) params.set('offset', String(page * pageSize));
+      const params = new URLSearchParams({ owner_address: senderAddress, direction: 'out', sort: 'asc',
+        start_utime: String(start), limit: String(pageSize), offset: String(offset) });
       if (jettonMasterAddress) params.set('jetton_master', jettonMasterAddress);
-      if (useAscPagination) params.set('start_utime', String(Math.floor(Number(minUtime))));
       let body;
-      try {
-        body = await this._requestV3(`/jetton/transfers?${params.toString()}`, { method: 'GET' });
-      } catch (e) {
-        return { verified: false, rpcError: true, reason: `V3_UNAVAILABLE: ${e?.message || e}` };
-      }
+      try { body = await this._requestV3(`/jetton/transfers?${params}`, { method: 'GET' }); }
+      catch (e) { return { verified: false, rpcError: true, reason: `V3_UNAVAILABLE: ${e?.message || e}` }; }
       const transfers = payoutPage(body, 'jetton_transfers', pageSize);
       if (!transfers) return { verified: false, rpcError: true, reason: 'V3_INVALID_TRANSFER_PAGE' };
-      allTransfers.push(...transfers);
-      if (transfers.length < pageSize) break;
-    }
-
-    const senderKey = addressKey(senderAddress);
-    const matched = new Map(); // expected index -> { index, txHash, destination, amountRaw, utime }
-    const usedTransferHashes = new Set(); // 防止分页重复返回同一笔转账
-    for (let tIdx = 0; tIdx < allTransfers.length; tIdx += 1) {
-      const tr = allTransfers[tIdx];
-      if (tr.transaction_aborted === true || tr.aborted === true || tr.bounced === true || tr.trace_incomplete === true) continue;
-      // 必须显式携带 source，禁止用 senderAddress 兜底伪造命中。
-      if (!tr.source || addressKey(tr.source) !== senderKey) continue;
-      const utime = Number(tr.transaction_now || tr.utime || 0);
-      if (Number(minUtime) > 0 && utime < Number(minUtime)) continue;
-      // 只认真实链上 transaction_hash，绝不回退 trace_id 等弱标识。
-      const txHash = tr.transaction_hash || null;
-      const txKey = TonCenterClient.normalizeTxHashHex(txHash);
-      if (!txKey || usedTransferHashes.has(txKey)) continue;
-      const destKey = addressKey(tr.destination || '');
-      let amountBig;
-      try { amountBig = BigInt(tr.amount || 0); } catch { continue; }
-      const comments = [
-        tr.decoded_payload?.decoded?.comment,
-        tr.decoded_payload?.comment,
-        tr.forward_payload?.decoded?.comment,
-        tr.forward_payload?.comment,
-        tr.comment,
-      ]
-        .filter((v) => typeof v === 'string')
-        .map((v) => v.trim());
-      for (let i = 0; i < expectedTransfers.length; i += 1) {
-        if (matched.has(i)) continue;
-        const item = expectedTransfers[i] || {};
-        let minBig;
-        try { minBig = BigInt(item.minAmountRaw || 0); } catch { continue; }
-        if (destKey !== addressKey(item.destination || '')) continue;
-        if (amountBig < minBig) continue;
-        if (!item.memo || !comments.includes(String(item.memo).trim())) continue;
-        matched.set(i, {
-          index: i,
-          txHash: String(txHash),
-          destination: String(tr.destination || item.destination || ''),
-          amountRaw: amountBig.toString(),
-          utime,
-        });
-        usedTransferHashes.add(txKey);
-        break; // 1-to-1 消费：单条链上记录绝不同时匹配多笔预期转账
+      const fingerprint = JSON.stringify(transfers);
+      if (transfers.length && seenPages.has(fingerprint)) return { verified: false, rpcError: true, reason: 'V3_REPEATED_PAGE' };
+      seenPages.add(fingerprint);
+      for (const tr of transfers) {
+        if (['transaction_aborted', 'aborted', 'bounced', 'trace_incomplete']
+          .some((key) => tr[key] != null && typeof tr[key] !== 'boolean'))
+          return { verified: false, rpcError: true, reason: 'V3_INVALID_TRANSFER_RECORD' };
+        if (tr.transaction_aborted === true || tr.aborted === true || tr.bounced === true || tr.trace_incomplete === true) continue;
+        if (!tr.source || addressKey(tr.source) !== addressKey(senderAddress)) continue;
+        const utime = Number(tr.transaction_now || tr.utime || 0);
+        if (start > 0 && utime < start) continue;
+        const txKey = TonCenterClient.normalizeTxHashHex(tr.transaction_hash);
+        if (!/^[a-f0-9]{64}$/.test(txKey || '') || used.has(txKey)) continue;
+        let amount;
+        try { amount = BigInt(tr.amount); } catch { continue; }
+        const comments = [tr.decoded_payload?.decoded?.comment, tr.decoded_payload?.comment,
+          tr.forward_payload?.decoded?.comment, tr.forward_payload?.comment, tr.comment]
+          .filter((x) => typeof x === 'string').map((x) => x.trim());
+        for (let i = 0; i < expectedTransfers.length; i += 1) {
+          if (matched.has(i)) continue;
+          const item = expectedTransfers[i];
+          if (addressKey(tr.destination || '') !== addressKey(item.destination || '')
+              || amount < BigInt(item.minAmountRaw || 0) || !item.memo || !comments.includes(String(item.memo).trim())) continue;
+          if (item.exactAmountRaw !== undefined && amount !== BigInt(item.exactAmountRaw)) continue;
+          const hashes = item.txHashes || (item.txHash ? [item.txHash] : null);
+          if (hashes && !hashes.map(TonCenterClient.normalizeTxHashHex).includes(txKey)) continue;
+          matched.set(i, { index: i, txHash: String(tr.transaction_hash), destination: tr.destination,
+            amountRaw: String(amount), utime });
+          used.add(txKey);
+          break;
+        }
       }
+      if (matched.size === expectedTransfers.length) break;
+      offset += transfers.length;
+      if (transfers.length < pageSize) break;
+      if (page === pagesToScan - 1) scanIncomplete = true;
     }
-    const matchedCount = matched.size;
-    const matchedTransfers = expectedTransfers.map((_, i) => matched.get(i) || null).filter(Boolean);
-    const txHashes = [...new Set(matchedTransfers.map((m) => m.txHash))];
-    if (matchedCount < expectedTransfers.length) {
-      return {
-        verified: false,
-        pending: true,
-        partialMatch: matchedCount > 0,
-        reason: 'ONCHAIN_TRANSFER_NOT_FOUND',
-        matchedCount,
-        matchedTransfers,
-        txHashes,
-      };
-    }
-    return {
-      verified: true,
-      txHash: matched.get(0).txHash,
-      txHashes,
-      matchedCount,
-      matchedTransfers: expectedTransfers.map((_, i) => matched.get(i)),
-    };
+    const matchedTransfers = expectedTransfers.map((_, i) => matched.get(i)).filter(Boolean);
+    const result = { verified: matched.size === expectedTransfers.length, matchedCount: matched.size,
+      matchedTransfers, txHashes: [...new Set(matchedTransfers.map((m) => m.txHash))] };
+    if (result.verified) return { ...result, txHash: matched.get(0).txHash };
+    if (scanIncomplete) return { ...result, scanIncomplete: true, reason: 'SCAN_INCOMPLETE',
+      nextCursor: { scope, offset, matchedTransfers } };
+    return { ...result, pending: true, partialMatch: matched.size > 0, reason: 'ONCHAIN_TRANSFER_NOT_FOUND' };
   }
 
   /**

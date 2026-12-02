@@ -1,8 +1,8 @@
 // A9 — 管理写操作审计（allowlist 字段，绝不落凭证）。
 //
 // 记录位置：D1 `admin_audit_logs`（迁移 0027）或内存（本地测试 / 无 DB 环境）。
-// 失败语义：审计是旁路能力，写入失败绝不影响已经成功的业务结果，也绝不让客户端误以为
-// 业务失败而重复执行；调用方拿到 { ok:false, code } 后只做日志与健康上报。
+// AuditLog.record 是旁路审计，失败不改变已成功的业务结果。
+// 资金管理处置使用 createAuditStatement 与业务原子提交，审计失败则全部回滚。
 
 export const AUDIT_TABLE = 'admin_audit_logs';
 
@@ -10,6 +10,7 @@ export const AUDIT_TABLE = 'admin_audit_logs';
 export const AUDIT_DETAIL_ALLOWLIST = Object.freeze([
   'walletKey', 'walletAddress', 'network', 'revokedCount', 'alreadyLoggedOut',
   'reason', 'code', 'target', 'actorRole', 'sessionScope', 'rejectedAt',
+  'listingId', 'decision', 'agreementRef', 'resolutionEventId',
 ]);
 
 /** 这些键一旦出现说明调用方混入了凭证，直接拒绝整条 detail。 */
@@ -45,6 +46,17 @@ export function clientIpFromHeaders(headers = {}) {
   };
   const ip = String(get('cf-connecting-ip') || '').trim();
   return ip || null;
+}
+
+// Financial resolutions include this statement in the same D1 transaction as the state change.
+// A missing audit table must roll the entire resolution back.
+export function createAuditStatement(db, entry) {
+  return db.prepare(`INSERT INTO ${AUDIT_TABLE}(action,path,method,actor_hint,client_ip,status_code,detail_json,created_at)
+    VALUES(?,?,?,?,?,?,?,?)`).bind(
+    String(entry.action).slice(0, 64), String(entry.path).slice(0, 200), String(entry.method).slice(0, 10),
+    String(entry.actorHint || 'admin').slice(0, 80), entry.clientIp || null, entry.statusCode,
+    JSON.stringify(sanitizeAuditDetail(entry.detail)), entry.createdAt,
+  );
 }
 
 export class AuditLog {

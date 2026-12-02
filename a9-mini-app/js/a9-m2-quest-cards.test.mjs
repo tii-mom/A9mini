@@ -410,7 +410,7 @@ async function withLiveBrowser(t, run) {
       if (path === '/api/market/listings/l1/confirm') {
         calls.push(['market-verify', payload.memo]);
         if (fixture.verifyBuy) return ok({ listing: { ...listing, status: 'FILLED' } });
-        return Response.json({ ok: false, error: { code: 'ONCHAIN_TX_PENDING', message: 'Pending' } }, { status: 409 });
+        return Response.json({ ok: false, error: { code: fixture.pendingErrorCode || 'ONCHAIN_TX_PENDING', message: 'Pending' } }, { status: 409 });
       }
       return ok({});
     };
@@ -441,6 +441,7 @@ test('Live DOM · selected cards use the server query ID and no-card or closed g
       renderStageView(document.querySelector('#app'), () => {});
     });
     await page.locator('#q-open-stake').click();
+    await page.waitForFunction(() => document.querySelector('#q-stake-input')?.value === '100');
     assert.equal(await page.locator('#q-stake-submit').isDisabled(), true);
     assert.equal(await page.locator('#q-stake-input').inputValue(), '100');
     assert.equal(await page.locator('#q-stake-input').isEditable(), false);
@@ -522,6 +523,7 @@ test('Live DOM · interrupted wallet response keeps the original stake order ava
       renderStageView(document.querySelector('#app'), () => {});
     });
     await page.locator('#q-open-stake').click();
+    await page.waitForFunction(() => document.querySelector('#q-stake-input')?.value === '100');
     assert.equal(await page.locator('#q-stake-input').inputValue(), '100');
     await page.locator('#q-stake-next').click();
     await page.locator('#q-stake-submit').click();
@@ -534,12 +536,14 @@ test('Live DOM · interrupted wallet response keeps the original stake order ava
   });
 });
 
-test('Live DOM · pending market order can be verified again without a second wallet send', async (t) => {
+for (const pendingErrorCode of ['ONCHAIN_TX_PENDING', 'ONCHAIN_SCAN_INCOMPLETE']) {
+test(`Live DOM · ${pendingErrorCode} keeps the original market order without a second wallet send`, async (t) => {
   await withLiveBrowser(t, async (page) => {
-    await page.evaluate(async () => {
+    await page.evaluate(async (code) => {
+      fixture.pendingErrorCode = code;
       const { mountQuestCardMarketPanel } = await import('/js/quest/quest-cards-ui.js');
       mountQuestCardMarketPanel(document.querySelector('#app'));
-    });
+    }, pendingErrorCode);
     await page.locator('[data-qc-detail="l1"]').click();
     await page.locator('#qc-buy-now').click();
     await page.locator('#qc-banner-reverify').waitFor();
@@ -554,6 +558,7 @@ test('Live DOM · pending market order can be verified again without a second wa
     assert.equal(after.filter(([kind]) => kind === 'market-wallet').length, 1);
   });
 });
+}
 
 test('Demo DOM · claim, navigate from Vault to the selected card, confirm and find the record', async (t) => {
   const page = await createBrowserPage(t);

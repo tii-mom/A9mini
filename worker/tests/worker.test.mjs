@@ -452,7 +452,7 @@ await test('PresalePayoutRunner polls buy:<id> finalized GRAM, broadcasts A9 pay
       sent.push(inst);
       return { txHash: 'a9-presale-tx-1' };
     },
-    payoutVerifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
+    payoutVerifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }),
     logger: { log: () => {} },
   });
 
@@ -503,7 +503,7 @@ await test('First-touch referral binding blocks self/mutual invites and credits 
   await presale.queueConfirmedPayouts(211);
   await presale.processReferralCredits(211);
   assert.equal(promo.getBalance(REF).claimableRaw, '0');
-  await presale.processPayouts(212, { a9Broadcaster: async () => ({ txHash: 'ref-pay-1' }), verifier: async () => ({ state: 'CONFIRMED' }) });
+  await presale.processPayouts(212, { a9Broadcaster: async () => ({ txHash: 'ref-pay-1' }), verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED' }) });
   await presale.processReferralCredits(213);
   assert.equal(promo.getBalance(REF).claimableRaw, '0');
 });
@@ -852,7 +852,7 @@ await test('D1 full-stack persistence loop (real SQLite): bindReferral -> placeB
   const ord = ordRes.body.data;
   await presale.ingestInbound({ txHash: 'tx-in-d1', finality: 'finalized', to: HOT, from: USER_W, valueNano: ord.payTonNano, memo: ord.memo }, 2025);
   await presale.queueConfirmedPayouts(2026);
-  await presale.processPayouts(2027, { a9Broadcaster: async () => ({ txHash: 'tx-out-d1' }), verifier: async () => ({ state: 'CONFIRMED' }) });
+  await presale.processPayouts(2027, { a9Broadcaster: async () => ({ txHash: 'tx-out-d1' }), verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED' }) });
   await presale.processReferralCredits(2030);
   await presale.processReferralCredits(2031);
   assert.equal((await presale.getOrder(ord.orderId)).status, 'COMPLETED');
@@ -1741,7 +1741,7 @@ await test('W2-4: daemon rejects wallet overlap, leaves legacy promo claims unre
     tonCenter: mockTc,
     presaleA9Broadcaster: async () => ({ txHash: '0xunused' }),
     presaleRefundBroadcaster: async () => ({ txHash: '0xunused_ref' }),
-    payoutVerifier: async () => ({ state: 'CONFIRMED', txHash: '0xpromo_a9_tx_1' }),
+    payoutVerifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: '0xpromo_a9_tx_1' }),
     logger: { log() {}, error() {} },
   });
 
@@ -2398,10 +2398,10 @@ await test('W2-9: Final audit fixes (v3 cold/asc cursor advancement without dead
   const MASTER = '0:' + '87'.repeat(32);
   const RC = '0:' + '98'.repeat(32);
 
-  // 1) P0: v3 cold-start with >=30 historical txs sets canAdvanceCursor=true so runners persist initial cursor
+  // 1) P1-2: cold-start reads an ascending history prefix and persists it only after processing
   const coldRows = Array.from({ length: 30 }, (_, i) => ({
-    lt: String(1000 - i),
-    hash: `cold_${1000 - i}`,
+    lt: String(971 + i),
+    hash: `cold_${971 + i}`,
     mc_block_seqno: 5000,
     utime: 1795432000 - i,
     in_msg: { source: BUYER, value: '1000000', message_content: { decoded: { comment: '' } } },
@@ -2412,7 +2412,8 @@ await test('W2-9: Final audit fixes (v3 cold/asc cursor advancement without dead
     fetchImpl: async () => ({ ok: true, json: async () => ({ transactions: coldRows }) }),
   });
   const coldRes = await tcCold.fetchInboundTransfersSince(HOT, {});
-  assert.equal(coldRes.truncated, true);
+  assert.equal(coldRes.truncated, false);
+  assert.equal(coldRes.scanComplete, true);
   assert.equal(coldRes.canAdvanceCursor, true);
   assert.deepEqual(coldRes.nextCursor, { lt: '1000', hash: 'cold_1000' });
 
@@ -2570,7 +2571,7 @@ await test('v17 default protocol validation, D1PromoStore WRONG_PAYER check, and
   // 3) If escalated again and later confirmed on-chain, resolves directly to COMPLETED without re-sending
   await store.markPromoPayoutNeedsReview(p.payoutId, 'escalated again', 1040);
   const settled = await store.resolvePromoPayoutReview(p.payoutId, {
-    payoutVerifier: async () => ({ state: 'CONFIRMED', txHash: '0xchain_confirmed' }),
+    payoutVerifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: '0xchain_confirmed' }),
     nowSec: 1050,
   });
   assert.equal(settled.action, 'COMPLETED_FROM_CHAIN');

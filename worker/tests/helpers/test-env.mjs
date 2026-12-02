@@ -208,7 +208,7 @@ export async function completePurchase(engine, wallet, gram, nowSec, { txHash = 
   await engine.queueConfirmedPayouts(nowSec + 2);
   await engine.processPayouts(nowSec + 3, {
     a9Broadcaster: async () => ({ txHash: `out-${txHash}` }),
-    verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
+    verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }),
   });
   return engine.getOrder(order.orderId);
 }

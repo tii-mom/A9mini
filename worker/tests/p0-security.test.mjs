@@ -183,12 +183,12 @@ await test('pilot gates new intents by signed identity while existing orders set
   await presaleEngine.ingestInbound(inbound(paid.body.data), 1001);
   await presaleEngine.queueConfirmedPayouts(1002);
   await presaleEngine.processPayouts(1003, { a9Broadcaster: async () => ({ txHash: 'pilot-pay' }),
-    verifier: async () => ({ state: 'CONFIRMED' }) });
+    verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED' }) });
   assert.equal((await presaleEngine.getOrder(paid.body.data.orderId)).status, PRESALE_STATUS.COMPLETED);
   const refund = await presaleEngine.ingestInbound(inbound(late.body.data), 3000);
   assert.equal(refund.action, 'REFUND');
   await presaleEngine.processPayouts(3001, { refundBroadcaster: async () => ({ txHash: 'pilot-refund' }),
-    verifier: async () => ({ state: 'CONFIRMED' }) });
+    verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED' }) });
   assert.equal((await presaleEngine.getOrder(late.body.data.orderId)).status, PRESALE_STATUS.REFUNDED);
   env.A9_PILOT_MODE = 'public';
   env.A9_PILOT_ALLOWLIST_WALLETS = '';
@@ -483,14 +483,14 @@ for (const [name, make] of BACKENDS) {
     assert.equal((await e.getOrder(o.orderId)).status, PRESALE_STATUS.PAYOUT_RETRY);
     assert.equal((await e.repo.listOpenPayouts())[0].attempts, 1);
     const ok = async () => { calls += 1; return { txHash: 'out-ok' }; };
-    await e.processPayouts(1004, { a9Broadcaster: ok, verifier: async () => ({ state: 'CONFIRMED' }) });
+    await e.processPayouts(1004, { a9Broadcaster: ok, verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED' }) });
     assert.equal(calls, 1);
-    await e.processPayouts(1033, { a9Broadcaster: ok, verifier: async () => ({ state: 'CONFIRMED' }) });
+    await e.processPayouts(1033, { a9Broadcaster: ok, verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED' }) });
     assert.equal(calls, 2);
     const done = await e.getOrder(o.orderId);
     assert.equal(done.status, PRESALE_STATUS.COMPLETED);
     assert.equal(done.payoutTxHash, 'out-ok');
-    await e.processPayouts(1034, { a9Broadcaster: ok, verifier: async () => ({ state: 'CONFIRMED' }) });
+    await e.processPayouts(1034, { a9Broadcaster: ok, verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED' }) });
     assert.equal(calls, 2);
   });
 
@@ -514,7 +514,7 @@ for (const [name, make] of BACKENDS) {
     let sends = 0;
     await e2.processPayouts(1003 + STALE_BROADCAST_SEC, {
       a9Broadcaster: async () => { sends += 1; return { txHash: 'dup' }; },
-      verifier: async () => ({ state: 'CONFIRMED', txHash: 'landed-first-time' }),
+      verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: 'landed-first-time' }),
     });
     assert.equal(sends, 0);
     const d2 = await e2.getOrder(o2.orderId);
@@ -573,7 +573,7 @@ for (const [name, make] of BACKENDS) {
     assert.equal(n, 1);
     await e.processPayouts(t + 30, { refundBroadcaster: flaky });
     assert.equal((await e.getOrder(o.orderId)).status, PRESALE_STATUS.REFUND_SENT);
-    await e.processPayouts(t + 31, { refundBroadcaster: flaky, verifier: async () => ({ state: 'CONFIRMED' }) });
+    await e.processPayouts(t + 31, { refundBroadcaster: flaky, verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED' }) });
     assert.equal((await e.getOrder(o.orderId)).status, PRESALE_STATUS.REFUNDED);
     assert.equal(n, 2);
   });
@@ -635,7 +635,7 @@ for (const [name, make] of BACKENDS) {
     await e.processPayouts(1003, { a9Broadcaster: async () => ({ txHash: 'p' }) });
     await e.processReferralCredits(1004);
     assert.equal(promo.getBalance('EQ_INVITER').claimableRaw, '0');
-    await e.processPayouts(1005, { verifier: async () => ({ state: 'CONFIRMED' }) });
+    await e.processPayouts(1005, { verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED' }) });
     await e.processReferralCredits(1006);
     await e.processReferralCredits(1007);
     assert.equal(promo.getBalance('EQ_INVITER').claimableRaw, '0');
@@ -691,7 +691,7 @@ for (const [name, make] of BACKENDS) {
       tonCenter: { fetchInboundTransfers: async () => txs },
       execute: true,
       a9Broadcaster: async () => { a9Sends += 1; return { txHash: `a9-out-${a9Sends}` }; },
-      payoutVerifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
+      payoutVerifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }),
       logger: { log() {} },
     });
 
@@ -778,11 +778,11 @@ for (const [name, make] of BACKENDS) {
         if (inst.payoutId === 'refund:b-wrong' && refundAttempt === 1) throw Object.assign(new Error('rpc hiccup'), { notSent: true });
         return { txHash: `rf-${inst.payoutId}` };
       },
-      verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
+      verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }),
     });
     await e.processPayouts(1035, {
       refundBroadcaster: async (inst) => ({ txHash: `rf-${inst.payoutId}` }),
-      verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
+      verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }),
     });
     assert.equal((await e.repo.getPayout('refund:b-wrong')).status, 'CONFIRMED');
     assert.equal((await e.repo.getPayout('refund:c-wrong')).status, 'CONFIRMED');
@@ -793,7 +793,7 @@ for (const [name, make] of BACKENDS) {
     const aPay = await e.ingestInbound({ txHash: 'a-real-pay', finality: 'finalized', to: HOT, from: 'EQ_USER_A', valueNano: aOrder.payTonNano, memo: aOrder.memo }, 1008);
     assert.equal(aPay.action, 'CONFIRM');
     await e.queueConfirmedPayouts(1009);
-    await e.processPayouts(1010, { a9Broadcaster: async () => ({ txHash: 'a9-for-a' }), verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }) });
+    await e.processPayouts(1010, { a9Broadcaster: async () => ({ txHash: 'a9-for-a' }), verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }) });
     assert.equal((await e.getOrder(aOrder.orderId)).status, PRESALE_STATUS.COMPLETED);
     assert.equal(await e.hasCompletedPurchase('EQ_USER_A'), true);
 
@@ -807,7 +807,7 @@ for (const [name, make] of BACKENDS) {
         if (inst.payoutId === 'refund:dup-by-b') throw new Error('ambiguous timeout');
         return { txHash: 'rf-dup-a' };
       },
-      verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
+      verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }),
     });
     await e.processPayouts(1024 + STALE_BROADCAST_SEC, { verifier: null });
     assert.equal((await e.repo.getPayout('refund:dup-by-a')).status, 'CONFIRMED');
@@ -823,11 +823,11 @@ for (const [name, make] of BACKENDS) {
     assert.equal((await e.getQuota('EQ_EXC', 1302)).usedQuotaNano, '0');
     await e.ingestInbound({ txHash: 'exc-stray', finality: 'finalized', to: HOT, from: 'EQ_OTHER', valueNano: '10000000000', memo: oExc.memo }, 1303);
     await e.resolveAnomaly('exc-stray', { decision: 'REFUND', faultParty: 'UNKNOWN', operator: 'ops' }, 1304);
-    await e.processPayouts(1305, { refundBroadcaster: async () => ({ txHash: 'rf-exc-stray' }), verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }) });
+    await e.processPayouts(1305, { refundBroadcaster: async () => ({ txHash: 'rf-exc-stray' }), verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }) });
     assert.equal((await e.getOrder(oExc.orderId)).status, PRESALE_STATUS.PAYMENT_EXCEPTION);
     await e.resolveAnomaly('exc-short', { decision: 'REFUND', faultParty: 'SYSTEM', operator: 'ops' }, 1306);
     assert.equal((await e.getOrder(oExc.orderId)).status, PRESALE_STATUS.REFUND_PENDING);
-    await e.processPayouts(1307, { refundBroadcaster: async () => ({ txHash: 'rf-exc-short' }), verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }) });
+    await e.processPayouts(1307, { refundBroadcaster: async () => ({ txHash: 'rf-exc-short' }), verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }) });
     assert.equal((await e.getOrder(oExc.orderId)).status, PRESALE_STATUS.REFUNDED);
   });
 
@@ -864,7 +864,7 @@ for (const [name, make] of BACKENDS) {
       tonCenter: { fetchInboundTransfers: async () => [] },
       execute: true,
       a9Broadcaster: async () => { sends += 1; return { txHash: 'should-not-send' }; },
-      payoutVerifier: async () => ({ state: 'CONFIRMED' }),
+      payoutVerifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED' }),
       logger: { log() {} },
     });
     await runner.tick(5000);
@@ -877,7 +877,7 @@ for (const [name, make] of BACKENDS) {
     const oOk = await completePurchase(e3, 'EQ_CON_1', '9.99', 1000, { txHash: 'c-ok' });
     await e3.ingestInbound({ txHash: 'c-dup', finality: 'finalized', to: HOT, from: 'EQ_CON_2', valueNano: '8000000000', memo: oOk.memo }, 1010);
     await e3.resolveAnomaly('c-dup', { decision: 'REFUND', faultParty: 'USER', operator: 'ops' }, 1011);
-    await e3.processPayouts(1012, { refundBroadcaster: async () => ({ txHash: 'rf-c-dup' }), verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }) });
+    await e3.processPayouts(1012, { refundBroadcaster: async () => ({ txHash: 'rf-c-dup' }), verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }) });
     await e3.ingestInbound({ txHash: 'c-offband', finality: 'finalized', to: HOT, from: 'EQ_CON_3', valueNano: '6000000000', memo: '' }, 1013);
     await e3.resolveAnomaly('c-offband', { decision: 'CLOSE_NO_REFUND', faultParty: 'UNKNOWN', operator: 'ops', note: 'off-band refunded' }, 1014);
     await e3.ingestInbound({ txHash: 'c-open', finality: 'finalized', to: HOT, from: 'EQ_CON_4', valueNano: '4000000000', memo: 'bad' }, 1015);
@@ -906,7 +906,7 @@ await test('[d1-sqlite] restart after broadcast: new process resumes from DB, co
 
   const e2 = new D1PresaleStore({ db, hotWalletAddress: HOT, open: true });
   let resend = 0;
-  await e2.processPayouts(1010, { a9Broadcaster: async () => { resend += 1; return { txHash: 'x' }; }, verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }) });
+  await e2.processPayouts(1010, { a9Broadcaster: async () => { resend += 1; return { txHash: 'x' }; }, verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }) });
   assert.equal(resend, 0);
   assert.equal((await e2.getOrder(o.orderId)).status, PRESALE_STATUS.COMPLETED);
 
@@ -984,7 +984,7 @@ await test('[d1-sqlite] P0-E: refund confirmation is atomic; crash at every writ
   failRefundOrderCommitOnce = true;
   const sCrash = await eAfterCrash1.processPayouts(3500, {
     refundBroadcaster: async () => { refundSends += 1; return { txHash: 'dup' }; },
-    verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
+    verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }),
   });
   assert.equal(sCrash.errors.length, 1);
   assert.equal((await eAfterCrash1.repo.getPayout(pId)).status, 'SENT');
@@ -995,7 +995,7 @@ await test('[d1-sqlite] P0-E: refund confirmation is atomic; crash at every writ
   const eRecovered = new D1PresaleStore({ db: flakyDb, hotWalletAddress: HOT, open: true });
   await eRecovered.processPayouts(3510, {
     refundBroadcaster: async () => { refundSends += 1; return { txHash: 'dup2' }; },
-    verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
+    verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }),
   });
   assert.equal(refundSends, 1);
   assert.equal((await eRecovered.repo.getPayout(pId)).status, 'CONFIRMED');
@@ -1010,7 +1010,7 @@ await test('[d1-sqlite] P0-E: refund confirmation is atomic; crash at every writ
   const eRec2 = new D1PresaleStore({ db: flakyDb, hotWalletAddress: HOT, open: true });
   await eRec2.processPayouts(6000 + STALE_BROADCAST_SEC, {
     refundBroadcaster: async () => { sends2 += 1; return { txHash: 'dup3' }; },
-    verifier: async () => ({ state: 'CONFIRMED', txHash: 'landed-before-crash' }),
+    verifier: async (_p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: 'landed-before-crash' }),
   });
   assert.equal(sends2, 0);
   assert.equal((await eRec2.repo.getPayout(pId2)).status, 'CONFIRMED');
@@ -1140,7 +1140,7 @@ await test('[d1-sqlite] P0-I: commitInbound order-race commits ANOMALY in ONE db
   const resolved = await restarted.resolveAnomaly('tx-race-atomic', { decision: 'REFUND', faultParty: 'SYSTEM', operator: 'ops' }, 1015);
   assert.equal(resolved.status, 'REFUND_QUEUED');
   assert.equal(resolved.refundNano, (BigInt(o.payTonNano) - 30_000_000n).toString());
-  await restarted.processPayouts(1020, { refundBroadcaster: async () => ({ txHash: 'rf-race-1' }), verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }) });
+  await restarted.processPayouts(1020, { refundBroadcaster: async () => ({ txHash: 'rf-race-1' }), verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }) });
   assert.equal((await restarted.repo.getPayout('refund:tx-race-atomic')).status, 'CONFIRMED');
 
   // 场景 2：batch 提交前中途失败整批回滚 -> 零残留记录 -> 重启重扫正常处理
@@ -1940,7 +1940,7 @@ await test('Step 0 & Knife 2: Item shop/inventory fully removed (404), pure 1 GR
     assert.equal(ord.skuId, 'chest_silver');
     await presaleEngine.ingestInbound({ txHash: 'tx-k2-5g', finality: 'finalized', to: HOT, from: rookie.address, valueNano: ord.payTonNano, memo: ord.memo }, nowSec + 145);
     await presaleEngine.queueConfirmedPayouts(nowSec + 146);
-    await presaleEngine.processPayouts(nowSec + 147, { a9Broadcaster: async () => ({ txHash: 'out-k2-5g' }), verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }) });
+    await presaleEngine.processPayouts(nowSec + 147, { a9Broadcaster: async () => ({ txHash: 'out-k2-5g' }), verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }) });
     const actOk = await route({ method: 'POST', pathname: '/api/prediction/activate', headers: hRookie, body: {}, nowSec: nowSec + 150 });
     assert.equal(actOk.status, 410);
     assert.equal(actOk.body.error.code, 'PROMO_A9_RETIRED');
@@ -2270,14 +2270,14 @@ await test('Knife 3: TG squad broadcaster (disabled by default, bound-only targe
     const oSmall = await presale.createOrderIntent('EQ_MEM_WHALE', '9.99', nowSec);
     await presale.ingestInbound({ txHash: 'tx-small-10', finality: 'finalized', to: HOT, from: 'EQ_MEM_WHALE', valueNano: oSmall.payTonNano, memo: oSmall.memo }, nowSec + 1);
     await presale.queueConfirmedPayouts(nowSec + 2);
-    await presale.processPayouts(nowSec + 3, { a9Broadcaster: async () => ({ txHash: 'out-small-10' }), verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }) });
+    await presale.processPayouts(nowSec + 3, { a9Broadcaster: async () => ({ txHash: 'out-small-10' }), verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }) });
     const countBeforeWhale = sentCalls.length;
 
     // 99.99 GRAM 大单 (chest_diamond -> 195,000 A9) -> 仅向买家所属战队群 (-100888999) 推 1 条捷报
     const oWhale = await presale.createOrderIntent('EQ_MEM_WHALE', '99.99', nowSec + 10);
     await presale.ingestInbound({ txHash: 'tx-whale-50', finality: 'finalized', to: HOT, from: 'EQ_MEM_WHALE', valueNano: oWhale.payTonNano, memo: oWhale.memo }, nowSec + 11);
     await presale.queueConfirmedPayouts(nowSec + 12);
-    await presale.processPayouts(nowSec + 13, { a9Broadcaster: async () => ({ txHash: 'out-whale-50' }), verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }) });
+    await presale.processPayouts(nowSec + 13, { a9Broadcaster: async () => ({ txHash: 'out-whale-50' }), verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }) });
     assert.equal(sentCalls.length, countBeforeWhale + 1);
     const whaleCall = sentCalls[sentCalls.length - 1];
     assert.equal(whaleCall.body.chat_id, '-100888999');
@@ -2289,7 +2289,7 @@ await test('Knife 3: TG squad broadcaster (disabled by default, bound-only targe
     const oFailPush = await presale.createOrderIntent('EQ_MEM_WHALE', '99.99', nowSec + 20);
     await presale.ingestInbound({ txHash: 'tx-whale-60', finality: 'finalized', to: HOT, from: 'EQ_MEM_WHALE', valueNano: oFailPush.payTonNano, memo: oFailPush.memo }, nowSec + 21);
     await presale.queueConfirmedPayouts(nowSec + 22);
-    await presale.processPayouts(nowSec + 23, { a9Broadcaster: async () => ({ txHash: 'out-whale-60' }), verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }) });
+    await presale.processPayouts(nowSec + 23, { a9Broadcaster: async () => ({ txHash: 'out-whale-60' }), verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }) });
     assert.equal((await presale.getOrder(oFailPush.orderId)).status, PRESALE_STATUS.COMPLETED);
   };
 

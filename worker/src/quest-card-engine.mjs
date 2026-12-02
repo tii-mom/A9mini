@@ -489,6 +489,7 @@ export async function requireOnchainTransfers({ verifier, required, senderAddres
     throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', `链上核验 RPC 故障: ${e?.message || e}`, 503);
   }
   if (res?.rpcError) throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上核验 RPC 故障，请稍后重试', 503);
+  if (res?.scanIncomplete) throw new QuestCardError('ONCHAIN_SCAN_INCOMPLETE', '付款记录尚未扫描完毕，请继续核验原单，不要重复付款', 409);
   if (!res?.verified) {
     if (res?.partialMatch || (Number(res?.matchedCount || 0) > 0 && expectedTransfers.length > 1)) {
       throw new QuestCardError(

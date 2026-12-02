@@ -493,7 +493,7 @@ await test('TonCenterClient.verifyA9JettonTransfers: strict v3 dual-transfer mat
     source: W_BUYER1,
     destination: W_SELLER,
     amount: String(960n * A9_RAW),
-    transaction_hash: '0xdocs28dualhash',
+    transaction_hash: ('0x' + 'ad'.repeat(32)),
     transaction_now: 6000,
     forward_payload: { decoded: { type: 'text', comment: memo } },
     ...overrides,
@@ -523,10 +523,10 @@ await test('TonCenterClient.verifyA9JettonTransfers: strict v3 dual-transfer mat
 
   const ok = await verify(makeClient([
     row(),
-    row({ query_id: 2, transaction_hash: '0xdocs28feehash', destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW) }),
+    row({ query_id: 2, transaction_hash: ('0x' + 'af'.repeat(32)), destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW) }),
   ]));
   assert.equal(ok.verified, true);
-  assert.equal(ok.txHash, '0xdocs28dualhash');
+  assert.equal(ok.txHash, ('0x' + 'ad'.repeat(32)));
   assert.equal(ok.matchedTransfers.length, 2);
   const duplicate = await verify(makeClient([
     row(), row({ destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW) }),
@@ -537,7 +537,7 @@ await test('TonCenterClient.verifyA9JettonTransfers: strict v3 dual-transfer mat
 
   const underpaid = await verify(makeClient([
     row({ amount: String(959n * A9_RAW) }),
-    row({ query_id: 2, transaction_hash: '0xdocs28feehash', destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW) }),
+    row({ query_id: 2, transaction_hash: ('0x' + 'af'.repeat(32)), destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW) }),
   ]));
   assert.equal(underpaid.verified, false);
   assert.equal(underpaid.pending, true);
@@ -546,7 +546,7 @@ await test('TonCenterClient.verifyA9JettonTransfers: strict v3 dual-transfer mat
 
   const badMemo = await verify(makeClient([
     row(),
-    row({ query_id: 2, transaction_hash: '0xdocs28feehash', destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW), forward_payload: { decoded: { type: 'text', comment: 'mkt:other' } } }),
+    row({ query_id: 2, transaction_hash: ('0x' + 'af'.repeat(32)), destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW), forward_payload: { decoded: { type: 'text', comment: 'mkt:other' } } }),
   ]));
   assert.equal(badMemo.verified, false);
   assert.equal(badMemo.matchedCount, 1);
@@ -936,7 +936,7 @@ await test('Batch 2 On-Chain Credentials, 1-to-1 Transfer Consumption, Dual-Hash
     source: W_BUYER1,
     destination: DEFAULT_TEAM_WALLET,
     amount: String(50n * A9_RAW),
-    transaction_hash: '0xsingleleg',
+    transaction_hash: ('0x' + 'aa'.repeat(32)),
     transaction_now: 6000,
     forward_payload: { decoded: { type: 'text', comment: dupMemo } },
   };

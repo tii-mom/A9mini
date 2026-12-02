@@ -15,6 +15,18 @@ export async function handleAdminRoutes(ctx) {
   } = ctx;
   if (!pathname.startsWith('/api/admin/')) return null;
 
+  const partialMarket = method === 'POST' && pathname.match(/^\/api\/admin\/market\/listings\/([^/]+)\/resolve-partial$/);
+  if (partialMarket) {
+    const admin = authorizeAdmin(headers, env);
+    if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', 401);
+    if (!questCardEngine?.resolvePartialMarketPayment) return err('QUEST_CARDS_DISABLED', 'market resolution unavailable', 503);
+    return ok(await questCardEngine.resolvePartialMarketPayment({
+      listingId: safeDecodeParam(partialMarket[1], 'listingId'), decision: body?.decision,
+      paymentTxHashes: body?.paymentTxHashes, refunds: body?.refunds, agreementRef: body?.agreementRef,
+      audit: { actorHint: admin.actorHint, clientIp: clientIpFromHeaders(headers), path: pathname },
+    }, nowSec));
+  }
+
   if (method === 'GET' && pathname === '/api/admin/health') {
     const adm = authorizeAdmin(headers, env, { allowReadOnly: true });
     if (!adm.authorized) {

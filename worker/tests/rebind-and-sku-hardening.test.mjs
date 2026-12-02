@@ -690,7 +690,7 @@ await test('T2-2 [d1-sqlite historical orders]: pre-existing legacy non-SKU orde
       paidA9 = inst.jettonAmountRaw;
       return { txHash: 'out-a9-leg-1' };
     },
-    verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
+    verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }),
   });
   assert.equal(paidA9, '20020000000000');
   const done1 = await presale.getOrder('leg-pay-1');
@@ -714,7 +714,7 @@ await test('T2-2 [d1-sqlite historical orders]: pre-existing legacy non-SKU orde
   assert.equal(late2.refundNano, 10_030_000_000n);
   await presale.processPayouts(t0 + 1905, {
     refundBroadcaster: async () => ({ txHash: 'rf-leg-2' }),
-    verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
+    verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }),
   });
   assert.equal((await presale.getOrder('leg-late-2')).status, PRESALE_STATUS.REFUNDED);
 
@@ -738,7 +738,7 @@ await test('T2-2 [d1-sqlite historical orders]: pre-existing legacy non-SKU orde
   assert.equal(res3.refundNano, '7970000000');
   await presale.processPayouts(t0 + 120, {
     refundBroadcaster: async () => ({ txHash: 'rf-leg-3' }),
-    verifier: async (p) => ({ state: 'CONFIRMED', txHash: p.txHash }),
+    verifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : ({ state: 'CONFIRMED', txHash: p.txHash }),
   });
   assert.equal((await presale.getOrder('leg-anom-3')).status, PRESALE_STATUS.REFUNDED);
 });
