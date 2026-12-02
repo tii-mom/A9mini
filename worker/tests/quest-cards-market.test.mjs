@@ -96,7 +96,7 @@ for (const backend of ['memory', 'd1']) {
     assert.equal(intent.cardCount, 2);
   });
 
-  await test(`[${backend}] Stepped 4-tier fusion: T1->T2 (10), T2->T3 (15), T3->T4 (20), T4->T5 (25) succeed; T5 forbidden`, async () => {
+  await test(`[${backend}] Stepped 4-tier fusion: T1->T2 (10), T2->T3 (10), T3->T4 (10), T4->T5 (10) succeed; T5 forbidden`, async () => {
     const { engine } = makeEngine();
     const t1Ids = [];
     for (let i = 0; i < 10; i += 1) {
@@ -110,20 +110,20 @@ for (const backend of ['memory', 'd1']) {
     assert.equal(fusedT2.burnedCount, 10);
     assert.equal(fusedT2.teamWalletAddress, DEFAULT_TEAM_WALLET);
 
-    // Fuse 15x T2 -> 1x T3
+    // Fuse 10x T2 -> 1x T3
     const t2Ids = [fusedT2.outputCard.cardId];
-    for (let i = 0; i < 14; i += 1) {
+    for (let i = 0; i < 9; i += 1) {
       const c = await engine.mintCard({ userId: '2001', walletAddress: W_SELLER, tier: 'T2', tradable: true, sourceKind: 'CHEST' }, 2030 + i);
       t2Ids.push(c.cardId);
     }
     const fusedT3 = await engine.fuseCards({ userId: '2001', walletAddress: W_SELLER, cardIds: t2Ids, fusionFeeTxHash: 'tx_fee_2' }, 2050);
     assert.equal(fusedT3.outputCard.tier, 'T3');
     assert.equal(fusedT3.outputCard.fusable, true);
-    assert.equal(fusedT3.burnedCount, 15);
+    assert.equal(fusedT3.burnedCount, 10);
 
-    // Fuse 20x T3 -> 1x T4 (serial assigned)
+    // Fuse 10x T3 -> 1x T4 (serial assigned)
     const t3Ids = [fusedT3.outputCard.cardId];
-    for (let i = 0; i < 19; i += 1) {
+    for (let i = 0; i < 9; i += 1) {
       const c = await engine.mintCard({ userId: '2001', walletAddress: W_SELLER, tier: 'T3', tradable: true, sourceKind: 'CHEST' }, 2060 + i);
       t3Ids.push(c.cardId);
     }
@@ -132,9 +132,9 @@ for (const backend of ['memory', 'd1']) {
     assert.equal(fusedT4.outputCard.fusable, true);
     assert.ok(fusedT4.outputCard.serialNo >= 1);
 
-    // Fuse 25x T4 -> 1x T5 (MAX, non-fusable)
+    // Fuse 10x T4 -> 1x T5 (MAX, non-fusable)
     const t4Ids = [fusedT4.outputCard.cardId];
-    for (let i = 0; i < 24; i += 1) {
+    for (let i = 0; i < 9; i += 1) {
       const c = await engine.mintCard({ userId: '2001', walletAddress: W_SELLER, tier: 'T4', tradable: true, sourceKind: 'CHEST' }, 2100 + i);
       t4Ids.push(c.cardId);
     }
@@ -177,7 +177,7 @@ for (const backend of ['memory', 'd1']) {
     const fourthT4 = drop1.cards.filter((c) => c.tier === 'T4')[3].cardId;
     await assert.rejects(
       () => engine.createStakeIntent({ userId: '3001', walletAddress: W_SELLER, roundId: 5, cardIds: [fourthT4] }, 3011),
-      { code: 'SLOT_LIMIT_EXCEEDED' },
+      { code: 'ROUND_ALREADY_PARTICIPATED' },
     );
 
     const verified = await engine.verifyStakeIntent(

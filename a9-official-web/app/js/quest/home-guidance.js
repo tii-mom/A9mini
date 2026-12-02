@@ -70,8 +70,10 @@ export function deriveQuestHomeAction({
   cardsReady = false,
   usableCardCount = null,
   fundsEnabled = false,
+  participated = false,
 } = {}) {
   if (claimable) return { kind: 'claim', label: L('一键领取已解锁收益', 'Claim unlocked rewards') };
+  if (participated) return { kind: 'participated', label: L('本轮已参与 · 每轮限一次', 'Already entered · Once per round') };
   if (stage !== 'stake') return { kind: 'stage' };
   if (!connected) return { kind: 'connect', label: L('一键连接钱包开始', 'Connect wallet to start') };
   if (!cardsReady || balanceRaw === null || usableCardCount === null) {

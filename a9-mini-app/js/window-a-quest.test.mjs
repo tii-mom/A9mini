@@ -90,7 +90,7 @@ function makeRoot(queryMap = {}) {
   };
 }
 
-test('A1: Hero card, position card, stake bill, and final confirm match identically across mixed (100+100 -> 185/15), pure First-6H, pure Standard, legacy, incomplete, and zero positions', async () => {
+test('A1: Hero card, position card, existing refund math and single-entry guard hold across mixed (100+100 -> 185/15), pure First-6H, pure Standard, legacy, incomplete, and zero positions', async () => {
   const { byId, makeEl } = setupDom('live', false, 'zh-CN');
   const { store } = await import('./store.js');
   const { tonConnect } = await import('./tonconnect.js');
@@ -186,7 +186,7 @@ test('A1: Hero card, position card, stake bill, and final confirm match identica
       root.isConnected = false;
     }
 
-    // Mixed position (100 early + 100 standard) + adding 100 standard -> stake bill & final confirm show Existing / New / Combined
+    // An existing mixed ticket retains accurate refund math but cannot open another entry.
     store.state.user.address = 'EQ_MIX_CONFIRM';
     const mixedTicket = cases[0].ticket;
     globalThis.fetch = async (url) => ({
@@ -210,25 +210,13 @@ test('A1: Hero card, position card, stake bill, and final confirm match identica
     let confirmSpec = null;
     tonConnect.confirmBeforeSign = async (spec) => { confirmSpec = spec; return false; };
 
-    const select = await attachStakeCard(makeEl, store, 'T1', 100);
     const mixRoot = makeRoot({ '#q-open-stake': openBtn });
     renderStageView(mixRoot, () => {});
     await new Promise((r) => setTimeout(r, 20));
     openBtn.onclick();
-    await select();
-
-    assert.match(breakdownEl.innerHTML, /已有仓位[\s\S]*200 A9[\s\S]*退 185 A9 \/ 销毁 15 A9/);
-    assert.match(breakdownEl.innerHTML, /本次新增（普通 10%）[\s\S]*100 A9[\s\S]*退 90 A9 \/ 销毁 10 A9/);
-    assert.match(breakdownEl.innerHTML, /追加后合计[\s\S]*300 A9[\s\S]*退 275 A9 \/ 销毁 25 A9/);
-    assert.equal(loseValEl.textContent, '退 275 A9');
-    assert.equal(loseSubEl.textContent, '止损销毁 25 A9');
-
-    await submitBtn.onclick();
-    assert.ok(confirmSpec, 'confirmBeforeSign must be invoked');
-    assert.equal(confirmSpec.principalText, '100 A9');
-    assert.match(confirmSpec.note, /已有 200 A9（未通关退 185 A9 \/ 销毁 15 A9）/);
-    assert.match(confirmSpec.note, /本次新增 100 A9（普通 10% 止损，未通关退 90 A9 \/ 销毁 10 A9）/);
-    assert.match(confirmSpec.note, /合计 300 A9（未通关退 275 A9 \/ 销毁 25 A9/);
+    assert.match(mixRoot.innerHTML, /本轮已参与 · 每轮限一次/);
+    assert.equal(confirmSpec, null, 'existing ticket prevents another confirmation');
+    assert.equal(submitBtn.onclick, undefined, 'no new stake form is mounted for an existing ticket');
     mixRoot.isConnected = false;
 
     // Zero position: hero shows 100 A9 example (90 / 10 in Standard phase)

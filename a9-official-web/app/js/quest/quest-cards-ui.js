@@ -49,9 +49,9 @@ function clearPendingTxIfRef(expectedRefId) {
 
 export const QUEST_CARD_TIER_META = Object.freeze({
   T1: { tier: 'T1', zh: 'T1 白卡', en: 'T1 White', faceA9: '100', faceRaw: '100000000000', cls: 'qc-t1', fusableTo: 'T2', fuseCount: 10, fuseFeeA9: '5', fuseRaw: '5000000000', artPath: 'assets/quest-cards/t1-white.jpg' },
-  T2: { tier: 'T2', zh: 'T2 红卡', en: 'T2 Red', faceA9: '1,000', faceRaw: '1000000000000', cls: 'qc-t2', fusableTo: 'T3', fuseCount: 15, fuseFeeA9: '20', fuseRaw: '20000000000', artPath: 'assets/quest-cards/t2-red.jpg' },
-  T3: { tier: 'T3', zh: 'T3 石墨黑卡', en: 'T3 Graphite', faceA9: '10,000', faceRaw: '10000000000000', cls: 'qc-t3', fusableTo: 'T4', fuseCount: 20, fuseFeeA9: '200', fuseRaw: '200000000000', artPath: 'assets/quest-cards/t3-graphite.jpg' },
-  T4: { tier: 'T4', zh: 'T4 熔金卡', en: 'T4 Molten Gold', faceA9: '100,000', faceRaw: '100000000000000', cls: 'qc-t4', fusableTo: 'T5', fuseCount: 25, fuseFeeA9: '1,000', fuseRaw: '1000000000000', artPath: 'assets/quest-cards/t4-gold.jpg' },
+  T2: { tier: 'T2', zh: 'T2 红卡', en: 'T2 Red', faceA9: '1,000', faceRaw: '1000000000000', cls: 'qc-t2', fusableTo: 'T3', fuseCount: 10, fuseFeeA9: '20', fuseRaw: '20000000000', artPath: 'assets/quest-cards/t2-red.jpg' },
+  T3: { tier: 'T3', zh: 'T3 石墨黑卡', en: 'T3 Graphite', faceA9: '10,000', faceRaw: '10000000000000', cls: 'qc-t3', fusableTo: 'T4', fuseCount: 10, fuseFeeA9: '200', fuseRaw: '200000000000', artPath: 'assets/quest-cards/t3-graphite.jpg' },
+  T4: { tier: 'T4', zh: 'T4 熔金卡', en: 'T4 Molten Gold', faceA9: '100,000', faceRaw: '100000000000000', cls: 'qc-t4', fusableTo: 'T5', fuseCount: 10, fuseFeeA9: '1,000', fuseRaw: '1000000000000', artPath: 'assets/quest-cards/t4-gold.jpg' },
   T5: { tier: 'T5', zh: 'T5 幻彩透明卡', en: 'T5 Phantom Clear', faceA9: '1,000,000', faceRaw: '1000000000000000', cls: 'qc-t5', fusableTo: null, fuseCount: null, fuseFeeA9: null, fuseRaw: null, artPath: 'assets/quest-cards/t5-phantom.jpg' },
 });
 
@@ -69,7 +69,7 @@ export function resolveQuestCardFusionRecipes(protocolConfig = store.state.round
     const feeA9Raw = server?.feeA9Raw;
     const valid = server?.toTier === toTier
       && (server.fromTier === undefined || server.fromTier === fromTier)
-      && (server.recipeVersion === undefined || server.recipeVersion === 'v2')
+      && (server.recipeVersion === undefined || ['v2', 'v3'].includes(server.recipeVersion))
       && Number.isSafeInteger(inputCount) && inputCount >= 2
       && typeof feeA9Raw === 'string' && /^[1-9]\d*$/.test(feeA9Raw);
     if (!valid && !config.isDemo) return [];
@@ -233,10 +233,12 @@ export function computeRoundSlotUsage(mine, roundId = null) {
     }
   }
   const usedSlots = Math.min(maxSlots, lockedInRoundCount + consumedInRoundCount);
-  const remainingSlots = Math.max(0, maxSlots - usedSlots);
+  const participated = usedSlots > 0 || pendingIntents.length > 0;
+  const remainingSlots = participated ? 0 : maxSlots;
   return {
     maxSlots,
     usedSlots,
+    participated,
     remainingSlots,
     lockedInRoundCount,
     consumedInRoundCount,
@@ -794,7 +796,7 @@ export function mountStakeCardSlots(container, {
         ${loadErrorHtml}
         <div class="qc-console-led">
           <span>${L('选 1–3 张冲关卡定额度 · 需自备等额 A9 和 GRAM', 'Select 1–3 Quest Cards for quota · Bring own A9 & GRAM')}</span>
-          <span class="qc-console-quota q-num" id="qc-round-slot-badge">${!loaded || loadError ? L('卡槽待核验', 'Slots pending verification') : L(`本轮卡槽：已用 ${roundUsage.usedSlots}/${roundUsage.maxSlots} · 剩余 ${roundUsage.remainingSlots}`, `Round slots: ${roundUsage.usedSlots}/${roundUsage.maxSlots} used · ${roundUsage.remainingSlots} left`)}</span>
+          <span class="qc-console-quota q-num" id="qc-round-slot-badge">${!loaded || loadError ? L('卡槽待核验', 'Slots pending verification') : roundUsage.participated ? L('本轮已参与或待核验 · 每轮限一次', 'Entered or pending · Once per round') : L('每轮一次 · 单次选 1–3 张卡', 'Once per round · Select 1–3 cards')}</span>
         </div>
         <div class="qc-selected-summary" id="qc-selected-summary" aria-live="polite">
           ${inserted.length ? inserted.map((c) => {
@@ -2559,7 +2561,7 @@ export function mountQuestCardFusionPanel(container, {
           if (!userJettonWallet) return;
           paymentIntent = await createCardPaymentIntent({ kind: 'FUSE', cardIds: candidates, walletAddress: wallet });
           if (paymentIntent?.recipient !== teamWalletAddr || paymentIntent?.amountRaw !== feeRaw ||
-              paymentIntent.tier !== from || paymentIntent.requiredCount !== inputCount || paymentIntent.recipeVersion !== 'v2') {
+              paymentIntent.tier !== from || paymentIntent.requiredCount !== inputCount || !['v2', 'v3'].includes(paymentIntent.recipeVersion)) {
             throw new Error(L('付款信息已更新，请核对原单', 'Payment terms changed. Review the existing order.'));
           }
           await tonConnect.sendA9FusionFeeTransfer({
@@ -2772,7 +2774,7 @@ export function mountVaultQuestCardsSection(container, { navigate = null } = {})
                 </div>
                 <div class="qc-vault-acts">
                   ${rareToggle}
-                  <button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-go-stake="${escapeHtml(c.cardId)}" ${stakeDisabled ? 'disabled' : ''}>${!roundUsage.remainingSlots ? L('本轮卡槽已满', 'Stage slots full') : g.sourceKind === 'NEWBIE_FREE' && roundUsage.newbieUsedInRound ? L('本轮已用新人卡', 'Newbie limit reached') : L('选入本轮', 'Use in Stage')}</button>
+                  <button type="button" class="q-btn q-btn-red q-btn-sm" data-qc-go-stake="${escapeHtml(c.cardId)}" ${stakeDisabled ? 'disabled' : ''}>${!roundUsage.remainingSlots ? L('本轮已参与 · 每轮限一次', 'Entered · Once per round') : g.sourceKind === 'NEWBIE_FREE' && roundUsage.newbieUsedInRound ? L('本轮已用新人卡', 'Newbie limit reached') : L('选入本轮', 'Use in Stage')}</button>
                   ${g.canList ? `<button type="button" class="q-btn q-btn-outline-red q-btn-sm" data-qc-sell="${escapeHtml(c.cardId)}" ${!canSell ? 'disabled' : ''}>${L('寄售 1 张', 'List 1')}</button>` : `<span class="qc-stamp">${L('非卖', 'BOUND')}</span>`}
                 </div>
               </div>`;

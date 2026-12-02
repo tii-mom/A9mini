@@ -307,7 +307,7 @@ test('浏览器端到端验收 · 双视口版式、售价在底栏上方、历�
     assert.ok(overflowFuse <= 1, `${vp.name}: fusion page horizontal overflow ${overflowFuse}px`);
     if (captureShots) await page.screenshot({ path: join(shotDir, `${vp.name}-fusion-workbench.png`) });
 
-    // 4. 切到 T3（3/15 缺料）→ 点补料跳转到 T2 买卡 → 浏览器返回恢复 T3 配方 → 再返回恢复 T2 买卡筛选
+    // 4. 切到 T3（3/10 缺料）→ 点补料跳转到 T2 买卡 → 浏览器返回恢复 T3 配方 → 再返回恢复 T2 买卡筛选
     await page.locator('[data-qc-target="T3"]').click();
     await page.locator('[data-qc-find-materials="T2"]').click();
     await page.locator('#qc-market-panel').waitFor();
@@ -329,9 +329,9 @@ test('浏览器端到端验收 · 双视口版式、售价在底栏上方、历�
     assert.equal(await page.locator('[data-qc-target="T3"]').getAttribute('aria-selected'), 'true');
 
     await page.locator('[data-qc-target="T4"]').click();
-    assert.match(await page.locator('.qc-forge-workbench').innerText(), /20 × T3[\s\S]*200 A9/);
+    assert.match(await page.locator('.qc-forge-workbench').innerText(), /10 × T3[\s\S]*200 A9/);
     await page.locator('[data-qc-target="T5"]').click();
-    assert.match(await page.locator('.qc-forge-workbench').innerText(), /25 × T4[\s\S]*1,000 A9/);
+    assert.match(await page.locator('.qc-forge-workbench').innerText(), /10 × T4[\s\S]*1,000 A9/);
     await page.locator('[data-qc-target="T2"]').click();
     await page.locator('[data-qc-fusion-material="tradable"]').click();
     await page.locator('[data-qc-fuse="T1"]').click();
@@ -545,7 +545,7 @@ test('Live 阻塞回归 P1-1 · 合成前核对 A9 余额（未知 / 4 A9 / 5 A9
 
     // 只有一次建单、签名与核验，T1 剩 14 张，T2 增加 1 张。
     assert.match(await page.locator('#qc-forge-eligible-count').innerText(), /14 \/ 10/);
-    assert.match(await page.locator('[data-qc-target="T3"]').innerText(), /1\/15/);
+    assert.match(await page.locator('[data-qc-target="T3"]').innerText(), /1\/10/);
     assert.deepEqual(await page.evaluate(() => ({
       pi: window.fx.paymentIntentCalls,
       wallet: window.fx.walletCalls,

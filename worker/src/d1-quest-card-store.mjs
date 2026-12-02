@@ -661,7 +661,7 @@ export class D1QuestCardEngine {
     const statements = [this.db.prepare(
       `INSERT INTO quest_card_paid_intents
          (intent_id, user_id, wallet_key, wallet_address, kind, tier, memo, amount_raw, recipient, created_at, expires_at, card_ids_json, required_count, recipe_version)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'v2')`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'v3')`,
     ).bind(intentId, userId, addressKey(walletAddress), walletAddress, kind, tier, memo, amountRaw, recipient, nowSec, expiresAt, JSON.stringify(ids), requiredCount)];
     if (kind === 'FUSE') {
       const marks = ids.map(() => '?').join(',');
@@ -672,7 +672,7 @@ export class D1QuestCardEngine {
           .bind(nowSec, ...ids, userId, tier, fuseTradableFlag),
         this.db.prepare(`INSERT INTO quest_card_events (event_id, event_type, actor_user_id, detail_json, created_at)
           VALUES (?, CASE WHEN changes() = ? THEN 'FUSION_PAYMENT_READY' ELSE NULL END, ?, ?, ?)`)
-          .bind(`qce_${randomHex(6)}`, ids.length, userId, JSON.stringify({ intentId, requiredCount, recipeVersion: 'v2' }), nowSec),
+          .bind(`qce_${randomHex(6)}`, ids.length, userId, JSON.stringify({ intentId, requiredCount, recipeVersion: 'v3' }), nowSec),
       );
     }
     try {
@@ -681,7 +681,7 @@ export class D1QuestCardEngine {
       if (isNotNullAbortError(error)) throw new QuestCardError('CARD_NOT_AVAILABLE', '部分冲关卡无法参与合成', 409);
       throw error;
     }
-    return { intentId, kind, tier, requiredCount, recipeVersion: 'v2', amountRaw, recipient, memo, expiresAt };
+    return { intentId, kind, tier, requiredCount, recipeVersion: 'v3', amountRaw, recipient, memo, expiresAt };
   }
 
   async listPaidCardIntents(userId) {
@@ -865,7 +865,7 @@ export class D1QuestCardEngine {
               fromTier: baseTier,
               toTier: spec.fusableTo,
               requiredCount,
-              recipeVersion: paymentIntent?.recipe_version || 'v2',
+              recipeVersion: paymentIntent?.recipe_version || 'v3',
               outputTradable: Boolean(outTradable),
               burnedCardIds: ids,
               fusionFeeA9Raw: expectedFeeRaw,
@@ -1522,6 +1522,9 @@ export class D1QuestCardEngine {
       .first();
     const usedSlots = Number(usedRow?.used_slots || 0);
     const usedFreeSlots = Number(usedRow?.used_free || 0);
+    if (usedSlots > 0 || (/^\d+$/.test(String(baselineStakeRaw)) && BigInt(baselineStakeRaw) > 0n)) {
+      throw new QuestCardError('ROUND_ALREADY_PARTICIPATED', '本轮已有锁仓或待核验订单，请核验原单；每轮只能参与一次', 409);
+    }
     if (usedSlots + ids.length > MAX_SLOTS_PER_ROUND) {
       throw new QuestCardError('SLOT_LIMIT_EXCEEDED', `本轮已占用 ${usedSlots} 个卡槽，最多插入 ${MAX_SLOTS_PER_ROUND} 张冲关卡`, 400);
     }
@@ -1580,7 +1583,7 @@ export class D1QuestCardEngine {
            VALUES (
              ?, ?,
              CASE WHEN (
-               (SELECT COALESCE(SUM(card_count), 0) FROM quest_card_stake_intents WHERE round_id = ? AND status IN ('PENDING', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)) <= ?
+               (SELECT COUNT(*) FROM quest_card_stake_intents WHERE round_id = ? AND status IN ('PENDING', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)) = 1
                AND (SELECT COALESCE(SUM(free_card_count), 0) FROM quest_card_stake_intents WHERE round_id = ? AND status IN ('PENDING', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)) <= ?
              ) THEN 'STAKE_INTENT' ELSE NULL END,
              ?, ?, ?
@@ -1589,7 +1592,7 @@ export class D1QuestCardEngine {
         .bind(
           `qce_${randomHex(6)}`,
           ids[0],
-          rId, uid, wKey, MAX_SLOTS_PER_ROUND,
+          rId, uid, wKey,
           rId, uid, wKey, MAX_NEWBIE_FREE_SLOTS_PER_ROUND,
           uid,
           JSON.stringify({ intentId, roundId: rId, cardIds: ids, totalFaceRaw: totalFace.toString(), expiresAt }),
@@ -1668,7 +1671,14 @@ export class D1QuestCardEngine {
     const result = await this.db.prepare(
       `UPDATE quest_card_stake_intents SET signing_prepared_at = ?, updated_at = ?
        WHERE intent_id = ? AND user_id = ? AND wallet_key = ? AND status = 'PENDING'
-         AND signing_prepared_at IS NULL AND expires_at > ? RETURNING expires_at`,
+         AND signing_prepared_at IS NULL AND expires_at > ?
+         AND NOT EXISTS (
+           SELECT 1 FROM quest_card_stake_intents AS other
+           WHERE other.round_id = quest_card_stake_intents.round_id
+             AND (other.user_id = quest_card_stake_intents.user_id OR other.wallet_key = quest_card_stake_intents.wallet_key)
+             AND other.intent_id != quest_card_stake_intents.intent_id
+             AND (other.status = 'VERIFIED' OR (other.status = 'PENDING' AND other.signing_prepared_at IS NOT NULL))
+         ) RETURNING expires_at`,
     ).bind(nowSec, nowSec, intentId, userId, addressKey(walletAddress), nowSec + 30).first();
     if (!result) {
       throw new QuestCardError('STAKE_NOT_PREPARABLE', '冲关卡锁仓签名已准备或预登记已失效，请查询原单', 409);

@@ -408,6 +408,9 @@ function syncDemoVaultSummary(state, nowSec = Math.floor(Date.now() / 1000)) {
 }
 
 export function demoFundsStake(state, amount, opts = {}) {
+  if ((state.certificates || []).some((cert) => Number(cert.round) === Number(state.round.currentRound))) {
+    throw new Error('每轮只能锁仓冲关一次，提前解押后也不可再次参与');
+  }
   const amtRaw = (opts?.amountRaw !== undefined && opts?.amountRaw !== null && /^\d+$/.test(String(opts.amountRaw)))
     ? BigInt(String(opts.amountRaw))
     : demoParseA9ToRaw(amount);
@@ -1574,9 +1577,9 @@ export function setDemoRoundStage(round, stage) {
 
 const DEMO_QC_TIERS = {
   T1: { tier: 'T1', rank: 1, zh: 'T1 白卡', en: 'T1 White Quest Card', faceValueRaw: '100000000000', fusableTo: 'T2', fusionInputCount: 10, fusionFeeA9Raw: '5000000000', officialCapPriceRaw: null },
-  T2: { tier: 'T2', rank: 2, zh: 'T2 红卡', en: 'T2 Red Quest Card', faceValueRaw: '1000000000000', fusableTo: 'T3', fusionInputCount: 15, fusionFeeA9Raw: '20000000000', officialCapPriceRaw: null },
-  T3: { tier: 'T3', rank: 3, zh: 'T3 石墨黑卡', en: 'T3 Graphite Quest Card', faceValueRaw: '10000000000000', fusableTo: 'T4', fusionInputCount: 20, fusionFeeA9Raw: '200000000000', officialCapPriceRaw: null },
-  T4: { tier: 'T4', rank: 4, zh: 'T4 熔金卡', en: 'T4 Molten Gold Quest Card', faceValueRaw: '100000000000000', fusableTo: 'T5', fusionInputCount: 25, fusionFeeA9Raw: '1000000000000', officialCapPriceRaw: '2500000000000' },
+  T2: { tier: 'T2', rank: 2, zh: 'T2 红卡', en: 'T2 Red Quest Card', faceValueRaw: '1000000000000', fusableTo: 'T3', fusionInputCount: 10, fusionFeeA9Raw: '20000000000', officialCapPriceRaw: null },
+  T3: { tier: 'T3', rank: 3, zh: 'T3 石墨黑卡', en: 'T3 Graphite Quest Card', faceValueRaw: '10000000000000', fusableTo: 'T4', fusionInputCount: 10, fusionFeeA9Raw: '200000000000', officialCapPriceRaw: null },
+  T4: { tier: 'T4', rank: 4, zh: 'T4 熔金卡', en: 'T4 Molten Gold Quest Card', faceValueRaw: '100000000000000', fusableTo: 'T5', fusionInputCount: 10, fusionFeeA9Raw: '1000000000000', officialCapPriceRaw: '2500000000000' },
   T5: { tier: 'T5', rank: 5, zh: 'T5 幻彩透明卡', en: 'T5 Phantom Clear Quest Card', faceValueRaw: '1000000000000000', fusableTo: null, fusionInputCount: null, fusionFeeA9Raw: null, officialCapPriceRaw: '25000000000000' },
 };
 
@@ -1947,6 +1950,7 @@ export function demoConsumeStakeCards(cardIds = [], roundId = 3, state = null, e
   const ids = [...new Set((Array.isArray(cardIds) ? cardIds : []).map((x) => String(x || '').trim()).filter(Boolean))];
   const rId = Number(roundId) || 3;
   const usedInRound = s.cards.filter((c) => Number(c.lockedRoundId) === rId && (c.status === 'CONSUMED' || c.status === 'LOCKED_IN_ROUND'));
+  if (usedInRound.length) throw new Error('每轮只能锁仓冲关一次，提前解押后也不可再次参与');
   if (usedInRound.length + ids.length > 3) {
     throw new Error(`本轮已使用 ${usedInRound.length}/3 个卡槽，剩余 ${Math.max(0, 3 - usedInRound.length)} 个卡槽`);
   }

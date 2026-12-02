@@ -430,6 +430,10 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
   const openStakePreviewSheet = (ui, restoredAmount = null, { previewOnly = false, calculator = false, preselectCardId = null, restoreCardIds = [], autoSelectCards = false } = {}) => {
     const r = store.state.round;
     const u = store.state.user;
+    if (!previewOnly && !calculator && (getCurrentRoundTicket() || computeRoundSlotUsage(local.cardsMine, r.currentRound).consumedInRoundCount > 0)) {
+      showToast(L('本轮已有锁仓或待核验订单，每轮只能参与一次', 'This round already has an entry or pending order; one entry per round'), 'amber');
+      return;
+    }
     if (!u.connected && !previewOnly) {
       tonConnect.openConnectModal(() => renderStageView(root, navigate, _param, query));
       return;
@@ -1155,6 +1159,9 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             throw new Error(L('最新持仓数据不可用，已取消发起锁仓', 'Latest portfolio unavailable; lock cancelled.'));
           }
           local.portfolio = postPortfolio;
+          if ((postPortfolio.tickets || []).some((ticket) => Number(ticket.roundId) === Number(roundId))) {
+            throw new Error(L('本轮已参与，不可追加或再次锁仓', 'Already entered this round; no additional entry allowed'));
+          }
           const postAvailStr = String(postPortfolio.a9BalanceRaw ?? '');
           const availElPost = document.getElementById('q-stake-avail');
           if (postPortfolio.balanceAvailable === false || !/^\d+$/.test(postAvailStr)) {
@@ -1753,12 +1760,15 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         cardsReady: cardsKnown,
         usableCardCount: cardsKnown ? usableCards.length : null,
         fundsEnabled: store.fundsEnabled,
+        participated: Boolean(myTicket || ctaSlotUsage.participated),
       });
       const actionHtml = action.kind === 'connect'
         ? `<button class="q-btn q-btn-white q-btn-block" id="q-stage-connect" type="button">${qIcon('wallet', 18)} ${escapeHtml(action.label)}</button>`
         : action.kind === 'starter_chest'
           ? `<button class="q-btn q-btn-white q-btn-block" id="q-stage-starter-box" type="button">${qIcon('chest', 18)} ${escapeHtml(action.label)}</button>`
-          : action.kind === 'loading'
+          : action.kind === 'participated' && ctaSlotUsage.pendingIntents.length > 0 && !myTicket
+            ? `<button class="q-btn q-btn-white q-btn-block" id="q-open-stake" type="button">${qIcon('refresh', 18)} ${L('核验本轮原单 · 不重复锁仓', 'Verify existing entry · No new stake')}</button>`
+          : action.kind === 'loading' || action.kind === 'participated'
             ? `<button class="q-btn q-btn-white q-btn-block" id="q-stage-data-pending" type="button" disabled>${qIcon('clock', 18)} ${escapeHtml(action.label)}</button>`
             : `<button class="q-btn q-btn-white q-btn-block" id="q-open-stake" type="button">
                 ${qIcon('lock', 18)} ${escapeHtml(action.label)}
@@ -2292,7 +2302,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
                 if ((isLive && !store.state.user.walletVerified) || local.cardsError || (!local.cardsMine && local.cardsLoading)) return '';
                 const slotUsage = computeRoundSlotUsage(local.cardsMine, roundId);
                 return ui.stage === 'stake' && slotUsage.usedSlots > 0
-                  ? `<div class="qc-stage-slot-links q-small q-muted q-stage-slots-desktop"><span>${L(`本轮剩余 ${slotUsage.remainingSlots} 个卡槽`, `${slotUsage.remainingSlots} slots left`)}</span></div>`
+                  ? `<div class="qc-stage-slot-links q-small q-muted q-stage-slots-desktop"><span>${L('每轮限一次 · 本轮已参与或待核验', 'Once per round · Entered or pending')}</span></div>`
                   : '';
               })()}
               ${heroCtaHtml}
@@ -2329,7 +2339,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           const slotUsage = computeRoundSlotUsage(local.cardsMine, roundId);
           return `
             <div class="qc-stage-slot-links" id="qc-stage-slot-summary">
-              ${ui.stage === 'stake' && slotUsage.usedSlots > 0 ? `<span>${L(`本轮剩余 ${slotUsage.remainingSlots} 个卡槽`, `${slotUsage.remainingSlots} slots left`)}</span>` : ''}
+              ${ui.stage === 'stake' && slotUsage.usedSlots > 0 ? `<span>${L('每轮限一次 · 本轮已参与或待核验', 'Once per round · Entered or pending')}</span>` : ''}
               <a href="#/records" class="qc-market-link" id="qc-stage-goto-records">${L('参赛记录', 'Stage records')} ›</a>
             </div>
           `;

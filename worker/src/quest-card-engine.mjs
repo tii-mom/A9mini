@@ -55,7 +55,7 @@ export const QUEST_CARD_TIERS = Object.freeze({
     faceValueA9: '1000',
     faceValueRaw: String(1_000n * A9_RAW),
     fusableTo: 'T3',
-    fusionInputCount: 15,
+    fusionInputCount: 10,
     fusionFeeA9Raw: String(20n * A9_RAW), // 20 A9 -> teamWallet
     serialTracked: false,
     officialCapPriceRaw: null,
@@ -68,7 +68,7 @@ export const QUEST_CARD_TIERS = Object.freeze({
     faceValueA9: '10000',
     faceValueRaw: String(10_000n * A9_RAW),
     fusableTo: 'T4',
-    fusionInputCount: 20,
+    fusionInputCount: 10,
     fusionFeeA9Raw: String(200n * A9_RAW), // 200 A9 -> teamWallet
     serialTracked: false,
     officialCapPriceRaw: null,
@@ -81,7 +81,7 @@ export const QUEST_CARD_TIERS = Object.freeze({
     faceValueA9: '100000',
     faceValueRaw: String(100_000n * A9_RAW),
     fusableTo: 'T5',
-    fusionInputCount: 25,
+    fusionInputCount: 10,
     fusionFeeA9Raw: String(1_000n * A9_RAW), // 1,000 A9 -> teamWallet
     serialTracked: true,
     officialCapPriceRaw: String(2_500n * A9_RAW), // 2.5% of face value official cap valve (non-tradable)
@@ -102,10 +102,10 @@ export const QUEST_CARD_TIERS = Object.freeze({
 });
 
 export const FUSION_RECIPES = Object.freeze({
-  T1: Object.freeze({ fromTier: 'T1', toTier: 'T2', requiredCount: 10, feeA9Raw: String(5n * A9_RAW), recipeVersion: 'v2' }),
-  T2: Object.freeze({ fromTier: 'T2', toTier: 'T3', requiredCount: 15, feeA9Raw: String(20n * A9_RAW), recipeVersion: 'v2' }),
-  T3: Object.freeze({ fromTier: 'T3', toTier: 'T4', requiredCount: 20, feeA9Raw: String(200n * A9_RAW), recipeVersion: 'v2' }),
-  T4: Object.freeze({ fromTier: 'T4', toTier: 'T5', requiredCount: 25, feeA9Raw: String(1_000n * A9_RAW), recipeVersion: 'v2' }),
+  T1: Object.freeze({ fromTier: 'T1', toTier: 'T2', requiredCount: 10, feeA9Raw: String(5n * A9_RAW), recipeVersion: 'v3' }),
+  T2: Object.freeze({ fromTier: 'T2', toTier: 'T3', requiredCount: 10, feeA9Raw: String(20n * A9_RAW), recipeVersion: 'v3' }),
+  T3: Object.freeze({ fromTier: 'T3', toTier: 'T4', requiredCount: 10, feeA9Raw: String(200n * A9_RAW), recipeVersion: 'v3' }),
+  T4: Object.freeze({ fromTier: 'T4', toTier: 'T5', requiredCount: 10, feeA9Raw: String(1_000n * A9_RAW), recipeVersion: 'v3' }),
 });
 
 export function getFusionRecipe(tier) {
@@ -1214,6 +1214,9 @@ export class QuestCardEngine {
       throw new QuestCardError('BAD_REQUEST', 'userId, walletAddress and valid roundId required', 400);
     }
     const wKey = addressKey(walletAddress);
+    if (/^\d+$/.test(String(baselineStakeRaw)) && BigInt(baselineStakeRaw) > 0n) {
+      throw new QuestCardError('ROUND_ALREADY_PARTICIPATED', '每轮只能锁仓冲关一次，不可追加或再次参与', 409);
+    }
     const ids = [...new Set((Array.isArray(cardIds) ? cardIds : []).map((x) => String(x || '').trim()).filter(Boolean))];
     if (ids.length < 1 || ids.length > MAX_SLOTS_PER_ROUND) {
       throw new QuestCardError('SLOT_LIMIT_EXCEEDED', `单轮最多插入 ${MAX_SLOTS_PER_ROUND} 张冲关卡`, 400);
@@ -1226,6 +1229,9 @@ export class QuestCardEngine {
         usedSlots += intent.cardCount;
         usedFreeSlots += intent.freeCardCount;
       }
+    }
+    if (usedSlots > 0) {
+      throw new QuestCardError('ROUND_ALREADY_PARTICIPATED', '本轮已有锁仓或待核验订单，请核验原单；每轮只能参与一次', 409);
     }
     if (usedSlots + ids.length > MAX_SLOTS_PER_ROUND) {
       throw new QuestCardError('SLOT_LIMIT_EXCEEDED', `本轮已占用 ${usedSlots} 个卡槽，最多插入 ${MAX_SLOTS_PER_ROUND} 张冲关卡`, 400);

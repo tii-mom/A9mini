@@ -381,7 +381,7 @@ async function withLiveBrowser(t, run) {
         balanceAvailable: true, ticketsAvailable: true, a9BalanceRaw: fixture.balanceRaw ?? '48200000000000', jettonWallet,
         tickets: fixture.confirmedStake ? [{ roundId: 7, amountRaw: raw }] : [],
       });
-      if (path === '/api/cards/mine') return ok({ cards: fixture.cards ?? [card] });
+      if (path === '/api/cards/mine') return ok({ cards: fixture.cards ?? [card], pendingStakeIntents: fixture.pendingStakeIntents ?? [] });
       if (path === '/api/cards/stake-intent') {
         calls.push(['stake-intent', payload.cardIds, payload.roundId]);
         return ok({ intentId: 'qsi_fixture', requiredStakeA9Raw: raw, stakeQueryId: '555' });
@@ -476,6 +476,8 @@ test('Live DOM · T1 + T2 with 900 A9 shows the shortfall and removing both card
     });
     await page.locator('#q-open-stake').click();
     const amount = page.locator('#q-stake-input');
+    // Card inventory loads asynchronously before the default T1 selection fills the bill.
+    await page.waitForFunction(() => document.querySelector('#q-stake-input')?.value === '100');
     assert.equal(await amount.inputValue(), '100');
     await page.locator('[data-qc-step-plus="T2|CHEST|T|OWNED"]').click();
     assert.equal(await amount.inputValue(), '1,100');
@@ -489,6 +491,22 @@ test('Live DOM · T1 + T2 with 900 A9 shows the shortfall and removing both card
     assert.equal(await amount.inputValue(), '');
     assert.equal(await page.locator('#q-stake-submit').isDisabled(), true);
     assert.deepEqual(await page.evaluate(() => fixture.calls), []);
+  });
+});
+
+test('Live DOM · once-per-round still exposes pending original-order verification without a new signature', async (t) => {
+  await withLiveBrowser(t, async (page) => {
+    await page.evaluate(async () => {
+      fixture.pendingStakeIntents = [{ intentId: 'qsi_fixture', roundId: 7, status: 'PENDING', totalFaceRaw: '100000000000' }];
+      fixture.cards = [{ cardId: 'c1', tier: 'T1', faceValueRaw: '100000000000', status: 'LOCKED_IN_ROUND', lockedRoundId: 7, tradable: true }];
+      const { renderStageView } = await import('/js/quest/stage-view.js');
+      renderStageView(document.querySelector('#app'), () => {});
+    });
+    await page.getByText('核验本轮原单 · 不重复锁仓', { exact: true }).click();
+    await page.locator('[data-qc-stake-reverify="qsi_fixture"]').click();
+    await page.waitForFunction(() => fixture.calls.some(([kind]) => kind === 'stake-verify'));
+    assert.deepEqual((await page.evaluate(() => fixture.calls)).map(([kind]) => kind), ['stake-verify']);
+    assert.equal(await page.evaluate(() => fixture.confirmations), 0);
   });
 });
 

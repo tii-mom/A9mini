@@ -2262,12 +2262,16 @@ test('Demo card stakes preserve a fractional balance and legacy ticket precision
   const cards = demoQuestCardsMine().cards.filter((c) => c.tradable && c.status === 'OWNED' && c.tier === 'T1').slice(0, 2);
   assert.equal(cards.length, 2);
   const amountRaw = '100000000000';
-  for (const card of cards) {
-    assert.ok(demoFundsStake(state, 100, { amountRaw, cardIds: [card.cardId] }));
-  }
+  assert.ok(demoFundsStake(state, 100, { amountRaw, cardIds: [cards[0].cardId] }));
+  assert.throws(() => demoFundsStake(state, 100, { amountRaw, cardIds: [cards[1].cardId] }), /每轮只能/);
+  assert.equal(state.user.a9AvailableRaw, '900123456789');
+  assert.equal(state.certificates.length, 1);
+  assert.deepEqual(state.certificates.map(demoCertAmountRaw), [100000000000n]);
+  state.certificates[0].status = 'early_exited';
+  assert.throws(() => demoFundsStake(state, 100, { amountRaw, cardIds: [cards[1].cardId] }), /每轮只能/);
+  state.round.currentRound = 22;
+  assert.ok(demoFundsStake(state, 100, { amountRaw, cardIds: [cards[1].cardId] }));
   assert.equal(state.user.a9AvailableRaw, '800123456789');
-  assert.equal(state.certificates.length, 2);
-  assert.deepEqual(state.certificates.map(demoCertAmountRaw), [100000000000n, 100000000000n]);
   assert.equal(demoCertAmountRaw({ stakeTon: 250.5 }), 250500000000n);
 });
 

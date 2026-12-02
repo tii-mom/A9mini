@@ -139,8 +139,10 @@ test('Batch 2 · 本轮卡槽计数、Demo 全闭环（领卡→金库→选入�
   const mineAfter = demoQuestCardsMine();
   const usageAfter = computeRoundSlotUsage(mineAfter, 12);
   assert.equal(usageAfter.usedSlots, 1);
-  assert.equal(usageAfter.remainingSlots, 2);
+  assert.equal(usageAfter.remainingSlots, 0);
   assert.equal(usageAfter.newbieUsedInRound, 1);
+  assert.equal(usageAfter.participated, true);
+  assert.throws(() => demoConsumeStakeCards([mineAfter.cards.find((c) => c.status === 'OWNED').cardId], 12, demoState), /每轮只能/);
 
   // 本轮已用 1 张新人卡后，再插第 2 张新人卡必须被拦
   const secondNewbie = mineAfter.cards.find((c) => c.sourceKind === 'NEWBIE_FREE' && c.status === 'OWNED');
@@ -149,7 +151,7 @@ test('Batch 2 · 本轮卡槽计数、Demo 全闭环（领卡→金库→选入�
     newbieAlreadyUsed: usageAfter.newbieUsedInRound,
   });
   assert.equal(reEval.valid, false);
-  assert.equal(reEval.errorCode, 'NEWBIE_SLOT_LIMIT');
+  assert.equal(reEval.errorCode, 'SLOT_LIMIT_EXCEEDED');
 
   // 2) 验证 stage-view.js 与 quest-cards-ui.js 关键闭环契约
   const stageSrc = readFileSync(join(jsDir, 'quest', 'stage-view.js'), 'utf8');

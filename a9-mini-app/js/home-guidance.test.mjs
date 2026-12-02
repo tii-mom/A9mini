@@ -46,6 +46,14 @@ test('starter chest guide appears only for a connected wallet with known low A9 
   assert.equal(shouldShowStarterChestGuide({ connected: true, balanceRaw: null, cardsKnown: false, usableCardCount: null }), false);
 });
 
+test('a previous round entry takes priority over buying cards or staking again', () => {
+  for (const balanceRaw of ['0', '100000000000']) {
+    assert.equal(deriveQuestHomeAction({ stage: 'stake', connected: true, participated: true,
+      balanceRaw, cardsReady: true, usableCardCount: 0, fundsEnabled: true }).kind, 'participated');
+  }
+  assert.equal(deriveQuestHomeAction({ stage: 'passed', participated: true, claimable: true }).kind, 'claim');
+});
+
 test('round and chest ticker only formats supplied sandbox or verified data without shortening amounts', () => {
   assert.deepEqual(buildTickerMessages({ round: { source: 'api', currentRound: 2, qualifiedCandles: 8 } }), ['第 2 轮 · 当前 8/12 段达标']);
   assert.deepEqual(buildTickerMessages({ round: { source: 'cache', currentRound: 2, qualifiedCandles: 8 } }), []);

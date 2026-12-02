@@ -123,6 +123,9 @@ export async function handleQuestCardsRoutes(ctx) {
       try {
         const portfolio = await userReader(walletAddress, { fromRound: roundId, toRound: roundId, roundIds: [roundId] });
         const curTicket = (portfolio?.tickets || []).find((t) => Number(t.roundId) === roundId);
+        if (curTicket) {
+          return err('ROUND_ALREADY_PARTICIPATED', '每轮只能锁仓冲关一次，提前解押后也不可再次参与', 409);
+        }
         const amount = String(curTicket ? curTicket.amountRaw ?? curTicket.principalRaw ?? '' : '0');
         if (!portfolio?.ticketsAvailable || !/^\d+$/.test(amount)) {
           if (strictVerification) return err('STAKE_STATE_UNAVAILABLE', '无法确认现有锁仓金额，请稍后重试', 503);
