@@ -21,7 +21,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
     ['/team', 'team', 'is-green', L('战队', 'Squad'), L('邀请返佣与任务箱', 'Referrals & task chests')],
   ];
   const outcomes = [
-    ['pass', L('通关', 'Passed'), L('退 100% 本金', '100% principal back'), L('奖金 20% 秒提，80% 分 14 天逐秒解锁。', '20% instant; 80% vests over 14 days.')],
+    ['pass', L('通关', 'Passed'), L('退 100% 本金', '100% principal back'), L('奖金 20% 秒提，80% 分 14 天逐秒解锁。', 'Claim 20% now. The other 80% unlocks every second for 14 days.')],
     ['miss', L('未通关', 'Missed'), L('退 95% / 90% 本金', '95% / 90% principal back'), L('头矿 6H 退 95%，普通时段退 90%。', '95% for First 6H, 90% for Standard.')],
     ['halt', L('异常中止', 'Aborted'), L('退 100% 本金', '100% principal back'), L('7 天未结算可中止并全额退本。', 'Abort after 7 days unsettled for 100% refund.')],
   ];
@@ -118,7 +118,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
       <h2>${L('签名前看费用', 'Fees before you sign')}</h2>
       <h3>${L('链上操作 · 网络费（多退）', 'On-chain actions · network gas (excess refunded)')}</h3>
       <dl class="guide-fees">${feeRows(attachedFees)}</dl>
-      <p>${L('扣除链上实耗与留存后余量原路退回。', 'Unused gas returns automatically.')}</p>
+      <p>${L('扣除链上实耗与必要留存后，余量原路退回。', 'After network fees and any required reserve, the rest returns to your wallet.')}</p>
       <h3>${L('宝箱固定费用', 'Fixed chest fees')}</h3>
       <dl class="guide-fees">${feeRows(fixedFees)}</dl>
       <p>${L('配送费计入总价不退差，钱包网络费另计。', 'Delivery is included in total and non-refundable once delivered; wallet gas separate.')}</p>

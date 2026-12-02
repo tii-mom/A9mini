@@ -564,6 +564,39 @@ try {
     });
     await context.close();
   }
+  {
+    const context = await contextFor({ width: 390, height: 844 });
+    const page = await context.newPage();
+    let targetOverride = null;
+    await context.route(/\/api\/rounds\/\d+(\?|$)/, async route => {
+      if (!targetOverride) return route.continue();
+      const response = await route.fetch();
+      const json = await response.json();
+      json.data.targetPriceUsdE8 = targetOverride;
+      await route.fulfill({ response, json });
+    });
+    await check('round risk disclosure stays open or closed as selected during live refresh', async () => {
+      await page.goto(base + '/?poll=1000#/round', { waitUntil: 'networkidle' });
+      const details = page.locator('#quest-stage-view > .q-hero > .q-how-to');
+      const summary = details.locator('summary');
+      const initialTarget = await page.evaluate(async () => (await import('/app/js/store.js')).store.state.round.targetPrice);
+      const readAfterPoll = async (offset) => {
+        targetOverride = String(Math.round(initialTarget * 1e8) + offset);
+        await page.waitForFunction(async (raw) => {
+          const { store } = await import('/app/js/store.js');
+          return Math.round(store.state.round.targetPrice * 1e8) === Number(raw);
+        }, targetOverride);
+      };
+      assert.equal(await details.evaluate(element => element.open), false);
+      await summary.click();
+      await readAfterPoll(100);
+      assert.equal(await details.evaluate(element => element.open), true);
+      await summary.click();
+      await readAfterPoll(200);
+      assert.equal(await details.evaluate(element => element.open), false);
+    });
+    await context.close();
+  }
   for (const [width, height] of [[320, 568], [1440, 900]]) {
     const context = await contextFor({ width, height });
     const page = await context.newPage();

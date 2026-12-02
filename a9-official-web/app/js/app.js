@@ -780,6 +780,9 @@ export async function renderCurrentRoute({ restoreScroll = false } = {}) {
     return;
   }
   const prevPath = lastRenderedPath;
+  const previousRiskDetails = route.path === '/round' && lastFullHash === currentHash
+    ? mainEl.querySelector?.('#quest-stage-view > .q-hero > .q-how-to[open]')
+    : null;
   // 每次路由切换均创建全新子挂载容器，确保旧页面的 root.isConnected 立即变为 false，
   // 彻底根治弱网快切 Tab 异步回调覆写新页面 DOM 与页面内 setInterval 定时器泄漏。
   let renderTarget = mainEl;
@@ -836,6 +839,10 @@ export async function renderCurrentRoute({ restoreScroll = false } = {}) {
     return;
   }
   if (seq !== routeRenderSeq) return;
+  if (previousRiskDetails?.dataset?.roundId) {
+    const riskDetails = renderTarget.querySelector('#quest-stage-view > .q-hero > .q-how-to');
+    if (riskDetails?.dataset?.roundId === previousRiskDetails.dataset.roundId) riskDetails.open = true;
+  }
   if (prevPath && route.path !== prevPath) {
     if (route.shell === 'stack') A9Audio.pageTurn();
     if (!isReducedMotion()) {

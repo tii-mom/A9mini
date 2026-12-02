@@ -1547,7 +1547,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           <p>${!hasCatalog
             ? L('正在读取宝箱。', 'Loading chests.')
             : hasVariableA9Sku
-              ? L('保底 + 随机加赠直发钱包', 'Guaranteed base + random bonus') 
+              ? L('保底 + 随机加赠直发钱包', 'Guaranteed base + random bonus')
               : L('固定 A9 额度直发 + 冲关卡', 'Fixed A9 + Quest Cards')}</p>
           <span class="q-art">${chestArtSvg('gold', 78)}</span>
           ${freeBannerHtml}

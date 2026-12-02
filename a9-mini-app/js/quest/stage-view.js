@@ -1687,6 +1687,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const nowMs = serverNowMs();
     const ui = deriveRoundUiState({ detail: r, user: u, rewards: local.portfolio, serverNowMs: nowMs });
     const roundId = finiteOrNull(r.currentRound);
+    const previousRiskDetails = root.querySelector('#quest-stage-view > .q-hero > .q-how-to[open]');
+    const riskDetailsOpen = roundId !== null && previousRiskDetails?.dataset?.roundId === String(roundId);
     const cdText = fmtStageCountdown(ui.countdownMs, ui.countdownLabel);
     const track = calcTrackSegments(r, nowMs);
     const myTicket = getCurrentRoundTicket();
@@ -2261,7 +2263,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           </div>
           <div class="q-hero-count q-num" id="${ui.inFirst6h ? 'early-window-cd' : 'round-cd'}">${ui.inFirst6h ? fmtStageCountdown(ui.earlyCountdownMs) : escapeHtml(cdText)}</div>
           ${['stake', 'charge'].includes(ui.stage) ? '' : `<div class="q-hero-sub">${escapeHtml(ui.subtitle)}</div>`}
-          <details class="q-how-to"><summary>${L('玩法与风险说明', 'How it works and risks')}</summary>
+          <details class="q-how-to" data-round-id="${roundId ?? ''}"${riskDetailsOpen ? ' open' : ''}><summary>${L('玩法与风险说明', 'How it works and risks')}</summary>
           <div class="q-hero-label q-hero-slogan">${L('涨价解锁 · 自动止损', 'Price Unlock · Automatic Stop-Loss')}</div>
           <div class="q-hero-phase-copy">${escapeHtml(heroLabelText)}</div>
           ${ui.inFirst6h ? `<div class="q-hero-sub">${L('距封盘', 'Lock closes in')} <span id="round-cd">${escapeHtml(cdText)}</span></div>` : ''}
@@ -2397,7 +2399,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const stepExplainText = {
       lock: L('锁仓 24H（最低 100 A9）：头矿 6H 未通关退 95%（烧 5%），普通时段退 90%（烧 10%），封盘前提前解押退 85%（烧 15%）；按 A9 计，不含 Gas 与币价波动。', '24H lock (min 100 A9): First 6H refunds 95% if missed (-5%), Standard 90% (-10%), early exit 85% (-15%). In A9 units, excl. gas & price changes.'),
       push: L('封盘后 12H 冲价（禁进禁出）：每小时均价 ≥ 目标价记 1 旗，满 8/12 旗通关。', '12H push after close (no entry/exit): hourly avg ≥ target = 1 flag; 8/12 passes.'),
-      win: L('通关：全退本金，奖金 20% 秒提、80% 14 天逐秒解锁（封顶 5×）。未通关退 95%/90%，提前解押退 85%（按 A9 计，不含 Gas 与币价波动）。', 'Pass: 100% principal back; rewards 20% instant + 80% over 14D (5× cap). Miss refunds 95%/90%; early exit 85% (in A9, excl. gas & price).'),
+      win: L('通关：全退本金，奖金 20% 秒提、80% 14 天逐秒解锁（封顶 5×）。未通关退 95%/90%，提前解押退 85%（按 A9 计，不含 Gas 与币价波动）。', 'On a pass, get 100% of principal back and 20% of rewards immediately. The other 80% unlocks every second for 14 days (5× reward cap). A miss returns 95% or 90%. Early exit returns 85%. All figures are in A9 before gas and price changes.'),
     };
     const stepTitleText = {
       lock: L('锁仓 24 小时', '24H Lock'),
