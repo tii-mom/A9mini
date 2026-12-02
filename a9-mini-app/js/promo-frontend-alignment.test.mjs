@@ -285,7 +285,7 @@ test('Shared fusion recipes & legacy routes compatibility (#/claim, #/rewards, #
   assert.deepEqual(out.recipeFees, ['5', '20', '200', '1,000']);
   assert.equal(out.guideHasFusion, true);
   assert.equal(out.guideHasBoundT2Rule, true);
-  assert.equal(out.guideHasLegacy11to1, true);
+  assert.equal(out.guideHasLegacy11to1, false);
   assert.equal(out.guideRemovedPromoFeeRow, true);
   for (const p of out.matched) {
     assert.notEqual(p, '/404', `legacy route must not resolve to /404, got ${out.matched.join(', ')}`);
@@ -497,7 +497,7 @@ test('live mall with an unavailable catalog does not promise old A9 bonuses', ()
     await new Promise((r) => setTimeout(r, 40));
     console.log(JSON.stringify(root.innerHTML));
   `);
-  assert.match(out, /宝箱商品配置待同步/);
+  assert.match(out, /宝箱暂时无法加载/);
   assert.match(out, /id="q-chest-retry"/);
   assert.doesNotMatch(out, /随机加赠|data-pick-sku=/);
 });

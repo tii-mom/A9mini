@@ -1,5 +1,5 @@
 /**
- * System Settings, 22-State Risk Matrix, On-Chain Audit Log & Protocol Rules Pages
+ * Settings, common safeguards, and contract verification
  * Zero-Emoji + Real Bilingual Switcher + /rules Manual
  */
 
@@ -27,28 +27,16 @@ export function resetLiveNotificationCacheForTest() {
 }
 
 const RISK_STATES = [
-  { id: '01', code: 'ERR_0x1301_TON_REJECTED', cat: 'wallet', titleZh: '钱包未连接 / 签名主动拒绝', titleEn: 'Wallet Not Connected / Signature Rejected', descZh: '用户在 TON Connect 2.0 握手时关闭窗口或拒绝签名。', descEn: 'User closed TON Connect 2.0 modal or rejected transaction signing.', actionZh: '快速重新连接钱包', actionEn: 'Reconnect Wallet' },
-  { id: '02', code: 'ERR_0x1302_INSUFFICIENT_GAS', cat: 'wallet', titleZh: '余额不足支付 Gas / 锁仓本金', titleEn: 'Insufficient Gas or Lock Principal', descZh: '钱包可用 A9 不足锁仓下限（100 A9），或 GRAM 不足覆盖 0.30 GRAM 合约调用 Gas。', descEn: 'Available A9 is below 100 A9 lock minimum or GRAM is insufficient for 0.30 GRAM contract gas.', actionZh: '检查钱包余额', actionEn: 'Check Wallet Balance' },
-  { id: '03', code: 'ERR_0x1303_MEMPOOL_TIMEOUT', cat: 'wallet', titleZh: '链上 RPC 广播超时 / 拥堵', titleEn: 'On-Chain RPC Broadcast Timeout', descZh: 'Toncenter 节点延迟超过 8000ms，交易滞留 Mempool。', descEn: 'Toncenter RPC latency exceeded 8000ms; tx pending in mempool.', actionZh: '自动切换备用 L1 RPC', actionEn: 'Switch Fallback L1 RPC' },
-  { id: '04', code: 'ERR_0x1304_BELOW_MIN_STAKE', cat: 'wallet', titleZh: '锁仓金额低于 100 A9 最小门槛', titleEn: 'Lock Below 100 A9 Minimum', descZh: 'v17.0 合约单次锁仓需确保至少 100 A9 完整单元。', descEn: 'v17.0 contract requires a minimum single lock of 100 A9.', actionZh: '一键补齐至 100 A9', actionEn: 'Fill to 100 A9' },
-  { id: '05', code: 'ERR_0x1305_EXCEED_5X_HARDCAP', cat: 'wallet', titleZh: '超过 5× 单轮奖金封顶', titleEn: '5× Single-Round Reward Cap Reached', descZh: '触达单轮 5 倍币封顶上限，超额部分 100% 滚存至下轮奖池。', descEn: 'Reward reached the 5× principal hard cap; excess rolls 100% into next round.', actionZh: '查看封顶上限说明', actionEn: 'View Cap Rules' },
-  { id: '06', code: 'ERR_0x7E4F_LOCK_CLOSED_EXIT', cat: 'quota', titleZh: '12H 冲价封盘禁止提前解押', titleEn: '12H Push Locked · Early Exit Blocked', descZh: '已进入 12H 冲价封盘期（Errors.LockClosed），禁进禁出防中途砸盘。', descEn: 'Entered 12H Push window (Errors.LockClosed); both entry and early exit are locked.', actionZh: '追踪当前 12H 冲价', actionEn: 'Track 12H Push' },
-  { id: '07', code: 'ERR_0x2207_STAGE_CLOSED_LOCKOUT', cat: 'quota', titleZh: '24H 锁仓已封盘 / 进入 12H 冲价', titleEn: '24H Lock Closed · 12H Push Live', descZh: '本轮锁仓通道关闭，转入连续 12 小时冲价结算（≥ 8/12 通关）。', descEn: 'Lock window closed; now in the 12H Push phase (≥ 8/12 to pass).', actionZh: '追踪当前 12H 冲价', actionEn: 'Track 12H Push' },
-  { id: '08', code: 'ERR_0x2208_OBSERVE_FAILED_SL', cat: 'quota', titleZh: '12H 冲价未达标 (< 8/12 格)', titleEn: '12H Push Missed (< 8/12 Slots)', descZh: '永不爆仓：头矿 6H 退 95%（烧 5%）、普通退 90%（烧 10%），另烧半池并滚存另一半。', descEn: 'No liquidation: First 6H refunds 95% (5% burn), late refunds 90% (10% burn) + half-pool burn.', actionZh: '前往领回止损退本', actionEn: 'Claim Stop-Loss Refund' },
-  { id: '09', code: 'ERR_0x2209_ORACLE_CIRCUIT_BREAK', cat: 'quota', titleZh: '多源 1H TWAP 行情暂停与轮次中止保护', titleEn: '1H TWAP Feed Pause & Round Abort Guard', descZh: '多源加权均价（1H TWAP）覆盖率不足或报价偏差超阈值时自动暂停当前时段判定，绝不误判达标；仅当轮次触发 7 天异常中止保护时，才开放 100% 无损退还本金。', descEn: 'If multi-source 1H TWAP coverage drops or feed deviation exceeds threshold, slot judgment pauses without mis-scoring; 100% principal refund opens only if the round triggers the 7-day abort safeguard.', actionZh: '查看链上验真看板', actionEn: 'View Audit Board' },
-  { id: '10', code: 'ERR_0x2210_NO_CLAIMABLE_BAL', cat: 'quota', titleZh: '待领取奖金为空', titleEn: 'No Claimable Rewards', descZh: '当前可提取额度为 0，其余奖金正按 14 天（每日 5.71%）逐秒解锁中，亦可走 3 折急提。', descEn: 'Claimable balance is 0; remaining rewards unlock per second over 14 days (5.71%/day), or use 30% Instant Cashout.', actionZh: '查看解锁节奏', actionEn: 'View Unlock Schedule' },
-  { id: '11', code: 'ERR_0x2211_GAS_ESTIMATE_FAIL', cat: 'quota', titleZh: '智能合约领取 Gas 估算失败', titleEn: 'Claim Gas Estimation Failed', descZh: '普通领奖需附带 0.22 GRAM，提前解押/3 折急提需附带 0.34 GRAM，扣除链上费用和必要留存后退回可退余量。', descEn: 'Attach 0.22 GRAM for normal claim or 0.34 GRAM for Early Exit / Instant Cashout (excess refunded).', actionZh: '核对附带 Gas 重试', actionEn: 'Retry with Gas' },
-  { id: '12', code: 'AUTH_REQUIRED', cat: 'market', titleZh: '钱包会话已失效', titleEn: 'Wallet Session Required', descZh: '连接钱包并完成归属验签后可继续。', descEn: 'Connect and verify your wallet to continue.', actionZh: '验证钱包', actionEn: 'Verify Wallet' },
-  { id: '13', code: 'ERR_0x3313_PRESALE_SOLD_OUT', cat: 'market', titleZh: '宝箱商城当期额度已售罄 (Sold Out)', titleEn: 'Chest Mall Round Quota Sold Out', descZh: '当期宝箱库存已抢空，后发交易扣除 0.03 GRAM 链上退款 Gas 后原路退还。', descEn: 'Current chest allocation is sold out; late txs are refunded minus 0.03 GRAM gas.', actionZh: '查询自动退款流水', actionEn: 'Check Refund Log' },
-  { id: '14', code: 'ERR_0x3314_USER_CANCELLATION', cat: 'market', titleZh: '宝箱订单逾期失效与退款', titleEn: 'Chest Order Expiry & Refund', descZh: '未支付订单到期自动失效；若超时或异常到账，扣除 0.03 GRAM 网络费后原路退回。', descEn: 'Unpaid orders expire automatically; late or invalid transfers refund minus 0.03 GRAM gas.', actionZh: '查看订单与退款规则', actionEn: 'Check Order & Refund Rules' },
-  { id: '15', code: 'ERR_0x3315_DUST_NON_REFUNDABLE', cat: 'market', titleZh: '粉尘金额转账 (≤0.1 GRAM 拦截)', titleEn: 'Dust Transfer Blocked (≤ 0.1 GRAM)', descZh: '微小数额低于链上拆单成本，协议直接拦截。', descEn: 'Amount is below minimum on-chain processing threshold.', actionZh: '调整至有效档位', actionEn: 'Select Valid Tier' },
-  { id: '16', code: 'ERR_0x4416_CAPTAIN_CANNOT_EXIT', cat: 'team', titleZh: '战队队长试图退队阻断', titleEn: 'Squad Captain Exit Blocked', descZh: '队长绑定分润金库，需先移交队长权限方可离队。', descEn: 'Captain is bound to squad treasury; transfer leadership before leaving.', actionZh: '前往移交队长权限', actionEn: 'Transfer Captaincy' },
-  { id: '17', code: 'ERR_0x4417_TEAM_SWITCH_QUOTA', cat: 'team', titleZh: '换队冷却期限制（7 天）', titleEn: 'Squad Switch Cooldown (7 Days)', descZh: '切换或重建战队存在 7 天冷却期，防止频繁切换套利。', descEn: 'Switching or recreating a squad has a 7-day cooldown.', actionZh: '等待冷却期结束后重试', actionEn: 'Wait for Cooldown to End' },
-  { id: '18', code: 'ERR_0x4418_PREHEAT_ELIGIBILITY', cat: 'team', titleZh: '开局预热未达到有效直邀门槛', titleEn: 'Pre-Round Invite Threshold Unmet', descZh: '需至少邀请 1 位完成认证的真实伙伴以激活排位资格。', descEn: 'Invite at least 1 verified friend to qualify for pre-round ranking.', actionZh: '分享专属邀请链', actionEn: 'Share Invite Link' },
-  { id: '19', code: 'ERR_0x4419_INVITE_HARDCAP', cat: 'team', titleZh: '冲关卡发行额度已用尽', titleEn: 'Quest Card Quota Reached', descZh: '推广冲关卡按渠道、按卡档限量。对应额度用完即停止发放。', descEn: 'Promo Quest Cards have issuance limits by channel and tier. Issuance stops when the applicable quota is exhausted.', actionZh: '查看战队发行规则', actionEn: 'View Squad Issuance Rules' },
-  { id: '20', code: 'ERR_0x5520_TG_BOT_PERM_LOST', cat: 'sys', titleZh: 'TG 群组解绑 / Bot 管理员权限丢失', titleEn: 'TG Group Unlinked / Bot Admin Lost', descZh: '关联群组撤销了官方 Bot 的管理员权限。', descEn: 'Linked group revoked official Bot admin permissions.', actionZh: '重新授权 Bot Admin', actionEn: 'Re-authorize Bot Admin' },
-  { id: '21', code: 'ERR_0x5521_RENEWAL_TIMEOUT', cat: 'sys', titleZh: '轮次封盘与结算切换缓冲', titleEn: 'Round Seal & Settlement Buffer', descZh: '轮次临近 24H 锁仓封盘或 12H 冲价结算切换时，一切状态均以链上区块时间为准。', descEn: 'Near 24H lock close or 12H settlement transitions, on-chain block time is authoritative.', actionZh: '刷新同步最新链上状态', actionEn: 'Refresh On-Chain State' },
-  { id: '22', code: 'ERR_0x5522_API_MAINTENANCE', cat: 'sys', titleZh: '接口只读维护窗口', titleEn: 'API Maintenance Window', descZh: 'v17.0 合约永久弃权不可升级；仅维护边缘只读接口，链上资产不受影响。', descEn: 'v17.0 contracts are renounced; edge API maintenance does not affect on-chain assets.', actionZh: '查看链上验真地址', actionEn: 'Verify On-Chain' }
+  { id: '01', cat: 'wallet', titleZh: '钱包未连接或取消签名', titleEn: 'Wallet disconnected or signature declined', descZh: '重新连接钱包，核对交易后再签名。', descEn: 'Reconnect your wallet and review the transaction before signing.', actionZh: '核对钱包', actionEn: 'Check wallet' },
+  { id: '02', cat: 'wallet', titleZh: '余额不足', titleEn: 'Insufficient balance', descZh: '锁仓至少需要 100 A9，另备 GRAM 支付网络费。', descEn: 'Lock at least 100 A9 and keep GRAM for network fees.', actionZh: '查看余额', actionEn: 'Check balance' },
+  { id: '03', cat: 'wallet', titleZh: '交易还在确认', titleEn: 'Transaction pending', descZh: '打开交易记录查看状态，确认前请勿重复付款。', descEn: 'Check the transaction status before paying again.', actionZh: '查看交易状态', actionEn: 'Check transaction' },
+  { id: '06', cat: 'quota', titleZh: '冲价期不能提前解押', titleEn: 'Early exit unavailable during the price push', descZh: '锁仓结束后不能加入或退出。结算后到金库查看。', descEn: 'Entry and exit close when locking ends. Check Vault after settlement.', actionZh: '查看结算规则', actionEn: 'Review settlement rules' },
+  { id: '08', cat: 'quota', titleZh: '未通关会退回部分本金', titleEn: 'Partial principal refund on a miss', descZh: '头矿前 6 小时锁仓退回 95%，普通时段退回 90%。', descEn: 'Get back 95% for locks in the first 6 hours, or 90% for later locks.', actionZh: '查看退本', actionEn: 'Review refunds' },
+  { id: '09', cat: 'quota', titleZh: '轮次长期未结算', titleEn: 'Round settlement delayed', descZh: '价格数据不足时暂停判定。7 天未结算可发起中止并取回全部本金。', descEn: 'Price checks pause when data is insufficient. After 7 days without settlement, you can end the round and recover your full principal.', actionZh: '查看保障', actionEn: 'Review safeguards' },
+  { id: '12', cat: 'market', titleZh: '请验证钱包', titleEn: 'Verify your wallet', descZh: '连接钱包并验证归属后，可查看和管理自己的订单。', descEn: 'Connect and verify your wallet to manage your orders.', actionZh: '验证钱包', actionEn: 'Verify wallet' },
+  { id: '14', cat: 'market', titleZh: '宝箱付款过期或异常', titleEn: 'Late or unmatched chest payment', descZh: '先查原订单。符合退款条件的付款扣除 0.03 GRAM 后原路退回。', descEn: 'Check the original order. Eligible refunds return to the paying wallet less 0.03 GRAM.', actionZh: '查看订单', actionEn: 'Review order' },
+  { id: '16', cat: 'team', titleZh: '队长离队', titleEn: 'Leaving as captain', descZh: '请先把队长权限交给其他成员。', descEn: 'Transfer captaincy to another member first.', actionZh: '查看战队', actionEn: 'Review squad' },
+  { id: '17', cat: 'team', titleZh: '换队等待期', titleEn: 'Squad switching cooldown', descZh: '换队或重建战队需等 7 天。', descEn: 'Wait 7 days before switching or recreating a squad.', actionZh: '查看换队规则', actionEn: 'Review switching rules' },
 ];
 
 export function renderSettingsPage(root) {
@@ -92,7 +80,7 @@ export function renderSettingsPage(root) {
             : (liveNotifCache.error
                 ? L('提醒状态同步失败，轻点右侧开关重试', 'Sync failed — tap the switch to retry')
                 : (!liveNotifCache.fetched
-                    ? L('正在同步服务端提醒状态…', 'Syncing alert preference…')
+                    ? L('正在读取提醒设置…', 'Syncing alert preference…')
                     : (liveSettleActive
                         ? L('结算与领取提醒偏好已开启', 'Settlement & claim preference on')
                         : L('结算与领取提醒偏好已关闭', 'Settlement & claim preference off'))))));
@@ -454,7 +442,7 @@ export function renderSettingsPage(root) {
         } else if (liveNotifCache.error && liveNotifCache.settlementPush === null) {
           settleSub.textContent = L('提醒状态同步失败，请稍后重试', 'Failed to sync alert preference');
         } else if (!liveNotifCache.fetched) {
-          settleSub.textContent = L('正在同步服务端提醒状态…', 'Syncing alert preference…');
+          settleSub.textContent = L('正在读取提醒设置…', 'Syncing alert preference…');
         } else {
           settleSub.textContent = curOn
             ? L('结算与领取提醒偏好已开启', 'Settlement & claim preference on')
@@ -549,21 +537,10 @@ export function renderRiskMatrix(root) {
     const list = filter === 'all' ? RISK_STATES : RISK_STATES.filter(x => x.cat === filter);
     root.innerHTML = `
       <div class="col-gap anim-page-enter">
-        <div class="sub-tile">
-          <div class="row-between">
-            <div>
-              <div class="caps text-red">${isDemo ? 'SENTINEL ENGINE · DEMO' : 'v17.0 SAFETY REFERENCE'}</div>
-              <div style="font-size:15px;font-weight:700;margin-top:2px;">${L('22 种链上风控与异常保护手册', '22-State On-Chain Risk Reference')}</div>
-            </div>
-            <span class="chip chip-green">22/22</span>
-          </div>
-          <div class="num-xs text-sec" style="margin-top:6px;">${isDemo
-            ? L('点击任意异常条目可触发对应的风控拦截弹窗模拟', 'Tap any guard item to simulate its circuit-breaker modal')
-            : L('只读规则参考：完整列出协议 22 种链上保护与处理指引，不触发模拟弹窗。', 'Read-only reference: all 22 on-chain guard states and recovery guidance (simulations disabled in live mode).')}</div>
-        </div>
+        ${isDemo ? `<p class="num-xs text-sec">${L('点击条目查看演示。', 'Select an item to preview it.')}</p>` : ''}
 
         <div class="seg-tabs">
-          <button class="seg-tab ${filter === 'all' ? 'active' : ''}" data-rf="all" type="button">${L('全部 22', 'All 22')}</button>
+          <button class="seg-tab ${filter === 'all' ? 'active' : ''}" data-rf="all" type="button">${L('全部', 'All')}</button>
           <button class="seg-tab ${filter === 'wallet' ? 'active' : ''}" data-rf="wallet" type="button">${L('钱包/链', 'Wallet')}</button>
           <button class="seg-tab ${filter === 'quota' ? 'active' : ''}" data-rf="quota" type="button">${L('轮次/冲价', 'Round')}</button>
           <button class="seg-tab ${filter === 'market' ? 'active' : ''}" data-rf="market" type="button">${L('宝箱商城', 'Mall')}</button>
@@ -573,20 +550,13 @@ export function renderRiskMatrix(root) {
         <div class="check-list">
           ${list.map(item => `
             <div class="check-row" style="display:block;padding:10px 0;${isDemo ? 'cursor:pointer;' : ''}" ${isDemo ? `role="button" tabindex="0" data-sim-err="${item.id}"` : ''}>
-              <div class="row-between" style="margin-bottom:4px;gap:6px;">
-                <span class="num-xs text-red mono" style="word-break:break-all;">#${item.id} ${item.code}</span>
-                ${isDemo
-                  ? `<span class="chip chip-amber" style="flex-shrink:0;">${L('模拟拦截', 'Simulate')}</span>`
-                  : `<span class="chip chip-muted" style="flex-shrink:0;">${L('规则参考', 'Reference')}</span>`}
-              </div>
               <div style="font-weight:700;font-size:13px;">${L(item.titleZh, item.titleEn)}</div>
               <div class="text-sec" style="font-size:12px;margin-top:3px;line-height:1.45;">${L(item.descZh, item.descEn)}</div>
-              ${!isDemo ? `<div class="num-xs text-muted" style="margin-top:4px;">${L('建议处理', 'Guidance')}: ${L(item.actionZh, item.actionEn)}</div>` : ''}
             </div>
           `).join('')}
         </div>
 
-        <div class="row-between num-xs" style="padding-top:8px;border-top:1px solid var(--card-border);">
+        <div class="row-between num-xs" style="flex-wrap:wrap;gap:8px;padding-top:8px;border-top:1px solid var(--card-border);">
           <a class="sw-retry-link" href="#/rules#audit">${L('查看合约地址', 'Inspect Contracts')} ›</a>
           <a class="sw-retry-link" href="#/settings">${L('返回设置', 'Back to Settings')} ›</a>
         </div>
@@ -608,8 +578,7 @@ export function renderRiskMatrix(root) {
           openModal(`
             <div class="sheet-handle"></div>
             <div class="row-between">
-              <span class="chip chip-red">CIRCUIT BREAKER ARMED</span>
-              <span class="num-xs text-muted">${escapeHtml(item.code)}</span>
+              <span class="chip chip-muted">${L('演示', 'Demo')}</span>
             </div>
             <div class="row-start" style="font-size:16px;font-weight:700;">${icon('shieldAlert', 18, 'text-red')} ${escapeHtml(title)}</div>
             <div class="text-sec" style="font-size:12px;">${escapeHtml(desc)}</div>
@@ -618,7 +587,7 @@ export function renderRiskMatrix(root) {
           `);
           document.getElementById('modal-resolve-btn').onclick = () => {
             closeModal();
-            showToast(`${L('已执行风控恢复路径', 'Recovery action executed')}: ${action}`);
+            showToast(L('演示结束', 'Preview complete'));
           };
           document.getElementById('modal-close-btn').onclick = closeModal;
         };
@@ -657,32 +626,31 @@ export function renderRiskAudit(root) {
     ? L('演示数据', 'Demo Sandbox')
     : formatSyncTime(round?.lastSyncedAt || round?.updatedAt || round?.syncedAt || cfg?.syncedAt || null);
 
-  const versionLabel = cfg.protocolVersion ? ` · ${escapeHtml(cfg.protocolVersion)}` : '';
   const badgeHtml = isDemo
-    ? `<span class="chip chip-muted">DEMO · v17.3</span>`
+    ? `<span class="chip chip-muted">${L('演示', 'Demo')}</span>`
     : verifiedOnchain
-      ? `<span class="chip chip-green">${escapeHtml(String(network).toUpperCase())}${versionLabel}</span>`
+      ? `<span class="chip chip-green">${escapeHtml(String(network).toUpperCase())}</span>`
       : `<span class="chip chip-amber">${L('待核验', 'Pending Verification')}</span>`;
 
   const adminHtml = isDemo || adminRenounced === true
-    ? `<span class="mono text-green" style="font-weight:800;">addr_none · ${L('已弃权', 'Renounced')}</span>`
+    ? `<span class="mono text-green" style="font-weight:800;">${L('已弃权', 'Renounced')}</span>`
     : adminRenounced === false
-      ? `<span class="mono num-xs text-amber">${L('尚未弃权（链上仍存在 admin）', 'Not yet renounced (admin present)')}</span>`
+      ? `<span class="mono num-xs text-amber">${L('尚未弃权', 'Not yet renounced')}</span>`
       : (hasContractAddr || Boolean(jettonAddr))
-        ? `<span class="mono num-xs text-muted">${L('待链上验真（Tonviewer 查验 addr_none）', 'Pending check (verify addr_none on Tonviewer)')}</span>`
-        : `<span class="mono num-xs text-muted">${L('待核验（主网部署后按 addr_none 验真）', 'Pending verification (addr_none after deploy)')}</span>`;
+        ? `<span class="mono num-xs text-muted">${L('待链上核验', 'Awaiting on-chain verification')}</span>`
+        : `<span class="mono num-xs text-muted">${L('待核验', 'Pending verification')}</span>`;
 
   const hasPoolRem = poolRemaining !== '—';
 
   const invariantsBoardHtml = `
-    <section class="card card-hero" id="v16-invariants-board">
+    <section class="card card-hero" id="contract-verification">
       <div class="row-between" style="margin-bottom:8px;">
         <div class="card-title">${icon('shieldCheck', 16, hasContractAddr || isDemo ? 'text-green' : 'text-gold')} ${L('链上安全参数', 'On-Chain Security')}</div>
         ${badgeHtml}
       </div>
       <div class="check-list">
         <div class="check-row">
-          <span class="text-sec">${L('管理员权限（admin_address）', 'Admin Address')}</span>
+          <span class="text-sec">${L('管理员权限', 'Admin permissions')}</span>
           ${adminHtml}
         </div>
         <div class="check-row">
@@ -690,7 +658,7 @@ export function renderRiskAudit(root) {
           <span class="mono" style="font-weight:700;">${L('轮次异常 7 天后可无损取回本金', '100% Principal Refund After 7d')}</span>
         </div>
         <div class="check-row">
-          <span class="text-sec">${L('链上剩余奖池（poolRemaining）', 'On-Chain Pool Remaining')}</span>
+          <span class="text-sec">${L('链上剩余奖池', 'On-Chain Pool Remaining')}</span>
           <span class="mono ${hasPoolRem ? 'text-green' : 'text-muted'}" style="font-weight:800;">${hasPoolRem ? poolRemaining : L('待同步', 'Pending sync')}</span>
         </div>
         <div class="check-row">
@@ -698,7 +666,7 @@ export function renderRiskAudit(root) {
           <span class="mono" style="font-weight:700;">${L('按渠道、按卡档限量', 'Limits by channel and tier')}</span>
         </div>
         <div class="check-row">
-          <span class="text-sec">${L('结算红线 / 奖励上限', 'Pass Line / Reward Cap')}</span>
+          <span class="text-sec">${L('通关条件与奖金上限', 'Pass Line / Reward Cap')}</span>
           <span class="mono num-xs">${PROTOCOL_SPECS.passRequired}/${PROTOCOL_SPECS.passTotal} · ${PROTOCOL_SPECS.maxRewardMultiplier}×</span>
         </div>
         <div class="check-row">
@@ -706,22 +674,22 @@ export function renderRiskAudit(root) {
           <span class="mono num-xs">${escapeHtml(String(network || 'mainnet'))}</span>
         </div>
         <div class="check-row">
-          <span class="text-sec">${L('最近同步时间', 'Last Synced')}</span>
+          <span class="text-sec">${L('上次更新', 'Last Synced')}</span>
           <span class="mono num-xs">${escapeHtml(lastSyncedLabel)}</span>
         </div>
         <div class="check-row">
-          <span class="text-sec">RoundController</span>
-          <span class="mono num-xs">${rcAddr ? escapeHtml(shortAddress(rcAddr)) : L('主网部署后自动注入', 'Injected at mainnet launch')}</span>
+          <span class="text-sec">${L('轮次合约', 'Round contract')}</span>
+          <span class="mono num-xs">${rcAddr ? escapeHtml(shortAddress(rcAddr)) : L('待公布', 'Pending publication')}</span>
         </div>
         ${jettonAddr ? `
           <div class="check-row">
-            <span class="text-sec">A9 Jetton Master</span>
+            <span class="text-sec">${L('A9 代币合约', 'A9 token contract')}</span>
             <span class="mono num-xs">${escapeHtml(shortAddress(jettonAddr))}</span>
           </div>
         ` : ''}
         <div class="check-row">
-          <span class="text-sec">${L('合约代码指纹（code_hash）', 'Contract code_hash')}</span>
-          <span class="mono num-xs">${codeHash ? escapeHtml(`${String(codeHash).slice(0, 10)}…${String(codeHash).slice(-6)}`) : L('Tonviewer 源码/字节码直查', 'Verify directly on Tonviewer')}</span>
+          <span class="text-sec">${L('合约指纹', 'Contract fingerprint')}</span>
+          <span class="mono num-xs">${codeHash ? escapeHtml(`${String(codeHash).slice(0, 10)}…${String(codeHash).slice(-6)}`) : L('可在 Tonviewer 核对', 'Verify directly on Tonviewer')}</span>
         </div>
       </div>
       <div class="grid-2" style="margin-top:10px;gap:8px;">
@@ -740,12 +708,12 @@ export function renderRiskAudit(root) {
         ${invariantsBoardHtml}
         <section class="card">
           <div class="row-between" style="margin-bottom:6px;">
-            <div class="card-title">${icon('radar', 15, 'text-cyan')} ${L('动态结算与预言机事件流', 'Live Settlement & Oracle Stream')}</div>
-            <span class="chip ${hasContractAddr ? 'chip-muted' : 'chip-amber'}">${hasContractAddr ? L('链上同步中', 'SYNCING') : L('待部署核验', 'PENDING DEPLOY')}</span>
+            <div class="card-title">${icon('radar', 15, 'text-cyan')} ${L('结算记录', 'Settlement records')}</div>
+            <span class="chip ${hasContractAddr ? 'chip-muted' : 'chip-amber'}">${hasContractAddr ? L('链上同步中', 'SYNCING') : L('待核验', 'Pending verification')}</span>
           </div>
           <p class="num-xs text-sec" style="margin:0;line-height:1.5;">${hasContractAddr
-            ? L('链上确认的轮次结算哈希可在 Tonviewer 查询。', 'View confirmed round settlement hashes on Tonviewer.')
-            : L('合约地址待配置。配置完成后可查询链上状态和结算记录。', 'Contract addresses are pending. Once configured, you can check on-chain state and settlement history.')}</p>
+            ? L('打开 Tonviewer 查看结算交易。', 'Open Tonviewer to see settlement transactions.')
+            : L('合约地址公布后，可查看链上结算。', 'Settlement records are available once the contract address is published.')}</p>
         </section>
         <div class="sw-menu-group">
           <a class="sw-menu-row" href="#/round">
@@ -759,21 +727,21 @@ export function renderRiskAudit(root) {
         </div>
       </div>`;
     const cp = root.querySelector('#btn-audit-copy-rc');
-    if (cp && rcAddr) cp.onclick = () => copyText(rcAddr, L('已复制 RoundController 地址', 'Copied RoundController address'));
+    if (cp && rcAddr) cp.onclick = () => copyText(rcAddr, L('已复制轮次合约地址', 'Copied round contract address'));
     return;
   }
 
   const events = [
-    { time: '12:00 UTC', target: L('第 12 时段收盘定盘', 'Slot #12 hourly seal'), detail: L('多源 1H TWAP 加权均价 · 0.12%', 'Multi-Source 1H TWAP · 0.12%'), result: 'VERIFIED', cls: 'chip-green' },
+    { time: '12:00 UTC', target: L('第 12 时段收盘定盘', 'Slot #12 hourly seal'), detail: L('1 小时均价 · 0.12%', 'Hourly average · 0.12%'), result: 'VERIFIED', cls: 'chip-green' },
     { time: '08:00 UTC', target: L('奖池合约余额校验', 'Reward pool balance check'), detail: poolRemaining, result: 'PASS', cls: 'chip-green' },
-    { time: '00:00 UTC', target: L('v17.3 结算逻辑验真', 'v17.3 settlement verification'), detail: 'RoundController · TVM · addr_none', result: 'AUDITED', cls: 'chip-blue' },
+    { time: '00:00 UTC', target: L('核对轮次结算', 'Check round settlement'), detail: L('模拟链上记录', 'Sample on-chain record'), result: 'AUDITED', cls: 'chip-blue' },
   ];
   root.innerHTML = `
     <div class="col-gap anim-page-enter">
       ${invariantsBoardHtml}
       <div class="card">
         <div class="row-between" style="margin-bottom:8px;">
-          <div class="card-title">${icon('shieldCheck', 16, 'text-green')} ${L('预言机与合约健康度', 'Oracle & Contract Health')}</div>
+          <div class="card-title">${icon('shieldCheck', 16, 'text-green')} ${L('行情与资金检查', 'Price and Funds Checks')}</div>
           <span class="chip chip-green">NOMINAL</span>
         </div>
         <div class="metric-strip cols-3" style="margin:0;padding:8px 0 0;border-bottom:0;">
@@ -784,7 +752,7 @@ export function renderRiskAudit(root) {
       </div>
 
       <div class="card">
-        <div class="card-header"><div class="card-title">${L('审计日志（时间 · 对象 · 结果）', 'Audit Log (Time · Target · Result)')}</div></div>
+        <div class="card-header"><div class="card-title">${L('结算核对示例', 'Example settlement checks')}</div></div>
         <div>
           ${events.map(ev => `
             <div class="list-row">
@@ -801,7 +769,7 @@ export function renderRiskAudit(root) {
     </div>
   `;
   const cp = root.querySelector('#btn-audit-copy-rc');
-  if (cp && rcAddr) cp.onclick = () => copyText(rcAddr, L('已复制 RoundController 地址', 'Copied RoundController address'));
+  if (cp && rcAddr) cp.onclick = () => copyText(rcAddr, L('已复制轮次合约地址', 'Copied round contract address'));
 }
 
 export function renderNotFoundPage(root) {

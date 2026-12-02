@@ -564,7 +564,7 @@ function renderStakeSummaryCardHtml({ amountA9, round, prefix = 'demo', minStake
     <section class="card payback-calc-card" id="${prefix}-stake-summary-card">
       <div class="row-between" style="margin-bottom:8px;">
         <div class="card-title">${icon('radar', 15, 'text-gold')} ${L('涨价解锁 · 收益与止损核对', 'Price-Unlock · Payout & Stop-Loss')}</div>
-        <a class="chip chip-green" href="#/risk/audit" style="text-decoration:none;">${icon('shieldCheck', 11)} ${L('v17 涨价解锁', 'v17 Price-Unlock')}</a>
+        <a class="chip chip-green" href="#/risk/audit" style="text-decoration:none;">${icon('shieldCheck', 11)} ${L('涨价解锁', 'Price Unlock')}</a>
       </div>
 
       <div class="sub-tile row-between" style="margin-bottom:8px;padding:8px 10px;border-color:${m.inFirst6h ? 'var(--red-border, #F3B3B8)' : 'var(--border)'};">
@@ -979,7 +979,7 @@ export function renderParticipateConfirm(root, navigate) {
 function renderLiveStakeConfirm(root, navigate) {
   root.innerHTML = `
     <section class="card card-hero col-gap">
-      <h2 class="card-title">${L('冲关卡插卡锁仓已升级至主冲关页', 'Quest Card locking has moved to the main Quest page')}</h2>
+      <h2 class="card-title">${L('前往冲关页选卡锁仓', 'Select cards and lock A9 in Quest')}</h2>
       <p>${L('在冲关页选择冲关卡，锁仓需自备等额 A9 和 GRAM 手续费。', 'Select Quest Cards on the Quest page. Bring matching A9 and GRAM for network fees.')}</p>
       <a class="btn btn-primary" href="#/round?action=stake" id="btn-go-card-stake">${L('前往冲关页选卡', 'Select Cards on Quest')}</a>
     </section>`;

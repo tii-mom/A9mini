@@ -20,28 +20,41 @@
 </head>
 <body>
   <main>
-    <span class="badge">A9 PROTOCOL v17.3 · PRICE-UNLOCK · TON MAINNET</span>
+    <span class="badge">A9 · TON</span>
     <h1>使用条款 / Terms of Use</h1>
-    <p>生效版本：v17.3 涨价解锁（适用于 <code>https://app.a9.lat</code> 与 Telegram Mini App <code>@A9_TonBot</code>）</p>
+    <p>适用于 A9 官网、小程序和 Telegram 官方入口。</p>
 
-    <h2>1. 非托管协议声明（Non-Custodial Protocol）</h2>
-    <p>A9为基于 TON 区块链部署的非托管智能合约前端界面。<code>JettonMaster</code> 10,000,000,000 A9 一次性铸完并永久弃权（<code>admin_address = addr_none</code>），<code>RoundController</code> 无管理员干预资产提取能力。用户通过 TON Connect 2.0 自主掌控私钥并签署每一笔链上交易。</p>
+    <h2>1. 钱包与资产</h2>
+    <p>A9 是 TON 链上的非托管应用。你自行保管钱包和私钥，并确认每笔交易。A9 固定总供应为 10,000,000,000 A9，代币增发权限已永久放弃。管理员无法提取你的锁仓资产。</p>
 
-    <h2>2. 核心规则与本金风险提示（Risk Disclosure）</h2>
+    <h2>2. 冲关与本金风险</h2>
     <ul>
-      <li><strong>轮次涨价解锁（永不爆仓 · 自动止损）</strong>：用户锁仓的 A9 本金（最低 100 A9，全员 1:1 公平分奖，封顶 5×）在 24H 锁仓期内随时支持<strong>提前解押（退 85% 本金 / 扣 15% 销毁）</strong>；进入 12H 冲价期后封盘禁进禁出。若 12 个 1H 时段中 ≥ 8 个达标，本金 100% 即时退还 + 奖金 20% 秒提，余下 80% 分 <strong>14 天</strong>按秒连续线性解锁（每日 5.71%，永久累计不倒扣），并支持对未解锁余额走<strong>3 折急提（7 折销毁）</strong>；若未达 8/12 时段，<strong>永不爆仓</strong>——头矿前 6H 锁仓退 95%（扣 5% 止损销毁）、6H 后锁仓退 90%（扣 10% 止损销毁），另销毁半数奖池与团队额度；若 7 天超时未结算，任何用户均可无许可触发 <code>AbortRound</code> 100% 退还本金。</li>
-      <li><strong>A9 冲关卡与市场交易（Quest Cards &amp; P2P Market）</strong>：冲关卡（T1–T5 五档）为<strong>非本金入场通行券</strong>，不包含 A9 本金，单轮最多使用 3 张，参赛锁仓仍须自备等额 A9 本金与链上 GRAM 网络费。符合条件的新用户可领取 20 张不可交易的 T1 新人白卡（每轮限用 1 张，以渠道额度为准）。四级合成统一消耗 10 张同档卡，费用依次为 5、20、200、1,000 A9；新人白卡只能合出绑定 T2，绑定 T2 不可出售或继续合成。旧单按建单时配方核销。P2P 市场以 A9 计价，默认收取 4% 交易手续费（支付至项目方收款地址 <code>UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf</code>，若存在平台折扣活动以接口实返费率为准），买家拍单触发 3 分钟原子锁定。</li>
-      <li><strong>宝箱商城与直发配送</strong>：所有订单均需通过页面下单生成专属 <code>buy:&lt;orderId&gt;</code> Memo 后签名支付（含 <code>+0.06 GRAM</code> 链上单次发币 Gas）；购买确认后固定 A9 额度经 TEP-74 直发买家钱包，保底冲关卡与抽中的稀缺卡发放至金库，绝不锁仓本金。每个钱包最多同时有 3 笔有效待支付订单；未付款订单到期后释放名额及库存预留，已支付订单不计入此限制，累计购箱次数不限。购买仍受可用库存、渠道额度与安全门禁约束。切勿向热钱包直接转账；逾期或异常付款需按订单与退款规则核验，符合退款条件的订单按规则扣除退款 Gas，状态不明的记录需人工核查。</li>
-      <li><strong>市场与链上风险</strong>：数字资产价格波动剧烈，参与前请充分理解智能合约不可逆特性，仅投入自身可承受损失的资产。本前端不构成任何投资或收益承诺。</li>
+      <li>最低锁仓 100 A9。每锁 1 A9 算 1 份，单轮奖金最高为本金的 5 倍。24H 锁仓期内提前解押退 85% 本金，销毁 15%。随后进入 12H 冲价，期间不能加入或退出。12 个小时中，至少 8 个小时的均价达标即通关。</li>
+      <li>通关退回 100% 本金，20% 奖金可立即领取，其余 80% 分 14 天逐秒解锁。未解锁奖金可 3 折急提，领 30%，销毁 70%。</li>
+      <li>未通关时，头矿前 6 小时锁仓退 95%，之后锁仓退 90%，其余本金销毁。另销毁半数奖池及团队额度。轮次 7 天未结算时，任何人都可发起中止，参与者可取回全部本金。</li>
     </ul>
 
-    <h2>3. 合规与禁止行为（Compliance）</h2>
-    <p>用户应自行确认遵守所在司法辖区的法律法规，严禁使用自动化刷量、虚假女巫账号、恶意攻击接口或诱导他人误签交易。</p>
+    <h2>3. 冲关卡、市场与宝箱</h2>
+    <ul>
+      <li>T1–T5 冲关卡提供入场额度。每轮最多使用 3 张，须自备等额 A9 本金和 GRAM 网络费。符合条件的新人可领 20 张不可交易的 T1 白卡，每轮限用 1 张，以剩余额度为准。</li>
+      <li>四档合成各用 10 张同档卡，费用依次为 5、20、200、1,000 A9。新人白卡只可合出绑定 T2，成品不可卖出或继续合成。市场以 A9 计价，默认手续费为 4%，以确认页为准。买卡订单锁定卡片 3 分钟。</li>
+      <li>请在订单页面付款，保留订单备注。订单含 +0.06 GRAM 配送费，固定 A9 发到钱包，保底和抽中的冲关卡发到金库，购箱不锁仓。每个钱包可同时有 3 笔有效待付款订单，过期释放名额和库存。已付款订单不占名额，累计购买次数不限，以可用库存、额度和安全限制为准。勿直接转账到收款钱包。逾期或异常付款请查原订单，符合条件的退款按订单规则扣除网络费。</li>
+    </ul>
+
+    <h2>4. 合规与风险</h2>
+    <p>交易确认后不可撤销。A9 价格可能波动，只投入你能承受损失的金额。A9 不提供投资建议或收益承诺。请遵守当地法律，不得虚构交易或账户、滥用服务或诱导他人签名。</p>
 
     <hr />
 
-    <h2>English Summary</h2>
-    <p>A9 (<code>https://app.a9.lat</code>) is a non-custodial interface for the immutable TON v17.3 Price-Unlock smart contracts. You retain full custody of your wallet via TON Connect 2.0. During the 24H lock window (min 100 A9, 1:1 fair split, 5× cap), users may Early Exit anytime (85% refunded, 15% burned); during the 12H push window entry/exit is locked. Passing rounds (≥ 8/12 slots) refund 100% principal + 20% instant reward with the remaining 80% unlocking per second over 14 days (optional 30% instant cashout / 70% burn on unvested balance). Failed rounds never liquidate: First 6H locks refund 95% (5% stop-loss burn) and late locks refund 90% (10% stop-loss burn). A 7-day permissionless <code>AbortRound</code> escape hatch refunds 100% principal if settlement stalls. Quest Cards (T1–T5) are non-principal entry passes, with at most 3 per round. Eligible new users may claim 20 non-tradable T1 cards subject to the channel quota, with one newbie T1 per round. Each of the four fusion steps consumes 10 same-tier cards and 5, 20, 200 and 1,000 A9 respectively. Newbie cards can only produce bound T2 cards that cannot be sold or fused again. Existing orders use the recipe recorded when created. The P2P market is priced in A9 with a 4% default fee and 3-minute atomic lock. Chest Mall delivers fixed A9 directly to your wallet and Quest Cards to your Vault without locking principal. Each wallet may have up to 3 valid unpaid orders at once; expired unpaid orders release the slot and inventory reservation. Paid orders do not count towards that limit, and total purchases are unlimited, subject to inventory, channel quotas and security controls. Nothing on this site constitutes financial advice.</p>
+    <section lang="en">
+      <h2>Terms of Use</h2>
+      <p>These terms apply to the A9 website, Mini App, and official Telegram entry. A9 is non-custodial on TON. You control your wallet and keys and approve each transaction. A9 has a fixed supply of 10,000,000,000 A9. Minting permission has been permanently renounced. Admins cannot withdraw your locked assets.</p>
+      <p>Lock at least 100 A9. Each A9 counts as one share, and round rewards cap at five times principal. During the 24H lock, early exit returns 85% and burns 15%. Entry and exit close during the 12H price push. At least 8 of 12 hourly average prices must reach the target to pass.</p>
+      <p>A pass returns all principal. Claim 20% of the reward immediately. The other 80% unlocks per second over 14 days. An instant cashout pays 30% of still-locked rewards and burns 70%. On a miss, locks in the first 6 hours return 95% of principal and later locks return 90%. The rest is burned, along with half the round and team pools. After 7 days without settlement, anyone can end the round so participants can reclaim their full principal.</p>
+      <p>Quest Cards (T1–T5) provide entry quota. Use up to 3 per round and supply matching A9 principal and GRAM for network fees. Eligible newcomers can claim 20 non-tradable T1 cards while available, with one usable per round. Each fusion uses 10 cards of the same tier and costs 5, 20, 200, or 1,000 A9. Newbie T1 cards produce bound T2 cards that cannot be sold or fused again. The A9 market charges a default 4% fee, shown at confirmation. A buy order reserves the card for 3 minutes.</p>
+      <p>Pay through the chest order and keep its payment note. The order includes a +0.06 GRAM delivery fee. Fixed A9 goes to your wallet, and guaranteed and extra cards go to Vault. Chests do not lock principal. A wallet can have up to 3 unpaid orders. Expired orders release their spots and stock. Paid orders do not count, and total purchases are unlimited subject to stock, quotas and safety checks. Avoid direct transfers to the payment wallet. Check the original order for late or unmatched payments. Eligible refunds follow the order's fee rules.</p>
+      <p>Confirmed transactions are irreversible. A9 prices can change. Risk only what you can afford to lose. A9 offers no investment advice or guaranteed returns. Follow local laws and avoid fake activity, fake accounts, service abuse and misleading signature requests.</p>
+    </section>
     <p><a href="/">← 返回 A9 / Back to App</a> · <a href="/privacy.html">隐私政策 / Privacy Policy</a></p>
   </main>
 </body>

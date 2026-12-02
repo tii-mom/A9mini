@@ -490,7 +490,7 @@ export function liveRound(r) {
   return `<section class="card card-hero">
     <div class="row-between" style="margin-bottom:8px;">
       <span class="chip ${chipCls} mono">${L('第', 'R')} ${r.currentRound ?? '—'} ${L('轮', '')} · ${uiState.stage === 'unknown' ? waiting() : uiState.badgeLabel}</span>
-      <span class="num-xs text-muted mono">v17.0 · 5× ${L('封顶', 'Cap')}</span>
+      <span class="num-xs text-muted mono">5× ${L('封顶', 'Cap')}</span>
     </div>
     <div class="num-xs text-muted">${L('涨价解锁 · 本轮奖池', 'Price-Unlock Round Pool')}</div>
     <div class="num-hero" style="margin-top:3px;">${hasPool ? `${formatNum(r.rewardBudgetA9)} <span class="num-md text-green">A9</span>` : waiting()}</div>

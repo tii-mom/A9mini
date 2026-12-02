@@ -375,8 +375,8 @@ class A9Store {
 
   claimPromoDemo() {
     return { error: this.state.settings?.language === 'en-US'
-      ? 'Promo rewards now issue Quest Cards. Check your Vault.'
-      : '推广奖励已升级为冲关卡，请在金库查看' };
+      ? 'View your referral Quest Cards in Vault.'
+      : '在金库查看推广获得的冲关卡' };
   }
 
   buyInternalMarket(tonAmount) {

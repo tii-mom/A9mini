@@ -162,7 +162,7 @@ export function buildChargeFlagStatusText(uiStage, r) {
   }
   return {
     tone: '',
-    text: L('等待服务端同步时段判定进度…', 'Syncing hourly slot verification…'),
+    text: L('正在读取时段结果…', 'Loading hourly results…'),
   };
 }
 
@@ -330,7 +330,7 @@ export function describeRoundOutcomeSummary(uiStage, r) {
     heroCls: 'q-hero--gray',
     badge: L('待确认', 'Pending'),
     headline: L('轮次状态同步中', 'Round status pending'),
-    sub: L('可点开下方时段核对已同步数据。', 'Tap any slot below to inspect synced details.'),
+    sub: L('点开时段查看明细。', 'Tap a slot for details.'),
   };
 }
 
@@ -1608,8 +1608,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
 
     root.innerHTML = `
       <div class="q-view" id="quest-stage-view" data-stage="${escapeHtml(ui.stage)}" data-report-mode="historical" data-requested-round="${escapeHtml(String(reqId))}" data-returned-round="${escapeHtml(String(hr.returnedRoundId ?? reqId))}" data-current-round="${escapeHtml(String(curRoundId ?? ''))}" data-outcome-kind="${escapeHtml(outcome.kind)}">
-        ${isDemoReport ? `<div class="q-notice yellow" id="q-history-demo-notice">${qIcon('info', 16)}<span>${L('演示战报：当前展示本地演示历史样本，非链上真实结算。', 'Demo Report: local demo fixture, not live on-chain data.')}</span></div>` : ''}
-        ${rep.hasMissingSamples ? `<div class="q-notice yellow" id="q-history-missing-notice">${qIcon('info', 16)}<span>${L(`第 ${reqId} 关存在 ${rep.missingSlotCount} 个缺采样时段，已按“缺采样”标注，不以其他轮次补填。`, `Stage ${reqId} has ${rep.missingSlotCount} missing sample slot(s), labeled explicitly without substitution.`)}</span></div>` : ''}
+        ${isDemoReport ? `<div class="q-notice yellow" id="q-history-demo-notice">${qIcon('info', 16)}<span>${L('演示战报 · 模拟结算', 'Demo report · Simulated settlement')}</span></div>` : ''}
+        ${rep.hasMissingSamples ? `<div class="q-notice yellow" id="q-history-missing-notice">${qIcon('info', 16)}<span>${L(`第 ${reqId} 关存在 ${rep.missingSlotCount} 个时段缺少价格数据。`, `Stage ${reqId} has ${rep.missingSlotCount} hourly slots with missing price data.`)}</span></div>` : ''}
         <section class="q-hero ${outcome.heroCls}" id="q-history-hero">
           <span class="q-corner-badge">${qIcon(ui.stage === 'passed' ? 'trophy' : ui.stage === 'failed' || ui.stage === 'aborted' ? 'shield' : 'flag', 21)}</span>
           <div class="q-hero-top">
@@ -2034,9 +2034,9 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const myPosHtml = hasExistingPos && sharedPosCalc ? (() => {
       const ex = sharedPosCalc.existing;
       const splitNote = ex.splitSource === 'legacy_standard'
-        ? L('旧票未记录分仓字段，按合约与服务端规则计入普通仓（10% 止损）。', 'Legacy ticket without split fields; calculated as Standard (10% stop-loss).')
+        ? L('这笔本金按普通时段计算，未通关退回 90%。', 'This principal follows the standard rate: 90% back if the round misses.')
         : ex.splitIncomplete
-          ? L('票据分仓字段不完整，已按服务端可用字段保守核算。', 'Incomplete split fields; calculated conservatively from available data.')
+          ? L('本金明细不完整，金额以链上结算为准。', 'Principal details are incomplete. Check the final settlement for the amount.')
           : '';
       const phaseRuleNote = ui.stage === 'stake' && !ui.inFirst6h && BigInt(ex.earlyRaw) > 0n
         ? L('已锁头矿仓位继续按 5% 止损（退 95%）计算；现在新增的部分按普通仓 10% 止损（退 90%）计算。', 'Existing First-6H lock keeps 5% stop-loss (95% refund); new additions now use Standard 10% stop-loss (90% refund).')

@@ -409,7 +409,7 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
           <div class="rewards-activation-note">
             <div class="num-xs text-sec" style="line-height:1.55;">
               <strong>${L('推广奖励说明：', 'Promo Rewards: ')}</strong>${L(
-                '推广奖励已升级为冲关卡直入金库，发放后可在金库查看；下方轮次链上奖励可随时独立领取。',
+                '推广奖励发到金库。轮次奖金可单独领取。',
                 'Promo rewards now issue Quest Cards straight to Vault; on-chain round rewards below remain independently claimable.'
               )}
             </div>
@@ -443,7 +443,7 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
             ${data.promoClaimable > 0 ? `<span class="mono num-sm text-muted">${L('历史余额', 'Historical balance')} · ${escapeHtml(fmtA9Exact(data.promoClaimable))}</span>` : ''}
           </div>
           <div class="num-xs text-sec" style="line-height:1.5;">
-            ${L('好友购箱返佣与通关锁仓返佣已升级为冲关卡直入金库，发放后可在金库查看；历史累计已领：', 'Chest Mall and Quest pass referrals now issue Quest Cards straight to Vault. Legacy claimed total: ')}
+            ${L('好友购箱和通关可获冲关卡。累计已领 ', 'Chest and round referrals earn Quest Cards. Total claimed ')}
             <b class="mono" style="white-space:nowrap;">${escapeHtml(fmtA9Exact(data.promoClaimed, { loading: state.loading && data.hasWallet }))}</b>
           </div>
           <a class="btn btn-secondary" href="#/rewards">${L('前往金库查询历史推广单', 'Find legacy promo orders in Vault')}</a>

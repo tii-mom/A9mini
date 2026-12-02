@@ -201,7 +201,7 @@ function renderCommissionSummaryBlock(promoClaimableA9, { loading = false } = {}
         <span class="sw-row-icon is-amber" aria-hidden="true">${icon('trophy', 16)}</span>
         <div class="sw-menu-left">
           <span class="sw-menu-title">${L('返佣汇总', 'Referral Summary')}</span>
-          <span class="sw-menu-sub">${L('购箱/通关返佣已升级为冲关卡 · 前往金库查看', 'Mall & Pass referrals grant Quest Cards · View in Vault')}</span>
+          <span class="sw-menu-sub">${L('购箱和通关返佣发到金库', 'Mall & Pass referrals grant Quest Cards · View in Vault')}</span>
         </div>
         <div class="sw-menu-right">
           <span class="sw-menu-amount ${Number(promoClaimableA9) > 0 ? 'is-green' : (promoClaimableA9 == null ? 'is-muted' : '')}" style="white-space:nowrap;">${fmtA9OrDash(promoClaimableA9, { loading })}</span>
@@ -1049,7 +1049,7 @@ export function renderBindTgGroup(root) {
     let liveStatus = 'unbound';
     let lastMsg = botConfigured
       ? L(
-          `尚未建队时，填写一个全新的战队编号（如 TM-MYTEAM，支持 TM-/TEAM-/G-/T- 开头）和群 @用户名即可自动创建战队并进入核验中；请将 @${botHandle} 拉入群并设为管理员后发起服务端核验。`,
+          `尚未建队时，填写一个全新的战队编号（如 TM-MYTEAM，支持 TM-/TEAM-/G-/T- 开头）和群 @用户名即可自动创建战队并进入核验中；请将 @${botHandle} 拉入群并设为管理员后核验群组。`,
           `To create a new squad, enter a new Squad ID (e.g. TM-MYTEAM; TM-/TEAM-/G-/T- prefix) and your TG @group handle. Add @${botHandle} as group admin, then run server verification.`
         )
       : L(
@@ -1102,7 +1102,7 @@ export function renderBindTgGroup(root) {
               </label>
               <div class="grid-2" style="margin-top:4px;">
                 <button type="submit" class="btn btn-secondary" id="btn-live-submit-tg" ${botConfigured ? '' : 'disabled'}>${L('1. 提交进入核验中', '1. Submit Handle')}</button>
-                <button type="button" class="btn btn-primary" id="btn-live-verify-tg" ${botConfigured ? '' : 'disabled'}>${L('2. 发起服务端核验', '2. Verify Now')}</button>
+                <button type="button" class="btn btn-primary" id="btn-live-verify-tg" ${botConfigured ? '' : 'disabled'}>${L('2. 核验群组', '2. Verify group')}</button>
               </div>
             </form>
           </section>
@@ -1163,7 +1163,7 @@ export function renderBindTgGroup(root) {
         try {
           const res = await bindTeamGroupTg({ teamId: tid, tgGroupHandle: handle });
           liveStatus = res?.bindStatus || 'verifying';
-          lastMsg = L(`已提交群组信息，当前状态为「核验中」。请确保 @${botHandle} 已入群并设为管理员后点击右侧「发起服务端核验」。`, `Submitted. Status is verifying. Add @${botHandle} as admin and click Verify Now.`);
+          lastMsg = L(`已提交群组信息，当前状态为「核验中」。请确保 @${botHandle} 已入群并设为管理员后点击右侧「核验群组」。`, `Submitted. Status is verifying. Add @${botHandle} as admin and click Verify Now.`);
           showToast(L('已进入核验中（verifying）', 'Status: verifying'));
         } catch (e) {
           lastMsg = formatBindTeamError(e, L('提交失败，请确认已在 Telegram 内打开并已验证绑定队长钱包', 'Submission failed. Verify Telegram session & captain wallet.'));
@@ -1183,11 +1183,11 @@ export function renderBindTgGroup(root) {
         try {
           const res = await verifyTeamGroupTg({ teamId: tid });
           liveStatus = res?.bindStatus || 'bound';
-          lastMsg = L('服务端核验通过：Bot 在群内且队长群管理员权限有效。', 'Server verification passed: bot in group & captain admin role confirmed.');
+          lastMsg = L('战队群组已通过核验。', 'Squad group verified.');
           showToast(L('Telegram 群绑定核验通过', 'Group verification passed'));
         } catch (e) {
           if (liveStatus === 'bound') liveStatus = 'expired';
-          lastMsg = formatBindTeamError(e, L('服务端核验未通过，请检查机器人入群与管理员权限', 'Verification failed. Check bot presence and admin permissions.'));
+          lastMsg = formatBindTeamError(e, L('核验失败，请检查机器人入群与管理员权限', 'Verification failed. Check bot presence and admin permissions.'));
           showToast(lastMsg, 'error');
         }
         paintLive();
@@ -1400,7 +1400,7 @@ export function renderInviteShare(root) {
           </div>
         </div>` : `<div class="card">
           <div class="card-header"><span class="card-title">${icon('team', 15)} ${L('被邀请人列表', 'Invitees')}</span></div>
-          <div class="num-xs text-muted">${L('暂无数据：真实邀请记录需服务端确认后显示。', 'No data yet: invite records appear after server confirmation.')}</div>
+          <div class="num-xs text-muted">${L('暂无已确认的邀请。', 'No confirmed invites yet.')}</div>
         </div>`}
       </div>
     `;

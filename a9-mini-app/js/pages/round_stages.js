@@ -213,7 +213,7 @@ export function renderSafetyCushionCard(round) {
   return `
     <section class="card safety-cushion-card" id="a9-safety-cushion">
       <div class="row-between" style="margin-bottom:8px;">
-        <span class="card-title">${icon('shieldCheck', 15, 'text-green')} ${L('v17.0 永不爆仓 · 三重安全垫', 'v17.0 No Liquidation · 3 Safety Cushions')}</span>
+        <span class="card-title">${icon('shieldCheck', 15, 'text-green')} ${L('本金保护', 'Principal safeguards')}</span>
         <span class="chip ${inFirst6h && isLocking ? 'chip-red' : 'chip-green'}">${inFirst6h && isLocking ? L('头矿 6H · 5% 止损', 'First 6H · 5% SL') : L('冲关卡等权空投', 'Equal Card Airdrop')}</span>
       </div>
       <div class="metric-strip cols-3" style="margin:0 0 8px;padding:8px 0;border-bottom:1px solid var(--card-border);">
@@ -380,7 +380,6 @@ export function renderWarmupStage(round, user) {
       <div class="num-xs text-muted">${L('单人预热宝箱上限（免本金）', 'Per-User Pre-Round Chest Cap')}</div>
       <div class="num-hero" style="margin-top:4px;">2–5 <span class="num-md text-green">${L('张绑定 T1', 'Bound T1')}</span></div>
       <div class="metric-strip cols-3">
-        <div class="metric-cell"><span class="num-xs text-muted">${L('推广发卡限量', 'Promo Quotas')}</span><span class="num-sm">${L('按渠道按卡档', 'By Channel/Tier')}</span></div>
         <div class="metric-cell"><span class="num-xs text-muted">${L('我的有效直邀', 'Valid Invites')}</span><span class="num-sm text-gold">${user.warmupInvites}</span></div>
         <div class="metric-cell"><span class="num-xs text-muted">${L('开箱门槛', 'Unlock Goal')}</span><span class="num-sm">2–5</span></div>
       </div>

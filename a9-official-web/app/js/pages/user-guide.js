@@ -23,7 +23,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
   const outcomes = [
     ['pass', L('通关', 'Passed'), L('退 100% 本金', '100% principal back'), L('20% 奖金秒提，80% 在 14 天内逐秒解锁。', '20% of rewards available now. The other 80% unlocks over 14 days.')],
     ['miss', L('未通关', 'Missed'), L('退 95% 或 90% 本金', '95% or 90% principal back'), L('头矿 6H 锁仓退 95%，普通时段退 90%。', '95% for the first 6 hours, 90% for later locks.')],
-    ['halt', L('异常中止', 'Aborted'), L('可领回 100% 本金', '100% principal refundable'), L('轮次异常 7 天后可无损取回本金。', 'Recover 100% principal if a round aborts for 7 days.')],
+    ['halt', L('异常中止', 'Aborted'), L('可领回 100% 本金', '100% principal refundable'), L('轮次 7 天未结算时，可发起中止并取回全部本金。', 'After 7 days without settlement, you can end the round and reclaim all principal.')],
   ];
   const attachedFees = [
     [L('锁仓', 'Lock A9'), PROTOCOL_SPECS.stakeGasGram],
@@ -50,12 +50,12 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
   const isUnavailable = !config.isDemo && !isUnopened && (roundState.source !== 'api' || roundState.roundAvailability === 'unavailable' || Boolean(roundState.stale));
   const statusNoticeHtml = isUnopened
     ? `<div class="q-notice" id="guide-status-notice" data-round-notice="unopened" role="status">
-        <span class="q-grow">${L('尚未开轮 · 服务端已确认首轮未开启。已加载的小程序可离线阅读完整规则。', 'Not open yet · Confirmed by server. Rules remain readable offline once loaded.')}</span>
+        <span class="q-grow">${L('首轮尚未开启。规则可离线阅读。', 'The first round has yet to open. Rules are available offline.')}</span>
         <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="guide-retry-sync">${L('刷新', 'Refresh')}</button>
       </div>`
     : isUnavailable
       ? `<div class="q-notice" id="guide-status-notice" data-round-notice="unavailable" role="status">
-          <span class="q-grow">${L('轮次暂不可用 · 已加载的小程序仍可离线阅读完整规则。', 'Round temporarily unavailable · Rules remain readable offline once loaded.')}</span>
+          <span class="q-grow">${L('暂时无法读取轮次。规则可离线阅读。', 'Round details are unavailable. Rules are available offline.')}</span>
           <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="guide-retry-sync">${L('重试', 'Retry')}</button>
         </div>`
       : '';
@@ -87,7 +87,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
       </ol>
       <div class="guide-stamp-board">
         <strong>${L('12 个时段，至少 8 个达标', 'At least 8 of 12 slots must qualify')}</strong>
-        <small>${L('每段按 1 小时均价判定。', 'Each slot uses its hourly average.')}</small>
+        <small>${L('每段 1 小时，均价达到目标价即达标。', 'An hour qualifies if its average price reaches the target.')}</small>
       </div>
       <p>${L('每 1 A9 算 1 份，单轮奖金封顶 5×。锁仓期提前解押退 85% 本金，销毁 15%。', 'Each A9 counts equally. Rewards cap at 5× principal. Early exit returns 85% of principal and burns 15%.')}</p>
     </section>
@@ -106,11 +106,11 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
     <section class="card guide-panel" id="guide-quest-card-fusion">
       <h2>${L('冲关卡阶梯合成', 'Quest Card Stepped Forge')}</h2>
       ${fusionRowsHtml ? `<dl class="guide-fees">${fusionRowsHtml}</dl>` : `<p>${L('合成配方暂不可用，请刷新后重试。', 'Fusion recipes are unavailable. Refresh and try again.')}</p>`}
+      <p>${L('10 张同档卡合成 1 张高一档卡。', 'Fuse 10 cards of the same tier into 1 card of the next tier.')}</p>
       <ul class="guide-list">
-        <li>${L('合成费以 A9 支付至团队钱包，无项目 GRAM 收费（链上网络费按 TON 实际消耗自理）。', 'Fusion fee is paid in A9 to the team wallet with 0 project GRAM fee (standard TON network gas applies).')}</li>
+        <li>${L('合成费以 A9 支付，另付链上网络费。', 'Pay the fusion fee in A9 and the network fee separately.')}</li>
         <li>${L('同档同属性才能合成，严禁混用可交易卡与绑定卡。', 'Only cards of the same tier and tradability can be fused—never mix tradable and bound cards.')}</li>
         <li>${L('新人绑定 T1 合出的绑定 T2 不可挂售、不可继续合成 T3；冲关使用时需自带 1,000 A9 本金，并占总 3 槽中的 1 槽（不占免费槽）。', 'Bound T2 forged from newbie bound T1 is non-listable and cannot forge to T3; staking requires 1,000 A9 of your own principal and uses 1 of 3 total slots (not the free slot).')}</li>
-        <li>${L('新单四级统一按 10 合 1 合成；历史旧配方（如 11 合 1 或 10/15/20/25 阶梯张数）已建付款单继续按建单时记录的原配方核销。', 'New orders uniformly fuse 10-to-1 across all four steps; existing legacy payment intents (such as 11-to-1 or 10/15/20/25 stepped counts) continue to settle under the recipe recorded when created.')}</li>
       </ul>
       <a class="btn btn-secondary btn-sm" href="#/market?tab=fuse">${L('前往阶梯合成台', 'Open Card Forge')} ›</a>
     </section>
@@ -120,9 +120,9 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
       <h3>${L('链上操作 · 网络手续费（多退）', 'On-chain actions · network fee (refundable excess)')}</h3>
       <dl class="guide-fees">${feeRows(attachedFees)}</dl>
       <p>${L('扣除链上费用和必要留存后，可退余量原路返回。', 'Refundable excess returns after network fees and required reserves.')}</p>
-      <h3>${L('热钱包服务 · 固定收费', 'Hot wallet services · fixed fees')}</h3>
+      <h3>${L('宝箱固定费用', 'Fixed chest fees')}</h3>
       <dl class="guide-fees">${feeRows(fixedFees)}</dl>
-      <p>${L('配送费加在箱价上。固定费发放成功后不按实际成本退差。钱包发起费另计。推广奖励已升级为冲关卡直入金库，不再收取 0.06 GRAM 领币费。', 'Delivery is added to the box price. Fixed fees are not reconciled after payout. Wallet sending fees apply separately. Promo rewards now issue Quest Cards straight to Vault with no 0.06 GRAM claim fee.')}</p>
+      <p>${L('配送费计入订单总价，配送完成后不按实际成本退差。钱包网络费另计。', 'Delivery is added to the chest price. Once delivered, the fixed fee is final. Wallet network fees are separate.')}</p>
     </section>
 
     <section class="card guide-panel">
@@ -143,7 +143,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
 
     <details class="card guide-panel" id="rules-section-matrix" style="scroll-margin-top:72px;" ${activeAnchor === 'matrix' ? 'open' : ''}>
       <summary>
-        <span>${L('22 条保护与异常说明', '22 Safeguards and Errors')}</span>
+        <span>${L('常见问题与保障', 'Common Issues and Safeguards')}</span>
         ${icon('chevronDown', 16)}
       </summary>
       <div id="rules-matrix-mount" style="margin-top:12px;"></div>

@@ -430,7 +430,7 @@ function buildQuestCardSupplySheetHtml(resolved) {
         </div>
         ${renderHashRow(L('链上交易哈希', 'Transaction Hash'), hash, { linkUrl: url, copyLabel: L('交易哈希', 'Tx Hash') })}
         ${renderHashRow(
-          isHistoricalSnapshot ? L('历史快照摘要 (payloadSha256)', 'Snapshot Digest (payloadSha256)') : L('存证载荷摘要 (payloadSha256)', 'Anchor Payload Digest (payloadSha256)'),
+          isHistoricalSnapshot ? L('快照摘要（SHA-256）', 'Snapshot Digest (SHA-256)') : L('存证摘要（SHA-256）', 'Anchor Digest (SHA-256)'),
           anchor?.payloadSha256,
           { copyLabel: L('载荷摘要', 'Payload SHA-256') }
         )}
@@ -448,7 +448,7 @@ function buildQuestCardSupplySheetHtml(resolved) {
       ${isDemo ? `<div class="qc-demo-tag" id="qc-ledger-demo-tag">${L('演示数据 · 仅作本地展示', 'Demo data · Local preview')}</div>` : ''}
       ${code === 'loading' ? `<div class="q-notice blue" id="qc-ledger-state-banner">${qIcon('clock', 15)}<span>${L('正在读取账本…', 'Loading ledger…')}</span></div>` : ''}
       ${code === 'error' ? `<div class="q-notice red" id="qc-ledger-state-banner">${qIcon('info', 15)}<span class="q-grow">${L('账本读取失败，请点击重试。', 'Failed to load ledger. Tap retry.')}</span><button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-ledger-retry">${L('重试', 'Retry')}</button></div>` : ''}
-      ${migrationMissing ? `<div class="q-notice yellow" id="qc-ledger-state-banner">${qIcon('info', 15)}<span>${L('账本待同步，计数与存证状态暂以占位显示。', 'Ledger pending sync; counts and anchor status are shown as placeholders.')}</span></div>` : ''}
+      ${migrationMissing ? `<div class="q-notice yellow" id="qc-ledger-state-banner">${qIcon('info', 15)}<span>${L('账本待同步，暂时无法查看明细。', 'Ledger details will appear after syncing.')}</span></div>` : ''}
     </div>
   `;
 
@@ -497,7 +497,7 @@ function buildQuestCardSupplySheetHtml(resolved) {
         <div class="q-kv"><span>${L('最近流通快照', 'Latest supply snapshot')}</span><b class="q-num">${escapeHtml(latestSnapshotSummary)}</b></div>
 
         <div class="qc-ledger-subhead">${L('当前账本摘要（实时计算）', 'Current Ledger Digest (Live)')}</div>
-        ${renderHashRow(L('当前账本摘要 (liveSnapshotDigest)', 'Current Ledger Digest (liveSnapshotDigest)'), migrationMissing || isUnavailable ? null : data?.liveSnapshotDigest, { copyLabel: L('当前账本摘要', 'Live Snapshot Digest') })}
+        ${renderHashRow(L('当前账本摘要（SHA-256）', 'Current Ledger Digest (SHA-256)'), migrationMissing || isUnavailable ? null : data?.liveSnapshotDigest, { copyLabel: L('当前账本摘要', 'Live Snapshot Digest') })}
         ${renderHashRow(L('当前账本 Merkle Root', 'Current Ledger Merkle Root'), migrationMissing || isUnavailable ? null : data?.currentMerkleRoot, { copyLabel: L('当前 Merkle Root', 'Current Merkle Root') })}
 
         <div class="qc-ledger-subhead">${L('首批上限存证', 'Batch 1 Cap Anchor')}</div>
@@ -696,7 +696,7 @@ export function describeCardBlockReason(featureKey = 'stakeEnabled', opts = {}) 
     return {
       blocked: true,
       code: 'CARD_CONFIG_UNAVAILABLE',
-      reason: L('冲关卡服务端配置尚未同步，暂不可发起链上操作。', 'Quest Card server config has not synced yet; on-chain actions are paused.'),
+      reason: L('冲关卡暂不可用，请刷新重试。', 'Quest Cards are unavailable. Refresh and try again.'),
       nextStep: L('请点击刷新重试，或先查看规则页。', 'Tap Refresh to retry, or review the Rules page.'),
     };
   }
@@ -705,14 +705,14 @@ export function describeCardBlockReason(featureKey = 'stakeEnabled', opts = {}) 
       blocked: true,
       code: 'CARD_STAKE_CLOSED',
       reason: L('冲关卡参赛通道尚未开启，暂不可提交锁仓。', 'Quest Card staking switch is currently closed; lock submission is disabled.'),
-      nextStep: L('可先在金库整理冲关卡或预览本轮账单，待开关开启后提交。', 'Organize your cards in Vault or preview this round bill while waiting for launch.'),
+      nextStep: L('可先在金库查看冲关卡。', 'View your cards in Vault.'),
     };
   }
   if (featureKey === 'marketEnabled' && !qc.marketEnabled) {
     return {
       blocked: true,
       code: 'CARD_MARKET_CLOSED',
-      reason: L('冲关卡交易开关尚未开启，当前仅支持浏览大厅与核对历史订单。', 'Quest Card Trade switch is currently closed; read-only browsing and order checks remain available.'),
+      reason: L('交易暂未开放，可查看在售卡片和订单。', 'Trading is closed. You can browse listings and view orders.'),
       nextStep: L('可先查看地板价与藏品详情，或前往金库查看持仓。', 'Inspect floor prices and details now, or manage your cards in Vault.'),
     };
   }
@@ -720,7 +720,7 @@ export function describeCardBlockReason(featureKey = 'stakeEnabled', opts = {}) 
     return {
       blocked: true,
       code: 'CARD_FUSE_CLOSED',
-      reason: L('10 合 1 合成开关尚未开启，暂不可发起压铸合成。', '10-to-1 Forge switch is currently closed; forging is disabled.'),
+      reason: L('10 合 1 暂未开放。', '10-to-1 fusion is closed.'),
       nextStep: L('可先核对可合成库存，或前往宝箱商城查看掉落。', 'Check your fusable inventory now or visit Chest Mall.'),
     };
   }
@@ -975,7 +975,7 @@ function renderQuestCardPill(card, { compact = false } = {}) {
 function feeBreakdownHtml(listing, teamWallet = null) {
   const split = splitQuestCardA9(listing?.askA9Raw || 0, listing?.feeBps || 400);
   const hasDiscount = Number(listing?.feeBps) > 0 && Number(listing?.feeBps) < 400;
-  const walletDisplay = teamWallet || L('待服务端配置', 'Pending server config');
+  const walletDisplay = teamWallet || L('待确认', 'Pending confirmation');
   return `
     <dl class="qc-fee-list">
       <div><dt>${L('买家支付', 'Buyer pays')}</dt><dd class="q-num">${escapeHtml(formatRoundA9(split.gross))}</dd></div>
@@ -2045,7 +2045,7 @@ export function mountQuestCardMarketPanel(container, {
                 ${busyId === detailListing.listingId
                   ? L('核对锁单中…', 'Locking order…')
                   : !canTrade()
-                    ? L('交易开关未开启 · 仅支持查看', 'Trade Disabled · Read-Only')
+                    ? L('交易暂未开放', 'Trading is closed')
                     : detailConflict?.fatal
                       ? L('该挂单已不可购买', 'Listing unavailable')
                       : L(`核对购买 · ${askText}`, `Review & Buy · ${askText}`)}
@@ -2794,7 +2794,7 @@ export function mountQuestCardFusionPanel(container, {
     const primaryCtaHtml = !r ? '' : loadError
       ? `<button type="button" class="q-btn q-btn-red q-btn-block" id="qc-fusion-retry">${qIcon('refresh', 15)} ${L('重新读取', 'Reload inventory')}</button>`
       : !canFuse
-        ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" disabled>${L('合成开关暂未开放', 'Fusion closed')}</button>`
+        ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" disabled>${L('合成暂未开放', 'Fusion closed')}</button>`
         : !loaded
           ? `<button type="button" class="q-btn q-btn-ghost q-btn-block" disabled>${L('读取材料中…', 'Loading materials…')}</button>`
           : !ready

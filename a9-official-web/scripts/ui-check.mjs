@@ -12,6 +12,7 @@ const port = Number(process.env.A9_UI_CHECK_PORT || 4187);
 const base = `http://127.0.0.1:${port}`;
 const walletA = '0:' + 'ab'.repeat(32);
 const results = [];
+const internalCopy = /\bv1[567](?:\.\d+)?\b|ERR_0x|SENTINEL ENGINE|推广发卡限量|历史旧 A9 预算口径/i;
 await mkdir(out, { recursive: true });
 const server = spawn(process.execPath, [path.join(site, 'scripts/dev-server.mjs'), '--port', String(port)]);
 server.stderr.on('data', data => process.stderr.write(data));
@@ -40,6 +41,8 @@ async function contextFor({ session = false, demo = false, telegram = false, lan
   context.setDefaultTimeout(8000);
   await context.addInitScript(({ language, theme }) => {
     localStorage.setItem('a9_ui_prefs_v1', JSON.stringify({ settings: { language, themeMode: theme, reducedMotion: true } }));
+    localStorage.setItem('a9_official_lang', language === 'en-US' ? 'en' : 'zh');
+    localStorage.setItem('a9_official_theme', theme);
   }, { language, theme });
   if (telegram) await context.addInitScript(() => {
     Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 Telegram' });
@@ -135,7 +138,7 @@ try {
   }
   if (!singleProcessMode) browser = await launchBrowser();
   const routes = ['round', 'rewards', 'market', 'market?tab=cards', 'market?tab=cards&sub=sell', 'market?tab=cards&sub=orders', 'market?tab=fuse', 'team', 'team/invite'];
-  const viewports = [[1024, 768], [1280, 800], [1440, 900], [1920, 1080], [390, 844], [360, 640], [320, 568]];
+  const viewports = [[960, 768], [1024, 768], [1280, 800], [1440, 900], [1920, 1080], [390, 844], [360, 640], [320, 568]];
   for (const [width, height] of viewports) {
     for (const language of ['zh-CN', 'en-US']) {
       for (const theme of ['light', 'dark']) {
@@ -148,6 +151,7 @@ try {
           await page.locator('#app-main .q-view').waitFor();
           await check(`${route} ${width}x${height} ${language} ${theme}`, async () => {
             assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
+            assert.doesNotMatch(await page.locator('#app-main').innerText(), internalCopy);
             assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), 'horizontal overflow');
             const shell = await page.locator('#tma-shell').boundingBox();
             assert.ok(width < 960 ? shell.width <= 800 : Math.abs(shell.width - width) <= 2);
@@ -294,10 +298,13 @@ try {
               for (const item of contrasts) assert.ok(item.ratio >= 4.5, `filter contrast ${JSON.stringify(item)}`);
             }
             if (route === 'team') {
+              assert.equal(await page.locator('#q-promo-cap-card').count(), 0);
               if (width >= 960) {
-                const viewBox = await page.locator('#quest-team-view').boundingBox();
-                const promoBox = await page.locator('#q-promo-cap-card').boundingBox();
-                assert.ok(promoBox.width >= viewBox.width - 6, `team bottom promo-cap card half-column void: card=${promoBox.width} view=${viewBox.width}`);
+                const [left, right, draws, view] = await Promise.all(
+                  ['#q-free-ladder-card', '#team-commission-summary', '#q-airdrop-draws-card', '#quest-team-view'].map(selector => page.locator(selector).boundingBox())
+                );
+                assert.ok(Math.abs(left.y - right.y) <= 2 && Math.abs(left.width - right.width) <= 2, 'squad columns should align and have equal width');
+                assert.ok(draws.width >= view.width - 6, 'bottom card should fill both columns');
               }
               if (language === 'en-US') {
                 const teamTitle = (await page.locator('#quest-team-view .q-team-hero .q-hero-count').innerText()).trim();
@@ -359,6 +366,29 @@ try {
           if (width >= 960) assert.ok(chart.height >= 300 && chart.height <= 360);
           await page.evaluate(() => window.scrollTo(0, 0));
           await page.screenshot({ path: path.join(out, `push-${width}-${language}-${theme}.png`), fullPage: true });
+        });
+        await check(`rules and help ${width} ${language} ${theme}`, async () => {
+          await ready(page, '#/rules');
+          const guide = page.locator('.user-guide');
+          await guide.waitFor();
+          assert.match(await guide.innerText(), /\+0\.06 GRAM/);
+          await guide.locator('#rules-section-matrix summary').click();
+          await guide.locator('#rules-section-audit summary').click();
+          assert.doesNotMatch(await guide.innerText(), internalCopy);
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        });
+        await check(`redpaper ${width} ${language} ${theme}`, async () => {
+          await page.goto(base + '/redpaper/', { waitUntil: 'networkidle' });
+          assert.equal(await page.locator('html').getAttribute('lang'), language === 'en-US' ? 'en' : 'zh-CN');
+          assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
+          assert.equal(await page.locator('.paper-chapter').count(), 5);
+          const copy = await page.locator('#paper-main').innerText();
+          assert.doesNotMatch(copy, internalCopy);
+          for (const rule of ['10,000,000,000 A9', '7,000,000,000 A9', '24H', '12H', '95%', '90%', '85%']) assert.ok(copy.includes(rule), rule);
+          await page.locator('#paper-principal').fill('2000');
+          assert.equal((await page.locator('#paper-reward-cap').innerText()).trim(), '10,000 A9');
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+          await page.screenshot({ path: path.join(out, `redpaper-${width}-${language}-${theme}.png`), fullPage: true });
         });
         await check(`demo scripts ${width} ${language} ${theme}`, () => assert.deepEqual(errors, []));
         await context.close();

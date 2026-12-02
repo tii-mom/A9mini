@@ -277,7 +277,7 @@ test('5e 禁用词守卫：仅扫描 i18n 字典值与各主要页面渲染可�
   }
 });
 
-test('5e 结构与去噪守卫：战队/我的极简块数、清除行情条/废按钮/套卡片/自循环/跨界雷达盘、22 条错误码折叠与顶栏 3 项菜单', () => {
+test('5e 结构与去噪守卫：战队/我的极简块数、清除行情条/废按钮/套卡片/自循环/跨界雷达盘、常见保障折叠与顶栏 3 项菜单', () => {
   const liveZh = runRenderHarness({ mode: 'live', lang: 'zh-CN' });
   const demoZh = runRenderHarness({ mode: 'demo', lang: 'zh-CN' });
 
@@ -326,8 +326,10 @@ test('5e 结构与去噪守卫：战队/我的极简块数、清除行情条/废
   }
 
   // 5. /rules：22 条错误码收进默认折叠的 <details id="rules-section-matrix">
-  assert.match(liveZh.pages.rules, /<details[^>]*id="rules-section-matrix"(?![^>]*\bopen\b)/, '22 error codes must be collapsed by default inside /rules');
-  assert.ok(liveZh.pages.rules_matrix.includes('ERR_0x1301_TON_REJECTED') && liveZh.pages.rules_matrix.includes('ERR_0x5522_API_MAINTENANCE'));
+  assert.match(liveZh.pages.rules, /<details[^>]*id="rules-section-matrix"(?![^>]*\bopen\b)/, 'Help must be collapsed by default inside /rules');
+  assert.match(liveZh.pages.rules_matrix, /钱包未连接或取消签名/);
+  assert.match(liveZh.pages.rules_matrix, /7 天未结算/);
+  assert.doesNotMatch(liveZh.pages.rules_matrix, /ERR_0x|SENTINEL ENGINE|v17\.0/);
 
   // 6. 顶栏 ... 菜单仅留 3 项（主题 / 语言 / 规则与透明）
   const appSrc = readFileSync(join(JS_DIR, 'app.js'), 'utf8');

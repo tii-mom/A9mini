@@ -341,7 +341,7 @@ test('C1: Live Chest View renders all 5 distinct order states (disconnected, loa
     const cardEmpty = ordersCardHtml(root2);
     assert.equal(ordersFetchCount, 4);
     assert.match(cardEmpty, /class="q-chip q-num">0</);
-    assert.match(cardEmpty, /暂无订单（当前钱包已确认 0 笔）/);
+    assert.match(cardEmpty, /当前钱包暂无订单/);
 
     // 5) Refresh returns real orders -> ready (even if catalog is unavailable!)
     store.update((s) => { s.round.chestMall = null; });
@@ -733,7 +733,7 @@ test('C1-en: English locale renders all 5 states cleanly without fake 0 or Chine
   assert.match(enDisconnected, /data-orders-state="disconnected"/);
   assert.match(enDisconnected, /Disconnected/);
   assert.match(enDisconnected, /Connect your wallet to view chest orders/);
-  assert.doesNotMatch(enDisconnected, />0<|No orders yet/);
+  assert.doesNotMatch(enDisconnected, />0<|This wallet has no orders/);
 
   globalThis.fetch = async (url) => {
     if (String(url).includes('/api/presale/orders/')) {
@@ -748,7 +748,7 @@ test('C1-en: English locale renders all 5 states cleanly without fake 0 or Chine
   await waitFor(() => ordersCardHtml(root).includes('data-orders-state="empty"'));
   const enEmpty = ordersCardHtml(root);
   assert.match(enEmpty, /class="q-chip q-num">0</);
-  assert.match(enEmpty, /verified 0 orders for this wallet/);
+  assert.match(enEmpty, /This wallet has no orders/);
   root.isConnected = false;
   store.update((s) => { s.settings.language = 'zh-CN'; });
 });

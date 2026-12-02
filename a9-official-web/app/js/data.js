@@ -891,7 +891,7 @@ function assertFundsAllowedInMode() {
 /** 保留旧调用的明确错误码，避免旧客户端尝试建单。 */
 export async function requestPromoClaimIntent() {
   assertFundsAllowedInMode();
-  throw new ApiError('PROMO_A9_RETIRED', L('推广奖励已升级为冲关卡，请在金库查看', 'Promo rewards now issue Quest Cards. Check your Vault.'));
+  throw new ApiError('PROMO_A9_RETIRED', L('在金库查看推广获得的冲关卡', 'View your referral Quest Cards in Vault.'));
 }
 
 /** 查询当前钱包的历史推广余额（真实只读接口；支持 8 秒内存短缓存与 fresh 强制刷新）。 */

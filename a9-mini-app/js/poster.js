@@ -365,7 +365,7 @@ function paintQuestCardPoster(canvas, {
   ctx.fillText(L('扫码进入广场', 'Scan to Enter Plaza'), textX, stubY + 84, stageW - qrSize - 86);
   ctx.fillStyle = '#7B8396';
   ctx.font = '700 17px Rubik, monospace';
-  ctx.fillText('A9 PROTOCOL v17.3 · TON', textX, stubY + 116, stageW - qrSize - 86);
+  ctx.fillText('A9 · TON', textX, stubY + 116, stageW - qrSize - 86);
 
   // 右侧装饰防伪竖条码
   drawVerticalBarcode(ctx, stageX + stageW - 34, stubY + 22, 18, stubH - 44, serialCode || param);
@@ -387,7 +387,7 @@ export function renderReferralPoster(canvas) {
   const teamPrefix = team.id && /^(?:G|T|TM|TEAM)-/i.test(team.id) ? `${team.id}_` : '';
   paintQuestCardPoster(canvas, {
     headerTone: 'green',
-    serialTag: 'A9 SQUAD PASS · v17.3',
+    serialTag: 'A9 SQUAD PASS',
     title: L('战队邀请函 · 涨价解锁', 'Squad Invite · Price-Unlock'),
     subtitle: L('24H 锁仓 → 12H 冲价 · 永不爆仓 · 头矿 6H 5% 止损', '24H Lock → 12H Push · No Liquidation · First 6H 5% SL'),
     badgeText: L('通关返佣冲关卡', 'PASS REFERRAL CARDS'),
@@ -418,7 +418,7 @@ export function renderProofFlexPoster(canvas, certInput) {
     subtitle: cert
       ? L(`第 ${cert.round} 轮 · ${isSettled ? '已通关结算' : '12H 冲价进行中'}`, `Round #${cert.round} · ${isSettled ? 'Settled' : '12H Pushing'}`)
       : L('暂无已核验凭证', 'No verified ticket'),
-    badgeText: 'A9 v17.3 · 5% SL',
+    badgeText: L('A9 · 5% 止损', 'A9 · 5% STOP-LOSS'),
     metrics: cert
       ? [
           { label: L('锁仓本金', 'Locked'), value: `${fmtPosterNum(cert.stakeTon)} A9`, tone: 'ink' },

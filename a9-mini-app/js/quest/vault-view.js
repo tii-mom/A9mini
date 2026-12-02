@@ -396,7 +396,7 @@ export function cashoutQuoteStillApplies(ticket, quote, latestTicket, latestQuot
 /** 渲染 Tab 2 · 金库主视图 */
 function legacyPromoClaimStatus(status) {
   switch (status) {
-    case 'PENDING_FEE': return L('未收到旧单手续费', 'Legacy fee not received');
+    case 'PENDING_FEE': return L('未收到手续费', 'Fee not received');
     case 'FEE_CONFIRMED': return L('手续费已确认 · 待人工核查', 'Fee confirmed · manual review');
     case 'PAYOUT_SENT': return L('已提交出账 · 待核查到账', 'Payout submitted · delivery unverified');
     case 'COMPLETED': return L('已完成', 'Completed');
@@ -912,7 +912,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                 </div>
               `
               : (allRoundsScanned && (d.tickets.length > 0 || state.earlierMerged)
-                  ? `<div id="q-tickets-history-bar" class="q-small q-muted" data-scanned-from="1" data-scanned-to="${state.scannedToRound}" data-has-more="0" style="margin-top:10px;">${L(`已扫描全部历史轮次（${rangeLabel}）`, `All historical rounds scanned (${rangeLabel})`)}</div>`
+                  ? `<div id="q-tickets-history-bar" class="q-small q-muted" data-scanned-from="1" data-scanned-to="${state.scannedToRound}" data-has-more="0" style="margin-top:10px;">${L(`已查全部轮次（${rangeLabel}）`, `All historical rounds scanned (${rangeLabel})`)}</div>`
                   : '');
 
             if (!d.hasWallet) {
@@ -928,7 +928,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                 return `<div class="q-small q-muted" id="q-tickets-empty-unchecked">${L(`已扫描 ${rangeLabel}，暂未发现票据。更早轮次尚未查询，可点击下方加载。`, `No tickets found in ${rangeLabel}. Earlier rounds have not been checked yet.`)}</div>${historyFooterHtml}`;
               }
               if (allRoundsScanned) {
-                return `<div class="q-small q-muted" id="q-tickets-empty-checked">${L(`已扫描全部历史轮次（${rangeLabel}），暂无票据。参与锁仓后可查看。`, `Scanned all historical rounds (${rangeLabel}); no tickets found. Tickets appear after locking A9.`)}</div>`;
+                return `<div class="q-small q-muted" id="q-tickets-empty-checked">${L(`已查全部轮次（${rangeLabel}），暂无票据。参与锁仓后可查看。`, `Checked all rounds (${rangeLabel}); no tickets found. Tickets appear after locking A9.`)}</div>`;
               }
               return `<div class="q-small q-muted">${L('暂无票据。参与锁仓后可查看。', 'Tickets appear after locking A9.')}</div>`;
             }
@@ -1046,11 +1046,10 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
           <summary>${L('推广奖励与历史账目', 'Referral rewards and historical records')}</summary>
           <div class="q-card-h">
             <h3>${qIcon('gift', 18)} ${L('推广奖励（冲关卡直入金库）', 'Promo Rewards (Quest Cards to Vault)')}</h3>
-            <span class="q-chip q-chip-green q-num">${L('已升级冲关卡', 'Upgraded')}</span>
           </div>
           <div class="q-notice blue" id="q-promo-retired-notice" style="margin-bottom:8px;">
             ${qIcon('info', 16)}
-            <span>${L('推广奖励已升级为冲关卡直入金库，购箱返佣、助力宝箱、预热宝箱与通关返佣发放后均可在上方「我的冲关卡」直接查看。', 'Promo rewards have upgraded to Quest Cards straight to Vault. Check your cards in My Quest Cards above.')}</span>
+            <span>${L('邀请和任务获得的冲关卡可在「我的冲关卡」查看。', 'Find cards from referrals and tasks in My Quest Cards.')}</span>
           </div>
           ${finiteOrNull(d.promoClaimable) > 0 ? `
             <div class="q-small q-muted" id="q-promo-legacy-readonly">
@@ -1066,9 +1065,9 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                   : `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-promo-retry">${L('重试', 'Retry')}</button>`}
               </div>` : ''}
             <details class="q-details" id="q-promo-legacy-orders" ${(root.querySelector('#q-promo-legacy-orders')?.open ?? Boolean(initialClaimId)) ? 'open' : ''}>
-              <summary>${L('查询历史推广单（只读）', 'Find a legacy promo order (read-only)')}</summary>
+              <summary>${L('查询推广订单', 'Look up a referral order')}</summary>
               <form id="q-promo-legacy-lookup">
-                <label for="q-promo-legacy-id" class="q-small q-muted">${L('旧单编号（12 位）', 'Legacy order ID (12 characters)')}</label>
+                <label for="q-promo-legacy-id" class="q-small q-muted">${L('订单编号（12 位）', 'Order ID (12 characters)')}</label>
                 <div class="q-row" style="flex-wrap:wrap;gap:6px;">
                   <input class="input-box" id="q-promo-legacy-id" style="min-width:0;flex:1;padding:8px;" value="${escapeHtml(state.legacyClaimId)}" maxlength="12" required pattern="[a-fA-F0-9]{12}" autocomplete="off" spellcheck="false">
                   <button type="submit" class="q-btn q-btn-ghost q-btn-sm" ${state.legacyClaimLoading ? 'disabled' : ''}>${L('查询', 'Look Up')}</button>
@@ -1078,7 +1077,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                 ? L('正在查询…', 'Looking up…')
                 : escapeHtml(state.legacyClaimError || (state.legacyClaimStatus
                     ? `${legacyPromoClaimStatus(state.legacyClaimStatus.status)} · ${formatRoundA9(state.legacyClaimStatus.amountRaw)}`
-                    : L('推广热钱包已下线。若旧单需要核查，请保留交易记录并联系客服。', 'The promo hot wallet has been retired. Keep the transaction record and contact support for any order that needs review.')))}</p>
+                    : L('如需核对订单，请保留交易记录并联系客服。', 'The promo hot wallet has been retired. Keep the transaction record and contact support for any order that needs review.')))}</p>
             </details>
           ` : ''}
         </details>
@@ -1311,11 +1310,11 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     } catch (error) {
       if (!isCurrent()) return;
       if (error?.code === 'NOT_FOUND') {
-        state.legacyClaimError = L('未找到此钱包下的旧单', 'No matching order for this wallet');
+        state.legacyClaimError = L('此钱包没有这笔订单', 'No matching order for this wallet');
       } else if (error?.code === 'WALLET_NOT_VERIFIED') {
         state.legacyClaimError = L('请先在钱包面板验证钱包归属', 'Verify ownership in the wallet panel first');
       } else {
-        state.legacyClaimError = L('旧单查询失败，请重试', 'Could not read the order. Try again.');
+        state.legacyClaimError = L('查询失败，请重试', 'Could not read the order. Try again.');
       }
     } finally {
       if (isCurrent()) {

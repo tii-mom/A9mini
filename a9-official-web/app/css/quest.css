@@ -1596,14 +1596,6 @@ body.quest-shell-active {
 .q-team-draws .q-who, .q-team-draws .q-details { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .q-team-draws .q-details { margin-top: 0; }
 .q-team-draws code { display: block; font-size: 11px; }
-.q-team-cap-total { font-size: clamp(20px, 6vw, 26px); font-weight: 900; line-height: 1.2; overflow-wrap: anywhere; }
-.q-team-cap-chart { display: grid; gap: 10px; }
-.q-team-cap-label, .q-team-cap-plot { display: flex; align-items: center; justify-content: space-between; gap: 4px 8px; font-size: 11px; }
-.q-team-cap-label { flex-wrap: wrap; font-weight: 700; }
-.q-team-cap-plot { margin-top: 4px; color: var(--q-ink-2); }
-.q-team-cap-plot > span { flex: 1; height: 8px; border-radius: 999px; border: 1.5px solid var(--q-stroke); background: var(--q-surface); overflow: hidden; }
-.q-team-cap-plot i { display: block; height: 100%; background: var(--q-blue); border-radius: 999px; }
-.q-team-cap-plot b { min-width: 4em; text-align: right; }
 
 /* 邀请与个人资产金额 */
 .team-invite-paid, .profile-gas-balance { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
@@ -5072,8 +5064,7 @@ html[data-surface="telegram"] .q-mall-audit-link { order: -1; }
   html[data-surface="browser"] #quest-vault-view > #q-instant-curve-card,
   html[data-surface="browser"] #quest-team-view > .q-hero,
   html[data-surface="browser"] #quest-team-view > .q-sec-t,
-  html[data-surface="browser"] #quest-team-view > details,
-  html[data-surface="browser"] #quest-team-view > #q-promo-cap-card { grid-column: 1 / -1; }
+  html[data-surface="browser"] #quest-team-view > details { grid-column: 1 / -1; }
   html[data-surface="browser"] #quest-chest-view > * { grid-column: 1 / -1; }
   html[data-surface="browser"] #q-chest-subtabs { width: 100%; max-width: 440px; justify-self: start; }
   html[data-surface="browser"] .qc-market-v2 .qc-trade-subtabs {
@@ -5196,7 +5187,7 @@ html[data-surface="telegram"] .q-mall-audit-link { order: -1; }
   html[data-surface="browser"] .qc-vault-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; }
   html[data-surface="browser"] .qc-order-row { grid-template-columns: minmax(0, 1fr) minmax(180px, .45fr); }
   html[data-surface="browser"] .qc-order-right { display: flex; align-items: center; justify-content: flex-end; gap: 24px; }
-  html[data-surface="browser"] #quest-team-view { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+  html[data-surface="browser"] #quest-team-view { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   html[data-surface="browser"] #q-team-invite-panel { grid-column: 2; grid-row: 2; }
   html[data-surface="browser"] #q-team-invite-panel .q-team-invite-actions .q-btn { flex: 0 1 160px; }
   html[data-surface="browser"] #q-team-invite-panel #q-generate-squad-poster { width: auto; min-width: 180px; max-width: 260px; }
@@ -5206,7 +5197,8 @@ html[data-surface="telegram"] .q-mall-audit-link { order: -1; }
   html[data-surface="browser"] #q-captain-tg-card #q-open-bind-tg { flex: 0 1 auto; min-width: 180px; }
   html[data-surface="browser"] #q-free-ladder-card { grid-column: 1; grid-row: 3; }
   html[data-surface="browser"] #team-commission-summary { grid-column: 2; grid-row: 3; }
-  html[data-surface="browser"] #q-team-round-report-card { grid-column: 1 / -1; }
+  html[data-surface="browser"] #q-team-round-report-card,
+  html[data-surface="browser"] #q-team-invite-card { grid-column: 1 / -1; }
   html[data-surface="browser"] #quest-team-view.q-team-invite-view > * { grid-column: 1 / -1; grid-row: auto; }
 }
 @media (min-width: 960px) and (max-width: 1199px) {

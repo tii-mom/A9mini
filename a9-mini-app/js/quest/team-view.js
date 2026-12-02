@@ -11,7 +11,7 @@
 import { store } from '../store.js';
 import { config } from '../config.js';
 import { A9Haptic, A9TMA } from '../tma.js';
-import { escapeHtml, formatNum, copyText, showToast, closeModal } from '../components.js';
+import { escapeHtml, copyText, showToast, closeModal } from '../components.js';
 import { L } from '../i18n.js';
 import { tonConnect } from '../tonconnect.js';
 import {
@@ -55,16 +55,6 @@ import {
 import { showFreeChestReward } from './chest-view.js';
 
 let teamViewSeq = 0;
-
-/** 协议静态 6 独立额度桶硬顶配置表（总硬顶 550,000,000 A9，不伪造实时已用值） */
-const STATIC_PROMO_BUCKETS = Object.freeze([
-  { zh: '商城直推返佣（冲关卡）', en: 'Chest Mall Referral (Quest Cards)', capA9: 48_000_000 },
-  { zh: '免费任务宝箱（冲关卡）', en: 'Free Task Chests (Quest Cards)', capA9: 100_000_000 },
-  { zh: '历史活动额度', en: 'Legacy activity allocation', capA9: 100_000_000 },
-  { zh: '下轮预热宝箱（绑定 T1）', en: 'Warm-Up Chests (Bound T1)', capA9: 52_000_000 },
-  { zh: '好友通关返佣（冲关卡）', en: 'Friend Pass Rebate (Quest Cards)', capA9: 200_000_000 },
-  { zh: '每关等权空投（冲关卡）', en: 'Per-Stage Equal Airdrop (Quest Cards)', capA9: 50_000_000 },
-]);
 
 function formatTeamActionError(err, fallback) {
   const msg = String(err?.message || err || '');
@@ -323,7 +313,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             ${captainPaid ? `<span class="q-phase-pill">${L('建队奖励已发 3×T2', 'Founding reward: 3×T2')}</span>` : ''}
           </div>` : ''}
           <h2 class="q-hero-count">${escapeHtml(teamName)}</h2>
-          ${state.teamError ? `<button type="button" class="q-btn q-btn-white is-blue q-btn-sm" id="q-team-retry">${qIcon('refresh', 15)} ${L('重试同步', 'Retry Sync')}</button>` : ''}
+          ${state.teamError ? `<button type="button" class="q-btn q-btn-white is-blue q-btn-sm" id="q-team-retry">${qIcon('refresh', 15)} ${L('重试', 'Retry')}</button>` : ''}
         </section>
         <section class="q-card q-team-invite-panel" id="q-team-invite-panel">
           <h3>${L('邀请与海报', 'Invitations and posters')}</h3>
@@ -337,7 +327,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <button class="q-btn q-btn-glass q-btn-sm q-grow" id="q-copy-invite" type="button" ${inviteLink ? '' : 'disabled'}>${qIcon('copy', 15)} ${L('复制链接', 'Copy link')}</button>
           </div>
           <button class="q-btn q-btn-red q-btn-sm q-btn-block" id="q-generate-squad-poster" type="button" ${posterReady ? '' : 'disabled'}>${qIcon('share', 15)} ${L('生成招募海报', 'Create Recruitment Poster')}</button>
-          ${activeTeamId && !posterReady ? `<p class="q-team-invite-note">${L('获取服务端 6 位邀请短码后即可生成招募海报。', 'A server-issued 6-character invite code is required to create a poster.')}</p>` : ''}
+          ${activeTeamId && !posterReady ? `<p class="q-team-invite-note">${L('拿到 6 位邀请码后即可生成海报。', 'Create a poster once your 6-character invite code is ready.')}</p>` : ''}
           ${!inviteLink ? `<p class="q-team-invite-note">${L('验证钱包后即可复制专属邀请链接。', 'Verify your wallet to get your invite link.')}</p>` : ''}
         </section>
 
@@ -377,7 +367,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           </div>
           <div class="q-grid2">
             <details class="q-stat q-team-legacy">
-              <summary>${L('历史账目（只读）', 'Historical records (read-only)')}</summary>
+              <summary>${L('以往返佣', 'Past referral rewards')}</summary>
               <b class="q-num">${escapeHtml(promoDisplay)}</b>
             </details>
             <div class="q-stat">
@@ -386,7 +376,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
               <a class="q-small" href="#/rewards">${L('查看记录', 'View records')}</a>
             </div>
           </div>
-          <p class="q-small q-muted">${L('当前购箱、助力与通关奖励均以冲关卡发放，直接进入金库。', 'Current chest, assist, and pass rewards are issued as Quest Cards directly to your Vault.')}</p>
+          <p class="q-small q-muted">${L('购箱、助力和通关奖励发到金库。', 'Find chest, assist, and round reward cards in Vault.')}</p>
         </section>
 
         <section class="q-card" id="q-captain-tg-card">
@@ -524,26 +514,6 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           `}
         </details>
 
-        <section class="q-card" id="q-promo-cap-card">
-          <div class="q-card-h">
-            <h3>${qIcon('shield', 18)} ${L('推广发卡限量', 'Promo card quotas')}</h3>
-          </div>
-          <strong class="q-team-cap-total">${L('按渠道、按卡档限量', 'Capped per channel & tier')}</strong>
-          <p class="q-small q-muted q-team-group-note">${L('各渠道与卡档独立控量，用完即停。', 'Each channel and card tier has its own hard cap.')}</p>
-          <details class="q-details" id="q-promo-buckets-details">
-            <summary>${L(`历史旧 A9 预算口径（${formatNum(PROTOCOL_SPECS.promoCapA9)} A9 · 已切换冲关卡限量）`, `Historical A9 Budget Reference (${formatNum(PROTOCOL_SPECS.promoCapA9)} A9 · Switched to Card Quotas)`)}</summary>
-            <p class="q-small q-muted q-team-group-note">${L('以下为切换前的历史 A9 预算参考，现行推广已全面切换为按渠道、按卡档限量发卡。', 'Historical A9 budget reference prior to switching all promo channels to per-channel, per-tier Quest Card quotas.')}</p>
-            <div class="q-team-cap-chart">
-              ${STATIC_PROMO_BUCKETS.map((b) => {
-                const share = b.capA9 / PROTOCOL_SPECS.promoCapA9 * 100;
-                return `<div>
-                  <div class="q-team-cap-label"><span>${escapeHtml(L(b.zh, b.en))}</span><b class="q-num">${formatNum(b.capA9)} A9</b></div>
-                  <div class="q-team-cap-plot"><span aria-hidden="true"><i style="width:${share}%"></i></span><b class="q-num">${formatNum(share, 1)}%</b></div>
-                </div>`;
-              }).join('')}
-            </div>
-          </details>
-        </section>
       </div>
     `;
 

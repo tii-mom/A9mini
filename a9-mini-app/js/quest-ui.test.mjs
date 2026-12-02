@@ -4,7 +4,7 @@
  * 1. 冲关（stage-view.js）：9 态轮次完整渲染、8/12 冲价中严禁提前显示「已通关」、倒计时 <= 0 不显示 00:00:00、缺值 null 不伪造 0
  * 2. 金库（vault-view.js）：单票据领取/急提严格按单张签名、急提双口径（30%→100% 与 44%→100%，本金 100% 不打折）
  * 3. 宝箱（chest-view.js）：双独立开关（presaleHotWallet.open 与 chestMall.openEnabled）、Live 缺 SKU 绝不回退演示数据
- * 4. 战队（team-view.js）：P2 诚实策略（6 独立额度桶静态硬顶 550,000,000 A9，零假剩余进度条）
+ * 4. 战队（team-view.js）：交付入口、返佣记录与任务状态
  * 5. 全局红线：quest 视图代码与 quest.css 零禁用词、零 Emoji、零静态导入 demo-data.js、零 font-size < 11px
  */
 
@@ -158,13 +158,13 @@ test('quest-ui: chest-view enforces dual independent switches and never falls ba
   assert.ok(!root.innerHTML.includes('0.99<small>GRAM</small>'), 'Live mode must never fall back to demo SKUs');
 });
 
-test('quest-ui: team-view P2 honest strategy renders static 550,000,000 A9 cap rules without fake usage bars, and all quest files obey forbidden-word & CSS guardrails', async () => {
+test('quest-ui: team-view keeps referrals and removes promotional quota history, and all quest files obey forbidden-word & CSS guardrails', async () => {
   setupBrowserStubs('live', false);
   const { renderTeamView } = await import('./quest/team-view.js');
   const root = makeRoot();
   renderTeamView(root, () => {});
-  assert.ok(root.innerHTML.includes('按渠道、按卡档限量'), 'team view must lead with channel/tier quest-card quota rules');
-  assert.ok(root.innerHTML.includes('550,000,000 A9') && root.innerHTML.includes('历史'), 'team view must mark legacy 550,000,000 A9 budget as historical');
+  assert.match(root.innerHTML, /id="team-commission-summary"/);
+  assert.doesNotMatch(root.innerHTML, /q-promo-cap-card|历史旧 A9 预算口径|550,000,000 A9/);
 
   const files = [
     join(JS_DIR, 'quest/quest-ui.js'),
@@ -2141,8 +2141,7 @@ test('ux batch 4 #2: Price chart unifies 6-decimal precision and Team promo 6-bu
 
   const teamRoot = makeRoot();
   renderTeamView(teamRoot, () => {});
-  assert.match(teamRoot.innerHTML, /id="q-promo-buckets-details"/);
-  assert.match(teamRoot.innerHTML, /550,000,000 A9/);
+  assert.doesNotMatch(teamRoot.innerHTML, /q-promo-cap-card|q-promo-buckets-details|历史旧 A9 预算口径|550,000,000 A9/);
   teamRoot.isConnected = false;
 });
 
@@ -2747,10 +2746,10 @@ test('rc1-03: Chest resume-pay blocks ambiguous/reopened/cross-device PENDING_PA
   }
 });
 
-test('rc1-05 & rc1-06: System oracle rules, 12H Push Log title, and 4-Tab User Guide names are aligned with v17.1', () => {
+test('rc1-05 & rc1-06: System safeguards, 12H Push Log title, and 4-Tab User Guide names are aligned with v17.1', () => {
   const sysSrc = readFileSync(join(JS_DIR, 'pages/system.js'), 'utf8');
   assert.doesNotMatch(sysSrc, /Pyth|RedStone|320,000 A9|@A9_TonBot|返回闯关|进入闯关/);
-  assert.match(sysSrc, /多源 1H TWAP/);
+  assert.match(sysSrc, /价格数据不足时暂停判定/);
   assert.match(sysSrc, /按渠道、按卡档限量/);
   assert.doesNotMatch(sysSrc, /550,000,000 A9|PROTOCOL_SPECS\.referralPct/);
 
@@ -3026,7 +3025,7 @@ test('vault history pagination: Round 10 user holding only Round 1 ticket distin
   assert.match(root.innerHTML, /第 1 关/);
   assert.match(root.innerHTML, /id="q-vault-strip-claimable">1,200 A9</);
   assert.match(root.innerHTML, /data-scanned-from="1" data-scanned-to="10" data-has-more="0"/);
-  assert.match(root.innerHTML, /已扫描全部历史轮次（第 1–10 关）/);
+  assert.match(root.innerHTML, /已查全部轮次（第 1–10 关）/);
   assert.doesNotMatch(root.innerHTML, /id="q-load-earlier-tickets"/);
   root.isConnected = false;
 
@@ -3069,7 +3068,7 @@ test('vault history pagination: Round 10 user holding only Round 1 ticket distin
   await loadEarlierEmptyBtn.onclick();
   await new Promise((r) => setTimeout(r, 25));
   assert.match(rootEmpty.innerHTML, /id="q-tickets-empty-checked"/);
-  assert.match(rootEmpty.innerHTML, /已扫描全部历史轮次（第 1–10 关），暂无票据/);
+  assert.match(rootEmpty.innerHTML, /已查全部轮次（第 1–10 关），暂无票据/);
   assert.doesNotMatch(rootEmpty.innerHTML, /id="q-load-earlier-tickets"/);
   rootEmpty.isConnected = false;
 
@@ -3650,8 +3649,8 @@ test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps,
   assert.match(html, /1,000,000 张上限/);
   assert.match(html, /剩余直发 = 直发张数上限 − 原始已发/);
   assert.match(html, /data-qc-ledger-tier="T5"[\s\S]*?0 \/ 80/);
-  assert.match(html, /当前账本摘要 \(liveSnapshotDigest\)/);
-  assert.match(html, /历史快照摘要 \(payloadSha256\)/);
+  assert.match(html, /当前账本摘要（SHA-256）/);
+  assert.match(html, /快照摘要（SHA-256）/);
   assert.match(html, new RegExp(`data-qc-copy-hash="${digestLive}"`));
   assert.match(html, new RegExp(`data-qc-copy-hash="${digestSnap}"`));
   assert.match(html, /80%[\s\S]*?第 11 轮[\s\S]*?48 小时[\s\S]*?2\/3/);

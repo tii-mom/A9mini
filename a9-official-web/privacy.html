@@ -20,31 +20,33 @@
 </head>
 <body>
   <main>
-    <span class="badge">A9 PROTOCOL v17.3 · PRIVACY</span>
+    <span class="badge">A9</span>
     <h1>隐私政策 / Privacy Policy</h1>
-    <p>生效版本：v17.3（适用于 <code>https://app.a9.lat</code>、<code>https://api.a9.lat</code> 与 <code>@A9_TonBot</code>）</p>
+    <p>适用于 A9 官网、小程序和 Telegram 官方入口。</p>
 
-    <h2>1. 我们收集的最少必要信息</h2>
+    <h2>1. 我们使用哪些信息</h2>
     <ul>
-      <li><strong>钱包和公开链上数据</strong>：你通过 TON Connect 2.0 主动连接并经 <code>ton_proof</code> 验证的公开钱包地址、网络和公开链上交易记录，用于钱包会话、订单及奖励归属。我们<strong>绝不</strong>收集或接触你的助记词与私钥。</li>
-      <li><strong>Telegram 数据</strong>：使用 Telegram 入口或可选通知等功能时，可能处理 Telegram 用户 ID、公开用户名及通知设置。钱包是现行账户身份的依据。</li>
-      <li><strong>浏览器数据</strong>：<code>localStorage</code> 中 <code>a9_ui_prefs_v1</code> 保存界面设置及界面偏好，不保存资产余额或会话令牌。<code>sessionStorage</code> 用于同标签页的钱包连接恢复、邀请参数及在途交易状态。</li>
-      <li><strong>必要 Cookie</strong>：<code>__Host-a9_attempt</code> 用于钱包登录挑战，有效期 15 分钟；<code>__Host-a9_session</code> 用于已验证钱包会话，有效期 7 天；<code>__Host-a9_referral</code> 用于邀请归因，有效期 30 天。三者均设置为 Secure、HttpOnly、SameSite=Lax 且不带 Domain。<strong>退出当前会话</strong>只吊销本浏览器的会话令牌；<strong>退出全部会话</strong>（<code>POST /api/auth/logout-all</code>，官网与小程序共用）会立即吊销该钱包在当前网络下的全部有效会话，其他浏览器下次请求即失效，同时清除上述三种 Cookie。管理员在获得授权后也可通过审计留痕的接口吊销指定钱包的全部会话。</li>
+      <li><strong>钱包</strong>：公开钱包地址、网络和链上交易，用于验证钱包归属、确认付款、发放奖励和记录邀请。我们从不收集助记词或私钥。</li>
+      <li><strong>Telegram</strong>：通过 Telegram 使用 A9 或开启通知时，我们可能使用你的 Telegram 用户 ID、公开用户名和通知设置。</li>
+      <li><strong>浏览器</strong>：保存语言、主题等偏好。当前标签页暂存钱包连接、邀请和待确认交易信息。界面偏好不保存资产余额或登录凭证。</li>
+      <li><strong>必要 Cookie</strong>：钱包验证（15 分钟）、登录（7 天）和邀请记录（30 天）。Cookie 只通过安全连接发送，页面脚本无法读取。</li>
     </ul>
 
-    <h2>2. 信息用途与权限控制</h2>
-    <ul>
-      <li>用于核验链上入金/出账状态、管理订单和冲关卡奖励、邀请归因，以及防止重复提交与重放攻击。</li>
-      <li>你可以在小程序「我的 → 系统设置」中关闭轮次结算私聊提醒，也可以断开钱包并退出当前浏览器会话。链上公开记录不会因此删除。</li>
-    </ul>
+    <h2>2. 你的选择</h2>
+    <p>在设置中可关闭 Telegram 结算通知、断开钱包或退出当前浏览器。「退出全部会话」会结束该钱包在当前网络的所有登录，并清除浏览器中的相关 Cookie。经授权的管理员也可以结束指定钱包的登录，操作会留下记录。</p>
 
-    <h2>3. 第三方与链上公开性</h2>
-    <p>TON 区块链上的所有交易记录、余额与合约交互均天然公开。我们不向任何广告商出售你的 Telegram ID 或个人偏好数据。</p>
+    <h2>3. 公开链上记录</h2>
+    <p>公开的 TON 余额和交易不会因退出而删除。我们不向广告商出售 Telegram ID 或个人偏好。</p>
 
     <hr />
 
-    <h2>English Summary</h2>
-    <p>A9 uses your public wallet address verified with <code>ton_proof</code>, network and public on-chain transaction records for wallet sessions, orders and rewards. Telegram identifiers and notification settings may be used for Telegram entry or optional notifications. We never access private keys or recovery phrases. <code>localStorage</code> holds UI preferences; <code>sessionStorage</code> supports wallet connection recovery, referral parameters and pending transaction state for the current tab. Necessary Secure, HttpOnly, SameSite=Lax cookies are <code>__Host-a9_attempt</code> (15 minutes), <code>__Host-a9_session</code> (7 days) and <code>__Host-a9_referral</code> (30 days). You may disable Telegram settlement alerts or disconnect your wallet and log out of the current browser session. Public on-chain records remain public.</p>
+    <section lang="en">
+      <h2>Privacy Policy</h2>
+      <p>This policy covers the A9 website, Mini App, and official Telegram entry. We use your public wallet address, network, and public transactions to verify wallet ownership, confirm payments, deliver rewards, and record referrals. We never collect private keys or recovery phrases. Telegram entry and optional notices may use your Telegram ID, public username, and notification preferences.</p>
+      <p>Your browser saves preferences such as language and theme. The current tab temporarily holds wallet connection, referral, and pending transaction information. Preferences do not store balances or login credentials. Essential cookies support wallet verification (15 minutes), login (7 days), and referrals (30 days). They are sent over secure connections and cannot be read by page scripts.</p>
+      <p>Use Settings to disable Telegram settlement notices, disconnect your wallet, or sign out of this browser. Signing out everywhere ends all sessions for your wallet on the current network and clears the related cookies here. Authorized administrators can also end sessions for a wallet, with a record of the action.</p>
+      <p>Public TON balances and transactions stay public after logout. We do not sell Telegram IDs or preferences to advertisers.</p>
+    </section>
     <p><a href="/">← 返回 A9 / Back to App</a> · <a href="/terms.html">使用条款 / Terms of Use</a></p>
   </main>
 </body>

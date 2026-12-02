@@ -563,7 +563,7 @@ export function renderProofDetail(root, navigate, certId) {
               </div>
             </div>
             <div class="cert-foot">
-              <span class="num-xs text-muted mono">A9 v17.3 · ${isSettled ? L('已结算', 'SETTLED') : L('12H 冲价中', '12H PUSH')}</span>
+              <span class="num-xs text-muted mono">A9 · ${isSettled ? L('已结算', 'SETTLED') : L('12H 冲价中', '12H PUSH')}</span>
               ${renderMiniBarcode()}
             </div>
           </div>

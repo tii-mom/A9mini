@@ -685,7 +685,7 @@ function syncRoundStatusNoticeInPlace(route) {
     actionLabel = L('重试', 'Retry');
   } else if (dataReady && round.confirmedUnopened && !round.stale && round.currentRound == null) {
     mode = 'unopened';
-    copy = L('尚未开轮 · 服务端已确认首轮尚未开启，可先看规则或稍后刷新', 'Not open yet · Server confirmed no round is open yet');
+    copy = L('首轮尚未开启。可先看规则或稍后刷新。', 'The first round has yet to open. Read the rules or refresh later.');
     actionLabel = L('刷新', 'Refresh');
   }
   if (!mode && dataReady && round.roundAvailability === 'unavailable') {
@@ -1039,7 +1039,7 @@ function simulateRadarEvent(type) {
   };
   if (type === 'duplicate') {
     runSync();
-    showToast(L('已重放相同数据（无多余动效）', 'Duplicate payload synced (no anim)'));
+    showToast(L('数据没有变化', 'No updates'));
     return;
   }
   if (type === 'batch') {
@@ -1541,7 +1541,7 @@ async function openChestAssistModal(chestId) {
       </div>
       <div class="num-xs text-sec" style="margin-top:6px;line-height:1.5;">
         ${!hasDetail
-          ? L('宝箱详情待核验（暂未拉取到服务端状态），可点击下方重试读取或先连接 TON 钱包。', 'Chest details pending verification. Tap retry below or connect your TON wallet.')
+          ? L('暂时无法读取宝箱。请重试或连接钱包。', 'Chest details pending verification. Tap retry below or connect your TON wallet.')
           : isBoost
             ? L('六档付费宝箱的固定 A9 直发钱包，保底冲关卡进入金库。冲关卡仅提供入场额度，不含 A9 本金。免费青铜新手箱开出 2 张绑定 T1。', 'Six paid chest tiers deliver fixed A9 to your wallet and guaranteed Quest Cards to Vault. Cards provide entry quota only. A free Bronze Starter Chest grants 2 bound T1 cards.')
             : L(`双向开箱礼：帮好友助力开启【${escapeHtml(label)}】（冲关卡奖励），确认同行后立刻为你发放可秒开的专属青铜新手箱（打开得 2×T1 绑定冲关卡）！`, `Co-op gift: assist [${escapeHtml(label)}] (Quest Card rewards) and instantly unlock your own Starter Bronze Chest (opens to 2×T1 bound Quest Cards)!`)}

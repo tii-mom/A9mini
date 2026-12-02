@@ -1183,13 +1183,13 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             ${isPendingPay && resumeEval.allowed ? `
               <div class="q-notice blue" id="q-order-resume-ready-note" style="margin-top:10px;">
                 ${qIcon('info', 16)}
-                <span>${L('本会话已确认未发送支付，点击下方「刷新后继续支付」将先核验最新订单状态再唤起钱包；若不再购买，等待到期自动失效即可。', 'Confirmed not sent in this session. Tapping Resume will refresh order status before opening wallet; otherwise let it expire automatically.')}</span>
+                <span>${L('这笔订单尚未付款。继续支付前会先刷新订单。不付款会自动到期。', 'This order is unpaid. Resume checks its status before opening your wallet. Unpaid orders expire automatically.')}</span>
               </div>
             ` : ''}
             ${!isPendingPay && desc.group === 'refund' ? `
               <div class="q-notice blue" style="margin-top:10px;">
                 ${qIcon('info', 16)}
-                <span>${L('退款交易记录统一读取服务端回执，可在区块浏览器核验到账。', 'Refund receipt read from server records; verify on block explorer.')}</span>
+                <span>${L('可在区块浏览器查看退款。', 'Check your refund on the block explorer.')}</span>
               </div>
             ` : ''}
             ${supportUrl ? `
@@ -1404,9 +1404,9 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           <span class="q-chip q-chip-red">${L('待同步', 'Pending')}</span>
         </div>
         <div class="q-small q-muted" style="line-height:1.55;margin-bottom:10px;">
-          ${L('宝箱目录暂未同步，请重试。', 'Chest catalog not synced yet. Tap retry to refresh.')}
+          ${L('宝箱暂时无法加载，请重试。', 'Could not load chests. Try again.')}
         </div>
-        <button class="q-btn q-btn-ghost q-btn-sm" id="q-chest-retry" type="button">${qIcon('refresh', 15)} ${L('重试同步', 'Retry Sync')}</button>
+        <button class="q-btn q-btn-ghost q-btn-sm" id="q-chest-retry" type="button">${qIcon('refresh', 15)} ${L('重试', 'Retry')}</button>
       </section>
     ` : (() => {
       const isFixedCatalog = !hasVariableA9Sku;
@@ -1495,7 +1495,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
       </div>
     ` : ordersStatus === 'empty' ? `
       <div class="q-row" style="justify-content:space-between;gap:8px;align-items:center;">
-        <div class="q-small q-muted" id="q-chest-orders-empty">${L('暂无订单（当前钱包已确认 0 笔）。', 'No orders yet (verified 0 orders for this wallet).')}${syncClock ? ` · ${L(`更新于 ${syncClock}`, `Updated ${syncClock}`)}` : ''}</div>
+        <div class="q-small q-muted" id="q-chest-orders-empty">${L('当前钱包暂无订单。', 'This wallet has no orders.')}${syncClock ? ` · ${L(`更新于 ${syncClock}`, `Updated ${syncClock}`)}` : ''}</div>
         ${isLive ? `<button class="q-btn q-btn-ghost q-btn-sm" id="q-chest-orders-refresh" type="button" ${state.ordersRefreshing ? 'disabled' : ''}>${qIcon('refresh', 14)} ${state.ordersRefreshing ? L('刷新中…', 'Refreshing…') : L('刷新', 'Refresh')}</button>` : ''}
       </div>
     ` : `
@@ -1547,7 +1547,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           </div>
           <h2>${L('宝箱', 'Chests')}</h2>
           <p>${!hasCatalog
-            ? L('宝箱商品配置待同步。', 'Chest catalog awaiting sync.')
+            ? L('正在读取宝箱。', 'Loading chests.')
             : hasVariableA9Sku
               ? L('保底 + 纯区间随机加赠，合并一笔直发钱包（另付 0.06 GRAM 配送费）', 'Guaranteed base + random bonus delivered straight to wallet (+0.06 GRAM delivery)')
               : L('固定 A9 额度直发钱包 + 保底赠可交易冲关卡（另付 0.06 GRAM 配送费）', 'Fixed A9 delivered straight to wallet + guaranteed tradable Quest Cards (+0.06 GRAM delivery)')}</p>
