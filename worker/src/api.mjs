@@ -788,13 +788,24 @@ export function createApiRouter({
           ];
         } else if (command === 'status') {
           const ps = stateStore?.getProtocolState?.() || null;
-          const curId = Number(ps?.currentRoundId || 0);
-          const item = curId > 0 ? stateStore?.getRound?.(curId) : null;
+          const rawCurId = ps?.currentRoundId;
+          // 严格校验链上轮号：仅接受 [0, 0xffffffff] 范围内的整数或纯十进制数字字符串，缺失与非法值统一归为待核验
+          let curId = null;
+          if (typeof rawCurId === 'number') {
+            if (Number.isSafeInteger(rawCurId) && rawCurId >= 0 && rawCurId <= 0xffffffff) curId = rawCurId;
+          } else if (typeof rawCurId === 'string') {
+            const trimmed = rawCurId.trim();
+            if (/^\d+$/.test(trimmed)) {
+              const parsed = Number(trimmed);
+              if (Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 0xffffffff) curId = parsed;
+            }
+          }
+          const item = curId !== null && curId > 0 ? stateStore?.getRound?.(curId) : null;
           const detail = item ? mapV15RoundDetail(curId, item.round, item.candles, nowSec, stateStore.getTiming()) : null;
-          if (!ps?.dataAvailable) {
+          if (!ps?.dataAvailable || curId === null) {
             replyText = tBot(
-              '当前链上轮次数据待核验（暂未连接到链上节点，绝不展示模拟数值）。请稍后再试或进入冲关页核验。',
-              'On-chain round data is pending verification (chain RPC unavailable; never shows mock values). Retry later or open the Quest status page.'
+              '当前链上轮次数据待核验（暂未连接到链上节点或轮次编号异常，绝不展示模拟数值）。请稍后再试或进入冲关页核验。',
+              'On-chain round data is pending verification (chain RPC unavailable or invalid round ID; never shows mock values). Retry later or open the Quest status page.'
             );
             buttonText = tBot('查看轮次状态', 'View Round Status');
             buttonUrl = `https://t.me/${botHandle}?startapp=round`;

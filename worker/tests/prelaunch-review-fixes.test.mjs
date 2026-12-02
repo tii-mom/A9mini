@@ -127,9 +127,9 @@ test('GET /api/rounds fails closed with 503 when chain is unavailable, and Bot /
   assert.equal(rUnopened.status, 200);
   assert.deepEqual(rUnopened.body.data, []);
 
-  // Bot /status distinguishes unavailable vs unopened
+  // Bot /status distinguishes unavailable, missing/invalid roundId, unopened (0), and open-without-detail (>0)
   const sent = [];
-  const callStatus = async (ps, updateId) => {
+  const callStatus = async (ps, updateId, lang = 'zh-hans') => {
     const router = createApiRouter({
       env: { A9_NETWORK: 'testnet', A9_TG_BOT_HANDLE: 'A9_TestnetBot', A9_TG_WEBHOOK_SECRET: 'sec_test_1234567890' },
       stateStore: {
@@ -139,7 +139,7 @@ test('GET /api/rounds fails closed with 503 when chain is unavailable, and Bot /
         getRound: () => null,
       },
       broadcaster: {
-        sendBotReply: async ({ text }) => { sent.push(text); return { sent: true }; },
+        sendBotReply: async (payload) => { sent.push(payload); return { sent: true }; },
       },
     });
     const out = await router({
@@ -147,7 +147,7 @@ test('GET /api/rounds fails closed with 503 when chain is unavailable, and Bot /
       pathname: '/api/telegram/webhook',
       query: {},
       headers: { 'x-telegram-bot-api-secret-token': 'sec_test_1234567890' },
-      body: { update_id: updateId, message: { chat: { id: 1 }, from: { id: 1, language_code: 'zh-hans' }, text: '/status' } },
+      body: { update_id: updateId, message: { chat: { id: 1 }, from: { id: 1, language_code: lang }, text: '/status' } },
       nowSec: 1_800_000_000,
     });
     assert.equal(out.status, 200);
@@ -155,11 +155,43 @@ test('GET /api/rounds fails closed with 503 when chain is unavailable, and Bot /
   await callStatus({ dataAvailable: false, currentRoundId: null }, 1001);
   await callStatus({ dataAvailable: true, currentRoundId: 0 }, 1002);
   await callStatus({ dataAvailable: true, currentRoundId: 8 }, 1003);
-  assert.match(sent[0], /待核验/);
-  assert.doesNotMatch(sent[0], /首轮尚未开启/);
-  assert.match(sent[1], /首轮尚未开启/);
-  assert.match(sent[2], /第 8 关详情待核验/);
-  assert.doesNotMatch(sent[2], /首轮尚未开启/);
+  assert.match(sent[0].text, /待核验/);
+  assert.doesNotMatch(sent[0].text, /首轮尚未开启/);
+  assert.equal(sent[0].buttonUrl, 'https://t.me/A9_TestnetBot?startapp=round');
+  assert.match(sent[1].text, /首轮尚未开启/);
+  assert.equal(sent[1].buttonUrl, 'https://t.me/A9_TestnetBot?startapp=round');
+  assert.match(sent[2].text, /第 8 关详情待核验/);
+  assert.doesNotMatch(sent[2].text, /首轮尚未开启/);
+  assert.equal(sent[2].buttonUrl, 'https://t.me/A9_TestnetBot?startapp=round_8');
+
+  // Missing or invalid round IDs while dataAvailable=true must fail closed to pending verification
+  const invalidRoundIds = [null, undefined, '', '  ', -1, '-1', 1.5, '1.5', Number.NaN, Number.POSITIVE_INFINITY, 'abc', true, false, 0x100000000];
+  let uid = 1100;
+  for (const badId of invalidRoundIds) {
+    const beforeLen = sent.length;
+    await callStatus({ dataAvailable: true, currentRoundId: badId }, uid++);
+    const reply = sent[beforeLen];
+    assert.match(reply.text, /待核验/, `invalid currentRoundId=${String(badId)} should report pending`);
+    assert.doesNotMatch(reply.text, /首轮尚未开启/, `invalid currentRoundId=${String(badId)} must not report unopened`);
+    assert.doesNotMatch(reply.text, /第 .+ 关详情待核验/, `invalid currentRoundId=${String(badId)} must not interpolate stage id`);
+    assert.equal(reply.buttonUrl, 'https://t.me/A9_TestnetBot?startapp=round');
+  }
+  // English invalid roundId check
+  const enIdx = sent.length;
+  await callStatus({ dataAvailable: true, currentRoundId: -3 }, uid++, 'en');
+  assert.match(sent[enIdx].text, /pending verification/i);
+  assert.doesNotMatch(sent[enIdx].text, /first round has not opened/i);
+  assert.doesNotMatch(sent[enIdx].text, /Stage #-3/i);
+  assert.equal(sent[enIdx].buttonUrl, 'https://t.me/A9_TestnetBot?startapp=round');
+
+  // Valid numeric strings '0' and '8' still work cleanly
+  const str0Idx = sent.length;
+  await callStatus({ dataAvailable: true, currentRoundId: '0' }, uid++);
+  assert.match(sent[str0Idx].text, /首轮尚未开启/);
+  const str8Idx = sent.length;
+  await callStatus({ dataAvailable: true, currentRoundId: '8' }, uid++);
+  assert.match(sent[str8Idx].text, /第 8 关详情待核验/);
+  assert.equal(sent[str8Idx].buttonUrl, 'https://t.me/A9_TestnetBot?startapp=round_8');
 });
 
 test('cf-worker /api/health returns 503 when d1_migrations, 0026, 0031, or 0032 migration is missing and 200 when complete', async () => {
