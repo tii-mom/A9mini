@@ -2102,16 +2102,27 @@ export class D1QuestCardEngine {
     const ask = parsePositiveBigInt(askA9Raw, 'askA9Raw');
     if (ask < MIN_LISTING_PRICE_RAW) throw new QuestCardError('PRICE_TOO_LOW', '挂单价格不得低于 1 A9', 400);
     const split = computeMarketSplit(ask, row.fee_bps);
-    const upd = await this.db
-      .prepare(
-        `UPDATE quest_card_listings
-         SET ask_a9_raw = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?, updated_at = ?
-         WHERE listing_id = ? AND seller_user_id = ? AND status = 'OPEN'`,
-      )
-      .bind(ask.toString(), split.sellerNetA9Raw, split.teamFeeA9Raw, nowSec, row.listing_id, uid)
-      .run();
-    if (!upd?.meta?.changes) throw new QuestCardError('LISTING_LOCKED', '挂单已被锁定或成交，无法改价', 409);
-    await this._eventStmt('REPRICE', row.card_id, uid, { listingId: row.listing_id, askA9Raw: ask.toString(), feeBps: split.feeBps }, nowSec).run();
+    // 将改价更新与 REPRICE 事件写入放入同一 D1 原子批次，防止并发锁单或事件失败导致价格与流水不一致
+    try {
+      await this.db.batch([
+        this.db
+          .prepare(
+            `UPDATE quest_card_listings
+             SET ask_a9_raw = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?, updated_at = ?
+             WHERE listing_id = ? AND seller_user_id = ? AND status = 'OPEN'`,
+          )
+          .bind(ask.toString(), split.sellerNetA9Raw, split.teamFeeA9Raw, nowSec, row.listing_id, uid),
+        this.db
+          .prepare(
+            `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+             VALUES (?, ?, CASE WHEN (SELECT changes()) > 0 THEN 'REPRICE' ELSE NULL END, ?, ?, ?)`,
+          )
+          .bind(`qce_${randomHex(6)}`, row.card_id, uid, JSON.stringify({ listingId: row.listing_id, askA9Raw: ask.toString(), feeBps: split.feeBps }), nowSec),
+      ]);
+    } catch (e) {
+      if (isNotNullAbortError(e)) throw new QuestCardError('LISTING_LOCKED', '挂单已被锁定或成交，无法改价', 409);
+      throw e;
+    }
     const updated = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(row.listing_id).first();
     return mapListingRow(updated);
   }

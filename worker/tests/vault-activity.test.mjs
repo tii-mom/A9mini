@@ -27,6 +27,8 @@ async function fixture() {
     VALUES('listing1','card1',?,?,?,'T1','100000000000','1000000000','OPEN',108,108)`, wallet, wallet, wallet);
   await insert(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
     VALUES('event1',NULL,'REPRICE',?,'{"askA9Raw":"2000000000"}',109)`, wallet);
+  await insert(`INSERT INTO quest_cards(card_id,owner_user_id,owner_wallet_key,tier,face_value_raw,status,tradable,fusable,source_kind,created_at,updated_at)
+    VALUES('output1',?,?,'T2','1000000000000','OWNED',1,1,'FUSE',110,110)`, wallet, wallet);
   await insert(`INSERT INTO quest_card_paid_intents(intent_id,user_id,wallet_key,wallet_address,kind,tier,memo,amount_raw,recipient,created_at,expires_at,card_ids_json,output_card_id)
     VALUES('paid1',?,?,?,'FUSE','T1','payment','5000000000',?,110,120,'[]','output1')`, wallet, wallet, wallet, wallet);
   // 同一次合成在 quest_card_events 中也有 FUSE 事件，查询时不得重复展示两行
@@ -52,8 +54,20 @@ test('activity lists only wallet-owned persisted records with stable paging and 
   assert.deepEqual(rows.map(row => row.type), ['card_payment', 'REPRICE', 'market', 'stake', 'assist', 'open', 'purchase', 'purchase']);
   assert.equal(rows.find(row => row.id === 'order:order1').detail.paidNano, '1050000000');
   assert.equal(rows.find(row => row.id === 'payment:paid1').detail.txHash, hash);
+  assert.equal(rows.find(row => row.id === 'payment:paid1').detail.outputTier, 'T2');
   assert.equal(rows.some(row => row.id === 'event:other'), false);
   assert.equal(db.dump(), before);
+  // 防止回归为超过 Cloudflare D1 compound SELECT 限制的 UNION ALL 查询
+  const executedSql = [];
+  const spyDb = {
+    prepare(sql) {
+      executedSql.push(sql);
+      return db.prepare(sql);
+    },
+  };
+  await readVaultActivity(spyDb, { accountId: wallet, walletKey: wallet, category: 'all', limit: 20 });
+  assert.ok(executedSql.length >= 7);
+  assert.equal(executedSql.some((s) => /\bUNION\b/i.test(s)), false, 'must not use compound UNION queries on D1');
   const filtered = await readVaultActivity(db, { ...args, category: 'round' });
   assert.deepEqual(filtered.items.map(row => row.type), ['stake']);
   await assert.rejects(readVaultActivity(db, { ...args, cursor: 'bad' }), TypeError);

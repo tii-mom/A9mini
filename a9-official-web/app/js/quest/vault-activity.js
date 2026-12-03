@@ -68,8 +68,12 @@ function describe(item) {
   } else if (item.type === 'card_payment') {
     title = d.kind === 'FUSE' ? L('合成订单', 'Fusion order') : L('官方购卡订单', 'Official card order');
     status = statusText(d.status);
-    detail.push(d.tier || '', formatRoundA9(d.amountRaw));
-    if (d.kind === 'FUSE') detail.push(L(`${d.requiredCount} 张材料`, `${d.requiredCount} cards`));
+    if (d.kind === 'FUSE') {
+      const tierText = d.outputTier ? `${d.tier || '—'} → ${d.outputTier}` : (d.tier || '');
+      detail.push(tierText, formatRoundA9(d.amountRaw), L(`${d.requiredCount} 张材料`, `${d.requiredCount} cards`));
+    } else {
+      detail.push(d.outputTier || d.tier || '', formatRoundA9(d.amountRaw));
+    }
     links = transactionLink(d.txHash, L('链上交易', 'Transaction'));
   } else {
     let event = {};

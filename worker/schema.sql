@@ -1228,3 +1228,13 @@ CREATE TRIGGER IF NOT EXISTS trg_qc_transparency_cards_del AFTER DELETE ON quest
 CREATE TRIGGER IF NOT EXISTS trg_qc_transparency_caps_upd AFTER UPDATE ON quest_card_batch_caps BEGIN UPDATE quest_card_transparency_state SET ledger_seq = ledger_seq + 1 WHERE batch_id = 'batch_1'; END;
 CREATE TRIGGER IF NOT EXISTS trg_qc_transparency_anchors_ins AFTER INSERT ON quest_card_supply_anchors BEGIN UPDATE quest_card_transparency_state SET ledger_seq = ledger_seq + 1 WHERE batch_id = 'batch_1'; END;
 CREATE TRIGGER IF NOT EXISTS trg_qc_transparency_anchors_upd AFTER UPDATE ON quest_card_supply_anchors BEGIN UPDATE quest_card_transparency_state SET ledger_seq = ledger_seq + 1 WHERE batch_id = 'batch_1'; END;
+
+-- 0037: 金库交互记录中心热点查询索引
+CREATE INDEX IF NOT EXISTS idx_chest_assists_helper_time
+  ON chest_assists(helper_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_quest_card_used_tx_ref_purpose
+  ON quest_card_used_tx_hashes(ref_id, purpose, created_at);
+CREATE INDEX IF NOT EXISTS idx_quest_card_paid_intents_output_kind
+  ON quest_card_paid_intents(output_card_id, kind);
+CREATE INDEX IF NOT EXISTS idx_quest_card_events_actor_type_time
+  ON quest_card_events(actor_user_id, event_type, created_at DESC);
