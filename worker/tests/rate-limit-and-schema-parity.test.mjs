@@ -78,6 +78,29 @@ await test('disabled limiter bypasses everything', () => {
   assert.equal(checkEdgeRateLimit('POST', PATHNAME, '1.2.3.4', 1, { A9_RATE_LIMIT_DISABLED: '1' }).allowed, true);
 });
 
+await test('cancel order and vault activity routes enforce dedicated per-minute quotas', () => {
+  resetEdgeRateLimitBuckets();
+  const env = {};
+  const cancelPath = '/api/presale/orders/9dba9d5dd60dcdda9ee0b33db7c763fc/cancel';
+  for (let i = 0; i < 20; i += 1) {
+    assert.equal(checkEdgeRateLimit('POST', cancelPath, '203.0.113.10', 8000, env).allowed, true);
+  }
+  const blockedCancel = checkEdgeRateLimit('POST', cancelPath, '203.0.113.10', 8000, env);
+  assert.equal(blockedCancel.allowed, false);
+  assert.equal(blockedCancel.reason, 'LIMIT_REACHED');
+
+  for (let i = 0; i < 10; i += 1) {
+    assert.equal(checkEdgeRateLimit('GET', '/api/cards/chain-activity', '203.0.113.11', 8000, env).allowed, true);
+  }
+  assert.equal(checkEdgeRateLimit('GET', '/api/cards/chain-activity', '203.0.113.11', 8000, env).allowed, false);
+
+  for (let i = 0; i < 30; i += 1) {
+    assert.equal(checkEdgeRateLimit('GET', '/api/cards/activity', '203.0.113.12', 8000, env).allowed, true);
+  }
+  assert.equal(checkEdgeRateLimit('GET', '/api/cards/activity', '203.0.113.12', 8000, env).allowed, false);
+  resetEdgeRateLimitBuckets();
+});
+
 async function callWorker(env, request) {
   return cfWorker.fetch(request, env, null);
 }

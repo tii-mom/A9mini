@@ -266,6 +266,26 @@ for (const backend of ['memory', 'd1']) {
     assert.equal(repriced.askA9Raw, String(250n * A9_RAW));
     assert.equal(repriced.sellerNetA9Raw, String(240n * A9_RAW));
     assert.equal(repriced.teamFeeA9Raw, String(10n * A9_RAW));
+    // D1 原子批次故障注入：若 REPRICE 事件写入失败，必须整批回滚并保持原挂单价格不变
+    if (backend === 'd1') {
+      await engine.db.prepare(
+        `CREATE TRIGGER trg_test_fail_reprice BEFORE INSERT ON quest_card_events
+         WHEN NEW.event_type = 'REPRICE'
+         BEGIN SELECT RAISE(ABORT, 'injected_reprice_event_fail'); END`,
+      ).run();
+      try {
+        await assert.rejects(
+          () => engine.updateListingPrice({ userId: '5001', listingId: listing.listingId, askA9Raw: String(400n * A9_RAW) }, 7002),
+          /injected_reprice_event_fail/,
+        );
+        const afterFail = await engine.db.prepare('SELECT ask_a9_raw FROM quest_card_listings WHERE listing_id = ?').bind(listing.listingId).first();
+        assert.equal(afterFail.ask_a9_raw, String(250n * A9_RAW), 'failed REPRICE event must roll back ask_a9_raw');
+        const evCnt = await engine.db.prepare("SELECT COUNT(*) AS cnt FROM quest_card_events WHERE card_id = ? AND event_type = 'REPRICE'").bind(card.cardId).first();
+        assert.equal(Number(evCnt.cnt), 1, 'failed REPRICE must not append a second event');
+      } finally {
+        await engine.db.prepare('DROP TRIGGER IF EXISTS trg_test_fail_reprice').run();
+      }
+    }
     await assert.rejects(
       () => engine.updateListingPrice({ userId: '9999', listingId: listing.listingId, askA9Raw: String(1n * A9_RAW) }, 7003),
       { code: 'FORBIDDEN' },
