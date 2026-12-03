@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS auth_ton_proof_payloads (
   used_at INTEGER,
   created_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_auth_ton_proof_expiry ON auth_ton_proof_payloads(expires_at);
 
 CREATE TABLE IF NOT EXISTS wallet_bindings (
   tg_user_id TEXT PRIMARY KEY,
@@ -1006,6 +1007,7 @@ CREATE TABLE IF NOT EXISTS auth_wallet_sessions (
   revoked_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_auth_wallet_session_expiry ON auth_wallet_sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_wallet_session_revoked ON auth_wallet_sessions(revoked_at) WHERE revoked_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS referral_short_codes (
   code TEXT PRIMARY KEY NOT NULL CHECK(length(code) = 6),
@@ -1058,6 +1060,7 @@ CREATE TABLE IF NOT EXISTS telegram_webhook_updates (
   update_id INTEGER PRIMARY KEY NOT NULL,
   received_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_tg_webhook_updates_received ON telegram_webhook_updates(received_at);
 
 CREATE TABLE IF NOT EXISTS api_idempotency_keys (
   scope TEXT NOT NULL,

@@ -457,8 +457,16 @@ export function validateCandidateEnv(env = {}) {
 export const validateDeployEnv = validateCandidateEnv;
 
 // Per-isolate lightweight sliding-window rate limiter for D1 write endpoints & OG image misses.
+// 双层抗饱和设计：
+// 1) 精确 IP 桶受全局上限（8,000）与单路由配额（2,000）双重保护，严禁淘汰活跃高频/已封禁桶（防键轮换洗白）；
+// 2) 当单路由或全局精确桶满且无法回收低频桶时，新客户端优雅落入该路由专属 64 槽稳定哈希分片兜底桶，
+//    不误杀正常新客户端，同时保持有界内存与总配额上限。
 const RATE_LIMIT_BUCKETS = new Map();
+const RATE_LIMIT_ROUTE_COUNTS = new Map();
+const RATE_LIMIT_OVERFLOW_BUCKETS = new Map();
 const RATE_LIMIT_MAX_BUCKETS = 8000;
+const RATE_LIMIT_MAX_PER_ROUTE = 2000;
+const RATE_LIMIT_OVERFLOW_SHARDS = 64;
 const RATE_LIMIT_RULES = Object.freeze([
   { method: 'POST', prefix: '/api/auth/ton-proof/payload', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/auth/ton-proof/verify', limit: 20, windowSec: 60 },
@@ -500,52 +508,109 @@ function extractClientIp(request) {
   return 'unknown';
 }
 
+function fnv1aShard(input, shards) {
+  let h = 2166136261;
+  const str = String(input || '');
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % shards;
+}
+
+function deleteExactBucket(key, routeKey) {
+  if (!RATE_LIMIT_BUCKETS.delete(key)) return false;
+  const prev = RATE_LIMIT_ROUTE_COUNTS.get(routeKey) || 0;
+  if (prev <= 1) RATE_LIMIT_ROUTE_COUNTS.delete(routeKey);
+  else RATE_LIMIT_ROUTE_COUNTS.set(routeKey, prev - 1);
+  return true;
+}
+
+function pruneExactBuckets(nowSec, targetRouteKey) {
+  // 1) 先清理全部已过期精确桶与过期分片桶
+  for (const [k, rec] of RATE_LIMIT_BUCKETS) {
+    if (rec.resetAt <= nowSec) deleteExactBucket(k, rec.routeKey);
+  }
+  for (const [k, rec] of RATE_LIMIT_OVERFLOW_BUCKETS) {
+    if (rec.resetAt <= nowSec) RATE_LIMIT_OVERFLOW_BUCKETS.delete(k);
+  }
+  const routeFull = () => (RATE_LIMIT_ROUTE_COUNTS.get(targetRouteKey) || 0) >= RATE_LIMIT_MAX_PER_ROUTE;
+  const globalFull = () => RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS;
+  if (!routeFull() && !globalFull()) return;
+
+  // 2) 若仍触顶，仅淘汰一次性低频桶（count <= 1），绝不淘汰活跃/已封禁桶（防止攻击者借轮换 IP 洗白额度）
+  let evicted = 0;
+  for (const [k, rec] of RATE_LIMIT_BUCKETS) {
+    if (rec.count > 1) continue;
+    if (routeFull() && !globalFull() && rec.routeKey !== targetRouteKey) continue;
+    deleteExactBucket(k, rec.routeKey);
+    evicted += 1;
+    if (!routeFull() && !globalFull() && evicted >= 64) break;
+  }
+}
+
 export function checkEdgeRateLimit(method, pathname, clientIp, nowSec, env = {}) {
   if (env.A9_RATE_LIMIT_DISABLED === '1') return { allowed: true };
   const rule = RATE_LIMIT_RULES.find((r) => r.method === method && (r.prefix.endsWith('/') ? pathname.startsWith(r.prefix) : pathname === r.prefix));
   if (!rule) return { allowed: true };
-  const key = `${rule.method}:${rule.prefix}:${clientIp}`;
+  const routeKey = `${rule.method}:${rule.prefix}`;
+  const key = `${routeKey}:${clientIp}`;
   const known = RATE_LIMIT_BUCKETS.get(key);
-  if (!known && RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS) {
-    // 1) 先清理全部已过期桶；
-    for (const [k, rec] of RATE_LIMIT_BUCKETS) {
-      if (rec.resetAt <= nowSec) RATE_LIMIT_BUCKETS.delete(k);
+
+  if (!known) {
+    const routeCount = RATE_LIMIT_ROUTE_COUNTS.get(routeKey) || 0;
+    if (routeCount >= RATE_LIMIT_MAX_PER_ROUTE || RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS) {
+      pruneExactBuckets(nowSec, routeKey);
     }
-    // 2) 若仍触顶（如大量一次性新 IP 轮换），仅淘汰最老的 count <= 1 低频桶，严禁清除高频/已封禁桶。
-    if (RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS) {
-      let evicted = 0;
-      for (const [k, rec] of RATE_LIMIT_BUCKETS) {
-        if (rec.count <= 1) {
-          RATE_LIMIT_BUCKETS.delete(k);
-          evicted += 1;
-          if (RATE_LIMIT_BUCKETS.size < RATE_LIMIT_MAX_BUCKETS && evicted >= 64) break;
-        }
+    const stillRouteFull = (RATE_LIMIT_ROUTE_COUNTS.get(routeKey) || 0) >= RATE_LIMIT_MAX_PER_ROUTE;
+    const stillGlobalFull = RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS;
+    if (stillRouteFull || stillGlobalFull) {
+      // 优雅降级到该路由专属 64 槽哈希分片兜底桶：新客户端不被全站拒服，已有高频/封禁精确桶亦绝不被挤出
+      const shard = fnv1aShard(clientIp, RATE_LIMIT_OVERFLOW_SHARDS);
+      const shardKey = `__overflow__:${routeKey}:${shard}`;
+      const curShard = RATE_LIMIT_OVERFLOW_BUCKETS.get(shardKey);
+      if (!curShard || curShard.resetAt <= nowSec) {
+        RATE_LIMIT_OVERFLOW_BUCKETS.set(shardKey, { count: 1, resetAt: nowSec + rule.windowSec });
+        return { allowed: true, overflowShard: true };
       }
+      if (curShard.count >= rule.limit) {
+        return { allowed: false, retryAfter: Math.max(1, curShard.resetAt - nowSec), reason: 'LIMIT_REACHED', overflowShard: true };
+      }
+      curShard.count += 1;
+      return { allowed: true, overflowShard: true };
     }
-    if (RATE_LIMIT_BUCKETS.size >= RATE_LIMIT_MAX_BUCKETS) {
-      return { allowed: false, retryAfter: Math.max(1, Math.min(rule.windowSec, 60)), reason: 'BUCKET_CAPACITY' };
-    }
-  }
-  const cur = RATE_LIMIT_BUCKETS.get(key);
-  if (!cur || cur.resetAt <= nowSec) {
-    RATE_LIMIT_BUCKETS.set(key, { count: 1, resetAt: nowSec + rule.windowSec });
+    RATE_LIMIT_BUCKETS.set(key, { count: 1, resetAt: nowSec + rule.windowSec, routeKey });
+    RATE_LIMIT_ROUTE_COUNTS.set(routeKey, (RATE_LIMIT_ROUTE_COUNTS.get(routeKey) || 0) + 1);
     return { allowed: true };
   }
-  if (cur.count >= rule.limit) {
-    return { allowed: false, retryAfter: Math.max(1, cur.resetAt - nowSec), reason: 'LIMIT_REACHED' };
+
+  if (known.resetAt <= nowSec) {
+    known.count = 1;
+    known.resetAt = nowSec + rule.windowSec;
+    return { allowed: true };
   }
-  cur.count += 1;
+  if (known.count >= rule.limit) {
+    return { allowed: false, retryAfter: Math.max(1, known.resetAt - nowSec), reason: 'LIMIT_REACHED' };
+  }
+  known.count += 1;
   return { allowed: true };
 }
 
 /** 测试与运维自检用：清空进程内限流桶（isolate 局部状态）。 */
 export function resetEdgeRateLimitBuckets() {
   RATE_LIMIT_BUCKETS.clear();
+  RATE_LIMIT_ROUTE_COUNTS.clear();
+  RATE_LIMIT_OVERFLOW_BUCKETS.clear();
 }
 
-/** 当前 isolate 内活跃桶数量，用于验证容量上限行为。 */
+/** 当前 isolate 内活跃精确桶数量，用于验证容量上限行为。 */
 export function edgeRateLimitBucketCount() {
   return RATE_LIMIT_BUCKETS.size;
+}
+
+/** 当前 isolate 内溢出哈希分片桶数量，用于验证有界内存保护。 */
+export function edgeRateLimitOverflowCount() {
+  return RATE_LIMIT_OVERFLOW_BUCKETS.size;
 }
 
 export default {
@@ -993,10 +1058,20 @@ export default {
       }
       return resp;
     }
-    const isPublicReadRoute = request.method === 'GET' && out.status === 200 && query.fresh !== '1' && (
+    // 公开只读共享缓存白名单：仅限无用户身份的公开成功 GET 响应，且请求未携带任何私人凭证、响应不写 Cookie。
+    const hasPrivateAuthHeader = Boolean(
+      request.headers.get('cookie') ||
+      request.headers.get('authorization') ||
+      request.headers.get('x-a9-session') ||
+      request.headers.get('x-telegram-init-data') ||
+      request.headers.get('x-a9-admin-token'),
+    );
+    const hasSetCookies = Array.isArray(out.cookies) && out.cookies.length > 0;
+    const isPublicReadRoute = request.method === 'GET' && out.status === 200 && query.fresh !== '1' && !hasPrivateAuthHeader && !hasSetCookies && (
       url.pathname === '/api/config' ||
       url.pathname === '/api/rounds' ||
       /^\/api\/rounds\/\d+$/.test(url.pathname) ||
+      url.pathname === '/api/market/trades' ||
       url.pathname === '/api/chests/crit-feed' ||
       url.pathname === '/api/v17/airdrop/draws'
     );
@@ -1012,15 +1087,18 @@ export default {
   async scheduled(_controller, env = {}) {
     if (env.DB) {
       const now = Math.floor(Date.now() / 1000);
-      for (const [sql, cutoff] of [
-        ['DELETE FROM auth_wallet_proof_payloads WHERE expires_at <= ?', now],
-        ['DELETE FROM auth_wallet_sessions WHERE expires_at <= ? OR revoked_at IS NOT NULL', now],
-        ['DELETE FROM auth_ton_proof_payloads WHERE expires_at < ?', now - 86400],
-        ['DELETE FROM api_idempotency_keys WHERE expires_at < ?', now - 86400],
-        ['DELETE FROM telegram_webhook_updates WHERE received_at < ?', now - 7 * 86400],
+      // 每分钟有界分批（LIMIT 500）按索引清理，彻底消除 OR 全表扫描与百万行删表锁竞争。
+      const CLEANUP_BATCH_LIMIT = 500;
+      for (const [sql, binds] of [
+        ['DELETE FROM auth_wallet_proof_payloads WHERE rowid IN (SELECT rowid FROM auth_wallet_proof_payloads WHERE expires_at <= ? LIMIT ?)', [now, CLEANUP_BATCH_LIMIT]],
+        ['DELETE FROM auth_wallet_sessions WHERE rowid IN (SELECT rowid FROM auth_wallet_sessions WHERE expires_at <= ? LIMIT ?)', [now, CLEANUP_BATCH_LIMIT]],
+        ['DELETE FROM auth_wallet_sessions WHERE rowid IN (SELECT rowid FROM auth_wallet_sessions WHERE revoked_at IS NOT NULL LIMIT ?)', [CLEANUP_BATCH_LIMIT]],
+        ['DELETE FROM auth_ton_proof_payloads WHERE rowid IN (SELECT rowid FROM auth_ton_proof_payloads WHERE expires_at < ? LIMIT ?)', [now - 86400, CLEANUP_BATCH_LIMIT]],
+        ['DELETE FROM api_idempotency_keys WHERE rowid IN (SELECT rowid FROM api_idempotency_keys WHERE expires_at < ? LIMIT ?)', [now - 86400, CLEANUP_BATCH_LIMIT]],
+        ['DELETE FROM telegram_webhook_updates WHERE rowid IN (SELECT rowid FROM telegram_webhook_updates WHERE received_at < ? LIMIT ?)', [now - 7 * 86400, CLEANUP_BATCH_LIMIT]],
       ]) {
         try {
-          await env.DB.prepare(sql).bind(cutoff).run();
+          await env.DB.prepare(sql).bind(...binds).run();
         } catch (cleanupErr) {
           if (!/no such table/i.test(String(cleanupErr?.message || cleanupErr))) {
             console.error('[a9-worker] scheduled cleanup failed:', cleanupErr?.message || cleanupErr);

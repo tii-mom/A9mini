@@ -4,7 +4,12 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import cfWorker, { checkEdgeRateLimit, resetEdgeRateLimitBuckets, edgeRateLimitBucketCount } from '../src/cf-worker.mjs';
+import cfWorker, {
+  checkEdgeRateLimit,
+  resetEdgeRateLimitBuckets,
+  edgeRateLimitBucketCount,
+  edgeRateLimitOverflowCount,
+} from '../src/cf-worker.mjs';
 import { createSqliteD1, FRESH_SCHEMA, MIGRATIONS } from './helpers/test-env.mjs';
 
 let passed = 0;
@@ -39,23 +44,32 @@ await test('rate limiter prunes expired buckets instead of clearing the table', 
   resetEdgeRateLimitBuckets();
 });
 
-await test('bucket-capacity rejections are explicit and bounded', () => {
+await test('per-route quota and overflow shard fallback prevent global bucket-capacity DoS without evicting blocked clients', () => {
   resetEdgeRateLimitBuckets();
   const env = {};
-  // 全部桶均为活跃多请求客户端（count > 1），无法通过淘汰一次性低频桶释放时触发明确 CAPACITY 保护
-  for (let i = 0; i < 8000; i += 1) {
+  // 先在目标路由打满一个恶意 IP 至封禁
+  for (let i = 0; i < 20; i += 1) assert.equal(checkEdgeRateLimit('POST', PATHNAME, '172.16.0.0', 5000, env).allowed, true);
+  assert.equal(checkEdgeRateLimit('POST', PATHNAME, '172.16.0.0', 5000, env).allowed, false);
+
+  // 8,000 个合成 IP 各发 2 次请求试图塞满精确桶
+  for (let i = 1; i <= 8000; i += 1) {
     const ip = `172.${16 + ((i >> 12) & 0x0f)}.${(i >> 8) & 0xff}.${i & 0xff}`;
     checkEdgeRateLimit('POST', PATHNAME, ip, 5000, env);
     checkEdgeRateLimit('POST', PATHNAME, ip, 5000, env);
   }
-  assert.equal(edgeRateLimitBucketCount(), 8000);
-  const reject = checkEdgeRateLimit('POST', PATHNAME, '172.31.0.1', 5000, env);
-  assert.equal(reject.allowed, false);
-  assert.equal(reject.reason, 'BUCKET_CAPACITY');
-  assert.ok(reject.retryAfter >= 1 && reject.retryAfter <= 60);
-  // 已有键仍按自身计数工作（不被容量策略误伤）
-  const known = checkEdgeRateLimit('POST', PATHNAME, '172.16.0.0', 5000, env);
-  assert.equal(known.allowed, true, 'an existing bucket must keep working at capacity');
+  // 1) 单路由精确桶上限（2,000）与全局上限（8,000）受严格约束，内存有界
+  assert.ok(edgeRateLimitBucketCount() <= 2000, 'single route must not monopolize all 8,000 buckets');
+  assert.ok(edgeRateLimitOverflowCount() > 0 && edgeRateLimitOverflowCount() <= 64);
+  // 2) 原封禁 IP 仍严格受限，绝不能借轮换洗白额度
+  const stillBlocked = checkEdgeRateLimit('POST', PATHNAME, '172.16.0.0', 5000, env);
+  assert.equal(stillBlocked.allowed, false);
+  assert.equal(stillBlocked.reason, 'LIMIT_REACHED');
+  // 3) 另一条路由不受 /api/presale/intent 饱和影响，直接获得独立精确桶
+  const otherRoute = checkEdgeRateLimit('GET', '/api/market/listings', '198.51.100.10', 5000, env);
+  assert.equal(otherRoute.allowed, true);
+  assert.notEqual(otherRoute.overflowShard, true);
+  // 4) 窗口过期后所有溢出与精确桶自动回收
+  assert.equal(checkEdgeRateLimit('POST', PATHNAME, '172.31.0.99', 5065, env).allowed, true);
   resetEdgeRateLimitBuckets();
 });
 

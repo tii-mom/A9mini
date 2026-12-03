@@ -355,8 +355,11 @@ export class D1PresaleRepo {
     return out.reduce((n, r) => n + changes(r), 0);
   }
 
-  async listOrdersByStatus(status) {
-    const res = await this.db.prepare('SELECT * FROM presale_orders WHERE status = ? ORDER BY created_at ASC').bind(status).all();
+  async listOrdersByStatus(status, { limit = 100 } = {}) {
+    const safeLimit = limit === null || limit === undefined ? null : Math.max(1, Math.min(Number(limit) || 100, 1000));
+    const res = safeLimit
+      ? await this.db.prepare('SELECT * FROM presale_orders WHERE status = ? ORDER BY created_at ASC LIMIT ?').bind(status, safeLimit).all()
+      : await this.db.prepare('SELECT * FROM presale_orders WHERE status = ? ORDER BY created_at ASC').bind(status).all();
     return (res?.results || []).map(rowToOrder);
   }
 
@@ -599,11 +602,35 @@ export class D1PresaleRepo {
     }
   }
 
-  async listOpenPayouts() {
-    const res = await this.db
-      .prepare("SELECT * FROM presale_payouts WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT') ORDER BY created_at ASC")
-      .all();
+  async listOpenPayouts({ limit = 50 } = {}) {
+    const safeLimit = limit === null || limit === undefined ? null : Math.max(1, Math.min(Number(limit) || 50, 500));
+    const sql = safeLimit
+      ? "SELECT * FROM presale_payouts WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT') ORDER BY created_at ASC LIMIT ?"
+      : "SELECT * FROM presale_payouts WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT') ORDER BY created_at ASC";
+    const res = safeLimit
+      ? await this.db.prepare(sql).bind(safeLimit).all()
+      : await this.db.prepare(sql).all();
     return (res?.results || []).map(rowToPayout);
+  }
+
+  /** 读取出账与待排队订单的队列深度与最老积压秒数，用于监控告警与就绪评估。 */
+  async getQueueMetrics(nowSec = Math.floor(Date.now() / 1000)) {
+    const payoutRow = await this.db
+      .prepare("SELECT COUNT(*) AS cnt, MIN(created_at) AS oldest FROM presale_payouts WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')")
+      .first();
+    const confirmRow = await this.db
+      .prepare("SELECT COUNT(*) AS cnt, MIN(created_at) AS oldest FROM presale_orders WHERE status = 'PAYMENT_CONFIRMED'")
+      .first();
+    const openPayoutCount = Number(payoutRow?.cnt || 0);
+    const oldestPayout = Number(payoutRow?.oldest || 0);
+    const pendingConfirmCount = Number(confirmRow?.cnt || 0);
+    const oldestConfirm = Number(confirmRow?.oldest || 0);
+    return {
+      openPayoutCount,
+      oldestOpenPayoutAgeSec: openPayoutCount > 0 && oldestPayout > 0 ? Math.max(0, nowSec - oldestPayout) : 0,
+      pendingConfirmCount,
+      oldestPendingConfirmAgeSec: pendingConfirmCount > 0 && oldestConfirm > 0 ? Math.max(0, nowSec - oldestConfirm) : 0,
+    };
   }
 
   async getPayout(id) {

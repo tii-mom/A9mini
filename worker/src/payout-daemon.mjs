@@ -414,7 +414,7 @@ export function createPayoutDaemon({
   }
 
   async function runOnce(nowSec = Math.floor(Date.now() / 1000)) {
-    const out = { nowSec, executeLive: cfg.executeLive, presale: null, inventory: null, errors: [] };
+    const out = { nowSec, executeLive: cfg.executeLive, presale: null, inventory: null, queue: null, errors: [] };
     try {
       out.presale = await presaleRunner.tick(nowSec);
     } catch (e) {
@@ -429,11 +429,19 @@ export function createPayoutDaemon({
       if (out.inventory?.presale && out.inventory.presale.ok === false) {
         out.errors.push(`presale_inventory: ${out.inventory.presale.reason}`);
       }
+      if (typeof presaleEngine?.repo?.getQueueMetrics === 'function') {
+        try {
+          out.queue = await presaleEngine.repo.getQueueMetrics(nowSec);
+        } catch (qErr) {
+          out.errors.push(`queue_metrics: ${qErr?.message || String(qErr)}`);
+        }
+      }
     }
     const totalErrors = out.errors.length + presaleErrors;
     state.lastTickAt = nowSec;
     state.ticks += 1;
     state.lastSummary = out;
+    state.queue = out.queue;
     state.lastError = out.errors.length
       ? out.errors.join(' | ')
       : (totalErrors > 0 ? `runner errors (presale=${presaleErrors})` : null);
@@ -450,6 +458,7 @@ export function createPayoutDaemon({
           executeLive: cfg.executeLive,
           presaleErrors,
           lastError: state.lastError,
+          ...(out.queue ? { queue: out.queue } : {}),
           ...(out.inventory ? { inventory: out.inventory } : {}),
         },
       });
@@ -467,6 +476,31 @@ export function createPayoutDaemon({
   };
 }
 
+/**
+ * 评估出账守护进程就绪度：区分进程存活（liveness）与正常履约能力（readiness）。
+ * 未跑过首轮、最近 tick 报错、心跳陈旧、重入卡死或库存探测异常均返回 ready=false（HTTP 503）。
+ */
+export function evaluateDaemonReadiness(state, cfg = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  const reasons = [];
+  const intervalSec = Math.max(5, Math.ceil(Number(cfg.intervalMs || 15000) / 1000));
+  const maxStaleSec = Math.max(intervalSec * 3, 180);
+  if (!state || Number(state.ticks || 0) <= 0 || !state.lastTickAt) {
+    reasons.push('NO_TICK_COMPLETED');
+  } else if (nowSec - Number(state.lastTickAt) > maxStaleSec) {
+    reasons.push('TICK_STALE');
+  }
+  if (state?.lastError) reasons.push('LAST_TICK_ERROR');
+  if (state?.lastSummary?.presale?.skipped === true) reasons.push('TICK_SKIPPED_OR_STUCK');
+  if (state?.lastSummary?.inventory?.presale?.ok === false) reasons.push('INVENTORY_PROBE_FAILED');
+  return {
+    alive: true,
+    ready: reasons.length === 0,
+    reasons,
+    tickAgeSec: state?.lastTickAt ? Math.max(0, nowSec - Number(state.lastTickAt)) : null,
+    maxStaleSec,
+  };
+}
+
 // CLI entrypoint
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = new Set(process.argv.slice(2));
@@ -477,10 +511,26 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let healthServer = null;
   if (daemon.config.healthPort > 0) {
     healthServer = http.createServer((req, res) => {
-      if (req.url === '/health') {
+      if (req.url === '/livez') {
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({
           ok: true,
+          alive: true,
+          runnerId: daemon.config.runnerId,
+          network: daemon.config.network,
+          executeLive: daemon.config.executeLive,
+        }));
+        return;
+      }
+      if (req.url === '/readyz' || req.url === '/health') {
+        const readiness = evaluateDaemonReadiness(daemon.state, daemon.config);
+        res.writeHead(readiness.ready ? 200 : 503, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+          ok: readiness.ready,
+          alive: readiness.alive,
+          ready: readiness.ready,
+          reasons: readiness.reasons,
+          tickAgeSec: readiness.tickAgeSec,
           runnerId: daemon.config.runnerId,
           network: daemon.config.network,
           executeLive: daemon.config.executeLive,

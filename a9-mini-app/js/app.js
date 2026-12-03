@@ -1329,18 +1329,81 @@ function syncLivePriceDomInPlace(r) {
 const _loopTimers = { display: null, demo: null, poll: null };
 let _loopLifecycleBound = false;
 let _syncInFlight = false;
+let _pollConsecutiveFailures = 0;
 
 function setManagedInterval(key, fn, ms) {
   if (_loopTimers[key] != null) clearInterval(_loopTimers[key]);
   _loopTimers[key] = setInterval(fn, ms);
 }
 
+function clearManagedPollTimer() {
+  if (_loopTimers.poll != null) {
+    clearTimeout(_loopTimers.poll);
+    _loopTimers.poll = null;
+  }
+}
+
+/** 计算下一次轮询延迟：带 ±15% 随机错峰与连续失败指数退避（封顶 120 秒，不低于 5 秒）。 */
+export function computeNextPollDelayMs(basePollMs = 15000, consecutiveFailures = 0, rand = Math.random) {
+  const safeBase = Math.max(5000, Number(basePollMs) || 15000);
+  const exp = Math.min(Math.max(0, Math.floor(Number(consecutiveFailures) || 0)), 4);
+  const backedOff = Math.min(safeBase * (2 ** exp), 120000);
+  const jitterFactor = 0.85 + (Math.min(1, Math.max(0, Number(rand()) || 0)) * 0.30);
+  return Math.max(5000, Math.round(backedOff * jitterFactor));
+}
+
 function clearAllLoops() {
   for (const key of Object.keys(_loopTimers)) {
     if (_loopTimers[key] != null) {
-      clearInterval(_loopTimers[key]);
+      if (key === 'poll') clearTimeout(_loopTimers[key]);
+      else clearInterval(_loopTimers[key]);
       _loopTimers[key] = null;
     }
+  }
+}
+
+function runManagedSync() {
+  if (_syncInFlight) return Promise.resolve(false);
+  _syncInFlight = true;
+  return Promise.resolve(syncData())
+    .then(() => {
+      if (store.state.liveError) _pollConsecutiveFailures = Math.min(_pollConsecutiveFailures + 1, 4);
+      else _pollConsecutiveFailures = 0;
+      return !store.state.liveError;
+    })
+    .catch(() => {
+      _pollConsecutiveFailures = Math.min(_pollConsecutiveFailures + 1, 4);
+      return false;
+    })
+    .finally(() => {
+      _syncInFlight = false;
+    });
+}
+
+function scheduleNextPoll() {
+  if (config.isDemo) return;
+  clearManagedPollTimer();
+  const delay = computeNextPollDelayMs(config.pollMs, _pollConsecutiveFailures);
+  const timer = setTimeout(() => {
+    _loopTimers.poll = null;
+    if (document.hidden) {
+      scheduleNextPoll();
+      return;
+    }
+    runManagedSync().finally(() => {
+      scheduleNextPoll();
+    });
+  }, delay);
+  if (typeof timer?.unref === 'function') timer.unref();
+  _loopTimers.poll = timer;
+}
+
+function restoreLoopsOnPageShow(ev) {
+  // 浏览器从 bfcache 恢复（或 pagehide 后重显）时，单例恢复倒计时与轮询，绝不启动重复定时器。
+  if (_loopTimers.display == null) startDisplayLoop();
+  if (!config.isDemo) {
+    if (_loopTimers.poll == null) scheduleNextPoll();
+    if (ev?.persisted && !document.hidden) runManagedSync();
   }
 }
 
@@ -1348,6 +1411,7 @@ function bindLoopLifecycle() {
   if (_loopLifecycleBound) return;
   _loopLifecycleBound = true;
   globalThis.window?.addEventListener?.('pagehide', clearAllLoops);
+  globalThis.window?.addEventListener?.('pageshow', restoreLoopsOnPageShow);
 }
 
 function startDisplayLoop() {
@@ -1678,14 +1742,11 @@ async function bootApp() {
 bootApp();
 if (!config.isDemo) {
   bindLoopLifecycle();
-  setManagedInterval('poll', () => {
-    if (document.hidden || _syncInFlight) return;
-    _syncInFlight = true;
-    Promise.resolve(syncData()).finally(() => {
-      _syncInFlight = false;
-    });
-  }, config.pollMs);
+  scheduleNextPoll();
   document.addEventListener?.('visibilitychange', () => {
-    if (!document.hidden) syncData();
+    if (!document.hidden) {
+      if (_loopTimers.display == null) startDisplayLoop();
+      runManagedSync().finally(() => scheduleNextPoll());
+    }
   });
 }

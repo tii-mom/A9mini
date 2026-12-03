@@ -1044,10 +1044,10 @@ export class PresaleEngine {
     return { txHash, status: ANOMALY_STATUS.REFUND_QUEUED, refundNano: refundNano.toString(), feeNano: feeNano.toString(), recipient: payout.recipient };
   }
 
-  /** PAYMENT_CONFIRMED -> PAYOUT_PENDING with a persisted payout instruction (idempotent). */
-  async queueConfirmedPayouts(nowSec = Math.floor(Date.now() / 1000)) {
+  /** PAYMENT_CONFIRMED -> PAYOUT_PENDING with a persisted payout instruction (idempotent, bounded FIFO batch). */
+  async queueConfirmedPayouts(nowSec = Math.floor(Date.now() / 1000), { limit = 50 } = {}) {
     let queued = 0;
-    for (const o of await this.repo.listOrdersByStatus(PRESALE_STATUS.PAYMENT_CONFIRMED)) {
+    for (const o of await this.repo.listOrdersByStatus(PRESALE_STATUS.PAYMENT_CONFIRMED, { limit })) {
       // 合并直发账目隔离：o.a9AmountRaw 恒只存保底 baseA9Raw（用于 2 亿第 1 期硬顶与 6% 直推返佣），
       // 随机加赠 bonusA9Raw 按 orderId 幂等落库（发币重试绝不重掷），仅在 payout.amount 合并打款。
       const baseA9Raw = BigInt(o.a9AmountRaw);
@@ -1299,7 +1299,7 @@ export class PresaleEngine {
    * have reached the chain without first asking the verifier.
    * verifier(payout) -> { state: 'CONFIRMED'|'PENDING'|'NOT_FOUND'|'FAILED', txHash? }
    */
-  async processPayouts(nowSec = Math.floor(Date.now() / 1000), { a9Broadcaster = null, refundBroadcaster = null, verifier = null, logger = null, leaseOwnerId = null, leaseTtlSec = 120 } = {}) {
+  async processPayouts(nowSec = Math.floor(Date.now() / 1000), { a9Broadcaster = null, refundBroadcaster = null, verifier = null, logger = null, leaseOwnerId = null, leaseTtlSec = 120, batchLimit = 50 } = {}) {
     const tickStartMs = Date.now();
     const liveNowSec = () => nowSec + Math.floor(Math.max(0, Date.now() - tickStartMs) / 1000);
     const s = { broadcast: 0, confirmed: 0, retry: 0, review: 0, waiting: 0, skipped: false, errors: [] };
@@ -1325,7 +1325,8 @@ export class PresaleEngine {
       }
     }
     try {
-      for (const p of await this.repo.listOpenPayouts()) {
+      const safeBatchLimit = Math.max(1, Math.min(Number(batchLimit || 50), 500));
+      for (const p of await this.repo.listOpenPayouts({ limit: safeBatchLimit })) {
         try {
           if (leaseTableAvailable && leaseHeld && typeof this.repo.renewRunnerLease === 'function') {
             let renewed = false;
@@ -1956,7 +1957,13 @@ export class MemoryPresaleRepo {
   async listOrdersByWallet(walletKey) {
     return [...this.orders.values()].filter((o) => o.walletKey === walletKey).sort((a, b) => b.createdAt - a.createdAt).map(clone);
   }
-  async listOrdersByStatus(status) { return [...this.orders.values()].filter((o) => o.status === status).map(clone); }
+  async listOrdersByStatus(status, { limit = 100 } = {}) {
+    const rows = [...this.orders.values()]
+      .filter((o) => o.status === status)
+      .sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0))
+      .map(clone);
+    return limit === null || limit === undefined ? rows : rows.slice(0, Math.max(1, Number(limit) || 100));
+  }
   async getInbound(txHash) { return clone(this.inbound.get(txHash)); }
 
   _hasConflictingPayout(payout) {
@@ -2034,11 +2041,25 @@ export class MemoryPresaleRepo {
     return true;
   }
 
-  async listOpenPayouts() {
-    return [...this.payouts.values()]
+  async listOpenPayouts({ limit = 50 } = {}) {
+    const rows = [...this.payouts.values()]
       .filter((p) => ['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status))
       .sort((a, b) => a.createdAt - b.createdAt)
       .map(clone);
+    return limit === null || limit === undefined ? rows : rows.slice(0, Math.max(1, Number(limit) || 50));
+  }
+
+  async getQueueMetrics(nowSec = Math.floor(Date.now() / 1000)) {
+    const open = [...this.payouts.values()].filter((p) => ['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status));
+    const conf = [...this.orders.values()].filter((o) => o.status === 'PAYMENT_CONFIRMED');
+    const oldestPayout = open.reduce((min, p) => (min === 0 || p.createdAt < min ? p.createdAt : min), 0);
+    const oldestConf = conf.reduce((min, o) => (min === 0 || o.createdAt < min ? o.createdAt : min), 0);
+    return {
+      openPayoutCount: open.length,
+      oldestOpenPayoutAgeSec: open.length > 0 && oldestPayout > 0 ? Math.max(0, nowSec - oldestPayout) : 0,
+      pendingConfirmCount: conf.length,
+      oldestPendingConfirmAgeSec: conf.length > 0 && oldestConf > 0 ? Math.max(0, nowSec - oldestConf) : 0,
+    };
   }
 
   async getPayout(id) { return clone(this.payouts.get(id)); }

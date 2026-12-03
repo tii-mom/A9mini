@@ -157,6 +157,27 @@ const allowedLiveActions = Object.freeze(
     ? [...new Set(actions)] : []
 );
 
+export const MIN_POLL_MS = 5000;
+export const MAX_POLL_MS = 300000;
+export const DEFAULT_POLL_MS = 15000;
+
+/** 夹紧轮询与超时周期：lockMode 下拒绝 URL ?poll= 降频，非 lockMode 亦不得低于 5 秒。 */
+export function resolvePollMs({ paramPoll = null, injectedPollMs = null, lockMode = false } = {}) {
+  const clamp = (n) => Math.max(MIN_POLL_MS, Math.min(MAX_POLL_MS, Math.floor(n)));
+  const inj = Number(injectedPollMs);
+  const fallback = Number.isFinite(inj) && inj > 0 ? clamp(inj) : DEFAULT_POLL_MS;
+  if (lockMode) return fallback;
+  const raw = Number(paramPoll);
+  return Number.isFinite(raw) && raw > 0 ? clamp(raw) : fallback;
+}
+
+export function resolveTimeoutMs({ paramTimeout = null, injectedTimeoutMs = null } = {}) {
+  const inj = Number(injectedTimeoutMs);
+  const fallback = Number.isFinite(inj) && inj > 0 ? Math.min(60000, Math.floor(inj)) : 15000;
+  const raw = Number(paramTimeout);
+  return Number.isFinite(raw) && raw > 0 ? Math.min(60000, raw) : fallback;
+}
+
 export const config = Object.freeze({
   mode: resolvedMode,
   lockMode: injected.lockMode === true,
@@ -171,8 +192,8 @@ export const config = Object.freeze({
   liveFundsEnabled: resolvedMode === 'live' && injected.liveFundsEnabled === true,
   allowedLiveActions,
   stakeProtocolVersion: resolveStakeProtocolVersion(injected.stakeProtocolVersion),
-  timeoutMs: Number(params.get('timeout')) > 0 ? Number(params.get('timeout')) : 15000,
-  pollMs: Number(params.get('poll')) > 0 ? Number(params.get('poll')) : 15000
+  timeoutMs: resolveTimeoutMs({ paramTimeout: params.get('timeout'), injectedTimeoutMs: injected.timeoutMs, lockMode: injected.lockMode === true }),
+  pollMs: resolvePollMs({ paramPoll: params.get('poll'), injectedPollMs: injected.pollMs, lockMode: injected.lockMode === true }),
 });
 
 export function apiUrl(path) {
