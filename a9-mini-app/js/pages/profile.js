@@ -995,10 +995,10 @@ export function renderRecordsPage(root, navigate, _param = null, query = {}) {
   const activeType = (rawType === 'ledger' || rawType === 'market') ? rawType : 'round';
 
   const renderTabsHeader = () => `
-    <div class="seg-tabs" id="records-type-tabs" style="margin-bottom:10px;">
-      <button class="seg-tab ${activeType === 'round' ? 'active' : ''}" data-rec-type="round" type="button">${L('冲关记录', 'Quest')}</button>
-      <button class="seg-tab ${activeType === 'ledger' ? 'active' : ''}" data-rec-type="ledger" type="button">${L('收支账本', 'Ledger')}</button>
-      <button class="seg-tab ${activeType === 'market' ? 'active' : ''}" data-rec-type="market" type="button">${L('宝箱小票', 'Receipts')}</button>
+    <div class="seg-tabs" id="records-type-tabs" role="group" aria-label="${L('记录类型', 'Record type')}" style="margin-bottom:10px;">
+      <button class="seg-tab ${activeType === 'round' ? 'active' : ''}" data-rec-type="round" aria-pressed="${activeType === 'round'}" type="button">${L('冲关记录', 'Quest')}</button>
+      <button class="seg-tab ${activeType === 'ledger' ? 'active' : ''}" data-rec-type="ledger" aria-pressed="${activeType === 'ledger'}" type="button">${L('收支账本', 'Ledger')}</button>
+      <button class="seg-tab ${activeType === 'market' ? 'active' : ''}" data-rec-type="market" aria-pressed="${activeType === 'market'}" type="button">${L('宝箱小票', 'Receipts')}</button>
     </div>
   `;
 
@@ -1024,20 +1024,26 @@ export function renderRecordsPage(root, navigate, _param = null, query = {}) {
   }
 
   if (activeType === 'market') {
-    root.innerHTML = `<div class="col-gap anim-page-enter">${renderTabsHeader()}<div id="records-sub-host"><div class="card num-xs text-muted">${L('加载中…', 'Loading…')}</div></div></div>`;
+    root.innerHTML = `<div class="col-gap anim-page-enter">${renderTabsHeader()}<div id="records-sub-host"></div></div>`;
     bindTabs(root);
     const subHost = root.querySelector('#records-sub-host');
-    import('./warmup_market.js')
-      .then((m) => {
-        if (subHost && subHost.isConnected && typeof m.renderInternalRecords === 'function') {
-          m.renderInternalRecords(subHost, navigate);
-        }
-      })
-      .catch(() => {
-        if (subHost && subHost.isConnected) {
-          subHost.innerHTML = `<div class="card num-xs text-red">${L('宝箱记录加载失败，请重试', 'Failed to load receipts, please retry')}</div>`;
-        }
-      });
+    if (!subHost) return;
+    const loadReceipts = async () => {
+      subHost.innerHTML = `<div class="card num-xs text-muted" role="status">${L('加载小票中…', 'Loading receipts…')}</div>`;
+      try {
+        const { renderInternalRecords } = await import('./warmup_market.js');
+        if (subHost.isConnected) renderInternalRecords(subHost, navigate);
+      } catch {
+        if (!subHost.isConnected) return;
+        subHost.innerHTML = `<div class="sw-menu-group"><div class="sw-menu-error" role="alert">
+          <span>${L('宝箱小票加载失败', 'Could not load receipts')}</span>
+          <button type="button" class="sw-retry-link" id="btn-rec-retry-receipts">${L('重试', 'Retry')}</button>
+        </div></div>`;
+        const retryButton = subHost.querySelector('#btn-rec-retry-receipts');
+        if (retryButton) retryButton.onclick = () => window.location.reload();
+      }
+    };
+    void loadReceipts();
     return;
   }
 
@@ -1138,6 +1144,7 @@ export function renderRecordsPage(root, navigate, _param = null, query = {}) {
 
   const paint = () => {
     const list = activeFilter === 'all' ? history : history.filter(h => h.status === activeFilter);
+    const focusedFilter = root.contains?.(document.activeElement) ? document.activeElement?.dataset?.rf : null;
     root.innerHTML = `
       <div class="col-gap anim-page-enter">
         ${renderTabsHeader()}
@@ -1146,10 +1153,10 @@ export function renderRecordsPage(root, navigate, _param = null, query = {}) {
           <div class="sw-asset-main" style="margin-top:4px;">${formatNum(totalStaked)} <span class="sw-asset-main-unit">A9</span></div>
         </section>
 
-        <div class="filter-row">
-          <button class="filter-pill ${activeFilter === 'all' ? 'active' : ''}" data-rf="all" type="button">${L('全部', 'All')}</button>
-          <button class="filter-pill ${activeFilter === 'observation' ? 'active' : ''}" data-rf="observation" type="button">${L('进行中', 'Live')}</button>
-          <button class="filter-pill ${activeFilter === 'settled' ? 'active' : ''}" data-rf="settled" type="button">${L('已结算', 'Settled')}</button>
+        <div class="filter-row" role="group" aria-label="${L('筛选冲关记录', 'Filter Quest records')}">
+          <button class="filter-pill ${activeFilter === 'all' ? 'active' : ''}" data-rf="all" aria-pressed="${activeFilter === 'all'}" type="button">${L('全部', 'All')}</button>
+          <button class="filter-pill ${activeFilter === 'observation' ? 'active' : ''}" data-rf="observation" aria-pressed="${activeFilter === 'observation'}" type="button">${L('进行中', 'Live')}</button>
+          <button class="filter-pill ${activeFilter === 'settled' ? 'active' : ''}" data-rf="settled" aria-pressed="${activeFilter === 'settled'}" type="button">${L('已结算', 'Settled')}</button>
         </div>
 
         <div class="sw-menu-group">
@@ -1171,7 +1178,15 @@ export function renderRecordsPage(root, navigate, _param = null, query = {}) {
       </div>
     `;
     bindTabs(root);
-    root.querySelectorAll('[data-rf]').forEach(b => { b.onclick = () => { A9Haptic.light(); activeFilter = b.dataset.rf; paint(); }; });
+    root.querySelectorAll('[data-rf]').forEach(b => {
+      b.onclick = () => {
+        if (activeFilter === b.dataset.rf) return;
+        A9Haptic.light();
+        activeFilter = b.dataset.rf;
+        paint();
+      };
+      if (b.dataset.rf === focusedFilter) b.focus({ preventScroll: true });
+    });
   };
   paint();
 }

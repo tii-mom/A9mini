@@ -291,9 +291,25 @@ test('浏览器端到端验收 · 双视口版式、售价在底栏上方、历�
     });
     assert.ok(ticksFit, `${vp.name}: trade chart ticks must fit without overlap`);
 
-    // 2. 点击 T2 筛选 → 查看摘要 → 打开详情
-    await page.locator('[data-qc-tier="T2"]').click();
+    // 无挂单但有成交的档位会自动展开，仍须允许用户收起。
+    const emptyTier = page.locator('[data-qc-tier="T1"]');
+    await emptyTier.focus();
+    await page.keyboard.press('Enter');
+    const historyToggle = page.locator('[data-qc-toggle-history]');
+    await page.locator('#qc-history-drawer').waitFor();
+    assert.equal(await emptyTier.evaluate(el => el === document.activeElement), true);
+    await historyToggle.focus();
+    await page.keyboard.press('Space');
+    assert.equal(await historyToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.locator('#qc-history-drawer').count(), 0);
+    assert.equal(await historyToggle.evaluate(el => el === document.activeElement), true);
+
+    // 2. 用键盘切到 T2，查看摘要并打开详情。
+    const tierTwo = page.locator('[data-qc-tier="T2"]');
+    await tierTwo.focus();
+    await page.keyboard.press('Enter');
     await page.locator('#qc-floor-strip:not([hidden])').waitFor();
+    assert.equal(await tierTwo.evaluate(el => el === document.activeElement), true);
     const firstCard = page.locator('#qc-card-grid .qc-card-item').first();
     await firstCard.focus();
     await firstCard.press('Enter');
@@ -311,12 +327,16 @@ test('浏览器端到端验收 · 双视口版式、售价在底栏上方、历�
     // 3. 切换到合成页 → 验证成品可见 + 无溢出
     await page.locator('[data-chest-tab="fuse"]').click();
     await page.locator('#qc-fusion-panel .qc-forge-workbench').waitFor();
+    assert.doesNotMatch(await page.locator('.qc-forge-fees').innerText(), /GRAM|网络费用|Network fee/i);
     const overflowFuse = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(overflowFuse <= 1, `${vp.name}: fusion page horizontal overflow ${overflowFuse}px`);
     if (captureShots) await page.screenshot({ path: join(shotDir, `${vp.name}-fusion-workbench.png`) });
 
     // 4. 切到 T3（3/10 缺料）→ 点补料跳转到 T2 买卡 → 浏览器返回恢复 T3 配方 → 再返回恢复 T2 买卡筛选
-    await page.locator('[data-qc-target="T3"]').click();
+    const targetThree = page.locator('[data-qc-target="T3"]');
+    await targetThree.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await targetThree.evaluate(el => el === document.activeElement), true);
     await page.locator('[data-qc-find-materials="T2"]').click();
     await page.locator('#qc-market-panel').waitFor();
     assert.equal(await page.locator('[data-qc-tier="T2"]').getAttribute('aria-selected'), 'true');
@@ -344,6 +364,9 @@ test('浏览器端到端验收 · 双视口版式、售价在底栏上方、历�
     await page.locator('[data-qc-fusion-material="tradable"]').click();
     await page.locator('[data-qc-fuse="T1"]').click();
     await page.locator('#qc-fuse-final').waitFor();
+    const fusionFees = await page.locator('.modal-sheet .qc-fee-list').innerText();
+    assert.match(fusionFees, /5 A9/);
+    assert.doesNotMatch(fusionFees, /GRAM|网络费|Network fee/i);
     if (captureShots) await page.screenshot({ path: join(shotDir, `${vp.name}-fusion-confirm.png`) });
     await page.locator('#qc-fuse-final').click();
     await page.locator('#qc-fuse-goto-vault').waitFor();

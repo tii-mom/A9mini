@@ -539,10 +539,10 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       `
         <div class="q-stake-content">
         <div class="q-stake-stepbar" role="tablist" aria-label="${L('锁仓步骤', 'Lock steps')}">
-          <button type="button" id="q-stake-step-1" role="tab" aria-selected="${activeStep === 1}" data-q-stake-step="1" class="${activeStep === 1 ? 'is-active' : ''}">${L('1 · 选卡', '1 · Cards')}</button>
-          <button type="button" id="q-stake-step-2" role="tab" aria-selected="${activeStep === 2}" data-q-stake-step="2" class="${activeStep === 2 ? 'is-active' : ''}">${L('2 · 核对账单', '2 · Review')}</button>
+          <button type="button" id="q-stake-step-1" role="tab" aria-controls="q-stake-pane-1" aria-selected="${activeStep === 1}" tabindex="${activeStep === 1 ? 0 : -1}" data-q-stake-step="1" class="${activeStep === 1 ? 'is-active' : ''}">${L('1 · 选卡', '1 · Cards')}</button>
+          <button type="button" id="q-stake-step-2" role="tab" aria-controls="q-stake-pane-2" aria-selected="${activeStep === 2}" tabindex="${activeStep === 2 ? 0 : -1}" data-q-stake-step="2" class="${activeStep === 2 ? 'is-active' : ''}">${L('2 · 核对账单', '2 · Review')}</button>
         </div>
-        <div id="q-stake-pane-1" class="q-stake-pane" ${activeStep === 1 ? '' : 'hidden'}>
+        <div id="q-stake-pane-1" class="q-stake-pane" role="tabpanel" aria-labelledby="q-stake-step-1" ${activeStep === 1 ? '' : 'hidden'}>
         <div class="q-notice ${activeFirst6h ? 'red' : 'gray'}" id="q-stake-phase-notice">
           ${qIcon('clock', 16)}
           <span id="q-stake-phase-text">${escapeHtml(stakeDeadlineText())}</span>
@@ -581,7 +581,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           aria-label="${L('调整锁仓数量', 'Adjust lock amount')}" ${availRaw === null || availRaw <= minRaw ? 'disabled' : ''} />` : ''}
 
         </div>
-        <div id="q-stake-pane-2" class="q-stake-pane" ${activeStep === 2 ? '' : 'hidden'}>
+        <div id="q-stake-pane-2" class="q-stake-pane" role="tabpanel" aria-labelledby="q-stake-step-2" tabindex="0" ${activeStep === 2 ? '' : 'hidden'}>
         <p class="q-bill-cards" id="q-stake-bill-cards"></p>
         <div id="q-stake-breakdown">${initBill.breakdownHtml}</div>
 
@@ -616,6 +616,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         wide: true,
         badgeHtml: `<span class="q-chip ${activeFirst6h ? 'q-chip-red' : ''}" id="q-stake-phase-badge">${activeFirst6h ? L('头矿 5% 止损', 'First 6H · 5%') : L('普通 10% 止损', 'Standard · 10%')}</span>`,
         footHtml: `
+          <p class="q-stake-bill-error" id="q-stake-bill-error" role="status" hidden></p>
           <div class="q-stake-foot-row">
             <button class="q-btn q-btn-ghost q-grow" id="q-stake-back" type="button" ${activeStep === 2 ? '' : 'hidden'}>${L('上一步 · 改选卡', 'Back · Edit cards')}</button>
             <button class="q-btn q-btn-ghost q-grow" id="q-stake-next" type="button" ${activeStep === 1 ? '' : 'hidden'}>${L('下一步 · 核对账单', 'Next · Review bill')}</button>
@@ -637,9 +638,15 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const pane2 = document.getElementById('q-stake-pane-2');
     const nextBtn = document.getElementById('q-stake-next');
     const backBtn = document.getElementById('q-stake-back');
+    const reviewError = document.getElementById('q-stake-bill-error');
     const paintSteps = () => {
-      if (step1Tab) { step1Tab.classList.toggle('is-active', activeStep === 1); step1Tab.setAttribute?.('aria-selected', activeStep === 1 ? 'true' : 'false'); }
-      if (step2Tab) { step2Tab.classList.toggle('is-active', activeStep === 2); step2Tab.setAttribute?.('aria-selected', activeStep === 2 ? 'true' : 'false'); }
+      for (const [step, tab] of [[1, step1Tab], [2, step2Tab]]) {
+        if (!tab) continue;
+        const selected = activeStep === step;
+        tab.classList.toggle('is-active', selected);
+        tab.setAttribute?.('aria-selected', String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+      }
       if (pane1) pane1.hidden = activeStep !== 1;
       if (pane2) pane2.hidden = activeStep !== 2;
       if (nextBtn) nextBtn.hidden = activeStep !== 1;
@@ -649,6 +656,15 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     };
     const goStep = (next) => {
       if (next === 2) {
+        if (!calculator && !selectedCardSlots.length) {
+          const message = cardsLoadError
+            ? L('卡片读取失败，请重试', 'Could not load cards. Try again.')
+            : cardsReady
+              ? L('请选择至少 1 张冲关卡', 'Select at least 1 Quest Card')
+              : L('正在读取冲关卡', 'Loading Quest Cards');
+          showToast(message, 'amber');
+          return;
+        }
         const changed = sheetWallet !== store.state.user.address || sheetRoundId !== store.state.round.currentRound;
         if (changed) {
           showToast(L('钱包或轮次已变化，请重新选卡并核对', 'Wallet or round changed; select cards again'), 'amber');
@@ -659,23 +675,28 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       }
       activeStep = next;
       paintSteps();
-      if (next === 2 && pane2?.isConnected) pane2.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      const activeTab = next === 1 ? step1Tab : step2Tab;
+      activeTab?.closest?.('.q-sheet-body')?.scrollTo?.({ top: 0 });
+      activeTab?.focus?.({ preventScroll: true });
     };
     if (step1Tab) step1Tab.onclick = () => goStep(1);
-    if (step2Tab) step2Tab.onclick = () => {
-      if (!calculator && selectedCardSlots.length === 0) {
-        showToast(L('请先按卡种加减选择至少 1 张冲关卡', 'Add at least 1 Quest Card first'), 'amber');
-        return;
-      }
-      goStep(2);
-    };
-    if (nextBtn) nextBtn.onclick = () => {
-      if (!calculator && selectedCardSlots.length === 0) {
-        showToast(L('请先按卡种加减选择至少 1 张冲关卡', 'Add at least 1 Quest Card first'), 'amber');
-        return;
-      }
-      goStep(2);
-    };
+    if (step2Tab) step2Tab.onclick = () => goStep(2);
+    for (const tab of [step1Tab, step2Tab]) {
+      if (!tab) continue;
+      tab.onkeydown = (event) => {
+        let step;
+        switch (event.key) {
+          case 'Home': step = 1; break;
+          case 'End': step = 2; break;
+          case 'ArrowLeft':
+          case 'ArrowRight': step = activeStep === 1 ? 2 : 1; break;
+          default: return;
+        }
+        event.preventDefault();
+        goStep(step);
+      };
+    }
+    if (nextBtn) nextBtn.onclick = () => goStep(2);
     if (backBtn) backBtn.onclick = () => goStep(1);
 
     const refreshLiveBalance = async () => {
@@ -834,6 +855,11 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         errMsg = L('余额未知，请先刷新余额', 'Balance unknown; refresh balance first');
       }
       if (errEl) errEl.textContent = errMsg;
+      if (reviewError) {
+        const visibleError = activeStep === 2 ? errMsg : '';
+        reviewError.hidden = !visibleError;
+        if (reviewError.textContent !== visibleError) reviewError.textContent = visibleError;
+      }
       if (availUnknownEl) {
         if (isLive && !calculator && availRaw === null && store.state.user.connected) {
           availUnknownEl.innerHTML = `
@@ -931,7 +957,6 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         cardsReady = false;
         submittedOrder = null;
         activeStep = 1;
-        if (slotsCtrl) void slotsCtrl.reload({ roundId: sheetRoundId, resetSelection: true });
         paintSteps();
         if (submittedBox) submittedBox.innerHTML = '';
         ++balanceRequest;
@@ -2252,11 +2277,9 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             <button class="q-starter-guide-close" id="q-starter-guide-dismiss" type="button" aria-label="${L('关闭新人引导', 'Close starter guide')}">${qIcon('x', 14)}</button>
             <div class="q-starter-guide-copy">
               <b id="q-starter-guide-title">${L('新手起步：0.99 GRAM 体验宝箱', 'Starter: 0.99 GRAM Bronze Chest')}</b>
-              <span>${L('固定 A9 直发钱包，冲关卡入金库，一步凑齐入场资格。', 'Fixed A9 to wallet + Quest Cards to Vault — entry-ready in one step.')}</span>
-              <small>${L('青铜箱 0.99 + 0.06 GRAM 配送', 'Bronze 0.99 + 0.06 GRAM delivery')}</small>
             </div>
             <div class="q-starter-guide-actions">
-              <button class="q-btn q-btn-red q-btn-sm" id="q-starter-guide-buy" type="button">${L('去确认青铜箱', 'Review Bronze Chest')}</button>
+              <button class="q-btn q-btn-red q-btn-sm" id="q-starter-guide-buy" type="button">${L('查看青铜箱', 'View Bronze Chest')}</button>
               <button class="q-btn q-btn-ghost q-btn-sm" id="q-starter-guide-cards" type="button">${L('市场买卡', 'Buy Cards')}</button>
             </div>
           </section>
@@ -2264,7 +2287,6 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         <section class="q-hero ${heroCls}" data-lock-phase="${ui.stage === 'stake' ? (ui.inFirst6h ? 'first6h' : 'standard') : ''}">
           ${r.confirmedUnopened ? `
             <div class="q-hero-label">${L('尚未开轮', 'Not open yet')}</div>
-            <div class="q-hero-sub">${L('首轮开始前，可以先查看玩法和费用。', 'Read the rules and fees before the first round opens.')}</div>
             <div class="q-hero-ctas"><a class="q-btn q-btn-white q-btn-block" href="#/rules">${L('先看规则', 'Read Rules')}</a></div>
           ` : `
           <span class="q-corner-badge">${qIcon(ui.stage === 'passed' ? 'trophy' : ui.stage === 'failed' || ui.stage === 'aborted' ? 'shield' : 'lock', 21)}</span>
@@ -2336,7 +2358,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
               ${(!isLive || store.state.user.walletVerified) && !local.cardsError && (local.cardsMine || !local.cardsLoading)
                 ? `<a href="#/records" class="q-stage-records-link" id="qc-stage-goto-records">${L('参赛记录', 'Stage records')} ›</a>`
                 : ''}</div>
-              <p class="q-small q-muted">${L('冲关卡定入场额度，需自备等额 A9 与 GRAM。', 'Cards set entry quota; bring matching A9 & GRAM.')}</p>
+              <p class="q-small q-muted">${L('参赛需自备等额 A9 和 GRAM。', 'Cards set entry quota; bring matching A9 & GRAM.')}</p>
               ${(() => {
                 if (ui.stage !== 'stake' || (isLive && !store.state.user.walletVerified) || local.cardsError || !local.cardsMine) return '';
                 const { usedSlots, maxSlots, remainingSlots, participated } = computeRoundSlotUsage(local.cardsMine, roundId);

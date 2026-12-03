@@ -239,6 +239,7 @@ test('B1 & B2: Full live read-only lifecycle — config 503, rounds 503, timeout
   let phase = 'config_503';
   const reqSequence = [];
   let releaseSlowFail = null;
+  let onRoundDetailRequest = null;
 
   globalThis.fetch = (target, init = {}) => {
     const path = String(target).replace(/^https?:\/\/[^/]+/, '');
@@ -311,7 +312,7 @@ test('B1 & B2: Full live read-only lifecycle — config 503, rounds 503, timeout
         });
       }
       if (path.endsWith('/api/rounds/4')) {
-        return Promise.resolve({
+        return Promise.resolve(onRoundDetailRequest?.()).then(() => ({
           ok: true,
           status: 200,
           async json() {
@@ -331,7 +332,7 @@ test('B1 & B2: Full live read-only lifecycle — config 503, rounds 503, timeout
               ts: Date.now(),
             };
           },
-        });
+        }));
       }
     }
     return Promise.reject(new Error('network offline'));
@@ -477,13 +478,27 @@ test('B1 & B2: Full live read-only lifecycle — config 503, rounds 503, timeout
   assert.equal(marketHost.isConnected, true);
   assert.equal(mainEl.innerHTML.includes('data-round-notice="unavailable"'), false);
 
+  let releaseDetail;
+  const detailPending = new Promise(resolve => { releaseDetail = resolve; });
+  const detailRequested = new Promise(resolve => {
+    onRoundDetailRequest = () => { resolve(); return detailPending; };
+  });
+  window.dispatchEvent(new Event('a9:force-sync'));
+  await detailRequested;
+  assert.equal(store.state.round.detailLoading, false, 'keep confirmed details during a refresh');
+  assert.equal(marketHost.isConnected, true, 'a partial refresh must not replace the active page');
+  releaseDetail();
+  onRoundDetailRequest = null;
+  await new Promise(r => setTimeout(r, 30));
+  const refreshedHost = mainEl.children.find(c => c.className === 'route-view-host');
+
   // Subsequent offline refresh marks stale in-place WITHOUT tearing down #/market DOM
   phase = 'offline_later';
   window.dispatchEvent(new Event('a9:force-sync'));
   await new Promise(r => setTimeout(r, 40));
   assert.equal(store.state.round.stale, true);
   assert.equal(store.state.round.currentRound, 4);
-  assert.equal(marketHost.isConnected, true, 'stale refresh must update in-place without clearing active tab');
+  assert.equal(refreshedHost.isConnected, true, 'stale refresh must update in-place without clearing active tab');
   assert.ok(mainEl.innerHTML.includes('id="a9-stale-banner"'));
 
   // Direct sanitizer check

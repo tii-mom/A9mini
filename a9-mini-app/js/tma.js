@@ -32,6 +32,7 @@ export const A9TMA = {
 
   _eventsBound: false,
   _visualViewportBound: false,
+  _initializedWebApp: null,
 
   syncSafeArea() {
     if (typeof document === 'undefined' || !document.documentElement?.style) return;
@@ -85,7 +86,7 @@ export const A9TMA = {
         const kbHeight = Math.round(winH - vv.height);
         const offsetTop = Number.isFinite(vv.offsetTop) ? vv.offsetTop : 0;
         const insetRaw = Math.max(0, Math.round(winH - vv.height - offsetTop));
-        if (kbHeight >= 90) {
+        if (kbHeight >= 90 && (inputFocused || document.documentElement.dataset?.kbOpen === 'true')) {
           kbOpen = true;
           kbInset = insetRaw;
         }
@@ -174,7 +175,8 @@ export const A9TMA = {
         });
       }
     }
-    if (!tg) return;
+    if (!tg || this._initializedWebApp === tg) return;
+    this._initializedWebApp = tg;
     try {
       tg.ready();
       tg.expand();
@@ -185,7 +187,8 @@ export const A9TMA = {
       if (!this._eventsBound && typeof tg.onEvent === 'function') {
         this._eventsBound = true;
         const onInsetChange = () => this.syncSafeArea();
-        tg.onEvent('viewportChanged', () => {
+        tg.onEvent('viewportChanged', (event) => {
+          if (event?.isStateStable === false) return;
           this.syncSafeArea();
           this.ensureFocusedInputVisible();
         });

@@ -17,6 +17,9 @@ export function renderMarketHistory(root, _navigate, _param, query = {}) {
   const usedCursors = new Set();
 
   async function load(more = false) {
+    const focusedControl = document.activeElement;
+    const restorePaginationFocus = focusedControl?.matches('[data-history-more], [data-history-retry]')
+      && root.contains(focusedControl);
     const current = ++sequence;
     if (!more) usedCursors.clear();
     loading = true;
@@ -45,6 +48,12 @@ export function renderMarketHistory(root, _navigate, _param, query = {}) {
       if (current === sequence && root.isConnected) {
         loading = false;
         paint();
+        // The clicked button may have been replaced by Retry or the final result count.
+        if (restorePaginationFocus && document.activeElement === document.body) {
+          const nextControl = root.querySelector('[data-history-more], [data-history-retry]')
+            || root.querySelector('.qc-hist-scope');
+          nextControl?.focus({ preventScroll: true });
+        }
       }
     }
   }

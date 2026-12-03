@@ -158,7 +158,7 @@ export async function copyText(text, label, { onFailure } = {}) {
   document.getElementById('a9-copy-close')?.addEventListener('click', closeModal);
 }
 
-const MODAL_FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const MODAL_FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), details > summary:first-of-type, [tabindex]:not([tabindex="-1"])';
 let modalPrevFocus = null;
 let modalScrollLocked = false;
 
@@ -183,12 +183,14 @@ function isElementFocusable(el, root) {
   if (typeof el.closest === 'function' && el.closest('.hidden, [hidden], [inert], [aria-hidden="true"]')) {
     return false;
   }
+  if (typeof el.getClientRects === 'function' && !el.getClientRects().length) return false;
   const getCS = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
     ? window.getComputedStyle
     : null;
   let cur = el;
   while (cur && cur !== root) {
     if (cur.inert === true || cur.hidden === true || cur.classList?.contains?.('hidden')) return false;
+    if (cur.tagName === 'DETAILS' && !cur.open && !cur.querySelector(':scope > summary')?.contains(el)) return false;
     if (getCS) {
       try {
         const cs = getCS(cur);

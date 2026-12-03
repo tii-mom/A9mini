@@ -8,6 +8,7 @@ import { icon } from '../icons.js';
 import { config } from '../config.js';
 import { PROTOCOL_SPECS } from '../data.js';
 import { store } from '../store.js';
+import { isReducedMotion } from '../tma.js';
 import { renderRiskAudit, renderRiskMatrix } from './system.js';
 import { resolveQuestCardFusionRecipes, QUEST_CARD_TIER_META } from '../quest/quest-cards-ui.js';
 
@@ -109,8 +110,9 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
       <h2>${L('冲关卡阶梯合成', 'Quest Card Stepped Forge')}</h2>
       ${fusionRowsHtml ? `<dl class="guide-fees">${fusionRowsHtml}</dl>` : `<p>${L('合成配方暂不可用，请刷新重试。', 'Fusion recipes unavailable. Refresh to retry.')}</p>`}
       <ul class="guide-list">
+        <li>${L('新人可领 20 张 T1，每张额度 100 A9，每轮限用 1 张。参赛需自备等额 A9 和 GRAM。', 'Claim 20 T1 cards with 100 A9 quota each. Use one per round and bring matching A9 and GRAM.')}</li>
         <li>${L('10 张同档同属性卡合 1 张高一档卡，不可混用可交易与绑定卡。', 'Fuse 10 same-tier, same-type cards into 1 higher-tier card; no mixing tradable & bound.')}</li>
-        <li>${L('合成费以 A9 支付，链上网络费另计。', 'Fusion fee paid in A9; network gas separate.')}</li>
+        <li>${L('合成费只用 A9。实盘支付合成费时，钱包另需 GRAM 发起链上转账。', 'Fusion fees are paid in A9. Live wallets also need GRAM to send the on-chain transfer.')}</li>
         <li>${L('绑定 T2 不可售、不可再合 T3；参赛需自备 1,000 A9 并占 1 槽（不占免费槽）。', 'Bound T2 cannot be sold or forged to T3; staking requires 1,000 A9 and uses 1 of 3 slots (not the free slot).')}</li>
       </ul>
       <a class="btn btn-secondary btn-sm" href="#/market?tab=fuse">${L('前往阶梯合成台', 'Open Card Forge')} ›</a>
@@ -175,7 +177,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
     });
     if (auditDetails.open) {
       ensureAudit();
-      auditDetails.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      auditDetails.scrollIntoView?.({ behavior: isReducedMotion() ? 'instant' : 'smooth', block: 'start' });
     }
   }
   if (matrixDetails) {
@@ -184,7 +186,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
     });
     if (matrixDetails.open) {
       ensureMatrix();
-      matrixDetails.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      matrixDetails.scrollIntoView?.({ behavior: isReducedMotion() ? 'instant' : 'smooth', block: 'start' });
     }
   }
   const retryBtn = root.querySelector('#guide-retry-sync');

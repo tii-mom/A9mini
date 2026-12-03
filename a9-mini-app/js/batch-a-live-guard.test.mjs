@@ -1574,6 +1574,8 @@ test('P1-cleanup: repeated A9TMA.init() registers visualViewport.resize listener
     `
       const vvListeners = [];
       const tgEvents = [];
+      let readyCalls = 0;
+      let expandCalls = 0;
       window.visualViewport = {
         height: 640,
         addEventListener(type, fn) { vvListeners.push({ type, fn }); },
@@ -1587,8 +1589,8 @@ test('P1-cleanup: repeated A9TMA.init() registers visualViewport.resize listener
 
       window.Telegram = {
         WebApp: {
-          ready() {},
-          expand() {},
+          ready() { readyCalls += 1; },
+          expand() { expandCalls += 1; },
           disableVerticalSwipes() {},
           setHeaderColor() {},
           setBackgroundColor() {},
@@ -1601,13 +1603,15 @@ test('P1-cleanup: repeated A9TMA.init() registers visualViewport.resize listener
       const countWithTg = vvListeners.filter((x) => x.type === 'resize').length;
       const tgViewportEvents = tgEvents.filter((ev) => ev === 'viewportChanged').length;
 
-      console.log(JSON.stringify({ countWithoutTg, countWithTg, tgViewportEvents }));
+      console.log(JSON.stringify({ countWithoutTg, countWithTg, tgViewportEvents, readyCalls, expandCalls }));
     `,
   );
 
   assert.equal(out.countWithoutTg, 1);
   assert.equal(out.countWithTg, 1);
   assert.equal(out.tgViewportEvents, 1);
+  assert.equal(out.readyCalls, 1);
+  assert.equal(out.expandCalls, 1);
 });
 
 test('P2-1a: loadRouteHandler dedupes concurrent loads and retries cleanly after failure', () => {

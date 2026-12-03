@@ -137,6 +137,29 @@ test('poster preview remains a savable image within 390px and 320px mobile viewp
   }
 });
 
+test('r2 浏览器 · 弹层 Tab 循环包含折叠标题并跳过隐藏按钮', async (t) => {
+  const { browser, ctx, page, errors } = await openApp('zh-CN');
+  t.after(async () => { await ctx.close(); await browser.close(); });
+  await page.goto(`${ORIGIN}/?mode=demo#/market`);
+  await page.locator('#qc-chest-supply-open').focus();
+  await page.evaluate(async () => {
+    const { openModal } = await import('/js/components.js');
+    openModal('<h3>明细</h3><button id="test-dismiss">关闭</button><details><summary id="test-summary">展开明细</summary><button id="test-copy">复制</button></details>');
+  });
+  const activeId = () => page.evaluate(() => document.activeElement.id);
+  assert.equal(await activeId(), 'test-dismiss');
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await activeId(), 'test-summary');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Tab');
+  assert.equal(await activeId(), 'test-copy');
+  await page.keyboard.press('Tab');
+  assert.equal(await activeId(), 'test-dismiss');
+  await page.keyboard.press('Escape');
+  assert.equal(await activeId(), 'qc-chest-supply-open');
+  assert.deepEqual(errors, []);
+});
+
 test('r2 浏览器 · 中文市场两层导航、深链与选中内容一致', async (t) => {
   const { browser, ctx, page, errors } = await openApp('zh-CN');
   t.after(async () => { await ctx.close(); await browser.close(); });
@@ -145,11 +168,13 @@ test('r2 浏览器 · 中文市场两层导航、深链与选中内容一致', a
   await page.locator('#q-chest-subtabs').waitFor();
   await assertMarketNav(page, true);
 
-  await page.locator('[data-chest-tab="cards"]').click();
+  await page.locator('[data-chest-tab="cards"]').press('Enter');
   await page.locator('#qc-market-panel').waitFor();
+  assert.equal(await page.locator('[data-chest-tab="cards"]').evaluate((el) => el === document.activeElement), true);
   await assertTradeNav(page, true);
-  await page.locator('[data-qc-trade-tab="list"]').click();
+  await page.locator('[data-qc-trade-tab="list"]').press('Enter');
   await page.locator('#qc-market-panel').getByText(/寄售 1 张/).first().waitFor();
+  assert.equal(await page.locator('[data-qc-trade-tab="list"]').evaluate((el) => el === document.activeElement), true);
   assert.match(await page.locator('#qc-market-panel').innerText(), /可寄售/);
   assert.match(await page.locator('#qc-market-panel').innerText(), /寄售 1 张/);
 
@@ -179,6 +204,30 @@ test('r2 浏览器 · 英文市场两层导航文字与读屏名称同步', asyn
   await page.locator('[data-chest-tab="cards"]').click();
   await page.locator('#qc-market-panel').waitFor();
   await assertTradeNav(page, false);
+  assert.deepEqual(errors, []);
+});
+
+test('r2 浏览器 · 记录筛选保留焦点，宝箱小票加载失败后可恢复', async (t) => {
+  const { browser, ctx, page, errors } = await openApp('zh-CN');
+  t.after(async () => { await ctx.close(); await browser.close(); });
+  await page.route('**/js/pages/warmup_market.js', (route) => route.abort(), { times: 1 });
+  await page.goto(`${ORIGIN}/?mode=demo#/records`);
+
+  const settled = page.locator('[data-rf="settled"]');
+  await settled.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await settled.getAttribute('aria-pressed'), 'true');
+  assert.equal(await settled.evaluate((el) => el === document.activeElement), true);
+
+  const receipts = page.locator('[data-rec-type="market"]');
+  await receipts.focus();
+  await page.keyboard.press('Enter');
+  const retry = page.locator('#btn-rec-retry-receipts');
+  await retry.waitFor();
+  assert.equal(await receipts.evaluate((el) => el === document.activeElement), true);
+  await retry.click();
+  await page.locator('#records-sub-host .receipt-summary-card').waitFor();
+  assert.equal(await receipts.getAttribute('aria-pressed'), 'true');
   assert.deepEqual(errors, []);
 });
 

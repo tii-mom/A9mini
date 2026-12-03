@@ -195,7 +195,7 @@ test('M3 · 冲关卡交易三子标签、藏品详情弹层与零禁用术语',
   for (const token of [
     'data-qc-trade-tab="hall"', 'data-qc-trade-tab="list"', 'data-qc-trade-tab="orders"',
     '买卡', '卖卡', '订单',
-    '批次限量与销毁公示', 'qc-floor-strip', 'qc-cover',
+    '链上发行，数量有限', '查看账本', 'qc-floor-strip', 'qc-cover',
   ]) {
     assert.ok(root.innerHTML.includes(token), `market panel must render ${token}`);
   }
@@ -517,9 +517,17 @@ test('Live DOM · T1 + T2 with 900 A9 shows the shortfall and removing both card
     assert.match(await page.locator('#q-stake-err').innerText(), /200 A9/);
     await page.locator('#q-stake-next').click();
     assert.equal(await page.locator('#q-stake-submit').isDisabled(), true);
+    assert.equal(await page.locator('#q-stake-bill-error').isVisible(), true);
+    assert.match(await page.locator('#q-stake-bill-error').innerText(), /200 A9/);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'q-stake-step-2');
     await page.locator('#q-stake-back').click();
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'q-stake-step-1');
     await page.locator('[data-qc-step-minus="T2|TRADABLE|OWNED"]').click();
     assert.equal(await amount.inputValue(), '100');
+    await page.locator('#q-stake-step-1').press('ArrowRight');
+    assert.equal(await page.locator('#q-stake-step-2').getAttribute('aria-selected'), 'true');
+    assert.equal(await page.locator('#q-stake-bill-error').isVisible(), false);
+    await page.locator('#q-stake-step-2').press('Home');
     await page.locator('[data-qc-step-minus="T1|TRADABLE|OWNED"]').click();
     assert.equal(await amount.inputValue(), '');
     assert.equal(await page.locator('#q-stake-submit').isDisabled(), true);

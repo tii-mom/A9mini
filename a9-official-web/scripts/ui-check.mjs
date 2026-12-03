@@ -120,18 +120,17 @@ async function assertChestAuditSeparated(page) {
     || audit.y + audit.height <= art.y + 1 || art.y + art.height <= audit.y + 1,
   `chest audit overlaps art: ${JSON.stringify({ audit, art })}`);
 }
-async function assertSupplyStrip(page, selector, width, requireCap = true) {
+async function assertSupplyStrip(page, selector, width) {
   const strip = page.locator(selector);
   await strip.waitFor({ state: 'visible' });
   const box = await strip.boundingBox();
   assert.ok(box && box.x >= 0 && box.x + box.width <= width + 1, `supply strip exceeds viewport: ${JSON.stringify(box)}`);
   assert.ok(await strip.evaluate(element => element.scrollWidth <= element.clientWidth + 1), 'supply strip has internal horizontal overflow');
   const text = await strip.innerText();
-  if (requireCap) {
-    assert.ok(text.includes('360,880'), 'full tradable card cap is visible');
-    assert.ok(!text.includes('340,000,000 A9'), 'A9 nominal quota must not be shown');
-  }
-  assert.doesNotMatch(text, /\b(?:\d+(?:\.\d+)?\s?(?:M|B|亿|万))\b/i, 'supply numbers must not be abbreviated');
+  assert.match(text, /链上发行，数量有限|Limited on-chain issuance/);
+  assert.doesNotMatch(text, /360,880|1,000,000|340,000,000|本轮 T[45]|Round T[45]/);
+  const entry = await strip.getByRole('button', { name: /查看账本|View ledger/ }).boundingBox();
+  assert.ok(entry && entry.width >= 44 && entry.height >= 44, 'Ledger button has a usable touch target');
 }
 
 try {
@@ -212,15 +211,19 @@ try {
                 `chest supply strip overlaps chest art: ${JSON.stringify({ supply, art })}`);
             }
             if (route === 'market?tab=cards') await assertSupplyStrip(page, '#qc-supply-cap-bar', width);
-            if (route === 'market?tab=fuse') await assertSupplyStrip(page, '#qc-forge-supply', width, false);
+            if (route === 'market?tab=fuse') await assertSupplyStrip(page, '#qc-forge-supply', width);
             if (route === 'market?tab=cards' && [320, 1440].includes(width) && language === 'zh-CN' && theme === 'light') {
               await page.locator('#qc-supply-open').click();
               await page.locator('.modal-sheet').waitFor({ state: 'visible' });
               await assertDialogLayout(page, width, height);
+              await page.locator('#qc-ledger-overview').getByText('360,880 张', { exact: true }).waitFor();
               const modalText = await page.locator('.modal-sheet').innerText();
               assert.ok((modalText.includes('liveSnapshotDigest') || modalText.includes('SHA-256')) && modalText.includes('Merkle Root'));
               assert.ok(modalText.includes('360,880') && modalText.includes('1,000,000'));
               assert.ok(!modalText.includes('340,000,000 A9'));
+              await page.getByText('销毁与本轮限量', { exact: true }).click();
+              assert.match(await page.locator('[data-qc-round-cap="T4"]').innerText(), /^\d+ \/ \d+$/);
+              assert.match(await page.locator('[data-qc-round-cap="T5"]').innerText(), /^\d+ \/ \d+$/);
               assert.ok(await page.locator('.modal-sheet').evaluate(element => element.scrollWidth <= element.clientWidth + 1));
               await page.locator('#q-sheet-close').click();
             }

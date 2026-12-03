@@ -91,7 +91,7 @@ test('r2-2 · 唯一新人横幅四态按真实资格显示，不依赖会话标
   const { renderOnboardingBanner } = await import('./quest/onboarding.js');
   for (const [state, marker] of [
     ['loading', '正在核对新人资格'],
-    ['unclaimed', '20 张 T1，每张提供 100 A9 入场额度'],
+    ['unclaimed', '新手福利[\\s\\S]*?参赛需自备 A9 和 GRAM'],
     ['claiming', '领取中'],
     ['claimed', '新人卡已领取'],
     ['error', '资格读取失败'],
@@ -160,7 +160,8 @@ test('r2-5 · 四档合成共用布局，按合格材料计算，确认前展示
   assert.ok(ui.includes('qc-forge-progress'));
   assert.ok(ui.includes('openFusionConfirm'));
   assert.ok(ui.includes('id="qc-fuse-final"'));
-  assert.ok(ui.includes("L('合成费', 'Fusion fee')") && ui.includes("L('网络费', 'Network fee')"));
+  assert.ok(ui.includes("L('合成费', 'Fusion fee')"));
+  assert.match(ui, /formatNanoTokenAmount\(V15_GAS\.A9_JETTON_TRANSFER_NANO, 'GRAM'\)/);
   assert.ok(ui.includes('id="qc-fusion-t4-t5-lock"') && ui.includes('<details'));
   assert.ok(ui.includes('data-qc-recipe="${r.from}"'));
 });

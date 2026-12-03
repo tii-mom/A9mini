@@ -107,8 +107,11 @@ test('Batch 1 · 消除资金与卡片歧义（3 个 P0 文案、中英文同步
   assert.ok(appSrc.includes('A9 固定宝箱（含保底冲关卡）'));
   assert.ok(appSrc.includes('冲关卡仅提供入场额度，不含 A9 本金'));
   assert.ok(chestSrc.includes('冲关卡入金库（仅入场额度）'));
-  assert.ok(cardsUiSrc.includes('20 张 T1，每张提供 100 A9 入场额度，每轮最多使用 1 张新人卡，参赛需自备 A9 和 GRAM') || onboardingSrc.includes('20 张 T1，每张提供 100 A9 入场额度，每轮最多使用 1 张新人卡，参赛需自备 A9 和 GRAM'));
-  assert.ok(cardsUiSrc.includes('20 T1 cards, 100 A9 entry quota each, max 1 newbie card per round; bring your own A9 and GRAM to enter') || onboardingSrc.includes('20 T1 cards, 100 A9 entry quota each, max 1 newbie card per round; bring your own A9 and GRAM to enter'));
+  assert.match(onboardingSrc, /新手福利/);
+  assert.match(onboardingSrc, /参赛需自备 A9 和 GRAM/);
+  assert.match(onboardingSrc, /Bring your own A9 and GRAM to enter/);
+  const guideSrc = readFileSync(join(jsDir, 'pages', 'user-guide.js'), 'utf8');
+  assert.match(guideSrc, /20 张 T1，每张额度 100 A9，每轮限用 1 张/);
   assert.ok(!cardsUiSrc.includes('QUEST_CARD_TIER_META[o.tier]?.zh || o.tier'), '订单页不得在英文模式下硬编码中文档位名');
 });
 

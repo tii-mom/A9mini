@@ -3513,14 +3513,16 @@ test('P2-2, P1-5 & P2-4: hanging signing timeout/unlock, 10-to-1 gate copy, pend
   const marketHost = makeRoot();
   mountQuestCardMarketPanel(marketHost, {});
   await new Promise((r) => setTimeout(r, 40));
-  assert.match(marketHost.innerHTML, /可交易已发 \/ 剩余[\s\S]*?— \/ —/);
-  assert.match(marketHost.innerHTML, /新人绑定池（1,000,000）已发 \/ 剩余[\s\S]*?— \/ —/);
-  assert.match(marketHost.innerHTML, /账本待同步/);
-  assert.doesNotMatch(marketHost.innerHTML, />0 \/ 0</, 'missing pools must NOT render misleading 0 / 0');
+  assert.match(marketHost.innerHTML, /链上发行，数量有限/);
+  assert.match(marketHost.innerHTML, /查看账本/);
+  assert.doesNotMatch(marketHost.innerHTML, /可交易已发|新人绑定池|本轮 T4|360,880|账本待同步/);
   marketHost.isConnected = false;
 
   // 3) P2-4: Dynamic mainnet/testnet tonviewer URL & formatted UTC timestamp in supply sheet
   const modalRoot = document.getElementById('modal-root');
+  openQuestCardSupplySheet({ migrationRequired: true, pools: null, conservation: null, anchors: null });
+  assert.match(modalRoot.innerHTML, /账本待同步/);
+  assert.match(modalRoot.innerHTML, /data-qc-round-cap="T4">— \/ —</);
   const sampleHash = 'ab'.repeat(32);
   store.update((s) => { s.round.protocolConfig = { network: 'testnet' }; });
   openQuestCardSupplySheet({
@@ -3711,10 +3713,8 @@ test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps,
   const supplyStart = chestRoot.innerHTML.indexOf('id="qc-chest-supply"');
   assert.ok(heroEnd > 0 && supplyStart > heroEnd, '#qc-chest-supply must be placed outside and below #q-mall-head-card');
   assert.match(chestRoot.innerHTML, /href="#\/rules#audit"/);
-  assert.match(chestRoot.innerHTML, /冲关卡发行公示/);
-  assert.doesNotMatch(chestRoot.innerHTML, /340,000,000 A9/);
-  assert.match(chestRoot.innerHTML, /360,880 张/);
-  assert.match(chestRoot.innerHTML, /1,000,000 张/);
-  assert.match(chestRoot.innerHTML, /待多签存证/);
+  assert.match(chestRoot.innerHTML, /链上发行，数量有限/);
+  assert.match(chestRoot.innerHTML, /id="qc-chest-supply-open"[\s\S]*?查看账本/);
+  assert.doesNotMatch(chestRoot.innerHTML, /340,000,000 A9|360,880 张|1,000,000 张|待多签存证/);
   chestRoot.isConnected = false;
 });

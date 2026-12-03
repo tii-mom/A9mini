@@ -38,7 +38,9 @@ export function getTierMarketSummary(history, tier, floorA9Raw = null) {
 
 export function formatTradeUtc(sec) {
   if (!Number.isSafeInteger(sec) || sec <= 0) return '—';
-  return new Date(sec * 1000).toISOString().slice(0, 16).replace('T', ' ');
+  const date = new Date(sec * 1000);
+  if (!Number.isFinite(date.getTime())) return '—';
+  return date.toISOString().slice(0, 16).replace('T', ' ');
 }
 
 function formatAxisPrice(raw) {
@@ -86,7 +88,7 @@ export function renderTradeHistory(history, tier, demo, { floorA9Raw = null, sel
         <span class="qc-hist-floor">${floorLabel}</span>
       </div>
       <div class="qc-hist-empty" data-qc-hist-state="empty">${L(`当前记录范围内暂无 ${tier} 成交`, `No ${tier} fills in this window`)}</div>
-      <small class="qc-hist-scope">${escapeHtml(windowNote)}</small>
+      <small class="qc-hist-scope" tabindex="-1">${escapeHtml(windowNote)}</small>
     `;
   }
 
@@ -103,7 +105,7 @@ export function renderTradeHistory(history, tier, demo, { floorA9Raw = null, sel
         <strong class="qc-receipt-price q-num">${escapeHtml(formatRoundA9(only.askA9Raw))}</strong>
         <span class="qc-receipt-time q-num">${escapeHtml(formatTradeUtc(only.filledAt))} UTC</span>
       </div>
-      <small class="qc-hist-scope">${escapeHtml(windowNote)}</small>
+      <small class="qc-hist-scope" tabindex="-1">${escapeHtml(windowNote)}</small>
     `;
   }
 
@@ -149,7 +151,7 @@ export function renderTradeHistory(history, tier, demo, { floorA9Raw = null, sel
       <strong class="q-num">${escapeHtml(activePrice)}</strong>
     </div>
     <div class="qc-scatter-wrap" data-qc-hist-state="scatter">
-      <svg class="qc-scatter-svg" viewBox="0 0 300 96" role="img" aria-label="${escapeHtml(heading)}">
+      <svg class="qc-scatter-svg" viewBox="0 0 300 96" role="group" aria-label="${escapeHtml(heading)}">
         <line x1="${padL}" y1="${padT}" x2="${300 - padR}" y2="${padT}" class="qc-scatter-grid" />
         <line x1="${padL}" y1="${padT + plotH / 2}" x2="${300 - padR}" y2="${padT + plotH / 2}" class="qc-scatter-grid" />
         <line x1="${padL}" y1="${padT + plotH}" x2="${300 - padR}" y2="${padT + plotH}" class="qc-scatter-grid" />
@@ -160,7 +162,7 @@ export function renderTradeHistory(history, tier, demo, { floorA9Raw = null, sel
           const isSel = p.idx === activeIdx;
           const ptLabel = `${tier} ${formatRoundA9(p.trade.askA9Raw)} ${formatTradeUtc(p.trade.filledAt)} UTC`;
           return `
-            <g class="qc-scatter-pt${isSel ? ' is-selected' : ''}" data-qc-trade-idx="${p.idx}" role="button" tabindex="0" aria-label="${escapeHtml(ptLabel)}">
+            <g class="qc-scatter-pt${isSel ? ' is-selected' : ''}" data-qc-trade-idx="${p.idx}" role="button" tabindex="0" aria-pressed="${isSel}" aria-label="${escapeHtml(ptLabel)}">
               <circle cx="${p.x}" cy="${p.y}" r="9" fill="transparent" />
               <circle cx="${p.x}" cy="${p.y}" r="${isSel ? '5' : '3.5'}" class="qc-scatter-dot" />
             </g>
@@ -172,7 +174,7 @@ export function renderTradeHistory(history, tier, demo, { floorA9Raw = null, sel
       <span>${escapeHtml(formatTradeUtc(first))}</span>
       <span>${escapeHtml(formatTradeUtc(last))} UTC</span>
     </small>
-    <small class="qc-hist-scope">${escapeHtml(windowNote)}</small>
+    <small class="qc-hist-scope" tabindex="-1">${escapeHtml(windowNote)}</small>
     <details class="qc-hist-details">
       <summary>${L('逐笔成交', 'Filled trades')} (${trades.length}) · UTC${demo ? ` · ${L('演示', 'Demo')}` : ''}</summary>
       <div class="qc-hist-rows">
@@ -180,7 +182,7 @@ export function renderTradeHistory(history, tier, demo, { floorA9Raw = null, sel
           const origIdx = trades.length - 1 - revIdx;
           const isSel = origIdx === activeIdx;
           return `
-            <button type="button" class="qc-hist-row${isSel ? ' is-selected' : ''}" data-qc-trade-idx="${origIdx}">
+            <button type="button" class="qc-hist-row${isSel ? ' is-selected' : ''}" data-qc-trade-idx="${origIdx}" aria-pressed="${isSel}">
               <span class="q-num">${escapeHtml(formatTradeUtc(t.filledAt))} UTC${demo ? ` · ${L('演示', 'Demo')}` : ''}</span>
               <b class="q-num">${escapeHtml(formatRoundA9(t.askA9Raw))}</b>
             </button>

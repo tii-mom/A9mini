@@ -60,16 +60,16 @@ let teamViewSeq = 0;
 
 function formatTeamActionError(err, fallback) {
   const msg = String(err?.message || err || '');
-  if (/NOT_CAPTAIN|403/i.test(msg)) {
+  if (err?.code === 'NOT_CAPTAIN' || /NOT_CAPTAIN|403/i.test(msg)) {
     return L('仅队长本人可操作，或该战队编号已被其他队长占用', 'Captain only, or this Squad ID is already owned by another captain');
   }
-  if (/TEAM_SWITCH_COOLDOWN/i.test(msg)) {
+  if (err?.code === 'TEAM_SWITCH_COOLDOWN' || /TEAM_SWITCH_COOLDOWN/i.test(msg)) {
     return L('换队冷却期内（7 天内不可切换战队）', 'Squad switch cooldown active (7 days)');
   }
-  if (/GROUP_ALREADY_BOUND/i.test(msg)) {
+  if (err?.code === 'GROUP_ALREADY_BOUND' || /GROUP_ALREADY_BOUND/i.test(msg)) {
     return L('该电报群已绑定其他战队', 'This Telegram group is already bound to another squad');
   }
-  if (/not found/i.test(msg)) {
+  if (err?.code === 'TEAM_NOT_FOUND' || /not found/i.test(msg)) {
     return L('未找到该战队编号，请核对后重试', 'Squad ID not found. Check and try again.');
   }
   return msg || fallback;
@@ -124,6 +124,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     joiningInvite: false,
     inviteError: '',
     inlineJoining: false,
+    inlineTeamId: '',
     inlineJoinError: '',
     selectedTierIdx: null,
     lastWallet: store.state.user.connected ? store.state.user.address : null,
@@ -264,9 +265,10 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     const refCode = getShareRef();
     const inviteLink = buildWebInviteLink(refCode, activeTeamId);
     const access = inviteState(inviteLink);
+    const joinBusy = state.joiningInvite || state.inlineJoining;
     const inviteLabels = {
-      connect: [L('连接钱包后可获取专属邀请码。', 'Connect your wallet to get your invite code.'), L('连接钱包', 'Connect wallet')],
-      verify: [L('验证钱包归属后可获取邀请码。', 'Verify wallet ownership to get your invite code.'), L('验证钱包归属', 'Verify wallet')],
+      connect: [L('连接钱包领取邀请码。', 'Connect for your invite code.'), L('连接钱包', 'Connect wallet')],
+      verify: [L('验证钱包领取邀请码。', 'Verify for your invite code.'), L('验证钱包归属', 'Verify wallet')],
       loading: [L('正在读取战队和邀请码…', 'Loading your squad and invite code…')],
       retry: [L('邀请信息暂时无法读取。', 'Your invitation details are unavailable.'), L('重新读取', 'Try again')],
     };
@@ -314,16 +316,16 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
               ${alreadyInInvited ? L('你已加入这支战队。', 'You already belong to this squad.') : L('免费入队，无需锁仓。', 'Free to join without locking A9.')}
               ${!alreadyInInvited && referrerLabel ? ` ${L('邀请人', 'Invited by')} ${escapeHtml(referrerLabel)}` : ''}
             </div>
-            ${state.inviteError ? `<div class="q-notice red" style="margin-bottom:10px;">${escapeHtml(state.inviteError)}</div>` : ''}
+            ${state.inviteError ? `<div class="q-notice red" role="alert" style="margin-bottom:10px;">${escapeHtml(state.inviteError)}</div>` : ''}
             <div class="q-btn-row">
-              <button class="q-btn q-btn-blue q-btn-sm q-grow" id="q-confirm-invite-join" type="button" ${state.joiningInvite ? 'disabled' : ''}>
+              <button class="q-btn q-btn-blue q-btn-sm q-grow" id="q-confirm-invite-join" type="button" ${joinBusy ? 'disabled' : ''}>
                 ${state.joiningInvite
                   ? L('加入中…', 'Joining…')
                   : alreadyInInvited
                     ? L('已知晓', 'Got It')
                     : L('确认加入战队', 'Confirm Join Squad')}
               </button>
-              <button class="q-btn q-btn-ghost q-btn-sm" id="q-dismiss-invite" type="button" ${state.joiningInvite ? 'disabled' : ''}>${L('暂不', 'Later')}</button>
+              <button class="q-btn q-btn-ghost q-btn-sm" id="q-dismiss-invite" type="button" ${joinBusy ? 'disabled' : ''}>${L('暂不', 'Later')}</button>
             </div>
           </section>
         ` : ''}
@@ -408,7 +410,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <div class="q-team-group-stats">
               <div class="q-ledger-row">
                 <span class="q-badge ink">${qIcon('team', 16)}</span>
-                <div class="q-ledger-main"><b>${L('战队成员', 'Squad members')}</b><small>${L('当前加入人数', 'Currently joined')}</small></div>
+                <div class="q-ledger-main"><b>${L('战队成员', 'Squad members')}</b></div>
                 <div class="q-ledger-val"><b>${fmtIntOrDash(squadMemberCount)}</b></div>
               </div>
               <div class="q-ledger-row">
@@ -423,11 +425,11 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <form id="q-join-team-form" style="margin-bottom:10px;">
               <div class="q-btn-row">
                 <div class="q-amt-box q-grow" style="margin:0;">
-                  <input id="q-join-team-input" name="teamId" type="text" aria-label="${L('战队编号', 'Squad ID')}" placeholder="TM-0001" maxlength="48" style="font-size:15px;font-weight:700;" ${state.inlineJoining ? 'disabled' : ''} />
+                  <input id="q-join-team-input" name="teamId" type="text" aria-label="${L('战队编号', 'Squad ID')}" placeholder="TM-0001" maxlength="48" value="${escapeHtml(state.inlineTeamId)}" ${state.inlineJoinError ? 'aria-describedby="q-inline-join-error"' : ''} style="font-size:15px;font-weight:700;" ${joinBusy ? 'disabled' : ''} />
                 </div>
-                <button class="q-btn q-btn-ghost q-btn-sm" id="q-join-team-submit" type="submit" ${state.inlineJoining ? 'disabled' : ''}>${state.inlineJoining ? L('加入中…', 'Joining…') : L('加入战队', 'Join')}</button>
+                <button class="q-btn q-btn-ghost q-btn-sm" id="q-join-team-submit" type="submit" ${joinBusy ? 'disabled' : ''}>${state.inlineJoining ? L('加入中…', 'Joining…') : L('加入战队', 'Join')}</button>
               </div>
-              ${state.inlineJoinError ? `<div class="q-small" style="color:var(--nt-red-ink);margin-top:6px;">${escapeHtml(state.inlineJoinError)}</div>` : ''}
+              ${state.inlineJoinError ? `<div id="q-inline-join-error" class="q-small" role="alert" style="color:var(--nt-red-ink);margin-top:6px;">${escapeHtml(state.inlineJoinError)}</div>` : ''}
             </form>
           ` : ''}
           <div class="q-btn-row">
@@ -438,7 +440,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           </div>
         </section>
 
-        <div class="q-sec-t">${L('任务宝箱与透明公示', 'Task Chests & Transparency')}</div>
+        <div class="q-sec-t">${L('任务宝箱', 'Task Chests')}</div>
         <section class="q-card" id="q-free-ladder-card">
           <div class="q-card-h">
             <h3>${qIcon('chest', 18)} ${L('战队任务宝箱', 'Squad task chests')}</h3>
@@ -539,13 +541,17 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
 
     const executeJoin = async (targetTeamId, mode = 'invite') => {
       const normalized = normalizeTeamId(targetTeamId);
-      if (!normalized) return;
-      if (isLive && (!store.state.user.connected || !store.state.user.address)) {
+      if (!normalized || state.joiningInvite || state.inlineJoining) return;
+      if (isLive && !verifiedWallet()) {
         tonConnect.openConnectModal(() => {
-          if (seq === teamViewSeq && root.isConnected) paint();
+          if (seq === teamViewSeq && root.isConnected) void loadAll();
         });
         return;
       }
+      const wallet = store.state.user.address;
+      const session = getWalletSession();
+      const isCurrent = () => seq === teamViewSeq && root.isConnected
+        && wallet === store.state.user.address && session === getWalletSession();
       if (mode === 'invite') {
         state.joiningInvite = true;
         state.inviteError = '';
@@ -555,18 +561,25 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
       }
       paint();
       try {
-        await joinTeam({
+        const team = await joinTeam({
           teamId: normalized,
-          walletAddress: store.state.user.address,
+          walletAddress: wallet,
           userId: getEffectiveUserId(store.state.user),
           referrerId: store.state.referral?.referrerId || null,
         });
+        if (!isCurrent()) return;
         A9Haptic.success();
-        if (!isLive) {
+        if (isLive) {
+          state.team = team;
+          state.teamError = false;
+        } else {
           store.update((s) => {
             s.team.role = 'member';
             s.team.id = normalized;
-            if (!s.team.name || s.team.role === 'none') s.team.name = normalized;
+            s.team.name = team.name || normalized;
+            s.team.membersActive = team.memberCount;
+            s.team.tgGroupBound = team.bindStatus === 'bound';
+            s.team.tgGroupMembers = team.tgMemberCount;
           });
         }
         showToast(L(`已加入战队 #${normalized}`, `Joined Squad #${normalized}`));
@@ -576,10 +589,12 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           if (typeof _navigate === 'function') _navigate('/team', { replace: true });
         } else {
           state.inlineJoining = false;
+          state.inlineTeamId = '';
         }
+        paint();
         if (isLive) void loadAll();
-        else paint();
       } catch (e) {
+        if (!isCurrent()) return;
         const errMsg = formatTeamActionError(e, L('加入战队失败，请核对编号后重试', 'Failed to join squad. Check the ID and retry.'));
         if (mode === 'invite') {
           state.joiningInvite = false;
@@ -588,15 +603,15 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           state.inlineJoining = false;
           state.inlineJoinError = errMsg;
         }
-        showToast(errMsg, 'error');
         paint();
+        root.querySelector(mode === 'invite' ? '#q-confirm-invite-join' : '#q-join-team-input')?.focus?.({ preventScroll: true });
       }
     };
 
     const confirmInviteBtn = root.querySelector('#q-confirm-invite-join');
     if (confirmInviteBtn) {
       confirmInviteBtn.onclick = () => {
-        if (state.joiningInvite) return;
+        if (state.joiningInvite || state.inlineJoining) return;
         if (alreadyInInvited) {
           state.inviteDismissed = true;
           if (typeof _navigate === 'function') _navigate('/team', { replace: true });
@@ -617,14 +632,18 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     }
 
     const inlineForm = root.querySelector('#q-join-team-form');
-    if (inlineForm) {
+    const inlineInput = root.querySelector('#q-join-team-input');
+    if (inlineForm && inlineInput) {
+      inlineInput.oninput = () => { state.inlineTeamId = inlineInput.value; };
       inlineForm.onsubmit = (ev) => {
         ev.preventDefault();
-        if (state.inlineJoining) return;
-        const inputVal = normalizeTeamId(inlineForm.elements.teamId?.value || '');
+        if (state.joiningInvite || state.inlineJoining) return;
+        state.inlineTeamId = inlineInput.value;
+        const inputVal = normalizeTeamId(state.inlineTeamId);
         if (!isValidTeamId(inputVal)) {
           state.inlineJoinError = L('请输入有效战队编号（格式：TM- / TEAM- / G- / T- 开头，如 TM-0001）', 'Enter a valid Squad ID (e.g. TM-0001, TEAM-ALPHA)');
           paint();
+          root.querySelector('#q-join-team-input')?.focus?.({ preventScroll: true });
           return;
         }
         void executeJoin(inputVal, 'inline');
@@ -749,6 +768,8 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     if (addr !== state.lastWallet) {
       state.lastWallet = addr;
       state.selectedTierIdx = null;
+      state.joiningInvite = false;
+      state.inlineJoining = false;
     }
     const currentSession = getWalletSession();
     const readOwnTeam = isLive && verifiedWallet();

@@ -730,6 +730,7 @@ let lastRenderedPath;
 let lastFullHash = '';
 let renderedLocation = '';
 let routeRenderSeq = 0;
+const ROUTE_TAB_FOCUS = ['data-chest-tab', 'data-qc-trade-tab', 'data-rec-type'];
 export async function renderCurrentRoute({ restoreScroll = false } = {}) {
   renderedLocation = window.location.href;
   const seq = ++routeRenderSeq;
@@ -780,6 +781,11 @@ export async function renderCurrentRoute({ restoreScroll = false } = {}) {
     return;
   }
   const prevPath = lastRenderedPath;
+  const focused = document.activeElement;
+  const focusAttribute = prevPath === route.path && mainEl.contains?.(focused)
+    ? ROUTE_TAB_FOCUS.find((attribute) => focused?.hasAttribute?.(attribute))
+    : null;
+  const focusValue = focusAttribute && focused.getAttribute(focusAttribute);
   const previousRiskDetails = route.path === '/round' && lastFullHash === currentHash
     ? mainEl.querySelector?.('#quest-stage-view > .q-hero > .q-how-to[open]')
     : null;
@@ -839,6 +845,11 @@ export async function renderCurrentRoute({ restoreScroll = false } = {}) {
     return;
   }
   if (seq !== routeRenderSeq) return;
+  if (focusAttribute && document.activeElement === document.body) {
+    const replacement = Array.from(renderTarget.querySelectorAll(`[${focusAttribute}]`))
+      .find((element) => element.getAttribute(focusAttribute) === focusValue);
+    replacement?.focus({ preventScroll: true });
+  }
   if (previousRiskDetails?.dataset?.roundId) {
     const riskDetails = renderTarget.querySelector('#quest-stage-view > .q-hero > .q-how-to');
     if (riskDetails?.dataset?.roundId === previousRiskDetails.dataset.roundId) riskDetails.open = true;
@@ -992,7 +1003,9 @@ async function syncData({ forceRender = false } = {}) {
       fresh: forceRender,
       onPartial: (partialSnapshot) => {
         if (mySyncSeq !== syncSeq) return;
-        // config + rounds 先到先渲染，避免用户死等当前轮 detail 才看到首屏数据
+        // Keep a rendered snapshot during refresh. Applying the interim response
+        // would replace the page twice and reset its layout while detail loads.
+        if (dataReady) return;
         applySnapshotToStore(partialSnapshot, { forceRender: !dataReady || forceRender });
       }
     });

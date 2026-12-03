@@ -836,6 +836,11 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     }
 
     const showCurveBody = state.curveExpanded;
+    const openTicketDetails = new Set();
+    for (const details of root.querySelectorAll('[data-ticket-addr] details[open]')) {
+      const address = details.closest('[data-ticket-addr]')?.dataset.ticketAddr;
+      if (address) openTicketDetails.add(`${address}:${details.classList.contains('q-tk-details') ? 'accounting' : 'cashout'}`);
+    }
 
     root.innerHTML = `
       <div class="q-view" id="quest-vault-view">
@@ -861,10 +866,10 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
           </div>
           <div class="q-hero-ctas">
             ${!d.hasWallet ? `
-              <button class="q-btn q-btn-white is-blue q-btn-block" id="q-vault-connect" type="button">${qIcon('wallet', 18)} ${L('连接钱包查看金库', 'Connect Wallet')}</button>
+              <button class="q-btn q-btn-white is-blue q-btn-block" id="q-vault-connect" type="button">${qIcon('wallet', 18)} ${L('连接钱包', 'Connect Wallet')}</button>
             ` : `
               <button class="q-btn q-btn-white is-blue q-btn-block" id="q-vault-claim-hero" type="button" ${isReadOnlyLive || isBusyAny || claimableTickets.length === 0 ? 'disabled' : ''}>
-                ${qIcon('unlock', 18)} ${isReadOnlyLive ? L('只读 · 暂不可领', 'Read-Only') : isBusyAny ? L('核验中…', 'Verifying…') : claimableTickets.length > 1 ? L('选择要领取的轮次', 'Choose a round to claim') : L('领取当前可领金额', 'Claim available amount')}
+                ${qIcon('unlock', 18)} ${isReadOnlyLive ? L('只读 · 暂不可领', 'Read-Only') : isBusyAny ? L('核验中…', 'Verifying…') : claimableTickets.length > 1 ? L('选择要领取的轮次', 'Choose a round to claim') : L('领取奖金', 'Claim rewards')}
               </button>
             `}
           </div>
@@ -896,7 +901,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
             const historyFooterHtml = hasMoreEarlier
               ? `
                 <div id="q-tickets-history-bar" data-scanned-from="${state.scannedFromRound}" data-scanned-to="${state.scannedToRound}" data-has-more="1" style="margin-top:10px;">
-                  <div class="q-small q-muted" style="margin-bottom:6px;">${L(`已扫描 ${rangeLabel}，第 1–${state.scannedFromRound - 1} 关尚未查询。`, `Scanned ${rangeLabel}; Stages 1–${state.scannedFromRound - 1} not checked yet.`)}</div>
+                  <div class="q-small q-muted" style="margin-bottom:6px;">${L(`已查 ${rangeLabel}`, `Checked ${rangeLabel}`)}</div>
                   ${state.earlierError ? `<div class="q-small" style="color:var(--nt-red-ink);margin-bottom:6px;">${escapeHtml(state.earlierError)}</div>` : ''}
                   <button type="button" class="q-btn q-btn-ghost q-btn-sm q-btn-block" id="q-load-earlier-tickets" ${state.loadingEarlier ? 'disabled' : ''}>
                     ${state.loadingEarlier
@@ -919,12 +924,12 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
             }
             if (d.tickets.length === 0) {
               if (hasMoreEarlier) {
-                return `<div class="q-small q-muted" id="q-tickets-empty-unchecked">${L(`已扫描 ${rangeLabel}，暂无票据；可点击下方加载更早轮次。`, `No tickets in ${rangeLabel}. Load earlier rounds below.`)}</div>${historyFooterHtml}`;
+                return `<div class="q-small q-muted" id="q-tickets-empty-unchecked">${L(`暂无票据`, `No tickets`)}</div>${historyFooterHtml}`;
               }
               if (allRoundsScanned) {
                 return `<div class="q-small q-muted" id="q-tickets-empty-checked">${L(`已查全部轮次（${rangeLabel}），暂无票据。`, `All rounds scanned (${rangeLabel}); no tickets.`)}</div>`;
               }
-              return `<div class="q-small q-muted">${L('暂无票据。参与锁仓后可查看。', 'Tickets appear after locking A9.')}</div>`;
+              return `<div class="q-small q-muted">${L('暂无票据', 'No tickets')}</div>`;
             }
             const enriched = d.tickets.map((t) => {
               const st = deriveRoundUiState({ detail: { rawState: t.roundState }, user: { connected: true }, serverNowMs: serverNowMs() }).stage;
@@ -1005,7 +1010,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                     <div>${L('现在可领', 'Claimable')}<b class="q-num" data-q-tk-claimable="${escapeHtml(t.ticketAddress)}">${escapeHtml(formatRoundA9(acc.claimTotalRaw))}</b></div>
                     <div>${L('尚未解锁', 'Unvested')}<b class="q-num" data-q-tk-unvested="${escapeHtml(t.ticketAddress)}">${escapeHtml(formatRoundA9(acc.lockedRemainingRaw))}</b></div>
                   </div>
-                  <details class="q-details q-tk-details">
+                  <details class="q-details q-tk-details" ${openTicketDetails.has(`${t.ticketAddress}:accounting`) ? 'open' : ''}>
                     <summary>${L('查看账本明细 ›', 'View ledger details ›')}</summary>
                     <dl class="q-tk-ledger">${ledgerItems.map((it) => `<div class="q-tk-ledger-i ${it.cls}"><dt>${escapeHtml(it.label)}</dt><dd>${escapeHtml(it.value)}</dd></div>`).join('')}</dl>
                   </details>
@@ -1017,7 +1022,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                     ${st === 'passed' ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" data-q-tk-poster="${escapeHtml(t.ticketAddress)}">${L('生成通关战绩卡', 'Create Pass Poster')}</button>` : ''}
                   </div>
                   ${canInstant ? `
-                    <details class="q-details q-vault-cashout-compare">
+                    <details class="q-details q-vault-cashout-compare" ${openTicketDetails.has(`${t.ticketAddress}:cashout`) ? 'open' : ''}>
                       <summary>${L('对比急提与普通领取', 'Compare cashout and standard claim')}</summary>
                       ${cashoutQuote?.valid ? `
                         <div class="q-vault-cashout-lines">
@@ -1080,12 +1085,15 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         <section class="q-card" id="q-instant-curve-card" data-curve-ticket="${escapeHtml(curveTicket?.ticketAddress || '')}" data-curve-round="${escapeHtml(String(curveTicket?.roundId ?? ''))}" data-curve-expanded="${showCurveBody ? '1' : '0'}">
           <div class="q-card-h">
             <h3>${qIcon('bolt', 18)} ${curveTicket ? L(`急提价值曲线 · 第 ${curveTicket.roundId ?? '—'} 关`, `Cashout Curve · Stage ${curveTicket.roundId ?? '—'}`) : L('急提价值曲线', 'Instant Cashout Curve')}</h3>
-            <button type="button" class="q-chip" id="q-toggle-curve" aria-expanded="${showCurveBody}">${showCurveBody ? L('收起', 'Hide') : L('展开试算 ›', 'Expand ›')}</button>
+            <button type="button" class="q-chip" id="q-toggle-curve" aria-expanded="${showCurveBody}" aria-controls="q-curve-body">${showCurveBody ? L('收起', 'Hide') : L('展开试算 ›', 'Expand ›')}</button>
           </div>
-          ${showCurveBody ? `
+          <div id="q-curve-body"${showCurveBody ? '' : ' hidden'}>${showCurveBody ? `
             ${d.tickets.length > 1 ? `
-              <div class="q-row" style="flex-wrap:wrap;gap:6px;margin-bottom:8px;">
-                ${d.tickets.map((tk) => `<button type="button" class="q-chip ${curveTicket?.ticketAddress === tk.ticketAddress ? 'q-chip-blue' : ''}" data-q-select-curve="${escapeHtml(tk.ticketAddress)}" style="border:0;cursor:pointer;">${L(`第 ${tk.roundId ?? '—'} 关`, `Stage ${tk.roundId ?? '—'}`)}</button>`).join('')}
+              <div class="q-row" role="group" aria-label="${L('选择试算票据', 'Select a ticket for simulation')}" style="flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+                ${d.tickets.map((tk) => {
+                  const selected = curveTicket?.ticketAddress === tk.ticketAddress;
+                  return `<button type="button" class="q-chip ${selected ? 'q-chip-blue' : ''}" data-q-select-curve="${escapeHtml(tk.ticketAddress)}" aria-pressed="${selected}">${L(`第 ${tk.roundId ?? '—'} 关`, `Stage ${tk.roundId ?? '—'}`)}</button>`;
+                }).join('')}
               </div>
             ` : ''}
             ${(() => {
@@ -1133,10 +1141,10 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
               `;
             })()}
             <details class="q-details">
-              <summary>${L('急提规则与双口径说明 ›', 'Cashout rules & denominators ›')}</summary>
+              <summary>${L('急提规则 ›', 'Cashout rules ›')}</summary>
               <div class="q-foot-note" style="margin-top:6px;">${L('通关本金 100% 退回；未解锁奖金急提领 30%、销毁 70%。', '100% principal back on pass; unvested cashout pays 30% and burns 70%.')}</div>
             </details>
-          ` : ''}
+          ` : ''}</div>
         </section>
       </div>
     `;
@@ -1225,6 +1233,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         A9Haptic.light();
         state.curveExpanded = !state.curveExpanded;
         paint();
+        root.querySelector('#q-toggle-curve')?.focus?.({ preventScroll: true });
       };
     }
 
@@ -1234,6 +1243,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         state.selectedTicketAddr = btn.dataset.qSelectCurve;
         state.curvePreset = 'today';
         paint();
+        root.querySelector(`[data-q-select-curve="${escapeCssAttr(state.selectedTicketAddr)}"]`)?.focus?.({ preventScroll: true });
       };
     });
 

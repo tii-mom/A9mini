@@ -252,7 +252,7 @@ export function renderSettingsPage(root) {
           <a class="sw-menu-row" href="#/rules#matrix">
             <span class="sw-row-icon is-amber" aria-hidden="true">${icon('shieldAlert', 16)}</span>
             <div class="sw-menu-left">
-              <span class="sw-menu-title">${L('22 条异常说明', '22 Guard & Error Codes')}</span>
+              <span class="sw-menu-title">${L('常见问题与保障', 'Common Issues and Safeguards')}</span>
             </div>
             <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
           </a>

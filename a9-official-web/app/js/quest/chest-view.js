@@ -45,7 +45,7 @@ import {
   mountQuestCardMarketPanel,
   mountQuestCardFusionPanel,
   openQuestCardSupplySheet,
-  resolveSupplyTransparencyState,
+  renderSupplyLedgerEntry,
   createSupplyTransparencyLoader,
 } from './quest-cards-ui.js';
 
@@ -651,9 +651,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     waitingOrders: [],
   };
 
-  const supply = createSupplyTransparencyLoader(() => {
-    if (!cleanupIfInactive()) paint();
-  });
+  const supply = createSupplyTransparencyLoader();
 
   const revealQueue = [];
   let theaterOpen = false;
@@ -1393,6 +1391,9 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
 
   const paint = () => {
     if (seq !== chestViewSeq || !root.isConnected) return;
+    const focusedTabs = root.contains?.(document.activeElement) ? document.activeElement?.dataset : null;
+    const focusedTab = focusedTabs?.chestTab;
+    const focusedTradeTab = focusedTabs?.qcTradeTab;
     const gates = resolveChestMallGates(store.state.round, store.fundsEnabled);
     const skus = state.skus;
     const hasCatalog = skus.length > 0;
@@ -1417,7 +1418,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
       </div>
     ` : `
       <div style="margin-top:10px;">
-        <a class="q-chip" href="#/team" id="q-chest-free-progress-link" style="text-decoration:none;">${L('查看 5 阶免费任务宝箱进度 ›', 'View 5-Tier Free Task Chests ›')}</a>
+        <a class="q-chip" href="#/team" id="q-chest-free-progress-link" style="text-decoration:none;">${L('免费宝箱进度 ›', 'View 5-Tier Free Task Chests ›')}</a>
       </div>
     `;
 
@@ -1578,29 +1579,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           ${freeBannerHtml}
         </section>
 
-        ${(() => {
-          const supplyResolved = resolveSupplyTransparencyState(supply.state);
-          return `
-        <section class="qc-chest-supply" id="qc-chest-supply" data-supply-state="${escapeHtml(supplyResolved.code)}" data-supply-demo="${supplyResolved.isDemo ? '1' : '0'}" aria-label="${L('冲关卡发行公示', 'Quest Card Issuance Notice')}">
-          <div class="qc-chest-supply-main">
-            <div class="qc-chest-supply-top">
-              <span class="qc-chest-supply-title">${L('冲关卡发行公示', 'Quest Card Issuance Notice')}</span>
-              <span class="qc-chest-supply-batch">${escapeHtml(supplyResolved.batchRangeLabel)}</span>
-              ${supplyResolved.isDemo ? `<span class="qc-demo-tag" id="qc-chest-supply-demo-tag">${L('演示数据', 'Demo')}</span>` : ''}
-            </div>
-            <div class="qc-chest-supply-cap">
-              <span class="qc-chest-supply-cap-lbl">${L('可交易卡直发上限', 'Tradable direct issuance cap')}</span>
-              <strong class="qc-chest-supply-amount q-num">${escapeHtml(supplyResolved.tradableCapCardsText)}</strong>
-              <span class="qc-chest-supply-newbie">${L(`新人绑定 T1 独立上限 ${supplyResolved.newbieCapCardsText}`, `Bound newbie T1 cap ${supplyResolved.newbieCapCardsText}`)}</span>
-            </div>
-            <div class="qc-chest-supply-status-row">
-              <span class="qc-chest-supply-status is-${escapeHtml(supplyResolved.tone)}" id="qc-chest-supply-status">${escapeHtml(supplyResolved.label)}</span>
-              ${supplyResolved.canRetry ? `<button type="button" class="qc-chest-supply-retry" id="qc-chest-supply-retry">${L('重试', 'Retry')}</button>` : ''}
-            </div>
-          </div>
-          <button type="button" class="qc-chest-supply-open" id="qc-chest-supply-open"><span>${L('查看账本', 'View ledger')}</span><span aria-hidden="true">›</span></button>
-        </section>`;
-        })()}
+        ${renderSupplyLedgerEntry('qc-chest-supply', 'qc-chest-supply-open')}
 
         ${fromStake ? (() => {
           const rid = finiteOrNull(store.state.round?.currentRound);
@@ -1623,7 +1602,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         ` : unpaidOrder ? `
           <div class="q-notice yellow" id="q-chest-unpaid-banner">
             ${qIcon('info', 16)}
-            <span class="q-grow">${L('有一笔宝箱订单待支付。', 'A chest order is awaiting payment.')}</span>
+            <span class="q-grow">${L('宝箱订单待支付。', 'A chest order is awaiting payment.')}</span>
             <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-chest-open-unpaid" style="flex:0 0 auto;">${L('查单', 'View order')}</button>
           </div>
         ` : ''}
@@ -1632,8 +1611,8 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           <div class="q-notice yellow" id="q-chest-gate-note">
             ${qIcon('info', 16)}
             <span>${!store.fundsEnabled
-              ? escapeHtml(LIVE_READONLY_REASON)
-              : L('付费购箱暂未开放。', 'Paid Chest Mall channel is closed; catalog browsing and history remain available.')}</span>
+              ? L('当前只读，暂不可购买。', 'Read-only. Purchases unavailable.')
+              : L('购箱暂未开放。', 'Purchases are closed.')}</span>
           </div>
         ` : ''}
 
@@ -1748,11 +1727,13 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         const targetHash = buildMarketHash(nextTab, { tier, target: resolvedTarget });
         if (currentHash !== targetHash) {
           window.location.hash = targetHash;
+          return;
         }
       }
       paint();
     };
     root.querySelectorAll('[data-chest-tab]').forEach((btn) => {
+      if (btn.dataset.chestTab === focusedTab) btn.focus({ preventScroll: true });
       btn.onclick = () => {
         if (btn.dataset.chestTab === 'cards') {
           marketInitialTier = null;
@@ -1761,10 +1742,11 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         switchSubTab(btn.dataset.chestTab);
       };
     });
-    const supplyRetryBtn = root.querySelector('#qc-chest-supply-retry');
-    if (supplyRetryBtn) supplyRetryBtn.onclick = () => void supply.load({ repaint: true });
     const supplyButton = root.querySelector('#qc-chest-supply-open');
-    if (supplyButton) supplyButton.onclick = () => openQuestCardSupplySheet(supply.state, { onRetry: () => supply.load({ repaint: true }) });
+    if (supplyButton) supplyButton.onclick = () => openQuestCardSupplySheet(supply.state, {
+      onRetry: supply.load,
+      roundId: store.state.round?.currentRound,
+    });
     if (subtabHost && activeSubTab === 'cards') {
       void mountQuestCardMarketPanel(subtabHost, {
         navigate,
@@ -1811,6 +1793,11 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           switchSubTab('cards', { tier });
         },
       });
+    }
+    if (focusedTradeTab) {
+      Array.from(subtabHost?.querySelectorAll('[data-qc-trade-tab]') || [])
+        .find((button) => button.dataset.qcTradeTab === focusedTradeTab)
+        ?.focus({ preventScroll: true });
     }
 
     const backToStakeBtn = root.querySelector('#q-chest-back-to-stake');
@@ -1911,12 +1898,10 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
 
   const loadAux = async () => {
     const reqAuxSeq = ++auxSeq;
-    const supplyRequest = supply.load({ repaint: true });
+    void supply.load();
     await resolveCatalog();
     if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
     paint();
-    await supplyRequest;
-    if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
     if (!autoSkuOpened && initialSkuId) {
       autoSkuOpened = true;
       const sku = state.skus.find((item) => item.skuId === initialSkuId)
@@ -1941,7 +1926,8 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     paint();
   };
 
-  void loadAux();
+  paint();
+  if (activeSubTab === 'mall') void loadAux();
 }
 
 export { renderChestView as renderInternalMarket };
