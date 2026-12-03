@@ -9,7 +9,7 @@
 import { store } from './store.js';
 import { config } from './config.js';
 import { loadDemoModule } from './demo-loader.js';
-import { A9Haptic, isTelegramEnvironment } from './tma.js';
+import { A9Haptic, isTelegramEnvironment, walletReturnStartParam } from './tma.js';
 import { escapeHtml, showToast, copyText, openModal, closeModal } from './components.js';
 import { icon } from './icons.js';
 import { L } from './i18n.js';
@@ -87,6 +87,10 @@ function isProductionBotHandle(raw) {
  *   也不允许在缺少有效句柄时回落到正式 Bot；主网保留既有默认行为。
  */
 function resolveReturnBotHandle() {
+  const networks = [config.network, store.state.round?.protocolConfig?.network]
+    .map((network) => String(network || '').trim().toLowerCase());
+  const isTestnet = networks.includes('testnet');
+  const isMainnet = !isTestnet && networks.includes('mainnet');
   const sources = [
     window.__A9_CONFIG__?.botHandle || window.__A9_CONFIG__?.tgBotHandle,
     store.state.round?.protocolConfig?.botHandle || store.state.round?.protocolConfig?.tgBotHandle,
@@ -94,10 +98,10 @@ function resolveReturnBotHandle() {
   for (const source of sources) {
     const handle = normalizeBotHandle(source);
     if (!handle) continue;
-    if (config.network === 'testnet' && isProductionBotHandle(handle)) continue;
+    if (!isMainnet && isProductionBotHandle(handle)) continue;
     return handle;
   }
-  return config.network === 'testnet' ? '' : PRODUCTION_BOT_HANDLE;
+  return isMainnet ? PRODUCTION_BOT_HANDLE : '';
 }
 
 /**
@@ -111,8 +115,9 @@ export function resolveReturnEntry() {
   if (!isTelegramEnvironment()) return { actions: { returnStrategy: 'back' } };
   const handle = resolveReturnBotHandle();
   if (!handle) return null;
-  const url = `https://t.me/${handle}?startapp=tonconnect`;
-  return { handle, url, actions: { twaReturnUrl: url } };
+  const startParam = walletReturnStartParam(window.location.hash);
+  const url = `https://t.me/${handle}?startapp=${startParam}`;
+  return { handle, url, actions: { returnStrategy: url, twaReturnUrl: url } };
 }
 
 /** 钱包 App 回跳时 Telegram 透传的 start_param：保留旧有裸 tonconnect，兼容 tonconnect-… / tonconnect_… / tc_ret。 */
@@ -173,7 +178,12 @@ class A9TonConnect {
    * 避免确认后落在 Bot 聊天页或误入正式 Bot。
    */
   assertReturnEntryReady() {
-    if (config.isDemo || this.returnEntry || !isTelegramEnvironment()) return true;
+    this.returnEntry = resolveReturnEntry();
+    this.returnEntryError = this.returnEntry ? null : 'WALLET_RETURN_ENTRY_MISSING';
+    if (config.isDemo || this.returnEntry) {
+      if (this.ui && this.returnEntry) this.ui.uiOptions = { actionsConfiguration: this.returnEntry.actions };
+      return true;
+    }
     const err = new Error(L('测试网钱包回跳入口未配置：请为测试 Bot 配置 Main Mini App 或注入有效 botHandle 后重试', 'Testnet wallet return entry is not configured; configure the test bot Main Mini App or inject a valid botHandle and retry'));
     err.code = 'WALLET_RETURN_ENTRY_MISSING';
     throw err;
@@ -767,8 +777,9 @@ class A9TonConnect {
       }
       if ((tx.from && canonicalWalletKey(tx.from) !== canonicalWalletKey(store.state.user.address))
           || (tx.network && tx.network !== this.getExpectedChainId())) throw invalidPaymentIntent();
+      this.assertReturnEntryReady();
       pendingTxManager.markWalletPrompt(id, tx.validUntil);
-      const res = await this.ui.sendTransaction(tx);
+      const res = await this.ui.sendTransaction(tx, this.returnEntry.actions);
       pendingTxManager.completeSigning(id);
       signed = true;
       return { ...res, pendingTxId: id };

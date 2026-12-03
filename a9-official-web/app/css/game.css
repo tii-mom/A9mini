@@ -1338,6 +1338,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 13px 14px 12px;
 }
@@ -1347,6 +1348,7 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1 1 160px;
 }
 
 .receipt-chest-badge {
@@ -1382,6 +1384,7 @@
   font-size: 11px;
   font-weight: 700;
   color: var(--ink-soft);
+  overflow-wrap: anywhere;
 }
 
 /* 实体票根中缝：左右精密半圆打孔缺口 + 实线分隔 */
@@ -1434,6 +1437,7 @@
 
 .receipt-stub-meta {
   min-width: 0;
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1461,6 +1465,7 @@
 }
 
 .receipt-hash-btn span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1471,6 +1476,7 @@
   font-size: var(--fs-xs, 11px);
   font-weight: 700;
   color: var(--ink-muted);
+  overflow-wrap: anywhere;
 }
 
 .receipt-barcode {

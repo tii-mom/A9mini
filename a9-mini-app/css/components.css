@@ -2045,6 +2045,7 @@ img {
   font-weight: 800;
   color: var(--ink);
   line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .sw-menu-sub {
@@ -2052,6 +2053,7 @@ img {
   font-weight: 700;
   color: var(--ink-muted);
   line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 
 .sw-menu-right {
@@ -2100,6 +2102,15 @@ img {
 .sw-menu-amount.is-green { color: var(--nt-green); }
 .sw-menu-amount.is-amber { color: var(--nt-gold-ink); }
 .sw-menu-amount.is-muted { color: var(--ink-muted); }
+
+.sw-record-row { flex-wrap: wrap; }
+.sw-record-row .sw-menu-left { flex: 1 1 180px; }
+.sw-record-row .sw-menu-right { min-width: 0; max-width: 100%; }
+.sw-record-row .sw-menu-amount { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .sw-record-row .sw-menu-left { flex-basis: 100%; }
+  .sw-record-row .sw-menu-right { justify-content: flex-start; text-align: left; }
+}
 
 .sw-menu-arrow {
   font-size: 18px;

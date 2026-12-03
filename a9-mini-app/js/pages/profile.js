@@ -20,6 +20,7 @@ import { hasWalletSession, fetchUserPortfolio, fetchPromoBalance, fetchPredictio
 import { deriveRoundUiState, deriveTicketRoundStatusLabel } from '../round-state.js';
 import { renderMyRewardsPage } from './rewards.js';
 import { buildTonviewerUrl } from '../tx-ux.js';
+import { getOrderSettlementMeta, validatePresaleOrdersPayload } from '../quest/chest-view.js';
 
 function renderMiniBarcode() {
   const bars = [2, 1, 3, 1, 2, 2, 1, 3, 1, 2];
@@ -731,7 +732,10 @@ export function renderLedgerPage(root) {
     const paintLive = ({ loading = false, orders = [], ordersErr = false, refs = null, refsErr = false } = {}) => {
       if (seq !== ledgerRenderSeq || !root.isConnected) return;
       const refItems = Array.isArray(refs?.items) ? refs.items : [];
-      const completedOrdersA9 = ordersErr ? null : orders.reduce((s, o) => s + (o.status === 'COMPLETED' ? (rawToA9(o.totalA9Raw ?? o.a9AmountRaw) || 0) : 0), 0);
+      const completedOrders = orders.map((o) => getOrderSettlementMeta(o, true)).filter((meta) => meta.status === 'COMPLETED');
+      const completedAmounts = completedOrders.map((meta) => meta.trustedSettled ? walletAmountRaw(meta.settlement.totalA9Raw) : null);
+      const completedOrdersRaw = ordersErr || completedAmounts.some((amount) => amount === null)
+        ? null : completedAmounts.reduce((total, amount) => total + amount, 0n);
       const refTotalA9 = refs && refs.totalCommissionRaw !== undefined && refs.totalCommissionRaw !== null ? rawToA9(refs.totalCommissionRaw) : null;
 
       root.innerHTML = `
@@ -747,7 +751,7 @@ export function renderLedgerPage(root) {
                   <div class="num-xs" style="font-weight:700;">${L('商城订单已入账', 'Mall Orders Credited')}</div>
                   <div class="num-xs text-muted">${addr ? (ordersErr ? L('读取失败', 'Read failed') : L(`共 ${orders.length} 笔订单`, `${orders.length} order(s)`)) : L('连接钱包后查看', 'Connect wallet to view')}</div>
                 </div>
-                <b class="mono ${Number(completedOrdersA9) > 0 ? 'text-green' : ''}" style="white-space:nowrap;">${addr ? (loading ? '…' : formatA9Amount(completedOrdersA9)) : '—'}</b>
+                <b class="mono ${completedOrdersRaw !== null && completedOrdersRaw > 0n ? 'text-green' : ''}">${addr ? (loading ? '…' : completedOrdersRaw === null ? '—' : formatRoundA9(completedOrdersRaw.toString())) : '—'}</b>
               </div>
               <div class="check-row">
                 <div style="min-width:0;">
@@ -775,16 +779,16 @@ export function renderLedgerPage(root) {
               ` : orders.length === 0 ? `
                 <div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('暂无商城购箱记录', 'No Chest Mall orders yet')}</span></div></div>
               ` : orders.slice(0, 8).map((o) => {
-                const a9Val = rawToA9(o.totalA9Raw ?? o.a9AmountRaw);
+                const meta = getOrderSettlementMeta(o, true);
                 const ts = o.createdAt ? new Date(Number(o.createdAt) * 1000).toLocaleString() : '—';
                 return `
-                  <a class="sw-menu-row" href="#/internal/records">
+                  <a class="sw-menu-row sw-record-row" href="#/internal/records">
                     <div class="sw-menu-left">
                       <span class="sw-menu-title">${L('商城购箱', 'Chest Order')} · #${escapeHtml(String(o.orderId || '—'))}</span>
-                      <span class="sw-menu-sub">${escapeHtml(String(o.status || '—'))} · ${escapeHtml(ts)}</span>
+                      <span class="sw-menu-sub">${escapeHtml(meta.displayLabel)} · ${escapeHtml(ts)}</span>
                     </div>
                     <div class="sw-menu-right">
-                      <span class="sw-menu-amount ${o.status === 'COMPLETED' ? 'is-green' : ''}">${a9Val != null ? `+${formatA9Amount(a9Val)}` : '—'}</span>
+                      <span class="sw-menu-amount ${meta.trustedSettled ? 'is-green' : ''}">${meta.trustedSettled ? `+${escapeHtml(meta.amountDisplay)}` : '—'}</span>
                       <span class="sw-menu-arrow" aria-hidden="true">›</span>
                     </div>
                   </a>
@@ -811,7 +815,7 @@ export function renderLedgerPage(root) {
                 const amount = formatPromoReward(it, it.commissionRaw);
                 const isCred = String(it.status || '').toUpperCase() === 'CREDITED';
                 return `
-                  <div class="sw-menu-row is-static">
+                  <div class="sw-menu-row sw-record-row is-static">
                     <div class="sw-menu-left">
                       <span class="sw-menu-title">${L(`第 ${escapeHtml(String(it.roundId ?? '—'))} 轮返佣`, `Round #${escapeHtml(String(it.roundId ?? '—'))} Credit`)} · <span class="mono">${escapeHtml(it.refereeWallet || '—')}</span></span>
                       <span class="sw-menu-sub">${it.status === 'PENDING_BIND' ? L('绑定钱包后可认领', 'Link wallet to collect') : isCred ? L('已到账', 'Credited') : L('待入账', 'Pending')}</span>
@@ -855,10 +859,11 @@ export function renderLedgerPage(root) {
       hasWallet ? fetchMyStakeReferrals(20) : Promise.resolve(null),
     ]).then(([ordRes, refRes]) => {
       if (seq !== ledgerRenderSeq || !root.isConnected || store.state.user.address !== addr) return;
+      const checkedOrders = ordRes.status === 'fulfilled' ? validatePresaleOrdersPayload(ordRes.value) : null;
       paintLive({
         loading: false,
-        orders: ordRes.status === 'fulfilled' && Array.isArray(ordRes.value) ? ordRes.value : [],
-        ordersErr: Boolean(addr && ordRes.status === 'rejected'),
+        orders: checkedOrders?.valid ? checkedOrders.orders : [],
+        ordersErr: Boolean(addr && !checkedOrders?.valid),
         refs: refRes.status === 'fulfilled' ? refRes.value : null,
         refsErr: Boolean(hasWallet && refRes.status === 'rejected'),
       });
@@ -1087,7 +1092,7 @@ export function renderRecordsPage(root, navigate, _param = null, query = {}) {
                 const statusTxt = liveTicketStatusText(t);
                 const href = t.ticketAddress ? `#/rewards?ticket=${encodeURIComponent(t.ticketAddress)}` : '#/rewards';
                 return `
-                  <a class="sw-menu-row" href="${href}" data-record-ticket="${escapeHtml(t.ticketAddress || '')}">
+                  <a class="sw-menu-row sw-record-row" href="${href}" data-record-ticket="${escapeHtml(t.ticketAddress || '')}">
                     <div class="sw-menu-left">
                       <span class="sw-menu-title">${L(`第 ${escapeHtml(String(t.roundId ?? '—'))} 关`, `Stage ${escapeHtml(String(t.roundId ?? '—'))}`)} · ${escapeHtml(statusTxt)}</span>
                       <span class="sw-menu-sub mono">${t.ticketAddress ? escapeHtml(t.ticketAddress.slice(0, 12) + '…') : '—'}</span>
@@ -1163,7 +1168,7 @@ export function renderRecordsPage(root, navigate, _param = null, query = {}) {
           ${list.length === 0
             ? `<div class="sw-menu-row is-static"><div class="sw-menu-left"><span class="sw-menu-title text-muted">${L('暂无记录', 'No records')}</span></div></div>`
             : list.map((h) => `
-              <a class="sw-menu-row" href="${h.id ? `#/proof/${encodeURIComponent(h.id)}` : '#/proof'}">
+              <a class="sw-menu-row sw-record-row" href="${h.id ? `#/proof/${encodeURIComponent(h.id)}` : '#/proof'}">
                 <div class="sw-menu-left">
                   <span class="sw-menu-title">${L(`第 ${h.round} 轮`, `Round #${h.round}`)} · ${formatNum(h.stakeTon)} A9</span>
                   <span class="sw-menu-sub">#${escapeHtml(h.id)} · ${h.status === 'settled' ? L('已结算', 'Settled') : L('12H 冲价中', '12H Push')}</span>

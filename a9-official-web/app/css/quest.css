@@ -1466,7 +1466,23 @@ body.quest-shell-active {
 .q-tk-h b { font-size: 14.5px; font-weight: 900; color: var(--q-ink); }
 .q-tk-g { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; font-size: 11px; color: var(--q-ink-2); font-weight: 700; }
 .q-tk-g b { display: block; font: 900 12.5px var(--font-sans); color: var(--q-ink); margin-top: 2px; word-break: break-word; }
+.q-tk-g > * { min-width: 0; overflow-wrap: anywhere; }
 .q-tk-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+
+.q-activity-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.q-activity-filters button { min-height: 44px; cursor: pointer; }
+.q-activity-filters button:focus-visible, .q-activity-links a:focus-visible { outline: 2px solid var(--q-blue); outline-offset: 2px; }
+.q-activity-list { list-style: none; margin: 0; padding: 0; }
+.q-activity-item { min-width: 0; padding: 12px 0; border-bottom: 1px solid var(--q-line); }
+.q-activity-item:last-child { border-bottom: 0; }
+.q-activity-top, .q-activity-meta { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.q-activity-title { color: var(--q-ink); font-size: 14px; overflow-wrap: anywhere; }
+.q-activity-top > span, .q-activity-meta { color: var(--q-ink-3); font-size: 12px; }
+.q-activity-details { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; font-size: 13px; font-weight: 700; color: var(--q-ink-2); }
+.q-activity-details span, .q-activity-meta time { min-width: 0; overflow-wrap: anywhere; }
+.q-activity-meta { margin-top: 6px; }
+.q-activity-links { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.q-activity-links a { display: inline-flex; align-items: center; min-height: 44px; color: var(--q-blue-ink); font-weight: 700; text-decoration: none; }
 
 .q-tk-details {
   margin-top: 9px;
@@ -4634,7 +4650,11 @@ html[data-kb-open="true"] .app-tabbar {
   flex-direction: column;
   align-items: flex-end;
   gap: 5px;
+  min-width: 0;
+  max-width: 100%;
 }
+.qc-order-head b, .qc-order-time { min-width: 0; overflow-wrap: anywhere; }
+.qc-order-price { max-width: 100%; overflow-wrap: anywhere; }
 
 /* ============================================================================
  * 合成工作台「先看成品，再配材料」

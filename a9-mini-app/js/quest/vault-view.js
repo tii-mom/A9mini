@@ -19,7 +19,6 @@ import { L } from '../i18n.js';
 import { tonConnect, canonicalWalletKey, LIVE_READONLY_REASON } from '../tonconnect.js';
 import { pendingTxManager } from '../tx-ux.js';
 import { deriveRoundUiState } from '../round-state.js';
-import { openViralPosterSheet } from '../share.js';
 import {
   PROTOCOL_SPECS,
   serverNowMs,
@@ -38,6 +37,7 @@ import {
   openQuestSheet,
 } from './quest-ui.js';
 import { mountVaultQuestCardsSection } from './quest-cards-ui.js';
+import { createVaultActivity } from './vault-activity.js';
 
 let vaultViewSeq = 0;
 
@@ -409,6 +409,7 @@ function legacyPromoClaimStatus(status) {
 
 export function renderVaultView(root, _navigate, _param = null, query = {}) {
   const seq = ++vaultViewSeq;
+  const activity = createVaultActivity(root);
   const isLive = !config.isDemo;
   const selectedTicket = query?.ticket || null;
   const activeTx = pendingTxManager.getActive();
@@ -883,6 +884,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
           </div>
         ` : ''}
 
+        <section class="q-card q-activity" id="q-vault-activity"></section>
         <section class="q-card" id="q-tickets-card">
           <div class="q-card-h">
             <h3>${qIcon('book', 18)} ${L('轮次票据', 'Round Tickets')}</h3>
@@ -1019,7 +1021,6 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
                     <button type="button" class="q-btn q-btn-red q-btn-sm q-grow" data-q-tk-claim="${escapeHtml(t.ticketAddress)}" ${isReadOnlyLive || !canClaim || isBusy ? 'disabled' : ''}>
                       ${isBusy ? L('签名中…', 'Signing…') : isCleared ? L('已结清', 'Cleared') : claimLabel}
                     </button>
-                    ${st === 'passed' ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" data-q-tk-poster="${escapeHtml(t.ticketAddress)}">${L('生成通关战绩卡', 'Create Pass Poster')}</button>` : ''}
                   </div>
                   ${canInstant ? `
                     <details class="q-details q-vault-cashout-compare" ${openTicketDetails.has(`${t.ticketAddress}:cashout`) ? 'open' : ''}>
@@ -1197,6 +1198,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
 
     const vaultCardsHost = root.querySelector('#q-vault-quest-cards-card');
     if (vaultCardsHost) mountVaultQuestCardsSection(vaultCardsHost, { navigate: _navigate });
+    activity.paint();
 
     const connBtn = root.querySelector('#q-vault-connect');
     if (connBtn) connBtn.onclick = () => tonConnect.openConnectModal(() => renderVaultView(root, _navigate, _param, query));
@@ -1278,21 +1280,6 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       btn.onclick = () => {
         const hit = d.tickets.find((t) => t.ticketAddress === btn.dataset.qTkInstant);
         if (hit) void openInstantCashoutSheet(hit);
-      };
-    });
-
-    root.querySelectorAll('[data-q-tk-poster]').forEach((btn) => {
-      btn.onclick = () => {
-        const hit = d.tickets.find((t) => t.ticketAddress === btn.dataset.qTkPoster);
-        if (!hit) return;
-        void openViralPosterSheet({
-          type: 'round',
-          context: {
-            roundId: hit.roundId,
-            qualifiedSegments: finiteOrNull(hit.qualifiedCandles),
-            rewardA9Raw: /^\d+$/.test(String(hit.totalRewardRaw ?? '')) ? String(hit.totalRewardRaw) : null,
-          },
-        });
       };
     });
 
@@ -1379,6 +1366,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
   const loadAll = async ({ fresh = false } = {}) => {
     const reqLoadSeq = ++loadSeq;
     const addr = store.state.user.connected ? store.state.user.address : null;
+    void activity.load({ reset: true, refreshChain: true });
     if (addr !== state.lastWallet) {
       state.lastWallet = addr;
       state.portfolio = null;

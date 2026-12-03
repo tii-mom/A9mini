@@ -24,6 +24,39 @@ export function isTelegramEnvironment() {
     || current.withPlatform || /Telegram/i.test(globalThis.navigator?.userAgent || ''));
 }
 
+const WALLET_RETURN_ROUTES = Object.freeze({
+  round: '/round',
+  rewards: '/rewards',
+  market: '/market',
+  market_cards: '/market?tab=cards',
+  market_sell: '/market?tab=cards&sub=sell',
+  market_orders: '/market?tab=cards&sub=orders',
+  market_fuse: '/market?tab=fuse',
+  team: '/team',
+  records: '/records',
+  profile: '/profile',
+  rules: '/rules',
+});
+
+/** Only known, non-sensitive routes can be embedded in Telegram start parameters. */
+export function walletReturnStartParam(hash) {
+  const raw = String(hash || '').replace(/^#/, '');
+  const [path, query = ''] = raw.split('?');
+  if (path === '/market' || path === '/internal/market') {
+    const params = new URLSearchParams(query);
+    if (params.get('tab') === 'fuse') return 'tonconnect_market_fuse';
+    if (params.get('tab') === 'cards') {
+      const sub = params.get('sub');
+      if (sub === 'sell' || sub === 'orders') return `tonconnect_market_${sub}`;
+      return 'tonconnect_market_cards';
+    }
+    return 'tonconnect_market';
+  }
+  const route = path === '/vault' || path === '/claim' ? '/rewards' : path;
+  const entry = Object.entries(WALLET_RETURN_ROUTES).find(([, value]) => value === route);
+  return entry ? `tonconnect_${entry[0]}` : 'tonconnect';
+}
+
 export const A9TMA = {
   isTelegram() {
     const tg = getTg();
@@ -286,6 +319,11 @@ export const A9TMA = {
     const sanitizeToken = (v, maxLen = 64) => String(v || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, maxLen);
 
     const safeRaw = sanitizeToken(rawParam, 64);
+    const returnMatch = rawParam.match(/^tonconnect_(market_cards|market_sell|market_orders|market_fuse|round|rewards|market|team|records|profile|rules)(?:-|$)/i);
+    if (returnMatch) {
+      const route = WALLET_RETURN_ROUTES[returnMatch[1].toLowerCase()];
+      return { raw: safeRaw, type: 'wallet-return', route, ref: '', isAttribution: false };
+    }
     if (rawParam === 'plaza') return { raw: safeRaw, type: 'plaza', id: '', ref: '', route: '/challenge', scrollTarget: null, isAttribution: false };
     if (rawParam === 'round') return { raw: safeRaw, type: 'round', id: '', ref: '', route: '/round', scrollTarget: null, isAttribution: false };
     if (rawParam === 'claim') return { raw: safeRaw, type: 'claim', id: '', ref: '', route: '/claim', scrollTarget: null, isAttribution: false };

@@ -510,7 +510,7 @@ test('W2: URL parameter cannot enable liveFundsEnabled; only explicit injected c
   const enabled = runScenario(
     {
       href: 'https://a9.lat/?mode=live&allowedLiveActions=stake#/claim',
-      injectedConfig: { mode: 'live', apiBase: 'https://api.a9.lat', liveFundsEnabled: true, allowedLiveActions: ['presale', 'promo'] },
+      injectedConfig: { mode: 'live', apiBase: 'https://api.a9.lat', botHandle: 'A9_TestnetBot', liveFundsEnabled: true, allowedLiveActions: ['presale', 'promo'] },
       sdkConnected: true,
       startParam: 'invite_100',
     },
@@ -2065,7 +2065,7 @@ test('C-return-1: candidate runtime-config botHandle drives twaReturnUrl; Testne
     assert.equal(out.twaReturnUrl, c.expect, c.name);
     assert.equal(out.returnEntryUrl, c.expect, `${c.name}: resolved entry url`);
     if (c.expect) {
-      assert.equal(out.returnStrategy, null, `${c.name}: no returnStrategy override when entry exists`);
+      assert.equal(out.returnStrategy, c.expect, `${c.name}: non-Telegram wallets receive the same return URL`);
       assert.equal(out.returnEntryError, null, `${c.name}: no entry error`);
       assert.equal(out.guardCode, null, `${c.name}: guard passes`);
     } else {
@@ -2093,13 +2093,70 @@ test('C-return-2: Mainnet keeps the historical production default when no handle
   assert.notEqual(dflt.twaReturnUrl, 'https://t.me/A9_TestnetBot?startapp=tonconnect');
 });
 
+test('wallet transactions return to a supported originating route on Telegram', () => {
+  for (const [route, param] of [
+    ['/round', 'round'], ['/rewards', 'rewards'], ['/market', 'market'],
+    ['/market?tab=cards', 'market_cards'], ['/market?tab=cards&sub=sell', 'market_sell'],
+    ['/market?tab=cards&sub=orders', 'market_orders'], ['/market?tab=fuse', 'market_fuse'],
+  ]) {
+    const out = runScenario({
+      href: `${CANDIDATE_PAGE}#${route}`,
+      injectedConfig: { ...CANDIDATE_LIVE_CFG, botHandle: 'A9_TestnetBot', liveFundsEnabled: true, allowedLiveActions: ['stake'] },
+      startParam: 'tonconnect', sdkAvailable: true,
+    }, `
+      const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+      tonConnect.init();
+      tonConnect.assertWalletReadyForLiveTx = async () => true;
+      let options;
+      tonConnect.ui.sendTransaction = async (tx, value) => { options = value; return { boc: 'signed' }; };
+      await tonConnect._sendWalletTransaction({ messages: [] }, 'stake');
+      console.log(JSON.stringify(options));
+    `);
+    const url = `https://t.me/A9_TestnetBot?startapp=tonconnect_${param}`;
+    assert.deepEqual(out, { returnStrategy: url, twaReturnUrl: url }, route);
+    const parsed = runScenario({ href: CANDIDATE_PAGE, startParam: `tonconnect_${param}-sdk` }, `
+      const { A9TMA } = await import(JS_URL + '/tma.js');
+      console.log(JSON.stringify(A9TMA.parseStartParam()));
+    `);
+    assert.equal(parsed.route, route);
+    assert.equal(parsed.isAttribution, false);
+  }
+});
+
+test('wallet return entry resolves current server network and fails closed on testnet', () => {
+  const out = runScenario({
+    href: `${CANDIDATE_PAGE}#/market?tab=fuse`,
+    injectedConfig: { mode: 'live', lockMode: true },
+    startParam: 'tonconnect', sdkAvailable: true,
+  }, `
+    const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+    const { store } = await import(JS_URL + '/store.js');
+    store.state.round.protocolConfig = { network: 'testnet' };
+    tonConnect.init();
+    let code;
+    try { tonConnect.assertReturnEntryReady(); } catch (error) { code = error.code; }
+    console.log(JSON.stringify({ code, entry: tonConnect.returnEntry }));
+  `);
+  assert.equal(out.code, 'WALLET_RETURN_ENTRY_MISSING');
+  assert.equal(out.entry, null);
+  const unknown = runScenario({
+    href: CANDIDATE_PAGE,
+    injectedConfig: { mode: 'live', lockMode: true },
+    startParam: 'tonconnect', sdkAvailable: true,
+  }, `
+    const { resolveReturnEntry } = await import(JS_URL + '/tonconnect.js');
+    console.log(JSON.stringify({ entry: resolveReturnEntry() }));
+  `);
+  assert.equal(unknown.entry, null);
+});
+
 test('C-return-3: SDK loader keeps SRI + crossorigin and funds gates are untouched', () => {
   const src = readFileSync(join(JS_DIR, 'tonconnect.js'), 'utf8');
   assert.match(src, /script\.integrity = 'sha384-ej0rYqvkb978ljOWDi1iAt5spb5B7sRdf1g8Hii30vS72XLjxoCPCmx5seE7s05g'/);
   assert.match(src, /script\.crossOrigin = 'anonymous'/);
   assert.match(src, /script\.src = new URL\('\.\/vendor\/tonconnect-ui\.min\.js', import\.meta\.url\)\.href/);
   // 回跳入口必须带 startapp=tonconnect，才会打开 Main Mini App 而不是 Bot 聊天页
-  assert.match(src, /https:\/\/t\.me\/\$\{handle\}\?startapp=tonconnect/);
+  assert.match(src, /https:\/\/t\.me\/\$\{handle\}\?startapp=\$\{startParam\}/);
   // 签名瞬间守卫与 _dispatch 防重入口保持原样
   assert.match(src, /this\.assertWalletReadyForLiveTx\(\);\s*\n\s*const expectedChain = this\.getExpectedChainId\(\);\s*\n\s*const fromAddr/);
   assert.match(src, /if \(!liveFundsReady\(\)\) throw createFundsDisabledError\(\);/);
@@ -2907,7 +2964,7 @@ test('M1: card_fuse, official_cap, card_market, stake, claim, and early_exit are
 
   const fuseOnly = runScenario({
     href: 'https://app.a9.lat/?mode=live',
-    injectedConfig: { mode: 'live', network: 'testnet', liveFundsEnabled: true, allowedLiveActions: ['card_fuse'] },
+    injectedConfig: { mode: 'live', network: 'testnet', botHandle: 'A9_TestnetBot', liveFundsEnabled: true, allowedLiveActions: ['card_fuse'] },
     sdkConnected: true,
     startParam: 'market',
     restoreWalletBinding: true,
@@ -2945,6 +3002,7 @@ test('M1: card_fuse, official_cap, card_market, stake, claim, and early_exit are
     injectedConfig: {
       mode: 'live',
       network: 'testnet',
+      botHandle: 'A9_TestnetBot',
       liveFundsEnabled: true,
       allowedLiveActions: ['stake', 'claim', 'early_exit'],
     },

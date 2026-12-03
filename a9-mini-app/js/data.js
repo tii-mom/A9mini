@@ -102,6 +102,8 @@ export const ENDPOINTS = Object.freeze({
   logout: '/api/auth/logout',
   logoutAll: '/api/auth/logout-all',
   cardsClaimNewbie: '/api/cards/claim-newbie',
+  vaultActivity: '/api/cards/activity',
+  vaultChainActivity: '/api/cards/chain-activity',
   cardSupplyTransparency: '/api/cards/supply-transparency',
   cardsMine: '/api/cards/mine',
   cardsFuse: '/api/cards/fuse',
@@ -1676,6 +1678,25 @@ export function createCardPaymentIntent({ kind, tier, cardIds, walletAddress }) 
 
 export function listCardPaymentIntents() {
   return request(ENDPOINTS.cardPaymentIntents, { fresh: true });
+}
+
+/** Private activity history for the wallet session. */
+export async function fetchVaultActivity({ category = 'all', cursor = null } = {}) {
+  if (config.isDemo) {
+    const demo = await loadDemoModule();
+    return demo.demoVaultActivity({ category, cursor });
+  }
+  requireWalletSession();
+  const query = new URLSearchParams({ category });
+  if (cursor) query.set('cursor', cursor);
+  return request(`${ENDPOINTS.vaultActivity}?${query}`, { fresh: true });
+}
+
+export async function fetchVaultChainActivity({ cursor = null } = {}) {
+  requireWalletSession();
+  const query = new URLSearchParams();
+  if (cursor) query.set('cursor', cursor);
+  return request(`${ENDPOINTS.vaultChainActivity}${cursor ? `?${query}` : ''}`, { fresh: true, timeoutMs: 30000 });
 }
 
 export function confirmCardPaymentIntent(intentId, walletAddress) {

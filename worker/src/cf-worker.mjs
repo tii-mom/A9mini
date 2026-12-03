@@ -489,6 +489,8 @@ const RATE_LIMIT_RULES = Object.freeze([
   { method: 'POST', prefix: '/api/chests/starter', limit: 30, windowSec: 60 },
   { method: 'POST', prefix: '/api/chests/open-all', limit: 10, windowSec: 60 },
   { method: 'POST', prefix: '/api/chests/', limit: 30, windowSec: 60 },
+  { method: 'GET', prefix: '/api/cards/chain-activity', limit: 10, windowSec: 60 },
+  { method: 'GET', prefix: '/api/cards/activity', limit: 30, windowSec: 60 },
   { method: 'GET', prefix: '/api/cards/', limit: 60, windowSec: 60 },
   { method: 'POST', prefix: '/api/cards/', limit: 30, windowSec: 60 },
   { method: 'GET', prefix: '/api/market/', limit: 60, windowSec: 60 },

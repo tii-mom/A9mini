@@ -1,0 +1,52 @@
+#q-my-pos-card .q-position-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+#q-my-pos-card .q-position-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--q-line);
+  border-radius: 10px;
+  background: var(--q-surface-2);
+  color: var(--q-ink);
+}
+
+#q-my-pos-card .q-position-item small {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--q-ink-2);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+#q-my-pos-card .q-position-item small svg { flex: none; }
+
+#q-my-pos-card .q-position-item b {
+  color: inherit;
+  font: 900 16px/1.25 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+#q-my-pos-card .q-position-win {
+  border-color: var(--q-green);
+  background: var(--q-green-soft);
+  color: var(--q-green-ink);
+}
+
+#q-my-pos-card .q-position-win small { color: var(--q-green-ink); }
+#q-my-pos-card .q-position-miss { border-color: var(--q-line-strong, var(--q-line)); }
+
+@media (max-width: 359px) {
+  #q-my-pos-card .q-position-item { padding: 10px 8px; }
+  #q-my-pos-card .q-position-item b { font-size: 15px; }
+}

@@ -1,6 +1,6 @@
 // AUTO-GENERATED — do not edit by hand.
 // Source: a9-mini-app/js/data.js (single source of truth for ENDPOINTS / PROTOCOL_SPECS)
-// Source sha256: 2118ae830f04f490cac92759c260c65dd50ae4c015ab01b3d17fa3c3b25ddba2
+// Source sha256: d776a0dfdbb880393c9f06becee32f208456a358ff484bc94318148999857e9a
 // Regenerate: node scripts/sync-shared.mjs
 
 export const PROTOCOL_SPECS = Object.freeze({
@@ -58,6 +58,7 @@ export const ENDPOINTS = Object.freeze({
   presaleIntent: '/api/presale/intent',
   presaleQuota: (addr) => `/api/presale/quota/${encodeURIComponent(addr)}`,
   presaleOrders: (addr) => `/api/presale/orders/${encodeURIComponent(addr)}`,
+  presaleOrderCancel: (id) => `/api/presale/orders/${encodeURIComponent(id)}/cancel`,
   warmupCurrent: (roundId = null) => `/api/warmup/current${roundId ? `?roundId=${encodeURIComponent(roundId)}` : ''}`,
   warmupRegister: '/api/warmup/register',
   warmupCancel: '/api/warmup/cancel',
@@ -91,6 +92,8 @@ export const ENDPOINTS = Object.freeze({
   logout: '/api/auth/logout',
   logoutAll: '/api/auth/logout-all',
   cardsClaimNewbie: '/api/cards/claim-newbie',
+  vaultActivity: '/api/cards/activity',
+  vaultChainActivity: '/api/cards/chain-activity',
   cardSupplyTransparency: '/api/cards/supply-transparency',
   cardsMine: '/api/cards/mine',
   cardsFuse: '/api/cards/fuse',

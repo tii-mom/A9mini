@@ -49,6 +49,9 @@ import { handleAdminRoutes } from './routes/admin-routes.mjs';
 import { handleChestPresaleRoutes } from './routes/chest-presale-routes.mjs';
 import { handleSocialPredictionRoutes } from './routes/social-prediction-routes.mjs';
 import { handleQuestCardsRoutes } from './routes/quest-cards-routes.mjs';
+import { readVaultActivity } from './vault-activity.mjs';
+import { readVaultChainActivity } from './vault-chain-activity.mjs';
+import { TonCenterClient } from './toncenter.mjs';
 import { acquireDeliveryLease, releaseDeliveryLease } from './delivery-lease.mjs';
 
 function ok(data, status = 200) {
@@ -1117,6 +1120,44 @@ export function createApiRouter({
           team,
           privateDataVisible: owner,
         });
+      }
+
+      if (method === 'GET' && pathname === '/api/cards/chain-activity') {
+        const identity = await auth.wallet();
+        if (!env.TONCENTER_API_BASE || !env.A9_ROUND_CONTROLLER_ADDRESS) {
+          return err('ACTIVITY_UNAVAILABLE', 'Chain activity is unavailable', 503);
+        }
+        try {
+          const tc = new TonCenterClient({
+            apiBase: env.TONCENTER_API_BASE,
+            v3ApiBase: env.TONCENTER_V3_API_BASE || null,
+            apiKey: env.TONCENTER_API_KEY || '',
+            testnet: String(env.A9_NETWORK || '').toLowerCase() === 'testnet',
+            maxRetries: 1,
+            timeoutMs: 5000,
+          });
+          return ok(await readVaultChainActivity(tc, env.A9_ROUND_CONTROLLER_ADDRESS, identity.walletAddress, query.cursor || null));
+        } catch (error) {
+          if (error instanceof TypeError) return err('BAD_REQUEST', 'Invalid chain activity query', 400);
+          throw error;
+        }
+      }
+
+      if (method === 'GET' && pathname === '/api/cards/activity') {
+        const identity = await auth.wallet();
+        if (!dbHandle) return err('ACTIVITY_UNAVAILABLE', 'Activity records are unavailable', 503);
+        try {
+          return ok(await readVaultActivity(dbHandle, {
+            accountId: identity.accountId,
+            walletKey: identity.walletKey,
+            category: query.category || 'all',
+            cursor: query.cursor || null,
+            limit: query.limit || 20,
+          }));
+        } catch (error) {
+          if (error instanceof TypeError) return err('BAD_REQUEST', 'Invalid activity query', 400);
+          throw error;
+        }
       }
 
       const chestPresaleRes = await handleChestPresaleRoutes(routeCtx);

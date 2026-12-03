@@ -2110,28 +2110,22 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             <h3>${qIcon('user', 18)} ${L('我的本关仓位', 'My Stage Position')}</h3>
             <span class="q-chip q-chip-red q-num">${escapeHtml(formatRoundA9(ex.principalRaw))}</span>
           </div>
-          <div class="q-grid2">
-            <div class="q-stat">
+          <div class="q-position-grid">
+            <div class="q-position-item">
               <small>${L('头矿仓位 · 5% 止损', 'First 6H · 5%')}</small>
               <b class="q-num">${escapeHtml(formatRoundA9(ex.earlyRaw))}</b>
-              <span>${L('未达标退 95%', '95% refund if missed')}</span>
             </div>
-            <div class="q-stat">
+            <div class="q-position-item">
               <small>${L('普通仓位 · 10% 止损', 'Standard · 10%')}</small>
               <b class="q-num">${escapeHtml(formatRoundA9(ex.lateRaw))}</b>
-              <span>${L('未达标退 90%', '90% refund if missed')}</span>
             </div>
-          </div>
-          <div class="q-ocs" style="margin-top:10px;">
-            <div class="q-oc q-oc-win">
-              <small>${qIcon('trophy', 14)} ${L('已有仓位若达标（≥ 8/12）', 'Existing Position If Passed')}</small>
+            <div class="q-position-item q-position-win">
+              <small>${qIcon('trophy', 14)} ${L('已有仓位若达标（≥ 8/12）· 预估', 'If passed (≥ 8/12) · Est.')}</small>
               <b class="q-num">${ex.winRewardRaw !== null ? escapeHtml(formatEstimatedA9(ex.winRewardRaw, { gain: true })) : '—'}</b>
-              <span>${L('按当前总锁仓估算 · 本金全退', 'Est. from current stake · 100% principal back')}</span>
             </div>
-            <div class="q-oc q-oc-lose">
-              <small>${qIcon('shield', 14)} ${L('已有仓位若未达标', 'Existing Position If Missed')}</small>
+            <div class="q-position-item q-position-miss">
+              <small>${qIcon('shield', 14)} ${L('已有仓位若未达标', 'If not passed')}</small>
               <b class="q-num">${L(`退 ${escapeHtml(formatRoundA9(ex.failRefundRaw))}`, `Refund ${escapeHtml(formatRoundA9(ex.failRefundRaw))}`)}</b>
-              <span>${L(`止损销毁 ${escapeHtml(formatRoundA9(ex.failBurnRaw))}`, `Stop-loss burn ${escapeHtml(formatRoundA9(ex.failBurnRaw))}`)}</span>
             </div>
           </div>
           ${phaseRuleNote ? `<div class="q-foot-note" id="q-my-pos-phase-note">${escapeHtml(phaseRuleNote)}</div>` : ''}

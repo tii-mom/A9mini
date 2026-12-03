@@ -67,7 +67,9 @@ export const RC_STATUS_ABORTED = 4;
 // RoundController.tolk 真实事件操作码
 export const EV_ROUND_SETTLED_OP = 0x52540102;
 export const EV_DEPOSIT_ACCEPTED_OP = 0x52540103;
+export const EV_CLAIMED_OP = 0x52540105;
 export const EV_EARLY_EXITED_OP = 0x52540109;
+export const EV_INSTANT_CASHOUT_OP = 0x5254010a;
 
 const changes = (r) => Number(r?.meta?.changes ?? r?.changes ?? 0);
 
@@ -177,6 +179,19 @@ export function decodeRoundControllerEventBoc(bodyBoc) {
     const refundRaw = cell.readBits(nextOffset + 32, 128).toString();
     const burnedRaw = cell.readBits(nextOffset + 160, 128).toString();
     return { op, type: 'EvEarlyExited', roundId, owner, refundRaw, burnedRaw };
+  }
+
+  if (op === EV_CLAIMED_OP || op === EV_INSTANT_CASHOUT_OP) {
+    if (cell.bits < 587) {
+      throw new V17RewardError('INVALID_CHAIN_EVIDENCE', `Payout event cell truncated (${cell.bits} bits)`);
+    }
+    const { address: owner, nextOffset } = readStdAddressFromCell(cell, 32);
+    const roundId = Number(cell.readBits(nextOffset, 32));
+    const firstRaw = cell.readBits(nextOffset + 32, 128).toString();
+    const secondRaw = cell.readBits(nextOffset + 160, 128).toString();
+    return op === EV_CLAIMED_OP
+      ? { op, type: 'EvClaimed', owner, roundId, principalRaw: firstRaw, rewardRaw: secondRaw }
+      : { op, type: 'EvInstantCashout', owner, roundId, cashoutRaw: firstRaw, burnedRaw: secondRaw };
   }
 
   return null;

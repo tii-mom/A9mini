@@ -179,7 +179,9 @@ test('A1: Hero card, position card, existing refund math and single-entry guard 
       assert.ok(heroSection.includes(c.expectRefund), `${c.name}: hero must include ${c.expectRefund}`);
       assert.ok(heroSection.includes(c.expectBurn), `${c.name}: hero must include ${c.expectBurn}`);
       assert.ok(posSection.includes(c.expectRefund), `${c.name}: position card must include ${c.expectRefund}`);
-      assert.ok(posSection.includes(c.expectBurn), `${c.name}: position card must include ${c.expectBurn}`);
+      assert.equal((posSection.match(/class="q-position-item(?: q-position-(?:win|miss))?"/g) || []).length, 4, `${c.name}: position card must show four metrics`);
+      assert.doesNotMatch(posSection, /未达标退 9[05]%|按当前总锁仓估算|止损销毁/, `${c.name}: position metrics should not repeat explanatory text`);
+      assert.match(posSection, /已有仓位若达标（≥ 8\/12）· 预估/, `${c.name}: reward must be identified as an estimate`);
       assert.match(heroSection, /普通时段未通关<span class="q-how-current">当前时段<\/span>[^\n]*\s+<dd class="q-num">90%<\/dd>/, `${c.name}: hero label clarifies new lock is 90%`);
       if (c.expectPhaseNote) assert.ok(posSection.includes('id="q-my-pos-phase-note"'), `${c.name}: should explain existing First-6H keeps 5% while new is 10%`);
       if (c.expectSplitAttr) assert.ok(posSection.includes(c.expectSplitAttr), `${c.name}: should mark ${c.expectSplitAttr}`);

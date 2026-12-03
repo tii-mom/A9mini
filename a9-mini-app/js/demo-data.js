@@ -1237,6 +1237,7 @@ export function demoOpenChest(state, chestId) {
     if (c.status === 'OPENED') throw new Error('该宝箱已开启');
     if (c.currentAssists < c.requiredAssists) throw new Error(`还需 ${c.requiredAssists - c.currentAssists} 位好友助力`);
     c.status = 'OPENED';
+    c.openedAt = Math.floor(Date.now() / 1000);
     const issuedCards = issueDemoChestCards(c.chestId, 'FREE_CHEST', c.rewardCards);
     let nextUnlocked = null;
     if (idx + 1 < s.freeChests.length && s.freeChests[idx + 1].status === 'LOCKED') {
@@ -1993,6 +1994,23 @@ export function demoMarketUserOrders({ role = 'all', status = null, limit = 50 }
   all.sort((a, b) => b.updatedAt - a.updatedAt);
   const safeLimit = Math.max(1, Math.min(100, Number(limit) || 50));
   return { items: all.slice(0, safeLimit), total: all.length };
+}
+
+export function demoVaultActivity({ category = 'all', cursor = null } = {}) {
+  const chests = demoChestsMe();
+  const orders = demoMarketUserOrders({ limit: 100 });
+  const chestRows = [...(chests.freeChests || []), ...(chests.shopChests || [])]
+    .filter(chest => chest.openedAt)
+    .map(chest => ({ id: `chest:${chest.chestId}`, time: chest.openedAt, category: 'chest', type: 'open', detail: { tier: chest.tier } }));
+  const marketRows = (orders.items || []).map(order => ({
+    id: `market:${order.orderId}`, time: order.createdAt, category: 'cards', type: 'market',
+    detail: { tier: order.tier, status: order.status, role: order.role === 'buy' ? 'buyer' : 'seller', amountRaw: order.askA9Raw },
+  }));
+  const items = [...chestRows, ...marketRows].filter(item => category === 'all' || item.category === category)
+    .sort((a, b) => b.time - a.time || b.id.localeCompare(a.id));
+  const start = cursor ? Math.max(0, items.findIndex(item => item.id === cursor) + 1) : 0;
+  const page = items.slice(start, start + 20);
+  return { items: page, nextCursor: start + 20 < items.length ? page.at(-1).id : null };
 }
 
 export function demoBuyQuestCardListing(listingId, state = null) {
