@@ -330,6 +330,21 @@ export class D1PresaleRepo {
     return rowToOrder(await this.db.prepare('SELECT * FROM presale_orders WHERE memo = ?').bind(memo).first());
   }
 
+  /**
+   * 用户自助取消未付款订单：仅把到期时间提前到当前时刻之前，状态仍交由既有过期释放流程处理。
+   * 条件更新保证已检测到入账或已过期的订单不会被改动；取消后迟到的精确付款按既有过期规则原路退款。
+   */
+  async expireUnpaidOrder(orderId, walletKey, nowSec) {
+    const res = await this.db.prepare(
+      `UPDATE presale_orders SET status = 'EXPIRED', expires_at = ?, updated_at = ?
+        WHERE order_id = ? AND wallet_key = ?
+          AND status IN ('PENDING_PAYMENT', 'PENDING_TON')
+          AND inbound_tx_hash IS NULL
+          AND (expires_at = 0 OR expires_at >= ?)`,
+    ).bind(nowSec - 1, nowSec, orderId, walletKey, nowSec).run();
+    return Number(res?.meta?.changes ?? 0) === 1;
+  }
+
   async listOrdersByWallet(walletKey, { includeCardDelivery = false } = {}) {
     const res = await this.readOrderRows(
       'o.wallet_key = ? OR o.wallet_key IS NULL ORDER BY o.created_at DESC', walletKey, includeCardDelivery,
@@ -1418,7 +1433,7 @@ export class D1PresaleRepo {
            WHERE r.status = 'ACTIVE'
              AND (
                (o.status IN ('PENDING_PAYMENT', 'PENDING_TON') AND o.inbound_tx_hash IS NULL AND o.expires_at > 0 AND o.expires_at < ?)
-               OR o.status IN ('REFUNDED', 'REFUNDED_FREE', 'REFUNDED_MINUS_FEE', 'CANCELLED')
+               OR o.status IN ('EXPIRED', 'REFUNDED', 'REFUNDED_FREE', 'REFUNDED_MINUS_FEE', 'CANCELLED')
              )
              AND NOT EXISTS (
                SELECT 1 FROM presale_payouts p

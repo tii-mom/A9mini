@@ -102,6 +102,20 @@ export async function handleChestPresaleRoutes(ctx) {
     return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, inventorySnapshot, idempotencyKey }));
   }
 
+  // 自助取消本人未付款订单（需钱包会话）；已入账或已过期订单拒绝。
+  const cancelMatch = method === 'POST' && pathname.match(/^\/api\/presale\/orders\/([a-f0-9]{32})\/cancel$/i);
+  if (cancelMatch) {
+    if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
+    const { walletAddress } = await walletAccount(body?.walletAddress || null);
+    try {
+      return ok(await presaleEngine.cancelUnpaidOrder(walletAddress, cancelMatch[1].toLowerCase(), nowSec));
+    } catch (e) {
+      if (e?.code === 'ORDER_NOT_FOUND') return err(e.code, 'order not found', 404);
+      if (e?.code === 'ORDER_NOT_CANCELLABLE') return err(e.code, '该订单已入账或已失效，无法取消', 409);
+      throw e;
+    }
+  }
+
   const poMatch = method === 'GET' && pathname.match(/^\/api\/presale\/orders\/(.+)$/);
   if (poMatch) {
     if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);

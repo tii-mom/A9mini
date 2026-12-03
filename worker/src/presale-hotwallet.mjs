@@ -700,6 +700,23 @@ export class PresaleEngine {
     return this.formatOrder(order, reservation);
   }
 
+  /**
+   * 用户自助取消本人尚未检测到入账的待支付订单，立即释放未付款订单名额。
+   * 取消后若链上仍收到该订单精确付款，按过期订单规则原路退款（扣 0.03 GRAM Gas）。
+   */
+  async cancelUnpaidOrder(walletAddress, orderId, nowSec = Math.floor(Date.now() / 1000)) {
+    const walletKey = addressKey(walletAddress);
+    const order = await this.repo.getOrder(orderId);
+    if (!order || order.walletKey !== walletKey) throw new PresaleError('ORDER_NOT_FOUND', 'order not found');
+    if (typeof this.repo.expireUnpaidOrder !== 'function') throw new PresaleError('CANCEL_UNSUPPORTED', 'order cancel unsupported');
+    const changed = await this.repo.expireUnpaidOrder(orderId, walletKey, nowSec);
+    if (!changed) throw new PresaleError('ORDER_NOT_CANCELLABLE', 'only unpaid pending orders can be cancelled');
+    if (typeof this.releaseExpiredReservations === 'function') {
+      await this.releaseExpiredReservations(nowSec).catch(() => null);
+    }
+    return this.formatOrder(await this.repo.getOrder(orderId, { includeCardDelivery: true }));
+  }
+
   async listOrders(walletAddress) {
     const rows = await this.repo.listOrdersByWallet(addressKey(walletAddress), { includeCardDelivery: true });
     return rows.map((o) => this.formatOrder(o));
@@ -1660,6 +1677,18 @@ export class MemoryPresaleRepo {
     this.createOrderQueue = Promise.resolve();
   }
 
+  /** 内存版自助取消未付款订单，语义与 D1 条件更新保持一致。 */
+  async expireUnpaidOrder(orderId, walletKey, nowSec) {
+    const o = this.orders.get(orderId);
+    if (!o || o.walletKey !== walletKey || o.inboundTxHash) return false;
+    if (!['PENDING_PAYMENT', 'PENDING_TON'].includes(o.status)) return false;
+    if (Number(o.expiresAt || 0) !== 0 && Number(o.expiresAt) < nowSec) return false;
+    o.status = PRESALE_STATUS.EXPIRED;
+    o.expiresAt = nowSec - 1;
+    o.updatedAt = nowSec;
+    return true;
+  }
+
   _payoutMatchesLock(p, { expectAttempts = null, expectQueryId = null } = {}) {
     if (!p) return false;
     if (expectAttempts !== null && expectAttempts !== undefined && Number(p.attempts || 0) !== Number(expectAttempts)) return false;
@@ -1908,7 +1937,7 @@ export class MemoryPresaleRepo {
         && !o.inboundTxHash
         && Number(o.expiresAt || 0) > 0
         && Number(o.expiresAt) < nowSec;
-      const isRefundedOrCancelled = ['REFUNDED', 'REFUNDED_FREE', 'REFUNDED_MINUS_FEE', 'CANCELLED'].includes(o.status);
+      const isRefundedOrCancelled = ['EXPIRED', 'REFUNDED', 'REFUNDED_FREE', 'REFUNDED_MINUS_FEE', 'CANCELLED'].includes(o.status);
       if (!isExpiredUnpaid && !isRefundedOrCancelled) continue;
 
       let delta = 0n;

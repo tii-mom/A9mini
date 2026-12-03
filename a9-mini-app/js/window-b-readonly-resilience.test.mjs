@@ -503,6 +503,16 @@ test('B1 & B2: Full live read-only lifecycle — config 503, rounds 503, timeout
 
   // Direct sanitizer check
   assert.equal(/D1_DB|PRODUCTION_CONFIG/.test(sanitizeUserErrorMessage({ code: 'PRODUCTION_CONFIG_INCOMPLETE', message: 'D1_DB missing', status: 503 })), false);
+  // 发币守护离线或热钱包低库存不得误报为“轮次暂不可用”
+  const offlineMsg = sanitizeUserErrorMessage({ code: 'PAYOUT_RUNNER_OFFLINE', message: 'runner offline', status: 503 });
+  assert.ok(offlineMsg.includes('发币服务'), `unexpected offline msg: ${offlineMsg}`);
+  assert.equal(offlineMsg.includes('轮次暂不可用'), false);
+  const lowInvMsg = sanitizeUserErrorMessage({ code: 'HOT_WALLET_LOW_INVENTORY', message: 'low inventory', status: 503 });
+  assert.ok(lowInvMsg.includes('库存'), `unexpected lowInv msg: ${lowInvMsg}`);
+  const closedMsg = sanitizeUserErrorMessage({ code: 'PRESALE_DISABLED', message: 'disabled', status: 503 });
+  assert.ok(closedMsg.includes('宝箱商城'), `unexpected closed msg: ${closedMsg}`);
+  const rateMsg = sanitizeUserErrorMessage({ code: 'RATE_LIMITED', message: 'too many requests', status: 429 });
+  assert.ok(rateMsg.includes('频繁'), `unexpected rate msg: ${rateMsg}`);
 });
 
 test('B3: index.html static shell exposes rules entry, 4 tabs, conditional SDK, and router preserves all historical deep links', async () => {

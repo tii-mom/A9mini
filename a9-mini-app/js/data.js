@@ -68,6 +68,7 @@ export const ENDPOINTS = Object.freeze({
   presaleIntent: '/api/presale/intent',
   presaleQuota: (addr) => `/api/presale/quota/${encodeURIComponent(addr)}`,
   presaleOrders: (addr) => `/api/presale/orders/${encodeURIComponent(addr)}`,
+  presaleOrderCancel: (id) => `/api/presale/orders/${encodeURIComponent(id)}/cancel`,
   warmupCurrent: (roundId = null) => `/api/warmup/current${roundId ? `?roundId=${encodeURIComponent(roundId)}` : ''}`,
   warmupRegister: '/api/warmup/register',
   warmupCancel: '/api/warmup/cancel',
@@ -170,6 +171,19 @@ export function sanitizeUserErrorMessage(errorOrCode, rawMessage = '', status = 
   }
   if (code === 'IDEMPOTENCY_CONFLICT') {
     return L('订单请求与上次不一致，请重新下单。', 'Order request differs from the previous attempt. Please start again.');
+  }
+  // 出账守护离线或热钱包库存不足：属于发币服务问题，不得误报为轮次不可用
+  if (code === 'PAYOUT_RUNNER_OFFLINE' || code === 'RUNNER_UNAVAILABLE') {
+    return L('发币服务维护中，暂不可下单，请稍后再试。', 'Payout service is under maintenance. Please try again later.');
+  }
+  if (code === 'HOT_WALLET_LOW_INVENTORY') {
+    return L('本档位库存补充中，请稍后再试或选择其他档位。', 'This tier is being restocked. Please retry later or choose another tier.');
+  }
+  if (code === 'PRESALE_CLOSED' || code === 'PRESALE_DISABLED') {
+    return L('宝箱商城付费通道暂未开放，请等待官方开启通知。', 'Chest Mall paid orders are not open yet.');
+  }
+  if (httpStatus === 429 || code === 'RATE_LIMITED') {
+    return L('操作过于频繁，请稍后再试。', 'Too many requests. Please try again shortly.');
   }
   if ((typeof httpStatus === 'number' && httpStatus >= 500) || INTERNAL_ERROR_CODES.has(code) || INTERNAL_ERROR_PATTERN.test(candidate)) {
     return L('轮次暂不可用，请稍后重试或先看规则。', 'Round temporarily unavailable. Please retry or read the rules.');
@@ -924,6 +938,12 @@ export async function fetchPresaleQuota(walletAddress) {
 export async function fetchPresaleOrders(walletAddress, { fresh = false } = {}) {
   if (!walletAddress) return [];
   return request(ENDPOINTS.presaleOrders(walletAddress), { fresh });
+}
+
+/** 自助取消本人尚未入账的待支付宝箱订单；取消后若仍收到该笔付款，按过期规则原路退款。 */
+export async function cancelPresaleOrder(orderId) {
+  if (config.isDemo || !orderId) return null;
+  return request(ENDPOINTS.presaleOrderCancel(orderId), { method: 'POST', body: {} });
 }
 
 export function getEffectiveUserId(user) {

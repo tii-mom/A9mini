@@ -215,7 +215,48 @@ await test('router maps idempotency conflicts to 409 and unpaid limit to 429', a
   const stillThere = await buy('chest_bronze', 'router-key-001');
   assert.equal(stillThere.status, 200);
   assert.equal(stillThere.body.data.orderId, first.body.data.orderId);
+
+  // 自助取消本人未付款订单立即释放额度，允许继续下单；重复取消返回 409
+  const cancelRes = await route({
+    method: 'POST', pathname: `/api/presale/orders/${first.body.data.orderId}/cancel`,
+    headers, body: {}, nowSec: 1005,
+  });
+  assert.equal(cancelRes.status, 200, JSON.stringify(cancelRes.body));
+  assert.equal(cancelRes.body.data.status, 'EXPIRED');
+  const cancelAgain = await route({
+    method: 'POST', pathname: `/api/presale/orders/${first.body.data.orderId}/cancel`,
+    headers, body: {}, nowSec: 1006,
+  });
+  assert.equal(cancelAgain.status, 409);
+  assert.equal(cancelAgain.body.error.code, 'ORDER_NOT_CANCELLABLE');
+  const afterCancel = await buy('chest_bronze', 'router-key-999');
+  assert.equal(afterCancel.status, 200, JSON.stringify(afterCancel.body));
 });
+
+for (const [name, make] of BACKENDS) {
+  await test(`[${name}] cancelUnpaidOrder frees slot and late exact payment refunds automatically`, async () => {
+    const engine = make();
+    const W = friendly('0:' + 'ef'.repeat(32));
+    const OTHER = friendly('0:' + 'fe'.repeat(32));
+    const order = await engine.createOrderIntent(W, null, NOW, { skuId: 'chest_bronze', idempotencyKey: 'cancel-test-01' });
+    await assert.rejects(engine.cancelUnpaidOrder(OTHER, order.orderId, NOW + 5), { code: 'ORDER_NOT_FOUND' });
+    const cancelled = await engine.cancelUnpaidOrder(W, order.orderId, NOW + 5);
+    assert.equal(cancelled.status, 'EXPIRED');
+    await assert.rejects(engine.cancelUnpaidOrder(W, order.orderId, NOW + 6), { code: 'ORDER_NOT_CANCELLABLE' });
+    // 取消后若延迟收到该订单精确付款，按既定过期规则自动走被动原路退款（扣 0.03 GRAM Gas）
+    const late = await engine.ingestInbound({
+      txHash: 'late-tx-' + name,
+      finality: 'finalized',
+      from: W,
+      to: HOT,
+      valueNano: order.payTonNano,
+      memo: order.memo,
+      utime: NOW + 10,
+    }, NOW + 10);
+    assert.equal(late.action, 'REFUND');
+    assert.equal(late.reason, 'expired');
+  });
+}
 
 await test('payout retry clock is deterministic and does not need a persisted next_retry_at', () => {
   // 现有实现以 updated_at + attempts 推导下次可重试时刻，无需新增列；

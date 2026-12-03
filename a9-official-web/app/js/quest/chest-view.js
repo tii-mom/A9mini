@@ -27,6 +27,7 @@ import {
   formatQuestCardReward,
   requestChestPurchaseIntent,
   fetchPresaleOrders,
+  cancelPresaleOrder,
   fetchMyChests,
   fetchChestCritFeed,
   openChestById,
@@ -1146,6 +1147,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     let curOrder = initialOrder;
     let refreshing = false;
     let resuming = false;
+    let cancelling = false;
 
     const renderDetail = () => {
       const wallet = store.state.user.address || '';
@@ -1234,6 +1236,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
               ${isLive ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-order-refresh-btn" ${refreshing || resuming ? 'disabled' : ''}>${qIcon('refresh', 15)} ${refreshing ? L('查单中…', 'Refreshing…') : L('刷新支付状态', 'Refresh Status')}</button>` : ''}
               ${txUrl ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-order-explorer-btn">${L('查看回执', 'Explorer')}</button>` : ''}
               ${supportUrl ? `<button type="button" class="q-btn q-btn-blue q-btn-sm" id="q-order-support-btn">${L('联系支持', 'Contact Support')}</button>` : ''}
+              ${isLive && isPendingPay && !curOrder.inboundTxHash ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-order-cancel-btn" ${refreshing || resuming || cancelling ? 'disabled' : ''}>${cancelling ? L('取消中…', 'Cancelling…') : L('取消未付款订单', 'Cancel Unpaid Order')}</button>` : ''}
               ${resumeEval.allowed ? `<button type="button" class="q-btn q-btn-red q-btn-sm q-grow" id="q-order-resume-pay-btn" ${refreshing || resuming ? 'disabled' : ''}>${resuming ? L('核验中…', 'Verifying…') : L('刷新后继续支付', 'Refresh & Pay')}</button>` : ''}
             </div>
           `,
@@ -1266,6 +1269,32 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             }
           } finally {
             refreshing = false;
+            if (document.getElementById('q-chest-order-detail-sheet') && isCurrentWallet(wallet)) renderDetail();
+          }
+        };
+      }
+
+      const cancelBtn = document.getElementById('q-order-cancel-btn');
+      if (cancelBtn && isLive) {
+        cancelBtn.onclick = async () => {
+          if (cancelling || refreshing || resuming || !wallet || !targetId) return;
+          // 钱包签名在途时禁止取消，避免与正在广播的付款竞争
+          if (pendingTxManager.isLocked('presale')) {
+            showToast(L('付款确认中，请稍后查单', 'Payment is confirming. Check the order later.'), 'amber');
+            return;
+          }
+          cancelling = true;
+          renderDetail();
+          try {
+            await cancelPresaleOrder(targetId);
+            const res = await syncOrdersForWallet(wallet, { fresh: true, reason: 'order_cancel' });
+            const fresh = res.ok && Array.isArray(res.orders) ? res.orders.find((o) => orderKey(o) === targetId) : null;
+            if (fresh) curOrder = fresh;
+            showToast(L('订单已取消；若该笔款项稍后到账，将按规则原路退款。', 'Order cancelled. If this payment still arrives, it will be refunded by the rules.'));
+          } catch (e) {
+            showToast(L(e?.code === 'ORDER_NOT_CANCELLABLE' ? '该订单已入账或已失效，请刷新查看' : '取消失败，请刷新后重试', 'Cancel failed. Refresh and retry.'), 'error');
+          } finally {
+            cancelling = false;
             if (document.getElementById('q-chest-order-detail-sheet') && isCurrentWallet(wallet)) renderDetail();
           }
         };
