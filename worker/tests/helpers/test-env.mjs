@@ -97,6 +97,7 @@ export const MIGRATIONS = [
   '../../migrations/0032_reconcile_genesis_card_counts.sql',
   '../../migrations/0033_market_trade_history_index.sql',
   '../../migrations/0034_cleanup_indexes.sql',
+  '../../migrations/0035_phase3_hotspot_indexes.sql',
 ];
 export const WAVE1A_MIGRATIONS = MIGRATIONS.slice(0, 15);
 export const PRE_0017_MIGRATIONS = MIGRATIONS.slice(0, 16);

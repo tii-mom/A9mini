@@ -11,8 +11,10 @@ import { fileURLToPath } from 'node:url';
 
 export async function checkUptime({
   baseUrl,
+  daemonUrl = '',
   maxMs = 4000,
   timeoutMs = 8000,
+  maxQueueAgeSec = 600,
   fetchImpl = globalThis.fetch,
   expectedNetwork = 'mainnet',
   expectedProtocolVersion = 'v17',
@@ -20,10 +22,14 @@ export async function checkUptime({
   nowSec = Math.floor(Date.now() / 1000),
 } = {}) {
   const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+  const cleanDaemon = String(daemonUrl || '').trim().replace(/\/+$/, '');
   if (!['mainnet','testnet'].includes(expectedNetwork) || expectedProtocolVersion !== 'v17'
       || !['auto','readonly','funds'].includes(expectedPhase)) throw new Error('invalid expected network, protocolVersion or phase');
   if (!/^https?:\/\//i.test(cleanBase)) {
     throw new Error('baseUrl must start with http:// or https://');
+  }
+  if (cleanDaemon && !/^https?:\/\//i.test(cleanDaemon)) {
+    throw new Error('daemonUrl must start with http:// or https://');
   }
   const budgetMs = Math.max(100, Math.floor(Number(maxMs) || 4000));
   const reqTimeoutMs = Math.max(200, Math.floor(Number(timeoutMs) || 8000));
@@ -71,14 +77,46 @@ export async function checkUptime({
   const roundId = config.data.poolState.currentRoundId;
   if (!Number.isSafeInteger(roundId) || roundId < 0 || checks.chain.state !== (roundId === 0 ? 'NO_ROUND' : 'AVAILABLE'))
     throw new Error('invalid round readiness state');
+  let matchedRunner = null;
   if (checks.phase === 'funds' || checks.runner?.required) {
     const maxAge = Math.min(180, Number(checks.runner?.maxAgeSec || 120));
-    if (checks.runner?.required !== true || checks.runner.status !== 'READY'
-        || !checks.runnerHeartbeats?.some((r) => r.role === 'payout_daemon' && r.network === expectedNetwork
-          && r.meta?.status === 'ok' && r.meta.executeLive !== false && Number(r.lastSeenAt) > 0 && nowSec >= Number(r.lastSeenAt)
-          && nowSec - Number(r.lastSeenAt) <= maxAge)) throw new Error('payout runner not ready');
+    matchedRunner = checks.runnerHeartbeats?.find((r) => r.role === 'payout_daemon' && r.network === expectedNetwork
+      && r.meta?.status === 'ok' && r.meta.executeLive !== false && Number(r.lastSeenAt) > 0 && nowSec >= Number(r.lastSeenAt)
+      && nowSec - Number(r.lastSeenAt) <= maxAge) || null;
+    if (checks.runner?.required !== true || checks.runner.status !== 'READY' || !matchedRunner) {
+      throw new Error('payout runner not ready');
+    }
+    const queueBudget = Number(maxQueueAgeSec);
+    if (Number.isFinite(queueBudget) && queueBudget > 0 && matchedRunner.meta?.queue) {
+      const oldestPayout = Number(matchedRunner.meta.queue.oldestPayoutAgeSec || 0);
+      const oldestOrder = Number(matchedRunner.meta.queue.oldestConfirmedOrderAgeSec || 0);
+      if (oldestPayout > queueBudget || oldestOrder > queueBudget) {
+        throw new Error(`payout queue backlog age exceeded ${queueBudget}s budget (payout=${oldestPayout}s, order=${oldestOrder}s)`);
+      }
+    }
   } else if (checks.runner?.status !== 'NOT_REQUIRED' && checks.runner?.status !== 'READY') {
     throw new Error('missing runner readiness state');
+  }
+  let daemonProbe = null;
+  if (cleanDaemon) {
+    const started = Date.now();
+    const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(reqTimeoutMs)
+      : undefined;
+    const dRes = await fetchImpl(`${cleanDaemon}/readyz`, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+      ...(signal ? { signal } : {}),
+    });
+    const dLatencyMs = Date.now() - started;
+    const dBody = await dRes.json().catch(() => null);
+    if (!dRes.ok || !dBody || dBody.ready !== true) {
+      throw new Error(`Probe daemon /readyz failed: status=${dRes.status}`);
+    }
+    if (dLatencyMs > budgetMs) {
+      throw new Error(`Probe daemon /readyz latency ${dLatencyMs}ms exceeded ${budgetMs}ms budget`);
+    }
+    daemonProbe = { status: dRes.status, latencyMs: dLatencyMs, ready: true, reasons: dBody.reasons || [] };
   }
   return {
     ok: true,
@@ -93,21 +131,30 @@ export async function checkUptime({
       protocolVersion: config.data.protocolVersion || null,
       dataAvailable: Boolean(config.data.poolState?.dataAvailable),
     },
+    ...(daemonProbe ? { daemon: daemonProbe } : {}),
   };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const args = process.argv.slice(2);
   let baseUrl = process.env.A9_UPTIME_URL || '';
+  let daemonUrl = process.env.A9_DAEMON_URL || '';
   let maxMs = Number(process.env.A9_UPTIME_MAX_MS || 4000);
+  let maxQueueAgeSec = Number(process.env.A9_UPTIME_MAX_QUEUE_AGE_SEC || 600);
   let expectedNetwork = process.env.A9_UPTIME_NETWORK || 'mainnet';
   let expectedPhase = process.env.A9_UPTIME_PHASE || 'auto';
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === '--base-url' && args[i + 1]) {
       baseUrl = args[i + 1];
       i += 1;
+    } else if (args[i] === '--daemon-url' && args[i + 1]) {
+      daemonUrl = args[i + 1];
+      i += 1;
     } else if (args[i] === '--max-ms' && args[i + 1]) {
       maxMs = Number(args[i + 1]);
+      i += 1;
+    } else if (args[i] === '--max-queue-age-sec' && args[i + 1]) {
+      maxQueueAgeSec = Number(args[i + 1]);
       i += 1;
     } else if (args[i] === '--network' && args[i + 1]) {
       expectedNetwork = args[++i];
@@ -116,7 +163,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     }
   }
   try {
-    const result = await checkUptime({ baseUrl, maxMs, expectedNetwork, expectedPhase });
+    const result = await checkUptime({ baseUrl, daemonUrl, maxMs, maxQueueAgeSec, expectedNetwork, expectedPhase });
     console.log(JSON.stringify(result, null, 2));
   } catch (e) {
     console.error(JSON.stringify({ ok: false, error: e?.message || String(e) }));

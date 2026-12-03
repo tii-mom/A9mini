@@ -1072,6 +1072,7 @@ export default {
       url.pathname === '/api/rounds' ||
       /^\/api\/rounds\/\d+$/.test(url.pathname) ||
       url.pathname === '/api/market/trades' ||
+      url.pathname === '/api/cards/supply-transparency' ||
       url.pathname === '/api/chests/crit-feed' ||
       url.pathname === '/api/v17/airdrop/draws'
     );

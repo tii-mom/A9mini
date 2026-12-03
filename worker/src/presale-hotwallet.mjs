@@ -756,7 +756,9 @@ export class PresaleEngine {
     if (!this.chestEngine || typeof this.chestEngine.createShopBoostChest !== 'function') return [];
     const orders = walletAddress
       ? (await this.repo.listOrdersByWallet(addressKey(walletAddress))).filter((o) => o.status === PRESALE_STATUS.COMPLETED)
-      : await this.repo.listOrdersByStatus(PRESALE_STATUS.COMPLETED);
+      : (typeof this.repo.listCompletedBoostOrdersNeedingChest === 'function'
+          ? await this.repo.listCompletedBoostOrdersNeedingChest({ limit: 100 })
+          : await this.repo.listOrdersByStatus(PRESALE_STATUS.COMPLETED, { limit: null }));
     const createdOrExisting = [];
     for (const order of orders) {
       if (order.openMode !== 'BOOST' || order.bonusRolled) continue;
@@ -1963,6 +1965,23 @@ export class MemoryPresaleRepo {
       .sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0))
       .map(clone);
     return limit === null || limit === undefined ? rows : rows.slice(0, Math.max(1, Number(limit) || 100));
+  }
+  async listCompletedBoostOrdersNeedingChest({ limit = 100 } = {}) {
+    const safeLimit = Math.max(1, Math.min(Number(limit) || 100, 500));
+    return [...this.orders.values()]
+      .filter((o) => o.status === PRESALE_STATUS.COMPLETED && o.openMode === 'BOOST' && !o.bonusRolled)
+      .sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0))
+      .slice(0, safeLimit)
+      .map(clone);
+  }
+  async listCompletedWalletKeys() {
+    const set = new Set();
+    for (const o of this.orders.values()) {
+      if (o.status === PRESALE_STATUS.COMPLETED && (o.walletKey || o.walletAddress)) {
+        set.add(o.walletKey || addressKey(o.walletAddress));
+      }
+    }
+    return [...set];
   }
   async getInbound(txHash) { return clone(this.inbound.get(txHash)); }
 

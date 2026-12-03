@@ -279,10 +279,14 @@ export async function handleAdminRoutes(ctx) {
       let readyWalletSet = null;
       if (presaleEngine && typeof presaleEngine.hasCompletedPurchase === 'function') {
         try {
-          const completed = typeof presaleEngine.repo?.listOrdersByStatus === 'function'
-            ? await presaleEngine.repo.listOrdersByStatus('COMPLETED')
-            : [];
-          readyWalletSet = new Set(completed.map((o) => o.walletKey || addressKey(o.walletAddress)));
+          if (typeof presaleEngine.repo?.listCompletedWalletKeys === 'function') {
+            readyWalletSet = new Set(await presaleEngine.repo.listCompletedWalletKeys());
+          } else if (typeof presaleEngine.repo?.listOrdersByStatus === 'function') {
+            const completed = await presaleEngine.repo.listOrdersByStatus('COMPLETED', { limit: null });
+            readyWalletSet = new Set(completed.map((o) => o.walletKey || addressKey(o.walletAddress)));
+          } else {
+            readyWalletSet = new Set();
+          }
         } catch (_) {
           readyWalletSet = null;
         }

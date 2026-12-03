@@ -363,6 +363,24 @@ export class D1PresaleRepo {
     return (res?.results || []).map(rowToOrder);
   }
 
+  /** 按部分索引精准拉取已完成、选择 BOOST 且尚未生成膨胀箱的订单，避免被大表历史完成单截断。 */
+  async listCompletedBoostOrdersNeedingChest({ limit = 100 } = {}) {
+    const safeLimit = Math.max(1, Math.min(Number(limit) || 100, 500));
+    const res = await this.db
+      .prepare("SELECT * FROM presale_orders WHERE status = 'COMPLETED' AND open_mode = 'BOOST' AND bonus_rolled = 0 ORDER BY created_at ASC LIMIT ?")
+      .bind(safeLimit)
+      .all();
+    return (res?.results || []).map(rowToOrder);
+  }
+
+  /** 使用部分覆盖索引返回全部已完成购箱的去重钱包键，供预热转化漏斗精准统计且零整行拖表。 */
+  async listCompletedWalletKeys() {
+    const res = await this.db
+      .prepare("SELECT DISTINCT wallet_key FROM presale_orders WHERE status = 'COMPLETED' AND wallet_key IS NOT NULL")
+      .all();
+    return (res?.results || []).map((r) => String(r.wallet_key)).filter(Boolean);
+  }
+
   async countOrdersByStatus(status) {
     const row = await this.db.prepare('SELECT COUNT(*) AS cnt FROM presale_orders WHERE status = ?').bind(status).first();
     return Number(row?.cnt || 0);

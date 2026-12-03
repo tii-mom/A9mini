@@ -1173,3 +1173,39 @@ UPDATE quest_card_promo_quotas SET cap_count = 200 WHERE channel = 'ROUND_AIRDRO
 UPDATE quest_card_promo_quotas SET cap_count = 10 WHERE channel = 'ROUND_AIRDROP' AND tier = 'T4' AND cap_count = 100;
 UPDATE quest_card_promo_quotas SET cap_count = 20000 WHERE channel = 'PREDICTION' AND tier = 'T1' AND cap_count = 200000;
 UPDATE quest_card_promo_quotas SET cap_count = 1000 WHERE channel = 'PREDICTION' AND tier = 'T2' AND cap_count = 10000;
+
+-- 0035: 第三阶段高频热点与去全表扫描索引
+CREATE INDEX IF NOT EXISTS idx_presale_payouts_open_created
+  ON presale_payouts(created_at ASC)
+  WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT');
+CREATE INDEX IF NOT EXISTS idx_presale_orders_completed_boost_unrolled
+  ON presale_orders(created_at ASC)
+  WHERE status = 'COMPLETED' AND open_mode = 'BOOST' AND bonus_rolled = 0;
+CREATE INDEX IF NOT EXISTS idx_presale_orders_completed_wallet
+  ON presale_orders(wallet_key)
+  WHERE status = 'COMPLETED' AND wallet_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_presale_referral_credits_status_created
+  ON presale_referral_credits(status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_team_members_team_joined
+  ON team_members(team_id, joined_at, wallet_address);
+CREATE INDEX IF NOT EXISTS idx_team_groups_bound_chat
+  ON team_groups(tg_chat_id, team_id)
+  WHERE bind_status = 'bound';
+CREATE INDEX IF NOT EXISTS idx_team_groups_bound_created
+  ON team_groups(created_at ASC)
+  WHERE bind_status = 'bound' AND tg_chat_id IS NOT NULL AND tg_chat_id != '';
+CREATE INDEX IF NOT EXISTS idx_api_idempotency_tg_delivery_pending
+  ON api_idempotency_keys(idempotency_key, created_at)
+  WHERE scope = 'tg_delivery' AND status_code = 0;
+CREATE INDEX IF NOT EXISTS idx_quest_card_paid_intents_open_expiry
+  ON quest_card_paid_intents(expires_at, last_check_at, intent_id)
+  WHERE output_card_id IS NULL AND cancelled_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_wallet_bindings_pending_key
+  ON wallet_bindings(pending_wallet_key, pending_effective_at)
+  WHERE pending_wallet_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_filled_recent
+  ON quest_card_listings(status, updated_at DESC, listing_id DESC)
+  WHERE status = 'FILLED';
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_open_exact_price_v2
+  ON quest_card_listings(status, LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id)
+  WHERE status = 'OPEN';
