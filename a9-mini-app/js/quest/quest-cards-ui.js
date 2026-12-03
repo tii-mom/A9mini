@@ -970,7 +970,7 @@ function hasRealSerial(cardOrNo) {
 }
 
 /** 唯一编号固定 4 位展示；仅在有真实编号时使用。 */
-function formatSerial(serialNo) {
+export function formatSerial(serialNo) {
   if (!hasRealSerial(serialNo)) return '';
   const n = Number(serialNo);
   return `#${Number.isFinite(n) ? String(n).padStart(4, '0') : String(serialNo)}`;
@@ -1229,8 +1229,6 @@ export function mountStakeCardSlots(container, {
   let ownedCards = [];
   let loaded = false;
   let loadError = null;
-  let pickerSlotIdx = null;
-  let pickerMode = 'insert';
   const expandedStakeGroups = new Set();
   let activeRoundId = roundId ?? store.state.round?.currentRound ?? null;
   let roundUsage = { maxSlots: 3, usedSlots: 0, remainingSlots: 3, lockedInRoundCount: 0, consumedInRoundCount: 0, newbieUsedInRound: 0, pendingIntents: [] };
@@ -1263,16 +1261,6 @@ export function mountStakeCardSlots(container, {
         pendingIntents: roundUsage.pendingIntents || [],
       });
     }
-  };
-
-  const getPickableForSlot = (replaceIdx = null) => {
-    const usedIds = new Set(
-      slots
-        .map((c, idx) => (idx === replaceIdx ? null : c?.cardId))
-        .filter(Boolean)
-    );
-    const hasOtherNewbie = roundUsage.newbieUsedInRound > 0 || slots.some((c, idx) => idx !== replaceIdx && c?.sourceKind === 'NEWBIE_FREE');
-    return ownedCards.filter((c) => c.cardId !== slots[replaceIdx]?.cardId && !usedIds.has(c.cardId) && !(hasOtherNewbie && c.sourceKind === 'NEWBIE_FREE'));
   };
 
   // 按卡种加减：分组仍来自共享库存逻辑，真实 cardId 保留在组内每张卡上。
@@ -1329,17 +1317,6 @@ export function mountStakeCardSlots(container, {
     const stepper = document.activeElement?.dataset;
     const stepKey = stepper?.qcStepMinus || stepper?.qcStepPlus;
     const inserted = slots.filter(Boolean);
-    const evalRes = evaluateInsertedQuestCards(inserted, {
-      maxSlots: roundUsage.remainingSlots,
-      newbieAlreadyUsed: roundUsage.newbieUsedInRound,
-    });
-    const replaceIdx = pickerMode === 'replace' ? pickerSlotIdx : null;
-    const pickable = getPickableForSlot(replaceIdx);
-    const byTier = {};
-    for (const t of QUEST_CARD_TIERS_LIST) {
-      byTier[t] = pickable.filter((c) => c.tier === t);
-    }
-
     const pendingBannerHtml = (roundUsage.pendingIntents || []).length > 0 ? roundUsage.pendingIntents.map((intent) => `
       <div class="q-notice yellow qc-pending-intent-bar" data-qc-pending-intent="${escapeHtml(intent.intentId)}">
         ${qIcon('clock', 16)}
@@ -1374,58 +1351,65 @@ export function mountStakeCardSlots(container, {
           const selected = selectedInGroup(g);
           const remaining = pickableGroups.find((p) => p.key === g.key)?.cards.length || 0;
           const isNewbie = g.sourceKind === 'NEWBIE_FREE';
-          const kindLabel = isNewbie ? L(' · 新人卡（每轮限 1 张）', ' · Newbie (1 per round)') : !g.tradable ? L(' · 绑定', ' · Bound') : '';
+          const kindLabel = isNewbie ? L('新人 · 每轮限 1 张', 'Newbie · 1 per round') : !g.tradable ? L('绑定', 'Bound') : '';
           const expanded = expandedStakeGroups.has(g.key);
           const expandBtn = g.isRare && g.cards.length > 1
             ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-stake-expand="${escapeHtml(g.key)}" aria-expanded="${expanded}">${expanded ? L('收起编号', 'Hide serials') : L(`${g.cards.length} 个编号`, `${g.cards.length} serials`)}</button>`
             : '';
           const serials = expanded ? `<div class="qc-serial-list">${g.cards.map((c) => `<span class="q-num">${escapeHtml(formatSerial(c.serialNo))}</span>`).join('')}</div>` : '';
-          const canAdd = loaded && !loadError && remaining > 0 && slots.filter(Boolean).length < roundUsage.remainingSlots;
+          const canAdd = loaded && !loadError && remaining > 0 && inserted.length < roundUsage.remainingSlots;
           const canRemove = selected > 0;
           return `
-            <div class="qc-stepper-row ${g.isRare ? 'is-rare' : ''}" data-qc-group-key="${escapeHtml(g.key)}">
+            <div class="qc-stepper-row${selected ? ' is-selected' : ''}" data-qc-group-key="${escapeHtml(g.key)}">
+              <div class="qc-hand-art ${meta.cls}" aria-hidden="true">
+                <span>${meta.tier}</span>
+                <img data-qc-img="1" src="${escapeHtml(meta.artPath)}" alt="" width="48" height="64" />
+              </div>
               <div class="qc-stepper-copy">
-                <b>${escapeHtml(L(meta.zh, meta.en) + kindLabel)} <span class="q-num">${escapeHtml(formatSerial(g.cards[0]?.serialNo))}</span></b>
-                <small class="q-muted">${L(`入场额度 ${meta.faceA9} A9 · 可选 ${remaining} 张`, `Entry quota ${meta.faceA9} A9 · ${remaining} selectable`)}${serials}</small>
+                <b>${escapeHtml(L(meta.zh, meta.en))}</b>
+                <span class="qc-hand-face q-num">${meta.faceA9} A9</span>
+                <small>${L(`可选 ${remaining} 张`, `${remaining} available`)}${kindLabel ? ` · ${kindLabel}` : ''}</small>
               </div>
               <div class="qc-stepper-actions">
-                ${expandBtn}
-                <button type="button" class="q-stepper-btn" data-qc-step-minus="${escapeHtml(g.key)}" aria-label="${L(`减少 ${meta.tier}`, `Remove ${meta.tier}`)}" ${canRemove ? '' : 'disabled'}>−</button>
-                <span class="q-stepper-count q-num" aria-live="polite">${selected}</span>
-                <button type="button" class="q-stepper-btn is-add" data-qc-step-plus="${escapeHtml(g.key)}" aria-label="${L(`增加 ${meta.tier}`, `Add ${meta.tier}`)}" ${canAdd ? '' : 'disabled'}>+</button>
+                <button type="button" class="q-stepper-btn" data-qc-step-minus="${escapeHtml(g.key)}" aria-label="${escapeHtml(L(`减少 ${meta.zh} ${kindLabel}`, `Remove ${meta.en} ${kindLabel}`))}" ${canRemove ? '' : 'disabled'}>−</button>
+                <span class="q-stepper-count q-num" aria-label="${L(`已选 ${selected} 张`, `${selected} selected`)}">${selected}</span>
+                <button type="button" class="q-stepper-btn is-add" data-qc-step-plus="${escapeHtml(g.key)}" aria-label="${escapeHtml(L(`增加 ${meta.zh} ${kindLabel}`, `Add ${meta.en} ${kindLabel}`))}" ${canAdd ? '' : 'disabled'}>+</button>
               </div>
+              ${g.isRare ? `<div class="qc-hand-serials">${expandBtn || escapeHtml(formatSerial(g.cards[0]?.serialNo))}${serials}</div>` : ''}
             </div>`;
-        }).join('') || `<div class="q-small q-muted">${L('暂无可分组的冲关卡', 'No Quest Cards to group')}</div>`}
+        }).join('')}
       </div>
     `;
+    let slotStatus = L(`已选 ${inserted.length}/${roundUsage.remainingSlots}`, `${inserted.length}/${roundUsage.remainingSlots} selected`);
+    if (!loaded) slotStatus = L('读取中…', 'Loading…');
+    else if (loadError) slotStatus = L('待核验', 'Unverified');
+    else if (roundUsage.participated) slotStatus = L('本轮已参与或待核验', 'Entered or pending');
 
     container.innerHTML = `
-      <div class="qc-console" id="qc-stake-slots-console" data-used-slots="${roundUsage.usedSlots}" data-remaining-slots="${roundUsage.remainingSlots}">
+      <section class="qc-hand" id="qc-stake-slots-console" aria-labelledby="qc-hand-title" data-used-slots="${roundUsage.usedSlots}" data-remaining-slots="${roundUsage.remainingSlots}">
         ${pendingBannerHtml}
         ${loadErrorHtml}
-        <div class="qc-console-led">
-          <span>${L('选 1–3 张冲关卡定额度 · 需自备 A9 与 GRAM', 'Select 1–3 cards for quota · bring A9 & GRAM')}</span>
-          <span class="qc-console-quota q-num" id="qc-round-slot-badge">${!loaded || loadError ? L('卡槽待核验', 'Slots pending verification') : roundUsage.participated ? L('本轮已参与或待核验 · 每轮限一次', 'Entered or pending · Once per round') : L('每轮一次 · 单次选 1–3 张卡', 'Once per round · Select 1–3 cards')}</span>
-        </div>
-        <div class="qc-selected-summary" id="qc-selected-summary" aria-live="polite">
-          ${inserted.length ? inserted.map((c) => {
-            const meta = QUEST_CARD_TIER_META[c.tier] || QUEST_CARD_TIER_META.T1;
-            return `<span class="qc-selected-chip ${meta.cls}">${escapeHtml(meta.tier)} <span class="q-num">${escapeHtml(formatSerial(c.serialNo))}</span></span>`;
-          }).join('') : `<span class="q-muted">${L('尚未选卡', 'No cards selected')}</span>`}
-        </div>
-        ${pickerHtml}
-        <div class="qc-console-foot">
-          <span class="q-small q-muted">${inserted.length > 0
-            ? L(`本次选卡 ${inserted.length}/${roundUsage.remainingSlots} 槽 · 额度 ${formatRoundA9(evalRes.totalFaceRaw)} · 当前可用冲关卡 ${ownedCards.length} 张`, `${inserted.length}/${roundUsage.remainingSlots} selected · Quota ${formatRoundA9(evalRes.totalFaceRaw)} · ${ownedCards.length} available cards`)
-            : loadError
-              ? L('冲关卡读取失败，请先重试读取', 'Card load failed; tap Retry above')
-              : loaded
-                ? L(`当前可用冲关卡 ${ownedCards.length} 张`, `${ownedCards.length} available cards`)
-                : L('读取冲关卡中…', 'Loading cards…')}</span>
-          ${loaded && !loadError ? `<a href="#/market?tab=cards" class="qc-market-link" id="qc-slots-goto-market">${L('去冲关卡交易 ›', 'Quest Card Trade ›')}</a>` : ''}
-        </div>
-      </div>
+        <header class="qc-hand-head">
+          <h3 id="qc-hand-title">${L('我的冲关卡', 'My Quest Cards')}</h3>
+          <span class="qc-hand-status" id="qc-round-slot-badge" role="status">${slotStatus}</span>
+        </header>
+        ${loaded && !loadError ? (allGrouped.length ? pickerHtml : `<p class="qc-hand-empty">${L('暂无可用冲关卡', 'No available Quest Cards')}</p>`) : ''}
+        ${loaded && !loadError ? `<div class="qc-hand-foot">
+          ${inserted.length ? `<button type="button" id="qc-hand-clear">${L('重新选卡', 'Clear selection')}</button>` : ''}
+          <a href="#/market?tab=cards" id="qc-slots-goto-market">${L('去买卡 ›', 'Buy cards ›')}</a>
+        </div>` : ''}
+      </section>
     `;
+
+    bindCardImageFallbacks(container);
+    const clearBtn = container.querySelector('#qc-hand-clear');
+    if (clearBtn) clearBtn.onclick = () => {
+      slots.fill(null);
+      A9Haptic.light();
+      paint();
+      notifySync();
+      container.querySelector('[data-qc-step-plus]:not(:disabled)')?.focus?.({ preventScroll: true });
+    };
 
     const retryBtn = container.querySelector('#qc-slots-retry');
     if (retryBtn) retryBtn.onclick = () => void reload({ resetSelection: false });
@@ -1521,8 +1505,6 @@ export function mountStakeCardSlots(container, {
       slots[0] = null;
       slots[1] = null;
       slots[2] = null;
-      pickerSlotIdx = null;
-      pickerMode = 'insert';
       notifySync();
     }
     paint();
@@ -1554,7 +1536,7 @@ export function mountStakeCardSlots(container, {
           for (const id of requested) {
             const idx = slots.indexOf(null);
             if (idx < 0 || idx >= roundUsage.remainingSlots) break;
-            const card = getPickableForSlot().find((c) => c.cardId === id);
+            const card = getPickable().find((c) => c.cardId === id);
             if (card) slots[idx] = card;
           }
         }

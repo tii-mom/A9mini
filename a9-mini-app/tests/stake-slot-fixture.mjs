@@ -22,16 +22,18 @@ export async function attachStakeCard(makeEl, store, tier, amountA9) {
     : String(url).endsWith('/api/me')
       ? Promise.resolve(Response.json({ ok: true, data: { walletKey, walletAddress: walletKey, network: '-3' } }))
       : previousFetch(url, options);
-  const groupKey = `${tier}|CHEST|T|OWNED`;
+  const groupKey = `${tier}|TRADABLE|OWNED`;
+  const minusBtn = makeEl('', { dataset: { qcStepMinus: groupKey } });
   const plusBtn = makeEl('', { dataset: { qcStepPlus: groupKey } });
   const host = makeEl('qc-stake-slots-host', {
-    querySelectorAll: (selector) => selector === '[data-qc-step-plus]' ? [plusBtn] : [],
+    querySelectorAll: (selector) => ({ '[data-qc-step-plus]': [plusBtn], '[data-qc-step-minus]': [minusBtn] })[selector] || [],
   });
   return async () => {
     await nextTurn();
-    assert.match(host.innerHTML, /当前可用冲关卡 1 张/);
+    if (host.innerHTML.includes('qc-stepper-row is-selected')) minusBtn.onclick();
+    assert.match(host.innerHTML, /可选 1 张/);
     plusBtn.onclick();
-    assert.match(host.innerHTML, /qc-selected-chip/);
+    assert.match(host.innerHTML, /class="qc-stepper-row is-selected"/);
     // 选卡完成后进入第二步核对账单；真实浏览器由「下一步」按钮触发，同一入口。
     const nextBtn = document.getElementById('q-stake-next');
     if (nextBtn && typeof nextBtn.onclick === 'function') nextBtn.onclick();

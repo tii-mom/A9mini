@@ -451,6 +451,11 @@ test('选卡合并相同规则的来源并保留新人卡限制', async (t) => {
     await tradable.locator('[data-qc-step-minus]').click();
     assert.deepEqual(await page.evaluate(() => window.selectedCards), ['chest', 'newbie-a']);
     assert.equal(await newbie.locator('[data-qc-step-plus]').isDisabled(), true);
+    assert.equal(await tradable.locator('img').getAttribute('src'), 'assets/quest-cards/t1-white.jpg');
+    await page.locator('#qc-hand-clear').click();
+    assert.deepEqual(await page.evaluate(() => window.selectedCards), []);
+    assert.equal(await tradable.locator('[data-qc-step-plus]').isEnabled(), true);
+    assert.equal(await newbie.locator('[data-qc-step-plus]').isEnabled(), true);
   });
 });
 

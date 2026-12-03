@@ -957,6 +957,7 @@ test('docs/18 #2 [P1]: Crossing First-6H cutoff while final confirm modal is ope
     const loseValEl = makeEl('q-oc-lose-val');
     const loseSubEl = makeEl('q-oc-lose-sub');
     const summaryEl = makeEl('q-stake-summary');
+    const rewardRowsEl = makeEl('q-stake-reward-rows');
     const phaseNoticeEl = makeEl('q-stake-phase-notice');
     const phaseTextEl = makeEl('q-stake-phase-text');
     makeEl('q-stake-phase-badge');
@@ -982,9 +983,13 @@ test('docs/18 #2 [P1]: Crossing First-6H cutoff while final confirm modal is ope
     // The bill uses the selected card at the cutoff.
     assert.equal(inp.value, '10,000');
     assert.equal(winValEl.textContent, '+18,124.85 A9');
-    assert.equal(winSubEl.textContent, '本金全退；奖金 20% 秒提 3,624.97 A9，其余 14,499.88 A9 在 14 天内解锁。');
-    assert.match(summaryEl.innerHTML, /预计每 1 A9 可分.*1\.81 A9/);
-    assert.equal(summaryEl.innerHTML.match(/class="q-kv"/g)?.length, 3);
+    assert.equal(winSubEl.textContent, '本金全退 · 奖金以结算为准');
+    assert.match(summaryEl.innerHTML, /本次锁仓.*10,000 A9/);
+    assert.match(summaryEl.innerHTML, /网络费.*0\.30 GRAM/);
+    assert.match(rewardRowsEl.innerHTML, /预计每 1 A9 可分.*1\.81 A9/);
+    assert.match(rewardRowsEl.innerHTML, /20% 秒提.*3,624\.97 A9/);
+    assert.match(rewardRowsEl.innerHTML, /80% 分 14 天逐秒解锁.*14,499\.88 A9/);
+    assert.match(byId.get('modal-root').innerHTML, /退 85% · 销毁 15%/);
     assert.equal(loseValEl.textContent, '退 9,500 A9');
     assert.equal(loseSubEl.textContent, '止损销毁 500 A9');
 
