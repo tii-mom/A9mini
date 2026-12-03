@@ -13,6 +13,7 @@ import { D1PresaleStore, D1SocialStore } from '../src/d1-growth-store.mjs';
 import { D1QuestCardEngine } from '../src/d1-quest-card-store.mjs';
 import { WalletSessions } from '../src/wallet-sessions.mjs';
 import { buildReadiness } from '../src/readiness.mjs';
+import { readTransparency } from '../src/card-supply-transparency.mjs';
 import { checkUptime } from '../../ops/scripts/external-uptime-check.mjs';
 import {
   createSqliteD1,
@@ -226,4 +227,57 @@ test('Phase3-4: external-uptime-check enforces queue backlog age budget and opti
     () => checkUptime({ baseUrl: 'https://fixture.invalid', daemonUrl: 'http://127.0.0.1:9999', nowSec: NOW, fetchImpl: makeFetch(10, false) }),
     /Probe daemon \/readyz failed: status=503/,
   );
+});
+
+test('Phase3-5: 0036 transparency covering index and trigger-versioned cache stay strictly consistent across writes and degrade cleanly on pre-0036 DBs', async () => {
+  // 1) 0036 覆盖索引必须零 TEMP B-TREE 且走 COVERING INDEX
+  const rawDb = new DatabaseSync(':memory:');
+  for (const rel of MIGRATIONS) rawDb.exec(readFileSync(join(__dir, 'helpers', rel), 'utf8'));
+  rawDb.exec(`BEGIN;
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000)
+    INSERT INTO quest_cards(card_id,serial_no,owner_user_id,owner_wallet_key,tier,face_value_raw,tradable,fusable,source_kind,source_ref,status,created_at,updated_at)
+    SELECT 'qc_'||i,i,'u'||(i%500),'0:'||printf('%064x',(i%500)+1),'T2','100000000000',1,1,'CHEST','o'||i,'OWNED',${NOW}-i,${NOW}-i FROM n;
+  COMMIT; ANALYZE;`);
+  const plan = rawDb.prepare(`EXPLAIN QUERY PLAN
+    SELECT owner_wallet_key AS walletKey, tier, tradable, source_kind AS sourceKind, status, COUNT(*) AS n
+    FROM quest_cards GROUP BY owner_wallet_key, tier, tradable, source_kind, status`).all().map((r) => r.detail).join(' | ');
+  assert.match(plan, /USING COVERING INDEX idx_quest_cards_transparency_cover/i);
+  assert.doesNotMatch(plan, /USE TEMP B-TREE/i);
+  rawDb.close();
+
+  // 2) 版本化缓存：首次计算写入 cached_seq；二次命中 O(1)；发新卡后触发器立即推进 ledger_seq 并算出新 Merkle Root
+  const db = createSqliteD1(MIGRATIONS);
+  const engine = new D1QuestCardEngine({ db, teamWalletAddress: TEAM });
+  const w1 = '0:' + 'aa'.repeat(32);
+  const w2 = '0:' + 'bb'.repeat(32);
+  await engine.mintCard({ userId: w1, walletAddress: w1, tier: 'T2', sourceKind: 'CHEST', tradable: true }, NOW);
+
+  const first = await readTransparency(engine, 1);
+  const st1 = await db.prepare("SELECT ledger_seq, cached_seq, cached_json FROM quest_card_transparency_state WHERE batch_id='batch_1'").first();
+  assert.equal(Number(st1.cached_seq), Number(st1.ledger_seq));
+  assert.ok(st1.cached_json);
+
+  // 二次读取走缓存，结果与首次完全逐位一致
+  const second = await readTransparency(engine, 1);
+  assert.equal(second.currentMerkleRoot, first.currentMerkleRoot);
+  assert.equal(second.liveSnapshotDigest, first.liveSnapshotDigest);
+
+  // 新发一张卡 -> 触发器立即递增 ledger_seq，使缓存立刻失效并重算新 Merkle Root
+  await engine.mintCard({ userId: w2, walletAddress: w2, tier: 'T3', sourceKind: 'CHEST', tradable: true }, NOW + 1);
+  const stAfterMint = await db.prepare("SELECT ledger_seq, cached_seq FROM quest_card_transparency_state WHERE batch_id='batch_1'").first();
+  assert.ok(Number(stAfterMint.ledger_seq) > Number(stAfterMint.cached_seq), 'trigger must advance ledger_seq immediately on card mint');
+
+  const third = await readTransparency(engine, 1);
+  assert.notEqual(third.currentMerkleRoot, first.currentMerkleRoot);
+  assert.equal(third.conservation.activeCirculatingCards, 2);
+  const stAfterRefresh = await db.prepare("SELECT ledger_seq, cached_seq FROM quest_card_transparency_state WHERE batch_id='batch_1'").first();
+  assert.equal(Number(stAfterRefresh.cached_seq), Number(stAfterRefresh.ledger_seq));
+
+  // 3) 兼容未应用 0036 的 0035 旧库：平滑回退实时查询不报错
+  const dbPre0036 = createSqliteD1(MIGRATIONS.slice(0, -1));
+  const oldEngine = new D1QuestCardEngine({ db: dbPre0036, teamWalletAddress: TEAM });
+  await oldEngine.mintCard({ userId: w1, walletAddress: w1, tier: 'T2', sourceKind: 'CHEST', tradable: true }, NOW);
+  const fallback = await readTransparency(oldEngine, 1);
+  assert.equal(fallback.migrationRequired, false);
+  assert.equal(fallback.conservation.activeCirculatingCards, 1);
 });

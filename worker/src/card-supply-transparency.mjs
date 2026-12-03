@@ -7,6 +7,47 @@ const { pools: limits, ...batch } = caps;
 const fields = ['mintedCount', 'fusionMintedCount', 'burnedByFusionCount', 'consumedInRoundCount', 'activeCirculatingCount'];
 
 export async function readTransparency(engine, roundId) {
+  let cacheTableAvailable = false;
+  let seqAtBatch = null;
+  if (engine.db) {
+    try {
+      const stateRow = await engine.db
+        .prepare("SELECT ledger_seq, cached_seq, cached_json FROM quest_card_transparency_state WHERE batch_id = 'batch_1' LIMIT 1")
+        .first();
+      if (stateRow) {
+        cacheTableAvailable = true;
+        if (stateRow.cached_json && Number(stateRow.cached_seq) === Number(stateRow.ledger_seq)) {
+          try {
+            const cached = JSON.parse(stateRow.cached_json);
+            if (cached && Array.isArray(cached.pools) && cached.conservation && typeof cached.currentMerkleRoot === 'string') {
+              const roundSupplyCaps = roundId ? await engine.getRoundSupplyStatus(roundId) : null;
+              const snapshot = {
+                batch,
+                pools: cached.pools,
+                otherBound: cached.otherBound,
+                conservation: cached.conservation,
+                currentMerkleRoot: cached.currentMerkleRoot,
+                roundSupplyCaps,
+              };
+              return {
+                ...snapshot,
+                liveSnapshotDigest: await sha256(canonicalJson(snapshot)),
+                anchors: Array.isArray(cached.anchors) ? cached.anchors : [],
+                migrationRequired: false,
+              };
+            }
+          } catch {
+            // 缓存 JSON 受损时回退实时重算
+          }
+        }
+      }
+    } catch (error) {
+      if (!/no such table: .*quest_card_transparency_state/i.test(String(error))) {
+        throw error;
+      }
+    }
+  }
+
   const pools = Object.entries(limits).map(([poolKey, maxSupply]) => ({
     poolKey,
     tier: poolKey.slice(0, 2),
@@ -20,16 +61,20 @@ export async function readTransparency(engine, roundId) {
   let anchors;
   if (engine.db) {
     try {
-      const [capRows, cardRows, anchorRows] = await engine.db.batch([
+      const stmts = [
         engine.db.prepare("SELECT pool_key,max_supply,minted_count FROM quest_card_batch_caps WHERE batch_id='batch_1'"),
-        engine.db.prepare(`SELECT owner_wallet_key AS walletKey, owner_user_id AS accountId, tier, tradable,
+        engine.db.prepare(`SELECT owner_wallet_key AS walletKey, tier, tradable,
           source_kind AS sourceKind, status, COUNT(*) AS n
-          FROM quest_cards GROUP BY owner_wallet_key, owner_user_id, tier, tradable, source_kind, status`),
+          FROM quest_cards GROUP BY owner_wallet_key, tier, tradable, source_kind, status`),
         engine.db.prepare(`SELECT anchor_kind AS anchorKind,snapshot_seq AS snapshotSeq,round_id AS roundId,
           payload_sha256 AS payloadSha256,merkle_root AS merkleRoot,chain_tx_hash AS chainTxHash,
           anchor_address AS anchorAddress,anchored_at AS anchoredAt FROM quest_card_supply_anchors
           WHERE batch_id='batch_1' AND chain_tx_hash IS NOT NULL ORDER BY created_at DESC,snapshot_seq DESC LIMIT 20`),
-      ]);
+      ];
+      if (cacheTableAvailable) {
+        stmts.push(engine.db.prepare("SELECT ledger_seq FROM quest_card_transparency_state WHERE batch_id='batch_1' LIMIT 1"));
+      }
+      const [capRows, cardRows, anchorRows, seqRows] = await engine.db.batch(stmts);
       if (capRows.results.length !== pools.length) throw new Error('incomplete first batch caps');
       for (const pool of pools) {
         const row = capRows.results.find((r) => r.pool_key === pool.poolKey);
@@ -38,6 +83,9 @@ export async function readTransparency(engine, roundId) {
       }
       groups = cardRows.results;
       anchors = anchorRows.results;
+      if (cacheTableAvailable && seqRows?.results?.[0]) {
+        seqAtBatch = Number(seqRows.results[0].ledger_seq);
+      }
     } catch (error) {
       if (/no such table: .*quest_card_(batch_caps|supply_anchors)/i.test(String(error))) {
         return {
@@ -161,6 +209,14 @@ export async function readTransparency(engine, roundId) {
   };
 
   const currentMerkleRoot = await holdingsMerkleRoot(batch.batchId, [...holdings.values()]);
+  if (engine.db && cacheTableAvailable && seqAtBatch !== null && Number.isFinite(seqAtBatch)) {
+    const cachePayload = JSON.stringify({ pools, otherBound, conservation, currentMerkleRoot, anchors });
+    await engine.db
+      .prepare("UPDATE quest_card_transparency_state SET cached_seq = ?, cached_json = ?, cached_at = ? WHERE batch_id = 'batch_1' AND ledger_seq = ?")
+      .bind(seqAtBatch, cachePayload, Math.floor(Date.now() / 1000), seqAtBatch)
+      .run()
+      .catch(() => {});
+  }
   const roundSupplyCaps = roundId ? await engine.getRoundSupplyStatus(roundId) : null;
   const snapshot = { batch, pools, otherBound, conservation, currentMerkleRoot, roundSupplyCaps };
   return { ...snapshot, liveSnapshotDigest: await sha256(canonicalJson(snapshot)), anchors, migrationRequired: false };
