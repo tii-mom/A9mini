@@ -452,10 +452,44 @@ export function decodeMarketCursor(raw, kind) {
       if (!/^\d+$/.test(ask) || !Number.isSafeInteger(createdAt) || createdAt < 0 || !listingId) throw new Error('invalid');
       return { len: ask.length, ask, createdAt, listingId };
     }
+    if (kind === 'trades') {
+      if (!Number.isSafeInteger(data.rangeEnd) || !Number.isSafeInteger(data.filledAt)
+          || typeof data.listingId !== 'string' || !data.listingId || data.listingId.length > 200
+          || typeof data.tier !== 'string' || typeof data.period !== 'string') throw new Error('invalid');
+      return data;
+    }
     throw new Error('invalid');
   } catch {
     throw new QuestCardError('BAD_REQUEST', '无效的分页游标', 400);
   }
+}
+
+export function marketTradeQuery({ tier, period = '7d', cursor = null, limit = 50 } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  const normalizedTier = normalizeTier(tier);
+  if (!['today', '7d'].includes(period)) throw new QuestCardError('BAD_REQUEST', '无效的行情时间范围', 400);
+  if (!/^\d+$/.test(String(limit)) || Number(limit) < 1 || Number(limit) > MAX_PAGINATION_LIMIT) {
+    throw new QuestCardError('BAD_REQUEST', '无效的分页数量', 400);
+  }
+  const decoded = decodeMarketCursor(cursor, 'trades');
+  const rangeEnd = decoded ? decoded.rangeEnd : nowSec;
+  const rangeStart = period === 'today' ? Math.floor(rangeEnd / 86400) * 86400 : Math.max(0, rangeEnd - 7 * 86400);
+  if (rangeEnd > nowSec || rangeEnd < 0 || (decoded && (decoded.tier !== normalizedTier || decoded.period !== period
+      || decoded.filledAt < rangeStart || decoded.filledAt > rangeEnd))) {
+    throw new QuestCardError('BAD_REQUEST', '无效的分页游标', 400);
+  }
+  return { tier: normalizedTier, period, rangeStart, rangeEnd, limit: Number(limit), cursor: decoded };
+}
+
+export function marketTradePage(query, records) {
+  const hasMore = records.length > query.limit;
+  const items = records.slice(0, query.limit);
+  const last = items[items.length - 1];
+  return {
+    tier: query.tier, period: query.period, rangeStart: query.rangeStart, rangeEnd: query.rangeEnd,
+    items, hasMore,
+    nextCursor: hasMore ? encodeMarketCursor({ tier: query.tier, period: query.period, rangeEnd: query.rangeEnd,
+      filledAt: last.filledAt, listingId: last.listingId }) : null,
+  };
 }
 
 export function formatListingRecord(l) {
@@ -1600,6 +1634,19 @@ export class QuestCardEngine {
       nextOffset: !cursorObj && hasMore ? safeOffset + safeLimit : null,
       nextCursor: hasMore && last ? encodeMarketCursor({ createdAt: last.createdAt, listingId: last.listingId }) : null,
     };
+  }
+
+  async listMarketTradeHistory(options = {}, nowSec = Math.floor(Date.now() / 1000)) {
+    const query = marketTradeQuery(options, nowSec);
+    const items = [...this.listings.values()]
+      .filter((listing) => listing.status === 'FILLED' && listing.tier === query.tier
+        && listing.updatedAt >= query.rangeStart && listing.updatedAt <= query.rangeEnd
+        && (!query.cursor || listing.updatedAt < query.cursor.filledAt
+          || (listing.updatedAt === query.cursor.filledAt && listing.listingId < query.cursor.listingId)))
+      .sort((a, b) => b.updatedAt - a.updatedAt || (a.listingId < b.listingId ? 1 : a.listingId > b.listingId ? -1 : 0))
+      .slice(0, query.limit + 1)
+      .map((listing) => ({ listingId: listing.listingId, tier: listing.tier, askA9Raw: String(listing.askA9Raw), filledAt: listing.updatedAt }));
+    return marketTradePage(query, items);
   }
 
   async listMarketListings({ tier = null, limit = 50, offset = 0, cursor = null, roundId = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {

@@ -48,6 +48,7 @@ export const ROUTES = [
   { path: '/round',             title: () => L('冲关', 'Quest'),                        shell: 'tab',   tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./quest/stage-view.js').then(m => m.renderStageView) },
   { path: '/rewards',           title: () => L('金库', 'Vault'),                        shell: 'tab',   tab: 'rewards',   ticker: false, styles: CSS_FULL, load: () => import('./quest/vault-view.js').then(m => m.renderVaultView) },
   { path: '/market',            title: () => L('市场', 'Market'),                      shell: 'tab',   tab: 'market',    ticker: false, styles: CSS_FULL, load: () => import('./quest/chest-view.js').then(m => m.renderInternalMarket) },
+  { path: '/market/history',    title: () => L('成交行情', 'Trade History'),            shell: 'stack', tab: 'market',    ticker: false, styles: CSS_FULL, isDetail: true, load: () => import('./quest/market-history-view.js').then(m => m.renderMarketHistory) },
   { path: '/team',              title: () => L('战队', 'Squad'),                        shell: 'tab',   tab: 'team',      ticker: false, styles: CSS_FULL, load: () => import('./quest/team-view.js').then(m => m.renderTeamView) },
 
   // 可见二级规范路由（原「我的」全部功能由顶栏入口可达且 100% 兼容历史深链）

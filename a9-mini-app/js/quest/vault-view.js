@@ -677,7 +677,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         `
           <div class="q-notice blue" style="margin-bottom:10px;">
             ${qIcon('shield', 16)}
-            <span>${L('该票据 14 天锁定奖金已全部解锁，直接普通领取即可 100% 到账、零销毁。', 'This ticket is fully vested. Use normal Claim for 100% payout with zero burn.')}</span>
+            <span>${L('奖金已全部解锁，普通领取全额到账、零销毁。', 'Rewards are fully vested. Claim all with zero burn.')}</span>
           </div>
         `,
         {
@@ -772,10 +772,6 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     openQuestSheet(
       isInstant ? L('选择单张票据发起 3 折急提', 'Select One Ticket for Instant Cashout') : L('选择单张票据发起领取', 'Select One Ticket to Claim'),
       `
-        <div class="q-notice blue" style="margin-bottom:10px;">
-          ${qIcon('shield', 16)}
-          <span>${L('每次交易仅签名 1 张票据。', 'Each signature executes one ticket at a time.')}</span>
-        </div>
         ${tickets.map((t) => {
           const amount = formatRoundA9(isInstant ? t.instantCashoutTotalRaw : t.claimableTotalRaw);
           return `
@@ -885,7 +881,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
         <section class="q-card" id="q-tickets-card">
           <div class="q-card-h">
             <h3>${qIcon('book', 18)} ${L('轮次票据', 'Round Tickets')}</h3>
-            ${d.hasWallet && !state.loading && !state.portfolioError ? `<span class="q-chip">${d.tickets.length} ${L('张', 'Tickets')}</span>` : ''}
+            ${d.hasWallet && !state.loading && !state.portfolioError ? `<span class="q-chip">${d.tickets.length} ${L('张', d.tickets.length === 1 ? 'Ticket' : 'Tickets')}</span>` : ''}
           </div>
           ${(() => {
             const hasValidRange = isLive && d.hasWallet && !state.loading && !state.portfolioError && Number.isInteger(state.scannedFromRound) && Number.isInteger(state.scannedToRound);

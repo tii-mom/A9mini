@@ -190,6 +190,16 @@ export async function handleQuestCardsRoutes(ctx) {
     }, nowSec));
   }
 
+  if (method === 'GET' && pathname === '/api/market/trades') {
+    if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+    if (questCardEngine.requireOnchainVerification && !questCardEngine.db) {
+      return err('TRADE_HISTORY_UNAVAILABLE', '成交记录暂不可用，请稍后重试', 503);
+    }
+    return ok(await questCardEngine.listMarketTradeHistory({
+      tier: query.tier, period: query.period ?? '7d', limit: query.limit ?? 50, cursor: query.cursor ?? null,
+    }, nowSec));
+  }
+
   if (method === 'GET' && pathname === '/api/market/listings') {
     if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
     const serverRoundId = Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);

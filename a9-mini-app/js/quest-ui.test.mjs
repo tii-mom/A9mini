@@ -3619,6 +3619,15 @@ test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps,
     data: { ...basePayload, anchors: [{ anchorKind: 'GENESIS_CAP_COMMITMENT', chainTxHash: validHash, payloadSha256: digestSnap, anchoredAt: 1764000000 }] },
   }).label, '首批上限已存证');
   assert.equal(resolveSupplyTransparencyState({ loading: false, error: null, data: { ...basePayload, demo: true } }).isDemo, true);
+  const unknownCaps = resolveSupplyTransparencyState({
+    data: { batch: { startRound: null, endRound: null }, pools: [], conservation: { tradableMaxSupplyCards: null, newbieBoundMaxSupplyCards: null }, anchors: [] },
+  });
+  assert.equal(unknownCaps.tradableCapCardsText, '—');
+  assert.equal(unknownCaps.newbieCapCardsText, '—');
+  assert.match(unknownCaps.batchRangeLabel, /—/);
+  const zeroCaps = resolveSupplyTransparencyState({ data: { pools: [], conservation: { tradableMaxSupplyCards: 0, newbieBoundMaxSupplyCards: 0 }, anchors: [] } });
+  assert.equal(zeroCaps.tradableCapCardsText, '0 张');
+  assert.equal(zeroCaps.newbieCapCardsText, '0 张');
 
   const invalidSnapshot = { anchorKind: 'SUPPLY_SNAPSHOT', snapshotSeq: 13, chainTxHash: 'invalid' };
   const validSnapshot = { anchorKind: 'SUPPLY_SNAPSHOT', snapshotSeq: 12, chainTxHash: validHash };
@@ -3669,13 +3678,24 @@ test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps,
   assert.match(html, /第 1 批新人绑定 T1 上限/);
   assert.match(html, /360,880 张/);
   assert.match(html, /1,000,000 张/);
+  assert.match(html, /<progress class="qc-ledger-progress" value="164" max="360880"/);
   assert.match(html, /剩余直发 = 直发张数上限 − 原始已发/);
   assert.match(html, /data-qc-ledger-tier="T5"[\s\S]*?0 \/ 80/);
+  assert.match(html, /data-qc-ledger-tier="T1"[\s\S]*?class="qc-ledger-chevron"/);
   assert.match(html, /当前账本摘要（SHA-256）/);
   assert.match(html, /快照摘要（SHA-256）/);
   assert.match(html, new RegExp(`data-qc-copy-hash="${digestLive}"`));
   assert.match(html, new RegExp(`data-qc-copy-hash="${digestSnap}"`));
   assert.match(html, /80%[\s\S]*?第 11 轮[\s\S]*?48 小时[\s\S]*?2\/3/);
+
+  openQuestCardSupplySheet({ data: { pools: [{ poolKey: 'T1_NEWBIE_BOUND', maxSupply: null }], conservation: { newbieBoundMaxSupplyCards: null }, anchors: [] } });
+  const unknownLedger = modalRoot.innerHTML;
+  assert.match(unknownLedger, /data-qc-ledger-tier="T1_NEWBIE_BOUND"[\s\S]*?— \/ —/);
+  assert.doesNotMatch(unknownLedger.match(/data-qc-ledger-tier="T1_NEWBIE_BOUND"[\s\S]*?<\/summary>/)?.[0] || '', /1,000,000/);
+  openQuestCardSupplySheet({ error: new Error('offline'), isDemo: false });
+  const failedLedger = modalRoot.innerHTML;
+  assert.match(failedLedger, /id="qc-ledger-retry"/);
+  assert.match(failedLedger, /class="qc-ledger-summary"[\s\S]*?<strong class="q-num">—<\/strong>/);
 
   // Verify chest-view moves #qc-chest-supply outside #q-mall-head-card while preserving #/rules#audit
   globalThis.fetch = async (url) => {

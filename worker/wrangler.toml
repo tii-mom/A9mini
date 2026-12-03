@@ -97,7 +97,8 @@ database_name = "a9mini-v17-candidate"
 database_id = "a408ed6c-01b7-4786-9019-7dd64f49c242"
 
 [env.candidate.triggers]
-crons = ["*/1 * * * *"]
+# 真机钱包会话验收完成前保持 Cron 暂停；经单独授权后再恢复每分钟巡检。
+crons = []
 
 [env.candidate.vars]
 A9_ENVIRONMENT = "candidate"
@@ -118,24 +119,24 @@ A9_PRESALE_MAX_ORDER_TON = "500"
 A9_PRESALE_OPEN = "0"
 A9_CHEST_OPEN_ENABLED = "0"
 A9_BROADCAST_ENABLED = "0"
-A9_CARD_MARKET_ENABLED = "1"
-A9_CARD_FUSE_ENABLED = "1"
-A9_CARD_OFFICIAL_CAP_ENABLED = "1"
-A9_CARD_STAKE_ENABLED = "1"
+A9_CARD_MARKET_ENABLED = "0"
+A9_CARD_FUSE_ENABLED = "0"
+A9_CARD_OFFICIAL_CAP_ENABLED = "0"
+A9_CARD_STAKE_ENABLED = "0"
 A9_REQUIRE_RUNNER_HEARTBEAT = "1"
 A9_BROADCAST_WHALE_MIN_GRAM = "50"
-# 测试钱包来自测试网演练记录；上线候选前复核实际测试钱包。
-# 白名单只认钱包地址（旧 Telegram ID 名单已退役，不再参与任何写操作放行）。
+# 白名单只认钱包地址；只读验收阶段默认留空，经单独授权后再填已核验测试钱包。
 A9_PILOT_MODE = "allowlist"
-A9_PILOT_ALLOWLIST_WALLETS = "kQB0niqgx63K4_A6F5m3tE2_GuVwjKdP8BR_tiU9DXjQDz8H"
+A9_PILOT_ALLOWLIST_WALLETS = ""
 # 候选环境必须使用独立测试 Bot 句柄；为空或等于正式句柄 A9_TonBot 时 Worker 显式返回 503（失败关闭）。
 A9_TG_BOT_HANDLE = "A9_TestnetBot"
-# 11-29 多签演练新合约与独立测试热钱包地址。
+# 已 4/4 哈希核验通过的既有 E2E 冻结版 v17.3 测试网合约与对应团队钱包地址。
 A9_PUBLIC_ORIGIN = "https://a9-v17-testnet-candidate.pages.dev"
+A9_API_ORIGIN = "https://a9-v17-testnet-candidate.pages.dev"
 A9_TON_PROOF_DOMAINS = "a9-v17-testnet-candidate.pages.dev"
 A9_ALLOWED_ORIGINS = "https://a9-v17-testnet-candidate.pages.dev"
-A9_JETTON_MASTER_ADDRESS = "kQCWAD2kkJ-7gM8q_Ayi0IotRR7HcNHvttYAmOcQqts2nR-T"
-A9_ROUND_CONTROLLER_ADDRESS = "kQDM9N3Wg8D6ckWXTnicrC5p1O7mfl8RVL4yK9JYkIRD8_q1"
+A9_JETTON_MASTER_ADDRESS = "kQAaIzJIm5SDksAPh3GtGV7WnGRxGXfZUUjxLD17SVeTgNNw"
+A9_ROUND_CONTROLLER_ADDRESS = "kQBUhcSGhT-VNrkQP8DlmDWbdDt2YM6RpFdR0uONtBgqMCTk"
 A9_PROMO_HOT_WALLET_ADDRESS = "kQBhFPLiPKieziv4cyb1r9V2qrqfONi0GbgP7t4-UIOFmp3u"
 A9_PRESALE_HOT_WALLET_ADDRESS = "kQD_atnwZbQa7ww2Ev2eLM2qCyPEMkXtVNyT1FOEsSLczEra"
-A9_TEAM_WALLET_ADDRESS = "kQCnO14braCEhIBA3nYXqX9QzdjmykfQx1dxUonAM7dYasU3"
+A9_TEAM_WALLET_ADDRESS = "kQB0IgvjnXY0wmuwwy_XVrCvxZenxENQTT3minXY0dGM3Gvr"

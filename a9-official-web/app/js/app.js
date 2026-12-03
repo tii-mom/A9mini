@@ -501,7 +501,7 @@ function renderTabBar(route) {
 /** 允许在首屏轮次快照尚未就绪或失败时直接打开的静态 / 独立接口路由。 */
 const ROUTES_ALLOW_WITHOUT_SNAPSHOT = new Set([
   '/round', '/team', '/rewards',
-  '/market',
+  '/market', '/market/history',
   '/internal/market',
   '/warmup',
   '/warmup/rank',

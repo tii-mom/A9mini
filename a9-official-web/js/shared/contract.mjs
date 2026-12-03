@@ -1,6 +1,6 @@
 // AUTO-GENERATED — do not edit by hand.
 // Source: a9-mini-app/js/data.js (single source of truth for ENDPOINTS / PROTOCOL_SPECS)
-// Source sha256: a36dc0004d4229290662f0b151084fcfc7d9bea8905270c365420cdaa23991ce
+// Source sha256: 2118ae830f04f490cac92759c260c65dd50ae4c015ab01b3d17fa3c3b25ddba2
 // Regenerate: node scripts/sync-shared.mjs
 
 export const PROTOCOL_SPECS = Object.freeze({
@@ -98,12 +98,18 @@ export const ENDPOINTS = Object.freeze({
   cardsStakeIntentPrepare: (id) => `/api/cards/stake-intent/${encodeURIComponent(id)}/signing-prepare`,
   cardsStakeIntentCancel: (id) => `/api/cards/stake-intent/${encodeURIComponent(id)}/cancel`,
   cardsStakeVerify: '/api/cards/stake-verify',
-  marketListings: (tier = null, roundId = null) => {
+  marketListings: (tier = null, roundId = null, cursor = null) => {
     const qs = new URLSearchParams();
     if (tier) qs.set('tier', String(tier));
     if (roundId) qs.set('roundId', String(roundId));
+    if (cursor) qs.set('cursor', String(cursor));
     const q = qs.toString();
     return `/api/market/listings${q ? `?${q}` : ''}`;
+  },
+  marketTrades: ({ tier, period, cursor, limit }) => {
+    const qs = new URLSearchParams({ tier, period, limit: String(limit) });
+    if (cursor) qs.set('cursor', cursor);
+    return `/api/market/trades?${qs.toString()}`;
   },
   marketListingCancel: (id) => `/api/market/listings/${encodeURIComponent(id)}/cancel`,
   marketListingPrice: (id) => `/api/market/listings/${encodeURIComponent(id)}`,

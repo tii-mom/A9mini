@@ -692,6 +692,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_quest_card_listings_active_card
 CREATE INDEX IF NOT EXISTS idx_quest_card_listings_market
   ON quest_card_listings(status, tier, created_at);
 
+CREATE INDEX IF NOT EXISTS idx_quest_card_listings_filled_history
+  ON quest_card_listings(tier, updated_at DESC, listing_id DESC) WHERE status = 'FILLED';
+
 CREATE INDEX IF NOT EXISTS idx_quest_card_listings_lock
   ON quest_card_listings(status, lock_until);
 

@@ -512,15 +512,15 @@ test('Live DOM · T1 + T2 with 900 A9 shows the shortfall and removing both card
     // Card inventory loads asynchronously before the default T1 selection fills the bill.
     await page.waitForFunction(() => document.querySelector('#q-stake-input')?.value === '100');
     assert.equal(await amount.inputValue(), '100');
-    await page.locator('[data-qc-step-plus="T2|CHEST|T|OWNED"]').click();
+    await page.locator('[data-qc-step-plus="T2|TRADABLE|OWNED"]').click();
     assert.equal(await amount.inputValue(), '1,100');
     assert.match(await page.locator('#q-stake-err').innerText(), /200 A9/);
     await page.locator('#q-stake-next').click();
     assert.equal(await page.locator('#q-stake-submit').isDisabled(), true);
     await page.locator('#q-stake-back').click();
-    await page.locator('[data-qc-step-minus="T2|CHEST|T|OWNED"]').click();
+    await page.locator('[data-qc-step-minus="T2|TRADABLE|OWNED"]').click();
     assert.equal(await amount.inputValue(), '100');
-    await page.locator('[data-qc-step-minus="T1|CHEST|T|OWNED"]').click();
+    await page.locator('[data-qc-step-minus="T1|TRADABLE|OWNED"]').click();
     assert.equal(await amount.inputValue(), '');
     assert.equal(await page.locator('#q-stake-submit').isDisabled(), true);
     assert.deepEqual(await page.evaluate(() => fixture.calls), []);

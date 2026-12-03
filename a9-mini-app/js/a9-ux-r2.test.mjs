@@ -169,7 +169,7 @@ test('r2-6 · 锁仓按卡种加减、新人 T1 与可交易 T1 分行、两步�
   const ui = read('a9-mini-app/js/quest/quest-cards-ui.js');
   assert.ok(ui.includes('data-qc-step-plus=') && ui.includes('data-qc-step-minus='));
   assert.ok(ui.includes('id="qc-tier-steppers"'));
-  assert.ok(ui.includes('groupQuestCardInventory(getPickable())'));
+  assert.ok(ui.includes('groupQuestCardInventory(cards)') && ui.includes('stakeGroups(getPickable())'));
   assert.ok(ui.includes('preselectCardId'));
   const stage = read('a9-mini-app/js/quest/stage-view.js');
   assert.ok(stage.includes('id="q-stake-step-1"') && stage.includes('id="q-stake-step-2"'));

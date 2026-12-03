@@ -134,12 +134,9 @@ test('D1 migration matches fresh schema and keeps pending rebind rows for review
   await upgraded.prepare('INSERT INTO wallet_bindings(tg_user_id,wallet_address,wallet_key,bound_at,updated_at,pending_wallet_key) VALUES(?,?,?,?,?,?)').bind('456',pending,pending,1,1,safe).run();
   await upgraded.prepare("INSERT INTO user_progression(user_id,updated_at) VALUES('123',1),('456',1),('789',1)").run();
   const { readFileSync } = await import('node:fs');
-  upgraded.exec(readFileSync(new URL('../migrations/0026_wallet_sessions.sql', import.meta.url),'utf8'));
-  upgraded.exec(readFileSync(new URL('../migrations/0027_admin_audit_logs.sql', import.meta.url),'utf8'));
-  upgraded.exec(readFileSync(new URL('../migrations/0028_payout_and_chest_job_leases.sql', import.meta.url),'utf8'));
-  upgraded.exec(readFileSync(new URL('../migrations/0029_query_indexes_and_cleanup.sql', import.meta.url),'utf8'));
-  upgraded.exec(readFileSync(new URL('../migrations/0030_market_orders_created_at_indexes.sql', import.meta.url),'utf8'));
-  upgraded.exec(readFileSync(new URL('../migrations/0031_quest_card_batch_supply_and_anchors.sql', import.meta.url),'utf8'));
+  for (const migration of MIGRATIONS.slice(25)) {
+    upgraded.exec(readFileSync(new URL(migration, new URL('./helpers/test-env.mjs', import.meta.url)), 'utf8'));
+  }
   const schemaQuery = "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name";
   const entries = (await fresh.prepare(schemaQuery).all()).results;
   assert.deepEqual((await upgraded.prepare(schemaQuery).all()).results, entries);

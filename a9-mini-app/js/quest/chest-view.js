@@ -1201,7 +1201,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             ${isPendingPay && !resumeEval.allowed ? `
               <div class="q-notice yellow" id="q-order-check-only-note" style="margin-top:10px;">
                 ${qIcon('shield', 16)}
-                <span>${L('防重复扣款：仅支持刷新查单，请勿补转；未付款订单到期自动失效。', 'Check-only to prevent double payment; do not transfer manually. Unpaid orders expire automatically.')}</span>
+              <span>${L('请查原单，勿重复付款；未付款订单到期失效。', 'Check the original order; do not pay again. Unpaid orders expire.')}</span>
               </div>
             ` : ''}
             ${isPendingPay && resumeEval.allowed ? `
@@ -1589,8 +1589,9 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
               ${supplyResolved.isDemo ? `<span class="qc-demo-tag" id="qc-chest-supply-demo-tag">${L('演示数据', 'Demo')}</span>` : ''}
             </div>
             <div class="qc-chest-supply-cap">
+              <span class="qc-chest-supply-cap-lbl">${L('可交易卡直发上限', 'Tradable direct issuance cap')}</span>
               <strong class="qc-chest-supply-amount q-num">${escapeHtml(supplyResolved.tradableCapCardsText)}</strong>
-              <span class="qc-chest-supply-cap-lbl">${L(`可交易卡上限 · 另含新人 T1 ${supplyResolved.newbieCapCardsText}`, `Tradable cap · +${supplyResolved.newbieCapCardsText} bound T1`)}</span>
+              <span class="qc-chest-supply-newbie">${L(`新人绑定 T1 独立上限 ${supplyResolved.newbieCapCardsText}`, `Bound newbie T1 cap ${supplyResolved.newbieCapCardsText}`)}</span>
             </div>
             <div class="qc-chest-supply-status-row">
               <span class="qc-chest-supply-status is-${escapeHtml(supplyResolved.tone)}" id="qc-chest-supply-status">${escapeHtml(supplyResolved.label)}</span>

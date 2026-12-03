@@ -166,20 +166,22 @@ export function resolveSupplyTransparencyState(input) {
   const txUrl = (hash) => (isValidTxHash(hash) ? `https://${explorerHost}/transaction/${encodeURIComponent(String(hash).trim())}` : null);
 
   const batch = data?.batch || null;
-  const startRound = Number.isSafeInteger(Number(batch?.startRound)) ? Number(batch.startRound) : 1;
-  const endRound = Number.isSafeInteger(Number(batch?.endRound)) ? Number(batch.endRound) : 10;
+  const safeCount = (value) => value !== null && value !== undefined && value !== '' && Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
+  const startRound = batch?.startRound === undefined ? 1 : (safeCount(batch.startRound) ?? '—');
+  const endRound = batch?.endRound === undefined ? 10 : (safeCount(batch.endRound) ?? '—');
   const batchRangeLabel = L(`第 1 批 · 第 ${startRound}–${endRound} 轮`, `Batch 1 · Rounds ${startRound}–${endRound}`);
   const rawPools = Array.isArray(data?.pools) ? data.pools : [];
-  const resolvedTradableCap = Number.isSafeInteger(Number(data?.conservation?.tradableMaxSupplyCards))
-    ? Number(data.conservation.tradableMaxSupplyCards)
-    : (tradablePoolTotal(rawPools.filter((p) => p.tradable), 'maxSupply') ?? 360880);
-  const resolvedNewbieCap = Number.isSafeInteger(Number(data?.conservation?.newbieBoundMaxSupplyCards))
-    ? Number(data.conservation.newbieBoundMaxSupplyCards)
-    : (Number.isSafeInteger(Number(rawPools.find((p) => p.poolKey === 'T1_NEWBIE_BOUND')?.maxSupply))
-      ? Number(rawPools.find((p) => p.poolKey === 'T1_NEWBIE_BOUND').maxSupply)
-      : 1000000);
-  const tradableCapCardsText = L(`${resolvedTradableCap.toLocaleString('en-US')} 张`, `${resolvedTradableCap.toLocaleString('en-US')} cards`);
-  const newbieCapCardsText = L(`${resolvedNewbieCap.toLocaleString('en-US')} 张`, `${resolvedNewbieCap.toLocaleString('en-US')} cards`);
+  const tradableCap = data?.conservation?.tradableMaxSupplyCards;
+  const newbieCap = data?.conservation?.newbieBoundMaxSupplyCards;
+  const resolvedTradableCap = safeCount(tradableCap)
+    ?? tradablePoolTotal(rawPools.filter((p) => p.tradable), 'maxSupply')
+    ?? (tradableCap === undefined ? 360880 : null);
+  const resolvedNewbieCap = safeCount(newbieCap)
+    ?? safeCount(rawPools.find((p) => p.poolKey === 'T1_NEWBIE_BOUND')?.maxSupply)
+    ?? (newbieCap === undefined ? 1000000 : null);
+  const capText = (value) => value === null ? '—' : L(`${value.toLocaleString('en-US')} 张`, `${value.toLocaleString('en-US')} cards`);
+  const tradableCapCardsText = capText(resolvedTradableCap);
+  const newbieCapCardsText = capText(resolvedNewbieCap);
 
   if (state.loading) {
     return {
@@ -332,7 +334,7 @@ function renderHashRow(label, hash, { linkUrl = null, copyLabel = label } = {}) 
         <span class="qc-ledger-hash-lbl">${escapeHtml(label)}</span>
         <div class="qc-ledger-hash-acts">
           ${linkUrl ? `<a class="qc-ledger-link" href="${escapeHtml(linkUrl)}" target="_blank" rel="noopener noreferrer">Tonviewer ↗</a>` : ''}
-          <button type="button" class="qc-ledger-copy-btn" data-qc-copy-hash="${escapeHtml(clean)}" data-qc-copy-label="${escapeHtml(copyLabel)}">${L('复制', 'Copy')}</button>
+          <button type="button" class="qc-ledger-copy-btn" data-qc-copy-hash="${escapeHtml(clean)}" data-qc-copy-label="${escapeHtml(copyLabel)}" aria-label="${escapeHtml(L(`复制${copyLabel}`, `Copy ${copyLabel}`))}">${L('复制', 'Copy')}</button>
         </div>
       </div>
       <details class="qc-ledger-hash-details">
@@ -370,6 +372,8 @@ function buildQuestCardSupplySheetHtml(resolved) {
   const tradableMintedCards = cons?.tradableOriginalMintedCards ?? tradablePoolTotal(tradablePools, 'mintedCount');
   const tradableRemainingCards = cons?.tradableRemainingCards ?? tradablePoolTotal(tradablePools, 'remainingCount');
   const tradableActiveCards = cons?.tradableActiveCirculatingCards ?? tradablePoolTotal(tradablePools, 'activeCirculatingCount');
+  const issuanceProgressAvailable = Number.isSafeInteger(tradableCapCards) && tradableCapCards > 0
+    && Number.isSafeInteger(tradableMintedCards) && tradableMintedCards >= 0 && tradableMintedCards <= tradableCapCards;
   const batchActiveCards = cons?.batchActiveCirculatingCards;
   const globalActiveCards = cons?.activeCirculatingCards;
   const otherBoundActive = cons?.otherBoundActiveCirculatingCards ?? data?.otherBound?.activeCirculatingCount;
@@ -403,9 +407,10 @@ function buildQuestCardSupplySheetHtml(resolved) {
     return `
       <details class="qc-ledger-tier" data-qc-ledger-tier="${escapeHtml(tier)}">
         <summary class="qc-ledger-tier-summary">
-          <span class="qc-ledger-tier-name"><b>${escapeHtml(tier)}</b><small class="q-num">${escapeHtml(meta.faceA9)} A9</small></span>
+          <span class="qc-ledger-tier-name"><b class="qc-ledger-tier-badge ${escapeHtml(meta.cls)}">${escapeHtml(tier)}</b><small class="q-num">${escapeHtml(meta.faceA9)} A9</small></span>
           <span class="qc-ledger-tier-stat q-num"><small>${L('已发 / 上限', 'Minted / Cap')}</small><b>${escapeHtml(mintedText)} / ${escapeHtml(capText)}</b></span>
           <span class="qc-ledger-tier-stat q-num"><small>${L('剩余直发', 'Remaining')}</small><b>${escapeHtml(remText)}</b></span>
+          <span class="qc-ledger-chevron" aria-hidden="true">${qIcon('chevR', 16)}</span>
         </summary>
         <div class="qc-ledger-tier-detail">
           <div class="q-kv"><span>${L('合成产出（不占直发上限）', 'Fusion outputs (outside direct cap)')}</span><b class="q-num">${escapeHtml(cardUnit(pool?.fusionMintedCount))}</b></div>
@@ -418,13 +423,14 @@ function buildQuestCardSupplySheetHtml(resolved) {
     `;
   }).join('');
 
-  const newbieCapText = formatSupplyCount(boundPool?.maxSupply ?? (migrationMissing || isUnavailable ? null : 1000000));
+  const newbieCapText = formatSupplyCount(boundPool?.maxSupply ?? cons?.newbieBoundMaxSupplyCards);
   const newbieRowHtml = `
     <details class="qc-ledger-tier qc-ledger-tier-bound" data-qc-ledger-tier="T1_NEWBIE_BOUND">
       <summary class="qc-ledger-tier-summary">
-        <span class="qc-ledger-tier-name"><b>${L('新人绑定 T1', 'Bound Newbie T1')}</b><small>${L('不可交易 · 1,000,000 张上限', 'Non-tradable · 1,000,000 cap')}</small></span>
+        <span class="qc-ledger-tier-name"><b>${L('新人 T1', 'Newbie T1')}</b><small>${L('不可交易', 'Non-tradable')}</small></span>
         <span class="qc-ledger-tier-stat q-num"><small>${L('已发 / 上限', 'Minted / Cap')}</small><b>${escapeHtml(formatSupplyCount(boundPool?.mintedCount))} / ${escapeHtml(newbieCapText)}</b></span>
         <span class="qc-ledger-tier-stat q-num"><small>${L('剩余直发', 'Remaining')}</small><b>${escapeHtml(formatSupplyCount(boundPool?.remainingCount))}</b></span>
+        <span class="qc-ledger-chevron" aria-hidden="true">${qIcon('chevR', 16)}</span>
       </summary>
       <div class="qc-ledger-tier-detail">
         <div class="q-kv"><span>${L('合成销毁', 'Fusion burns')}</span><b class="q-num">${escapeHtml(cardUnit(boundPool?.burnedByFusionCount))}</b></div>
@@ -459,14 +465,13 @@ function buildQuestCardSupplySheetHtml(resolved) {
     `;
   };
 
-  const statusBannerHtml = `
-    <div class="qc-ledger-banners">
-      ${isDemo ? `<div class="qc-demo-tag" id="qc-ledger-demo-tag">${L('演示数据 · 仅作本地展示', 'Demo data · Local preview')}</div>` : ''}
+  const statusBannerContent = `
+      ${isDemo && !config.isDemo ? `<div class="qc-demo-tag" id="qc-ledger-demo-tag">${L('演示数据 · 仅作本地展示', 'Demo data · Local preview')}</div>` : ''}
       ${code === 'loading' ? `<div class="q-notice blue" id="qc-ledger-state-banner">${qIcon('clock', 15)}<span>${L('正在读取账本…', 'Loading ledger…')}</span></div>` : ''}
       ${code === 'error' ? `<div class="q-notice red" id="qc-ledger-state-banner">${qIcon('info', 15)}<span class="q-grow">${L('账本读取失败，请点击重试。', 'Failed to load ledger. Tap retry.')}</span><button type="button" class="q-btn q-btn-ghost q-btn-sm" id="qc-ledger-retry">${L('重试', 'Retry')}</button></div>` : ''}
       ${migrationMissing ? `<div class="q-notice yellow" id="qc-ledger-state-banner">${qIcon('info', 15)}<span>${L('账本待同步，暂时无法查看明细。', 'Ledger details will appear after syncing.')}</span></div>` : ''}
-    </div>
   `;
+  const statusBannerHtml = statusBannerContent.trim() ? `<div class="qc-ledger-banners">${statusBannerContent}</div>` : '';
 
   return `
     <div class="qc-ledger-root" id="qc-ledger-root" data-supply-state="${escapeHtml(code)}" data-supply-demo="${isDemo ? '1' : '0'}">
@@ -480,35 +485,38 @@ function buildQuestCardSupplySheetHtml(resolved) {
             <button type="button" class="qc-ledger-jump-btn" id="qc-ledger-jump-anchors">${L('链上存证', 'Anchors')} ›</button>
           </div>
         </div>
-        <div class="q-kv"><span>${L('批次范围', 'Batch range')}</span><b class="q-num">${escapeHtml(batchRangeLabel)}</b></div>
-        <div class="q-kv"><span>${L('第 1 批可交易冲关卡上限', 'Batch 1 tradable card cap')}</span><b class="q-num">${escapeHtml(tradableCapCardsText)}</b></div>
-        <div class="q-kv"><span>${L('第 1 批新人绑定 T1 上限', 'Batch 1 bound newbie T1 cap')}</span><b class="q-num">${escapeHtml(newbieCapCardsText)}</b></div>
-        <div class="qc-ledger-kpi-grid">
-          <div class="qc-ledger-kpi"><small>${L('可交易五池直发上限', 'Tradable 5-pool cap')}</small><b class="q-num">${escapeHtml(cardUnit(tradableCapCards))}</b></div>
-          <div class="qc-ledger-kpi"><small>${L('原始已发', 'Original minted')}</small><b class="q-num">${escapeHtml(cardUnit(tradableMintedCards))}</b></div>
-          <div class="qc-ledger-kpi"><small>${L('剩余直发', 'Remaining direct')}</small><b class="q-num">${escapeHtml(cardUnit(tradableRemainingCards))}</b></div>
-          <div class="qc-ledger-kpi"><small>${L('当前有效流通', 'Active circulation')}</small><b class="q-num">${escapeHtml(cardUnit(tradableActiveCards))}</b></div>
+        <div class="qc-ledger-summary">
+          <span class="qc-ledger-summary-label">${L('第 1 批可交易冲关卡上限', 'Batch 1 tradable card cap')}</span>
+          <strong class="q-num">${escapeHtml(migrationMissing || isUnavailable ? '—' : tradableCapCardsText)}</strong>
+          <span class="qc-ledger-summary-batch">${escapeHtml(migrationMissing || isUnavailable ? '—' : batchRangeLabel)}</span>
+          ${issuanceProgressAvailable ? `<progress class="qc-ledger-progress" value="${tradableMintedCards}" max="${tradableCapCards}" aria-label="${L('可交易卡直发进度', 'Tradable direct issuance progress')}"></progress>` : ''}
+          <div class="qc-ledger-progress-label"><span>${L('原始已发', 'Original minted')} <b class="q-num">${escapeHtml(cardUnit(tradableMintedCards))}</b></span><span>${L('剩余直发', 'Remaining direct')} <b class="q-num">${escapeHtml(cardUnit(tradableRemainingCards))}</b></span></div>
         </div>
-        <p class="qc-ledger-formula">${L('剩余直发 = 直发张数上限 − 原始已发。', 'Remaining direct = Direct issuance cap − Original minted.')}</p>
+        <div class="qc-ledger-kpi-grid">
+          <div class="qc-ledger-kpi"><small>${L('可交易卡有效流通', 'Tradable active circulation')}</small><b class="q-num">${escapeHtml(cardUnit(tradableActiveCards))}</b></div>
+          <div class="qc-ledger-kpi"><small>${L('第 1 批新人绑定 T1 上限', 'Batch 1 bound newbie T1 cap')}</small><b class="q-num">${escapeHtml(migrationMissing || isUnavailable ? '—' : newbieCapCardsText)}</b></div>
+        </div>
       </section>
 
       <section class="qc-supply-section" id="qc-ledger-tiers">
         <h3>${L('按档位查看', 'By Tier')}</h3>
-        <p class="qc-ledger-note">${L('点开档位查看合成、消耗与流通明细。', 'Tap any tier for fusion, consumption & circulation.')}</p>
+        <p class="qc-ledger-note">${L('可交易冲关卡', 'Tradable Quest Cards')}</p>
         <div class="qc-ledger-tier-list">${tierRowsHtml}</div>
         <div class="qc-ledger-subhead">${L('新人绑定池（独立核算）', 'Bound Newbie Pool (Tracked Separately)')}</div>
         ${newbieRowHtml}
-        <div class="qc-ledger-scope-box">
+        <details class="qc-ledger-scope-box">
+          <summary>${L('其他流通统计', 'Other circulation')}</summary>
           <div class="q-kv"><span>${L('首批六池有效流通（可交易五池 + 新人绑定 T1）', 'Batch 1 6-pool active (5 tradable + bound newbie T1)')}</span><b class="q-num">${escapeHtml(cardUnit(batchActiveCards))}</b></div>
           <div class="q-kv"><span>${L('其他绑定卡有效持有（不占首批六池上限）', 'Other bound cards active (outside Batch 1 6-pool caps)')}</span><b class="q-num">${escapeHtml(cardUnit(otherBoundActive))}</b></div>
           ${Number(otherBoundFusionOut || 0) > 0 ? `<div class="q-kv"><span>${L('其他绑定卡合成产出（新人 T1 合成绑定 T2）', 'Other bound fusion outputs (bound T2)')}</span><b class="q-num">${escapeHtml(cardUnit(otherBoundFusionOut))}</b></div>` : ''}
           <div class="q-kv"><span>${L('待绑钱包历史活跃卡（计入对应池有效流通）', 'Unbound legacy active cards (included in pool active)')}</span><b class="q-num">${escapeHtml(cardUnit(unboundLegacyActive))}</b></div>
           <div class="q-kv"><span>${L('全局有效流通（首批六池 + 其他绑定卡）', 'Global active circulation (6 pools + other bound)')}</span><b class="q-num">${escapeHtml(cardUnit(globalActiveCards))}</b></div>
-        </div>
+        </details>
       </section>
 
       <section class="qc-supply-section" id="qc-ledger-anchors">
-        <h3>${L('链上存证', 'On-chain Anchors')}</h3>
+        <details class="qc-ledger-anchors-details" open>
+        <summary>${L('链上存证', 'On-chain Anchors')}</summary>
         <div class="q-kv"><span>${L('首批上限存证状态', 'Batch 1 cap anchor')}</span><b class="q-num">${escapeHtml(genesisStatusText)}</b></div>
         <div class="q-kv"><span>${L('最近流通快照', 'Latest supply snapshot')}</span><b class="q-num">${escapeHtml(latestSnapshotSummary)}</b></div>
 
@@ -525,12 +533,14 @@ function buildQuestCardSupplySheetHtml(resolved) {
         ${snapshotAnchors.length
           ? snapshotAnchors.map((a) => renderAnchorCard(a, L('流通快照存证', 'Supply Snapshot Anchor'), true)).join('')
           : `<p class="qc-ledger-note">${migrationMissing || isUnavailable ? '—' : L('暂无流通快照存证记录。', 'No supply snapshot anchors recorded yet.')}</p>`}
+        </details>
       </section>
 
       <section class="qc-supply-section" id="qc-ledger-rules">
         <details class="qc-ledger-rules-details">
           <summary>${L('统计口径与下一批规则', 'Accounting Scope and Next-Batch Rules')}</summary>
           <div class="qc-ledger-rules-body">
+            <p>${L('剩余直发 = 直发张数上限 − 原始已发。有效流通另计合成与消耗。', 'Remaining direct = Direct issuance cap − Original minted. Active circulation includes fusion and consumption.')}</p>
             <p>${L('10 合 1 合成：销毁 10 张同档卡产 1 张高一档卡，不占第 1 批直发张数上限。', '10-to-1 fusion burns 10 same-tier cards for 1 higher-tier card; excluded from Batch 1 direct card caps.')}</p>
             <p>${L('下一批：消耗超 80% 或第 11 轮前，提前 48 小时由 2/3 主网多签上链公示。', 'Batch 2: published on-chain by 2-of-3 multisig 48h ahead at >80% usage or before Round 11.')}</p>
             <p>${L('首批六池含可交易五池（T1–T5 共 360,880 张）与新人绑定 T1（1,000,000 张上限）；其他绑定卡独立核算不占上限。', 'Batch 1 6 pools: 5 tradable pools (T1–T5, 360,880 cards) + Bound Newbie T1 (1,000,000 cap). Other bound cards are tracked separately.')}</p>
@@ -577,7 +587,10 @@ export function openQuestCardSupplySheet(supplyStateOrData, { onRetry = null } =
     if (jumpBtn) {
       jumpBtn.onclick = () => {
         const target = rootEl.querySelector('#qc-ledger-anchors');
-        target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+        const details = target?.querySelector('details');
+        if (details) details.open = true;
+        details?.querySelector('summary')?.focus({ preventScroll: true });
+        target?.scrollIntoView?.({ behavior: isReducedMotion() ? 'auto' : 'smooth', block: 'start' });
       };
     }
     rootEl.querySelectorAll('[data-qc-copy-hash]').forEach((btn) => {
@@ -1241,14 +1254,24 @@ export function mountStakeCardSlots(container, {
     const hasNewbie = roundUsage.newbieUsedInRound > 0 || slots.some((c) => c?.sourceKind === 'NEWBIE_FREE');
     return ownedCards.filter((c) => c.status === 'OWNED' && !selectedIds.has(c.cardId) && !(hasNewbie && c.sourceKind === 'NEWBIE_FREE'));
   };
-  const groupKeyOf = (card) => groupQuestCardInventory([card]).groups[0]?.key || '';
+  const stakeGroups = (cards) => {
+    const groups = new Map();
+    for (const group of groupQuestCardInventory(cards).groups) {
+      const kind = group.sourceKind === 'NEWBIE_FREE' ? 'NEWBIE_FREE' : group.tradable ? 'TRADABLE' : 'BOUND';
+      const key = `${group.tier}|${kind}|${group.status}`;
+      const existing = groups.get(key);
+      if (existing) existing.cards.push(...group.cards);
+      else groups.set(key, { ...group, key, cards: [...group.cards] });
+    }
+    return [...groups.values()];
+  };
   const selectedInGroup = (group) => slots.filter((c) => c && group.cards.some((item) => item.cardId === c.cardId)).length;
   const addToGroup = (key) => {
     if (slots.filter(Boolean).length >= roundUsage.remainingSlots) {
       showToast(L(`每轮最多选 ${roundUsage.maxSlots} 张冲关卡`, `Up to ${roundUsage.maxSlots} cards per round`), 'amber');
       return;
     }
-    const group = groupQuestCardInventory(getPickable()).groups.find((g) => g.key === key);
+    const group = stakeGroups(getPickable()).find((g) => g.key === key);
     const card = group?.cards?.[0];
     if (!card) {
       showToast(L('该组暂无可选编号', 'No card available in this group'), 'amber');
@@ -1262,7 +1285,7 @@ export function mountStakeCardSlots(container, {
     notifySync();
   };
   const removeFromGroup = (key) => {
-    const group = groupQuestCardInventory(slots.filter(Boolean)).groups.find((g) => g.key === key);
+    const group = stakeGroups(slots.filter(Boolean)).find((g) => g.key === key);
     const candidates = group?.cards || [];
     if (!candidates.length) return;
     const lastId = candidates[candidates.length - 1]?.cardId;
@@ -1295,7 +1318,7 @@ export function mountStakeCardSlots(container, {
         ${qIcon('clock', 16)}
         <div class="q-grow">
           <div>${L(`本轮有待核验的冲关卡锁仓单（${(intent.cardIds || []).length} 张 · ${formatRoundA9(intent.requiredStakeA9Raw)}）`, `Pending Quest Card stake order (${(intent.cardIds || []).length} card(s) · ${formatRoundA9(intent.requiredStakeA9Raw)})`)}</div>
-          <div class="q-small" style="opacity:0.86;margin-top:2px;">${L('若已在钱包提交交易，请点「再次核验原单」切勿重签；若未提交，可点「释放卡槽」继续调整。', 'If already submitted in wallet, tap Verify Original Order without re-signing; if not submitted, release slots to edit.')}</div>
+          <div class="q-small" style="opacity:0.86;margin-top:2px;">${L('已提交请核验原单，勿重签；未提交可释放卡槽。', 'If submitted, verify without signing again. Otherwise, release slots.')}</div>
           <div class="q-btn-row" style="margin-top:6px;">
             <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" data-qc-stake-reverify="${escapeHtml(intent.intentId)}" ${busyIntentId ? 'disabled' : ''}>${busyIntentId === intent.intentId ? L('核验中…', 'Verifying…') : L('再次核验原单', 'Verify Original Order')}</button>
             <button type="button" class="q-btn q-btn-ghost q-btn-sm q-grow" data-qc-stake-cancel="${escapeHtml(intent.intentId)}" ${busyIntentId ? 'disabled' : ''}>${L('释放卡槽', 'Release Slots')}</button>
@@ -1315,18 +1338,16 @@ export function mountStakeCardSlots(container, {
       </div>
     ` : '';
 
-    const allGrouped = groupQuestCardInventory(ownedCards);
-    const pickableGroups = groupQuestCardInventory(getPickable()).groups;
+    const allGrouped = stakeGroups(ownedCards);
+    const pickableGroups = stakeGroups(getPickable());
     const pickerHtml = `
       <div class="qc-tier-steppers" id="qc-tier-steppers" role="group" aria-label="${L('按卡种加减选卡', 'Add or remove cards by tier')}">
-        ${allGrouped.groups.map((g) => {
+        ${allGrouped.map((g) => {
           const meta = QUEST_CARD_TIER_META[g.tier] || QUEST_CARD_TIER_META.T1;
           const selected = selectedInGroup(g);
           const remaining = pickableGroups.find((p) => p.key === g.key)?.cards.length || 0;
           const isNewbie = g.sourceKind === 'NEWBIE_FREE';
-          const limitText = isNewbie
-            ? L('新人免费卡 · 每轮最多 1 张 · 不可寄售', 'Free newbie card · max 1 per round · not tradable')
-            : L('可交易冲关卡 · 参赛需自备等额 A9 和 GRAM', 'Tradable card · bring equal A9 and GRAM to enter');
+          const kindLabel = isNewbie ? L(' · 新人卡（每轮限 1 张）', ' · Newbie (1 per round)') : !g.tradable ? L(' · 绑定', ' · Bound') : '';
           const expanded = expandedStakeGroups.has(g.key);
           const expandBtn = g.isRare && g.cards.length > 1
             ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" data-qc-stake-expand="${escapeHtml(g.key)}" aria-expanded="${expanded}">${expanded ? L('收起编号', 'Hide serials') : L(`${g.cards.length} 个编号`, `${g.cards.length} serials`)}</button>`
@@ -1337,8 +1358,7 @@ export function mountStakeCardSlots(container, {
           return `
             <div class="qc-stepper-row ${g.isRare ? 'is-rare' : ''}" data-qc-group-key="${escapeHtml(g.key)}">
               <div class="qc-stepper-copy">
-                <b>${escapeHtml(L(meta.zh, meta.en))} <span class="q-num">${escapeHtml(formatSerial(g.cards[0]?.serialNo))}</span></b>
-                <small class="q-muted">${escapeHtml(g.sourceLabel)} · ${escapeHtml(limitText)}</small>
+                <b>${escapeHtml(L(meta.zh, meta.en) + kindLabel)} <span class="q-num">${escapeHtml(formatSerial(g.cards[0]?.serialNo))}</span></b>
                 <small class="q-muted">${L(`入场额度 ${meta.faceA9} A9 · 可选 ${remaining} 张`, `Entry quota ${meta.faceA9} A9 · ${remaining} selectable`)}${serials}</small>
               </div>
               <div class="qc-stepper-actions">
@@ -1590,6 +1610,7 @@ export function mountQuestCardMarketPanel(container, {
   let activeTier = QUEST_CARD_TIERS_LIST.includes(initialTier) ? initialTier : null;
   let sortBy = 'price_asc';
   let marketData = null;
+  let loadingMoreListings = false;
   const supply = createSupplyTransparencyLoader(() => paint());
   let mine = null;
   let orders = [];
@@ -1619,6 +1640,7 @@ export function mountQuestCardMarketPanel(container, {
     const tab = activeTradeTab;
     const privateTab = tab !== 'hall';
     loading = true;
+    loadingMoreListings = false;
     loadError = null;
     nextOrderOffset = null;
     paint();
@@ -1626,7 +1648,7 @@ export function mountQuestCardMarketPanel(container, {
       if (privateTab && !config.isDemo && !hasWalletSession()) return;
       if (tab === 'hall') {
         const [listings] = await Promise.all([
-          fetchQuestCardMarket({ tier: null, roundId: roundId() }), supply.load(),
+          fetchQuestCardMarket({ tier: activeTier, roundId: roundId() }), supply.load(),
         ]);
         if (sequence === loadSequence) marketData = listings;
       } else {
@@ -1790,6 +1812,10 @@ export function mountQuestCardMarketPanel(container, {
           `;
 
     return `
+      <a class="qc-market-history-link" href="#/market/history?tier=${escapeHtml(activeTier || 'T1')}">
+        <span><b>${L('成交行情', 'Trade history')}</b><small>${L('查看各档近 7 天成交', 'View 7-day fills by tier')}</small></span>
+        <span aria-hidden="true">›</span>
+      </a>
       <div class="qc-tier-tabs" role="tablist" aria-label="${L('按档位筛选', 'Filter by tier')}">
         <button type="button" class="qc-tier-tab ${!activeTier ? 'is-active' : ''}" role="tab" aria-selected="${!activeTier ? 'true' : 'false'}" data-qc-tier="">${L('全部', 'All')}</button>
         ${QUEST_CARD_TIERS_LIST.map((t) => `
@@ -1798,7 +1824,7 @@ export function mountQuestCardMarketPanel(container, {
       </div>
       ${tierMarketHtml}
       <div class="qc-shelf-bar">
-        <span class="qc-shelf-title">${escapeHtml(shelfHeading)}${!loading && !loadError ? ` <small class="q-num">(${items.length})</small>` : ''}</span>
+        <span class="qc-shelf-title">${escapeHtml(shelfHeading)}${!loading && !loadError ? ` <small class="q-num">(${marketData?.nextCursor ? L('已加载 ', 'Loaded ') : ''}${items.length})</small>` : ''}</span>
         <div class="qc-shelf-tools">
           <div class="qc-sort-options" role="group" aria-label="${L('挂单排序', 'Listing order')}">
             ${[['price_asc', L('价格升序', 'Price ↑')], ['newest', L('最新', 'Newest')], ['serial', L('编号', 'Serial')]].map(([key, label]) =>
@@ -1807,7 +1833,9 @@ export function mountQuestCardMarketPanel(container, {
           <button type="button" class="qc-icon-btn" id="qc-market-refresh" aria-label="${L('刷新市场', 'Refresh market')}">${qIcon('refresh', 14)}</button>
         </div>
       </div>
+      ${marketData?.nextCursor && !loading && !loadError ? `<p class="q-small q-muted qc-listing-sort-scope">${L('排序范围为已加载挂单', 'Sorting applies to loaded listings')}</p>` : ''}
       ${shelfBodyHtml}
+      ${marketData?.nextCursor && !loading && !loadError ? `<div class="qc-orders-more"><button type="button" id="qc-more-listings" class="q-btn q-btn-ghost" ${loadingMoreListings ? 'disabled' : ''}>${loadingMoreListings ? L('读取中…', 'Loading…') : L('加载更多挂单', 'Load more listings')}</button></div>` : ''}
       ${capHtml}
     `;
   };
@@ -1872,8 +1900,8 @@ export function mountQuestCardMarketPanel(container, {
           : `<div class="qc-shelf">${listable.map(groupRow).join('')}</div>`}
       </div>
       <div class="qc-list-section">
-        <h4>${L('寄售中', 'Listed')} <span class="q-num">${sellerActiveListings.length}</span></h4>
-        ${sellerActiveListings.length === 0 ? `<div class="q-small q-muted">${L('当前没有寄售中的冲关卡。', 'No active listings.')}</div>`
+        <h4>${nextOrderOffset !== null ? L('已加载的寄售', 'Loaded listings') : L('寄售中', 'Listed')} <span class="q-num">${sellerActiveListings.length}</span></h4>
+        ${sellerActiveListings.length === 0 ? `<div class="q-small q-muted">${nextOrderOffset !== null ? L('已加载的记录中没有寄售，加载更多可继续查看。', 'No listings in loaded records. Load more to continue.') : L('当前没有寄售中的冲关卡。', 'No active listings.')}</div>`
           : `<div class="qc-shelf">${sellerActiveListings.map((l) => {
             const isLocked = l.status === 'LOCKED';
             const cancelDisabled = isLocked || busyId === l.listingId;
@@ -1962,13 +1990,13 @@ export function mountQuestCardMarketPanel(container, {
 
     return `
       <div class="qc-shelf-bar">
-        <div class="qc-order-tabs" role="tablist">
-          <button type="button" class="qc-tier-tab ${orderRole === 'buyer' ? 'is-active' : ''}" data-qc-order-role="buyer">${L('我买到的', 'Bought')}${actionCountBuyer ? ` (${actionCountBuyer})` : ''}</button>
-          <button type="button" class="qc-tier-tab ${orderRole === 'seller' ? 'is-active' : ''}" data-qc-order-role="seller">${L('我卖出的', 'Sold')}${actionCountSeller ? ` (${actionCountSeller})` : ''}</button>
+        <div class="qc-order-tabs" role="tablist" aria-label="${L('订单类型', 'Order type')}">
+          <button type="button" class="qc-tier-tab ${orderRole === 'buyer' ? 'is-active' : ''}" role="tab" aria-selected="${orderRole === 'buyer'}" data-qc-order-role="buyer">${L('我买到的', 'Bought')}${actionCountBuyer ? ` (${actionCountBuyer})` : ''}</button>
+          <button type="button" class="qc-tier-tab ${orderRole === 'seller' ? 'is-active' : ''}" role="tab" aria-selected="${orderRole === 'seller'}" data-qc-order-role="seller">${L('我卖出的', 'Sold')}${actionCountSeller ? ` (${actionCountSeller})` : ''}</button>
         </div>
         <button type="button" class="qc-icon-btn" id="qc-market-refresh" aria-label="${L('刷新订单', 'Refresh orders')}">${qIcon('refresh', 14)}</button>
       </div>
-      ${rows.length === 0 ? `<div class="q-small q-muted" style="padding:14px 0;">${L('当前筛选下暂无订单。', 'No orders in this view.')}</div>`
+      ${rows.length === 0 ? `<div class="q-small q-muted" style="padding:14px 0;">${nextOrderOffset !== null ? L('已加载的记录中暂无此类订单，加载更多可继续查看。', 'No matching orders in loaded records. Load more to continue.') : L('当前筛选下暂无订单。', 'No orders in this view.')}</div>`
         : `<div class="qc-shelf">${rows.map((o) => {
           const meta = QUEST_CARD_TIER_META[o.tier];
           const tierLabel = meta ? L(meta.zh, meta.en) : (o.tier || L('冲关卡', 'Quest Card'));
@@ -2208,7 +2236,7 @@ export function mountQuestCardMarketPanel(container, {
           </div>
         ` : ''}
         ${activeTradeTab === 'hall' ? hallHtml() : activeTradeTab === 'list' ? listHtml() : ordersHtml()}
-        ${activeTradeTab !== 'hall' && nextOrderOffset !== null && !loading ? `<button id="qc-more-orders" type="button" class="q-btn q-btn-ghost">${L('加载更多订单', 'Load more orders')}</button>` : ''}
+        ${activeTradeTab !== 'hall' && nextOrderOffset !== null && !loading ? `<div class="qc-orders-more"><span class="q-small q-muted">${L('已加载部分订单', 'Showing loaded orders')}</span><button id="qc-more-orders" type="button" class="q-btn q-btn-ghost">${L('加载更多订单', 'Load more orders')}</button></div>` : ''}
         ${detailHtml()}
       </div>
     `;
@@ -2258,6 +2286,28 @@ export function mountQuestCardMarketPanel(container, {
     };
     const refBtn = container.querySelector('#qc-market-refresh');
     if (refBtn) refBtn.onclick = () => void load();
+    const moreListings = container.querySelector('#qc-more-listings');
+    if (moreListings) moreListings.onclick = async () => {
+      if (loadingMoreListings || !marketData?.nextCursor) return;
+      const sequence = loadSequence;
+      const cursor = marketData.nextCursor;
+      const tier = activeTier;
+      loadingMoreListings = true;
+      paint();
+      try {
+        const next = await fetchQuestCardMarket({ tier, roundId: roundId(), cursor });
+        if (sequence !== loadSequence || !container.isConnected) return;
+        if (next.nextCursor === cursor) throw new Error('Invalid listings cursor');
+        marketData = { ...next, items: [...new Map([...marketData.items, ...next.items].map(item => [item.listingId, item])).values()] };
+      } catch {
+        if (sequence === loadSequence && container.isConnected) showToast(L('挂单读取失败，请重试。', 'Could not load listings. Try again.'), 'error');
+      } finally {
+        if (sequence === loadSequence && container.isConnected) {
+          loadingMoreListings = false;
+          paint();
+        }
+      }
+    };
     container.querySelectorAll('[data-qc-trade-tab]').forEach((btn) => {
       btn.onclick = () => {
         const next = btn.dataset.qcTradeTab;
@@ -2279,7 +2329,8 @@ export function mountQuestCardMarketPanel(container, {
         historyExpanded = false;
         selectedTradeIdx = null;
         if (typeof onTierChange === 'function') onTierChange(activeTier);
-        paint();
+        marketData = null;
+        void load();
       };
     });
     const supplyRetryBtn = container.querySelector('#qc-supply-retry');
@@ -2294,7 +2345,8 @@ export function mountQuestCardMarketPanel(container, {
         historyExpanded = false;
         selectedTradeIdx = null;
         if (typeof onTierChange === 'function') onTierChange(null);
-        paint();
+        marketData = null;
+        void load();
       };
     }
     const histToggle = container.querySelector('[data-qc-toggle-history]');
@@ -3465,6 +3517,7 @@ export function mountVaultQuestCardsSection(container, { navigate = null } = {})
             ${QUEST_CARD_TIERS_LIST.map((t) => `<button type="button" class="qc-sum-pill ${QUEST_CARD_TIER_META[t].cls}${selectedTier === t ? ' is-active' : ''}" data-qc-vault-tier="${t}">${t} <b>${summary[t]?.owned || 0}</b></button>`).join('')}
           </div>
           <div class="qc-vault-list">
+            ${inventory.length === 0 ? `<p class="q-small q-muted" role="status">${selectedTier ? L(`暂无 ${selectedTier} 冲关卡`, `No ${selectedTier} Quest Cards`) : L('暂无可用冲关卡', 'No available Quest Cards')}</p>` : ''}
             ${visibleOwned.map((g) => {
               const c = g.cards[0];
               const expanded = expandedVaultGroups.has(g.key);

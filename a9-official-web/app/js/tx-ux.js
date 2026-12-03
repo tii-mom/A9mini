@@ -166,7 +166,7 @@ export function openTxRiskConfirmModal({
         </div>
       </div>
 
-      ${note ? `<div class="num-xs text-sec" style="margin-bottom:10px;line-height:1.5;">${escapeHtml(note)}</div>` : ''}
+      ${note ? `<div class="num-xs text-sec" style="margin-bottom:10px;line-height:1.5;white-space:pre-line;">${escapeHtml(note)}</div>` : ''}
 
       ${blockedReason ? `
         <div class="card" id="tx-confirm-insufficient" style="border-color:var(--nt-red, #E60012);background:var(--nt-rose-soft, rgba(230,0,18,0.08));margin-bottom:10px;padding:10px 12px;">

@@ -53,12 +53,12 @@ function formatAxisPrice(raw) {
  * - 2 笔及以上：按实际成交时间定位的散点图 + 可读价格刻度 + 逐笔可点详情 + 逐笔列表。
  * 始终在标题与逐笔详情标明 Demo 演示标识，并写清「最近 120 笔全市场成交中，该档共 X 笔」。
  */
-export function renderTradeHistory(history, tier, demo, { floorA9Raw = null, selectedIndex = null } = {}) {
+export function renderTradeHistory(history, tier, demo, { floorA9Raw = null, selectedIndex = null, scopeLabel = null, showFloor = true, showAxisLabels = true } = {}) {
   const modeBadge = demo ? `<span class="qc-demo-tag">${L('演示', 'Demo')}</span>` : '';
   const heading = demo
     ? L(`演示成交行情 · ${tier}`, `Demo market · ${tier}`)
     : L(`${tier} 成交行情`, `${tier} market`);
-  const floorLabel = floorA9Raw
+  const floorLabel = !showFloor ? '' : floorA9Raw
     ? `${L('当前最低挂单', 'Lowest ask')} <b class="q-num">${escapeHtml(formatRoundA9(floorA9Raw))}</b>`
     : `${L('当前最低挂单', 'Lowest ask')} <b>${L('暂无挂单', 'No asks')}</b>`;
 
@@ -73,7 +73,7 @@ export function renderTradeHistory(history, tier, demo, { floorA9Raw = null, sel
   }
 
   const trades = getTierConfirmedTrades(history, tier);
-  const windowNote = L(
+  const windowNote = scopeLabel ?? L(
     `最近 120 笔全市场成交中，${tier} 共 ${trades.length} 笔`,
     `In latest 120 market fills, ${trades.length} for ${tier}`
   );
@@ -153,9 +153,9 @@ export function renderTradeHistory(history, tier, demo, { floorA9Raw = null, sel
         <line x1="${padL}" y1="${padT}" x2="${300 - padR}" y2="${padT}" class="qc-scatter-grid" />
         <line x1="${padL}" y1="${padT + plotH / 2}" x2="${300 - padR}" y2="${padT + plotH / 2}" class="qc-scatter-grid" />
         <line x1="${padL}" y1="${padT + plotH}" x2="${300 - padR}" y2="${padT + plotH}" class="qc-scatter-grid" />
-        <text x="${padL - 5}" y="${padT + 3}" text-anchor="end" class="qc-scatter-tick">${escapeHtml(formatAxisPrice(high))}</text>
+        ${showAxisLabels ? `<text x="${padL - 5}" y="${padT + 3}" text-anchor="end" class="qc-scatter-tick">${escapeHtml(formatAxisPrice(high))}</text>
         ${high !== low ? `<text x="${padL - 5}" y="${padT + plotH / 2 + 3}" text-anchor="end" class="qc-scatter-tick">${escapeHtml(formatAxisPrice(mid))}</text>` : ''}
-        <text x="${padL - 5}" y="${padT + plotH + 3}" text-anchor="end" class="qc-scatter-tick">${escapeHtml(formatAxisPrice(low))}</text>
+        <text x="${padL - 5}" y="${padT + plotH + 3}" text-anchor="end" class="qc-scatter-tick">${escapeHtml(formatAxisPrice(low))}</text>` : ''}
         ${points.map((p) => {
           const isSel = p.idx === activeIdx;
           const ptLabel = `${tier} ${formatRoundA9(p.trade.askA9Raw)} ${formatTradeUtc(p.trade.filledAt)} UTC`;

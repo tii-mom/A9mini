@@ -1634,8 +1634,16 @@ function ensureDemoQuestCards() {
     { listingId: 'qcl_demo_4', cardId: 'qc_ext_4', sellerUserId: '8804', sellerWalletAddress: 'EQ5C...72A9', tier: 'T5', labelZh: 'T5 幻彩透明卡', labelEn: 'T5 Phantom Clear Quest Card', serialNo: 3, faceValueRaw: '1000000000000000', askA9Raw: '18500000000000', feeBps: 400, status: 'OPEN', createdAt: now - 85 },
   ];
   demoQuestCardsStore.recentTrades = [
+    { listingId: 'qcl_done_t1_1', tier: 'T1', askA9Raw: '6000000000', filledAt: now - 3600 },
+    { listingId: 'qcl_done_t1_2', tier: 'T1', askA9Raw: '5000000000', filledAt: now - 172800 },
+    { listingId: 'qcl_done_t2_1', tier: 'T2', askA9Raw: '42000000000', filledAt: now - 2400 },
+    { listingId: 'qcl_done_t2_2', tier: 'T2', askA9Raw: '39000000000', filledAt: now - 259200 },
+    { listingId: 'qcl_done_t3_1', tier: 'T3', askA9Raw: '360000000000', filledAt: now - 1800 },
+    { listingId: 'qcl_done_t3_2', tier: 'T3', askA9Raw: '340000000000', filledAt: now - 345600 },
     { listingId: 'qcl_done_1', tier: 'T4', askA9Raw: '1850000000000', filledAt: now - 120 },
+    { listingId: 'qcl_done_t4_2', tier: 'T4', askA9Raw: '1800000000000', filledAt: now - 432000 },
     { listingId: 'qcl_done_2', tier: 'T5', askA9Raw: '19200000000000', filledAt: now - 480 },
+    { listingId: 'qcl_done_t5_2', tier: 'T5', askA9Raw: '18800000000000', filledAt: now - 518400 },
   ];
   demoQuestCardsStore.initialized = true;
   return demoQuestCardsStore;
@@ -1816,6 +1824,28 @@ export function demoQuestCardMarket(tier = null, roundId = 3) {
     supplyCaps: { ...getDemoChestBonusCaps(roundId) },
     teamWalletAddress: 'UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf',
   };
+}
+
+export function demoQuestCardTradeHistory({ tier, period = '7d', cursor = null, limit = 50 } = {}) {
+  if (!DEMO_QC_TIERS[tier] || !['today', '7d'].includes(period)
+      || !Number.isInteger(Number(limit)) || Number(limit) < 1 || Number(limit) > 100) throw new Error('Invalid trade history query');
+  let position = null;
+  if (cursor) {
+    try { position = JSON.parse(atob(cursor)); } catch { throw new Error('Invalid trade history cursor'); }
+    if (position.tier !== tier || position.period !== period || !Number.isSafeInteger(position.rangeEnd)
+        || !Number.isSafeInteger(position.filledAt) || typeof position.listingId !== 'string') throw new Error('Invalid trade history cursor');
+  }
+  const rangeEnd = position?.rangeEnd ?? Math.floor(Date.now() / 1000);
+  const rangeStart = period === 'today' ? Math.floor(rangeEnd / 86400) * 86400 : Math.max(0, rangeEnd - 7 * 86400);
+  const records = ensureDemoQuestCards().recentTrades
+    .filter((trade) => trade.tier === tier && trade.filledAt >= rangeStart && trade.filledAt <= rangeEnd
+      && (!position || trade.filledAt < position.filledAt || (trade.filledAt === position.filledAt && trade.listingId < position.listingId)))
+    .sort((a, b) => b.filledAt - a.filledAt || (a.listingId < b.listingId ? 1 : a.listingId > b.listingId ? -1 : 0));
+  const items = records.slice(0, Number(limit)).map((trade) => ({ ...trade }));
+  const hasMore = records.length > Number(limit);
+  const last = items[items.length - 1];
+  const nextCursor = hasMore ? btoa(JSON.stringify({ tier, period, rangeEnd, filledAt: last.filledAt, listingId: last.listingId })) : null;
+  return { tier, period, rangeStart, rangeEnd, items, hasMore, nextCursor };
 }
 
 export function demoQuestCardSupplyTransparency() {

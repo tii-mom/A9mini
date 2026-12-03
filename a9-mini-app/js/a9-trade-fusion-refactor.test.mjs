@@ -395,6 +395,42 @@ async function withControlledLiveBrowser(t, setupFn, runFn, setupData) {
   await runFn(page);
 }
 
+test('选卡合并相同规则的来源并保留新人卡限制', async (t) => {
+  await withControlledLiveBrowser(t, async () => {
+    window.__A9_CONFIG__ = { mode: 'live', network: 'testnet', apiBase: location.origin };
+    const wallet = '0:' + '1'.repeat(64);
+    const { setWalletSession } = await import('/js/data.js');
+    setWalletSession({ walletKey: wallet, walletAddress: wallet, network: '-3' });
+    const cards = [
+      { cardId: 'chest', tier: 'T1', sourceKind: 'CHEST', tradable: true, status: 'OWNED' },
+      { cardId: 'market', tier: 'T1', sourceKind: 'MARKET', tradable: true, status: 'OWNED' },
+      { cardId: 'newbie-a', tier: 'T1', sourceKind: 'NEWBIE_FREE', tradable: false, status: 'OWNED' },
+      { cardId: 'newbie-b', tier: 'T1', sourceKind: 'NEWBIE_FREE', tradable: false, status: 'OWNED' },
+    ];
+    window.fetch = async () => Response.json({ ok: true, data: { cards }, ts: Date.now() });
+    const { mountStakeCardSlots } = await import('/js/quest/quest-cards-ui.js');
+    mountStakeCardSlots(document.querySelector('#app'), {
+      roundId: 3,
+      onSlotsChanged: ({ slots }) => { window.selectedCards = slots.map(card => card.cardId); },
+    });
+  }, async (page) => {
+    const tradable = page.locator('[data-qc-group-key="T1|TRADABLE|OWNED"]');
+    const newbie = page.locator('[data-qc-group-key="T1|NEWBIE_FREE|OWNED"]');
+    await tradable.waitFor();
+    assert.equal(await tradable.count(), 1);
+    assert.match(await tradable.innerText(), /可选 2 张/);
+    assert.doesNotMatch(await tradable.innerText(), /宝箱掉落|参赛需自备/);
+    await tradable.locator('[data-qc-step-plus]').click();
+    await tradable.locator('[data-qc-step-plus]').click();
+    await newbie.locator('[data-qc-step-plus]').click();
+    assert.deepEqual(await page.evaluate(() => window.selectedCards), ['chest', 'market', 'newbie-a']);
+    assert.equal(await newbie.locator('[data-qc-step-plus]').isDisabled(), true);
+    await tradable.locator('[data-qc-step-minus]').click();
+    assert.deepEqual(await page.evaluate(() => window.selectedCards), ['chest', 'newbie-a']);
+    assert.equal(await newbie.locator('[data-qc-step-plus]').isDisabled(), true);
+  });
+});
+
 test('Live 阻塞回归 P1-1 · 合成前核对 A9 余额（未知 / 4 A9 / 5 A9）与 24→14 且成品 +1 实测', async (t) => {
   await withControlledLiveBrowser(t, async (fusionRecipes) => {
     window.__A9_CONFIG__ = { mode: 'live', network: 'testnet', apiBase: location.origin, liveFundsEnabled: true };
@@ -774,4 +810,93 @@ test('访客、未验证、读取失败与成功的空仓位在市场和合成�
     assert.deepEqual(await page.locator('[data-qc-target] small').allTextContents(), Array(4).fill('0/10'));
     assert.equal(await page.locator('#toast-container').innerText(), '');
   }, FUSION_RECIPES);
+});
+
+test('买卡分页保留已加载挂单，切档时忽略旧请求', async (t) => {
+  await withControlledLiveBrowser(t, async () => {
+    window.__A9_CONFIG__ = { mode: 'live', network: 'testnet', apiBase: location.origin };
+    const fx = window.fx = { requests: [], failMore: true, release: null };
+    const item = (listingId, tier, price) => ({ listingId, tier, status: 'OPEN', askA9Raw: price, createdAt: 1 });
+    window.fetch = async (input) => {
+      const url = new URL(input, location.href);
+      const ok = data => Response.json({ ok: true, data, ts: Date.now() });
+      if (url.pathname !== '/api/market/listings') return ok({});
+      const tier = url.searchParams.get('tier');
+      const cursor = url.searchParams.get('cursor');
+      fx.requests.push({ tier, cursor });
+      if (tier === 'T2') return ok({ items: [item('tier-two', 'T2', '3000000000')], nextCursor: null, floorByTier: {}, tradeHistory: [] });
+      if (cursor === 'second') {
+        await new Promise(resolve => { fx.release = resolve; });
+        return ok({ items: [item('stale', 'T1', '4000000000')], nextCursor: null, floorByTier: {}, tradeHistory: [] });
+      }
+      if (cursor === 'first') {
+        if (fx.failMore) {
+          fx.failMore = false;
+          return Response.json({ ok: false, error: { code: 'UNAVAILABLE' } }, { status: 503 });
+        }
+        return ok({ items: [item('first', 'T1', '1000000000'), item('second', 'T1', '2000000000')], nextCursor: 'second', floorByTier: {}, tradeHistory: [] });
+      }
+      return ok({ items: [item('first', 'T1', '1000000000')], nextCursor: 'first', floorByTier: {}, tradeHistory: [] });
+    };
+    const { mountQuestCardMarketPanel } = await import('/js/quest/quest-cards-ui.js');
+    mountQuestCardMarketPanel(document.querySelector('#app'));
+  }, async (page) => {
+    await page.locator('[data-qc-detail="first"]').waitFor();
+    assert.match(await page.locator('#qc-market-panel').innerText(), /排序范围为已加载挂单/);
+    await page.locator('#qc-more-listings').click();
+    await page.waitForFunction(() => document.querySelector('#qc-more-listings') && !document.querySelector('#qc-more-listings').disabled);
+    assert.equal(await page.locator('[data-qc-detail="first"]').count(), 1);
+    await page.locator('#qc-more-listings').click();
+    await page.locator('[data-qc-detail="second"]').waitFor();
+    assert.equal(await page.locator('[data-qc-detail="first"]').count(), 1);
+    await page.locator('#qc-more-listings').click();
+    await page.waitForFunction(() => typeof window.fx.release === 'function');
+    await page.locator('[data-qc-tier="T2"]').click();
+    await page.locator('[data-qc-detail="tier-two"]').waitFor();
+    await page.evaluate(() => window.fx.release());
+    await page.waitForTimeout(50);
+    assert.equal(await page.locator('[data-qc-detail="stale"]').count(), 0);
+    assert.equal(await page.locator('[data-qc-detail="first"]').count(), 0);
+    assert.ok((await page.evaluate(() => window.fx.requests)).some(request => request.tier === 'T2'));
+  });
+});
+
+test('卖卡与订单的分页空态提示还有未加载记录', async (t) => {
+  await withControlledLiveBrowser(t, async () => {
+    window.__A9_CONFIG__ = { mode: 'live', network: 'testnet', apiBase: location.origin };
+    const { store } = await import('/js/store.js');
+    const { setWalletSession } = await import('/js/data.js');
+    const { mountQuestCardMarketPanel } = await import('/js/quest/quest-cards-ui.js');
+    const wallet = '0:' + '1'.repeat(64);
+    store.update(s => { s.user.connected = true; s.user.address = wallet; });
+    setWalletSession({ walletKey: wallet, walletAddress: wallet, network: '-3' });
+    window.fetch = async (input) => {
+      const url = new URL(input, location.href);
+      let data = {};
+      if (url.pathname === '/api/cards/mine') data = { cards: [] };
+      if (url.pathname === '/api/market/listings') data = { items: [] };
+      if (url.pathname === '/api/market/orders/mine') {
+        data = url.searchParams.get('offset') === '50'
+          ? { items: [{ listingId: 'seller', tier: 'T2', role: 'seller', status: 'OPEN', askA9Raw: '1000000000' }], nextOffset: null }
+          : { items: [{ listingId: 'buyer', tier: 'T1', role: 'buyer', status: 'FILLED', askA9Raw: '1000000000' }], nextOffset: 50 };
+      }
+      return Response.json({ ok: true, data, ts: Date.now() });
+    };
+    window.openMarket = tab => {
+      const target = document.createElement('div');
+      document.querySelector('#app').replaceChildren(target);
+      mountQuestCardMarketPanel(target, { initialTradeTab: tab });
+    };
+    window.openMarket('list');
+  }, async (page) => {
+    await page.getByText('已加载的记录中没有寄售，加载更多可继续查看。').waitFor();
+    await page.locator('#qc-more-orders').click();
+    await page.locator('[data-seller-listing-id="seller"]').waitFor();
+    await page.evaluate(() => window.openMarket('orders'));
+    await page.locator('[data-qc-order-role="seller"]').click();
+    await page.getByText('已加载的记录中暂无此类订单，加载更多可继续查看。').waitFor();
+    assert.equal(await page.locator('[data-qc-order-role="seller"]').getAttribute('aria-selected'), 'true');
+    await page.locator('#qc-more-orders').click();
+    await page.locator('[data-order-id="seller"]').waitFor();
+  });
 });

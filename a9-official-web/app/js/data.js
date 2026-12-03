@@ -108,12 +108,18 @@ export const ENDPOINTS = Object.freeze({
   cardsStakeIntentPrepare: (id) => `/api/cards/stake-intent/${encodeURIComponent(id)}/signing-prepare`,
   cardsStakeIntentCancel: (id) => `/api/cards/stake-intent/${encodeURIComponent(id)}/cancel`,
   cardsStakeVerify: '/api/cards/stake-verify',
-  marketListings: (tier = null, roundId = null) => {
+  marketListings: (tier = null, roundId = null, cursor = null) => {
     const qs = new URLSearchParams();
     if (tier) qs.set('tier', String(tier));
     if (roundId) qs.set('roundId', String(roundId));
+    if (cursor) qs.set('cursor', String(cursor));
     const q = qs.toString();
     return `/api/market/listings${q ? `?${q}` : ''}`;
+  },
+  marketTrades: ({ tier, period, cursor, limit }) => {
+    const qs = new URLSearchParams({ tier, period, limit: String(limit) });
+    if (cursor) qs.set('cursor', cursor);
+    return `/api/market/trades?${qs.toString()}`;
   },
   marketListingCancel: (id) => `/api/market/listings/${encodeURIComponent(id)}/cancel`,
   marketListingPrice: (id) => `/api/market/listings/${encodeURIComponent(id)}`,
@@ -1701,14 +1707,45 @@ export async function verifyQuestCardStakeIntent({ intentId, stakeTxHash, onchai
 }
 
 /** 冲关卡交易：公开只读挂单列表、地板价、余量与成交跑马灯 */
-export async function fetchQuestCardMarket({ tier = null, roundId = null } = {}) {
+export async function fetchQuestCardMarket({ tier = null, roundId = null, cursor = null } = {}) {
   if (config.isDemo) {
     const demo = await loadDemoModule();
     const { store } = await import('./store.js');
     return demo.demoQuestCardMarket(tier, Number(store.state.round?.currentRound) || 3);
   }
-  const data = await request(ENDPOINTS.marketListings(tier, roundId), { fresh: true });
+  const data = await request(ENDPOINTS.marketListings(tier, roundId, cursor), { fresh: true });
   if (!Array.isArray(data?.items)) throw new ApiError('INVALID_LISTINGS', L('挂单数据不完整，请重试', 'Incomplete listings; please retry'));
+  return data;
+}
+
+export async function fetchQuestCardTradeHistory({ tier, period = '7d', cursor = null, limit = 50 } = {}) {
+  let data;
+  if (config.isDemo) {
+    const demo = await loadDemoModule();
+    data = demo.demoQuestCardTradeHistory({ tier, period, cursor, limit });
+  } else {
+    data = await request(ENDPOINTS.marketTrades({ tier, period, cursor, limit }), { fresh: true });
+  }
+  const expectedStart = Number.isSafeInteger(data?.rangeEnd)
+    ? period === 'today' ? Math.floor(data.rangeEnd / 86400) * 86400 : Math.max(0, data.rangeEnd - 7 * 86400)
+    : null;
+  const pageSize = Number(limit);
+  if (!Array.isArray(data?.items) || typeof data.hasMore !== 'boolean'
+      || !Number.isSafeInteger(data.rangeStart) || !Number.isSafeInteger(data.rangeEnd)
+      || data.rangeEnd <= 0 || !['today', '7d'].includes(period)
+      || data.rangeStart !== expectedStart || data.tier !== tier || data.period !== period
+      || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100 || data.items.length > pageSize
+      || (data.hasMore ? data.items.length !== pageSize || typeof data.nextCursor !== 'string'
+        || !data.nextCursor || data.nextCursor === cursor : data.nextCursor !== null)
+      || data.items.some((item, index) => !item || typeof item.listingId !== 'string' || !item.listingId
+        || item.tier !== tier || typeof item.askA9Raw !== 'string' || !/^\d+$/.test(item.askA9Raw)
+        || BigInt(item.askA9Raw) <= 0n || !Number.isSafeInteger(item.filledAt)
+        || item.filledAt <= 0 || item.filledAt < data.rangeStart || item.filledAt > data.rangeEnd
+        || (index > 0 && (item.filledAt > data.items[index - 1].filledAt
+          || (item.filledAt === data.items[index - 1].filledAt && item.listingId >= data.items[index - 1].listingId))))
+      || new Set(data.items.map((item) => item.listingId)).size !== data.items.length) {
+    throw new ApiError('INVALID_TRADE_HISTORY', L('成交记录不完整，请重试', 'Incomplete trade history; please retry'));
+  }
   return data;
 }
 

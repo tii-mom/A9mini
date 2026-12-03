@@ -49,13 +49,11 @@ test('candidate proxy rejects other hosts and paths without forwarding', async (
   }
 });
 
-test('production pilot stays empty and candidate pilot contains the documented test wallet', () => {
+test('production and candidate pilot allowlists stay empty by default until wave authorization', () => {
   const toml = readFileSync(new URL('../../worker/wrangler.toml', import.meta.url), 'utf8');
   const production = toml.split('[env.production.vars]')[1].split('[env.candidate]')[0];
   const candidate = toml.split('[env.candidate.vars]')[1];
   assert.match(production, /^A9_PILOT_ALLOWLIST_WALLETS = ""$/m);
-  const wallet = candidate.match(/^A9_PILOT_ALLOWLIST_WALLETS = "([^"]+)"$/m)?.[1];
-  assert.equal(wallet, 'kQB0niqgx63K4_A6F5m3tE2_GuVwjKdP8BR_tiU9DXjQDz8H');
-  assert.ok(normalizeTonAddress(wallet));
+  assert.match(candidate, /^A9_PILOT_ALLOWLIST_WALLETS = ""$/m);
   assert.match(candidate, /^A9_PILOT_MODE = "allowlist"$/m);
 });

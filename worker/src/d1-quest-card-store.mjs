@@ -36,6 +36,8 @@ import {
   clampPagination,
   encodeMarketCursor,
   decodeMarketCursor,
+  marketTradeQuery,
+  marketTradePage,
 } from './quest-card-engine.mjs';
 
 function mapCardRow(r) {
@@ -2153,6 +2155,21 @@ export class D1QuestCardEngine {
   }
 
   /** Batch 5 优化 + 阶段二 Keyset 游标：使用 SQL 索引分页 + SQL GROUP BY 地板价聚合，支持 cursor 深分页与 offset 夹紧。 */
+  async listMarketTradeHistory(options = {}, nowSec = Math.floor(Date.now() / 1000)) {
+    const query = marketTradeQuery(options, nowSec);
+    const cursorClause = query.cursor ? 'AND (updated_at < ? OR (updated_at = ? AND listing_id < ?))' : '';
+    const binds = [query.tier, query.rangeStart, query.rangeEnd];
+    if (query.cursor) binds.push(query.cursor.filledAt, query.cursor.filledAt, query.cursor.listingId);
+    binds.push(query.limit + 1);
+    const result = await this.db.prepare(`SELECT listing_id, tier, ask_a9_raw, updated_at FROM quest_card_listings
+      WHERE status = 'FILLED' AND tier = ? AND updated_at >= ? AND updated_at <= ? ${cursorClause}
+      ORDER BY updated_at DESC, listing_id DESC LIMIT ?`).bind(...binds).all();
+    const items = (result?.results || []).map((row) => ({
+      listingId: row.listing_id, tier: row.tier, askA9Raw: String(row.ask_a9_raw), filledAt: Number(row.updated_at),
+    }));
+    return marketTradePage(query, items);
+  }
+
   async listMarketListings({ tier = null, limit = 50, offset = 0, cursor = null, roundId = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
     await this._releaseExpiredLocks(nowSec);
     const { safeLimit, safeOffset } = clampPagination({ limit, offset });
