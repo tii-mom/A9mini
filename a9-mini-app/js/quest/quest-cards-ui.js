@@ -427,6 +427,8 @@ function buildQuestCardSupplySheetHtml(resolved, roundCaps) {
     const capText = formatSupplyCount(pool?.maxSupply);
     const remText = formatSupplyCount(pool?.remainingCount);
     const unboundCount = pool?.unboundLegacyActiveCount;
+    const progressAvailable = Number.isSafeInteger(pool?.maxSupply) && pool.maxSupply > 0
+      && Number.isSafeInteger(pool?.mintedCount) && pool.mintedCount >= 0 && pool.mintedCount <= pool.maxSupply;
     return `
       <details class="qc-ledger-tier" data-qc-ledger-tier="${escapeHtml(tier)}">
         <summary class="qc-ledger-tier-summary">
@@ -434,6 +436,7 @@ function buildQuestCardSupplySheetHtml(resolved, roundCaps) {
           <span class="qc-ledger-tier-stat q-num"><small>${L('已发 / 上限', 'Minted / Cap')}</small><b>${escapeHtml(mintedText)} / ${escapeHtml(capText)}</b></span>
           <span class="qc-ledger-tier-stat q-num"><small>${L('剩余直发', 'Remaining')}</small><b>${escapeHtml(remText)}</b></span>
           <span class="qc-ledger-chevron" aria-hidden="true">${qIcon('chevR', 16)}</span>
+          ${progressAvailable ? `<progress class="qc-ledger-tier-progress" value="${pool.mintedCount}" max="${pool.maxSupply}" aria-label="${escapeHtml(L(`${tier} 直发进度`, `${tier} direct issuance progress`))}"></progress>` : ''}
         </summary>
         <div class="qc-ledger-tier-detail">
           <div class="q-kv"><span>${L('合成产出（不占直发上限）', 'Fusion outputs (outside direct cap)')}</span><b class="q-num">${escapeHtml(cardUnit(pool?.fusionMintedCount))}</b></div>
@@ -547,8 +550,8 @@ function buildQuestCardSupplySheetHtml(resolved, roundCaps) {
       </section>
 
       <section class="qc-supply-section" id="qc-ledger-anchors">
-        <details class="qc-ledger-anchors-details" open>
-        <summary>${L('链上存证', 'On-chain Anchors')}</summary>
+        <details class="qc-ledger-anchors-details">
+        <summary><span>${L('链上存证', 'On-chain Anchors')}</span><span class="qc-ledger-anchor-summary-status">${escapeHtml(label)}</span></summary>
         <div class="q-kv"><span>${L('首批上限存证状态', 'Batch 1 cap anchor')}</span><b class="q-num">${escapeHtml(genesisStatusText)}</b></div>
         <div class="q-kv"><span>${L('最近流通快照', 'Latest supply snapshot')}</span><b class="q-num">${escapeHtml(latestSnapshotSummary)}</b></div>
 
@@ -1645,7 +1648,6 @@ export function mountQuestCardMarketPanel(container, {
   let sortBy = 'price_asc';
   let marketData = null;
   let loadingMoreListings = false;
-  const supply = createSupplyTransparencyLoader();
   let mine = null;
   let orders = [];
   let orderRole = 'buyer';
@@ -1681,7 +1683,6 @@ export function mountQuestCardMarketPanel(container, {
     try {
       if (privateTab && !config.isDemo && !hasWalletSession()) return;
       if (tab === 'hall') {
-        void supply.load();
         const listings = await fetchQuestCardMarket({ tier: activeTier, roundId: roundId() });
         if (sequence === loadSequence) marketData = listings;
       } else {
@@ -1767,7 +1768,6 @@ export function mountQuestCardMarketPanel(container, {
       `;
     }
 
-    const capHtml = renderSupplyLedgerEntry('qc-supply-cap-bar', 'qc-supply-open');
 
     const shelfHeading = activeTier
       ? L(`${activeTier} 在售冲关卡`, `${activeTier} cards for sale`)
@@ -1836,7 +1836,6 @@ export function mountQuestCardMarketPanel(container, {
       ${marketData?.nextCursor && !loading && !loadError ? `<p class="q-small q-muted qc-listing-sort-scope">${L('排序范围为已加载挂单', 'Sorting applies to loaded listings')}</p>` : ''}
       ${shelfBodyHtml}
       ${marketData?.nextCursor && !loading && !loadError ? `<div class="qc-orders-more"><button type="button" id="qc-more-listings" class="q-btn q-btn-ghost" ${loadingMoreListings ? 'disabled' : ''}>${loadingMoreListings ? L('读取中…', 'Loading…') : L('加载更多挂单', 'Load more listings')}</button></div>` : ''}
-      ${capHtml}
     `;
   };
 
@@ -2347,12 +2346,6 @@ export function mountQuestCardMarketPanel(container, {
         void load();
       };
     });
-    const supplyButton = container.querySelector('#qc-supply-open');
-    if (supplyButton) supplyButton.onclick = () => openQuestCardSupplySheet(supply.state, {
-      onRetry: supply.load,
-      roundId: roundId(),
-      roundCaps: marketData?.supplyCaps,
-    });
     const otherTiersBtn = container.querySelector('#qc-view-other-tiers');
     if (otherTiersBtn) {
       otherTiersBtn.onclick = () => {
@@ -2761,7 +2754,6 @@ export function mountQuestCardFusionPanel(container, {
   let paymentReadFailed = false;
   let busyTier = null;
   let pendingPayments = [];
-  const supply = createSupplyTransparencyLoader();
   let selectedTarget = /^T[2-5]$/.test(initialTarget) ? initialTarget : null;
   let selectedBound = false;
   let userPickedTarget = Boolean(selectedTarget);
@@ -2771,7 +2763,6 @@ export function mountQuestCardFusionPanel(container, {
     loadError = null;
     paymentReadFailed = false;
     paint();
-    void supply.load();
     if (config.isDemo || hasWalletSession()) {
       try {
         mine = await fetchMyQuestCards();
@@ -3057,14 +3048,12 @@ export function mountQuestCardFusionPanel(container, {
             </details>
           </div>
 
-          ${renderSupplyLedgerEntry('qc-forge-supply', 'qc-fusion-supply-open')}
-
           <div class="qc-forge-fees">
             <div class="qc-forge-fee-row"><span>${L('合成费', 'Fusion fee')}</span><b class="q-num">${escapeHtml(r.feeA9Text)} A9</b></div>
             ${!config.isDemo && ready && !feeCheck.ok ? `
               <div class="qc-forge-fee-row" id="qc-fusion-fee-status">
                 <span>${L('A9 余额核验', 'A9 balance check')}</span>
-                <b class="q-down q-num">${feeCheck.kind === 'unknown'
+                <b class="q-warn q-num">${feeCheck.kind === 'unknown'
                   ? L('余额未知，请重新读取', 'Balance unknown — reload')
                   : L(`还差 ${formatRoundA9(feeCheck.shortfallRaw)}`, `Short ${formatRoundA9(feeCheck.shortfallRaw)}`)}</b>
               </div>
@@ -3098,12 +3087,6 @@ export function mountQuestCardFusionPanel(container, {
     bindCardImageFallbacks(container);
 
     restoreMarketControlFocus(container, activeControl, ['data-qc-target', 'data-qc-fusion-material']);
-
-    const supplyButton = container.querySelector('#qc-fusion-supply-open');
-    if (supplyButton) supplyButton.onclick = () => openQuestCardSupplySheet(supply.state, {
-      onRetry: supply.load,
-      roundId: store.state.round?.currentRound,
-    });
 
     container.querySelectorAll('[data-qc-target]').forEach((btn) => {
       btn.onclick = () => {

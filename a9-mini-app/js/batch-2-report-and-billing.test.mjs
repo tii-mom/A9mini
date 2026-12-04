@@ -442,21 +442,18 @@ test('Share link roundtrip, cancel, legacy copy, unavailable fallback, zero priv
   assert.equal(openRoundReportShareSheet(null).available, false);
   assert.match(byId.get('modal-root').innerHTML, /id="q-report-share-unavailable"/);
 
-  // 战队页免持币本轮战报入口（已知轮 / 未知轮待确认）
+  // 战报统一由冲关页提供，战队页保留邀请入口。
   store.update((s) => { s.user.connected = false; s.user.address = ''; s.round.currentRound = 3; });
   const teamRoot1 = { isConnected: true, innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
   renderTeamView(teamRoot1, () => {});
-  assert.match(teamRoot1.innerHTML, /id="q-team-round-report-card"/);
-  assert.match(teamRoot1.innerHTML, /第 3 关/);
-  assert.match(teamRoot1.innerHTML, /本轮公开战报/);
-  assert.match(teamRoot1.innerHTML, /id="q-team-open-round-report"/);
+  assert.doesNotMatch(teamRoot1.innerHTML, /id="q-team-round-report-card"/);
+  assert.match(teamRoot1.innerHTML, /id="q-team-invite-panel"/);
   teamRoot1.isConnected = false;
 
   store.update((s) => { s.round.currentRound = null; });
   const teamRoot2 = { isConnected: true, innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
   renderTeamView(teamRoot2, () => {});
-  assert.match(teamRoot2.innerHTML, /id="q-team-round-report-card"/);
-  assert.match(teamRoot2.innerHTML, /待确认/);
+  assert.doesNotMatch(teamRoot2.innerHTML, /id="q-team-round-report-card"/);
   teamRoot2.isConnected = false;
 });
 

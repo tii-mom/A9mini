@@ -288,7 +288,7 @@ export function renderSettingsPage(root) {
         </section>
       </div>
       <div class="settings-version-strip">
-        <span>A9 Protocol · ${PROTOCOL_SPECS.version}</span>
+        <span>A9 Protocol</span>
         <span>${escapeHtml(envLabel)}</span>
       </div>
     </div>

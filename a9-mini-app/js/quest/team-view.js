@@ -351,10 +351,13 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
               <button class="q-btn q-btn-red q-btn-block" id="q-copy-code" type="button">${qIcon('copy', 15)} ${L('复制邀请码', 'Copy invite code')}</button>
             ` : `
             <button class="q-btn q-btn-red q-btn-block" id="q-share-invite" type="button">${qIcon('share', 16)} ${L('分享邀请', 'Share invite')}</button>
-            <div class="q-btn-row q-team-invite-actions q-invite-controls">
+            <details class="q-team-invite-more">
+              <summary>${L('更多邀请方式', 'More invite options')}</summary>
+              <div class="q-btn-row q-team-invite-actions q-invite-controls">
               <button class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-copy-invite" type="button">${qIcon('copy', 15)} ${L('复制链接', 'Copy link')}</button>
               ${activeTeamId ? `<button class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-generate-squad-poster" type="button">${qIcon('team', 15)} ${L('生成招募海报', 'Create squad poster')}</button>` : ''}
-            </div>
+              </div>
+            </details>
             `}
             ${access === 'ready' && !activeTeamId ? `<p class="q-team-invite-note">${L('加入战队后可生成招募海报。', 'Join a squad to create its recruitment poster.')}</p>` : ''}
             <p class="q-team-invite-note">${L('好友购箱可获得冲关卡奖励。', 'Friends’ chest purchases may earn Quest Cards.')}</p>
@@ -362,24 +365,6 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <p class="q-invite-status" role="status">${inviteLabels[access][0]}</p>
             ${access !== 'loading' ? `<button class="q-btn q-btn-red q-btn-block" id="${access === 'retry' ? 'q-invite-retry' : 'q-invite-wallet'}" type="button">${inviteLabels[access][1]}</button>` : ''}
           `}
-        </section>
-
-        <section class="q-card q-report-slim" id="q-team-round-report-card" data-current-round="${escapeHtml(String(finiteOrNull(store.state.round?.currentRound) ?? ''))}">
-          <div class="q-row q-grow" style="min-width:0;">
-            <span class="q-badge red">${qIcon('flag', 15)}</span>
-            <div style="min-width:0;">
-              <b style="display:block;font-size:13px;">${L('本轮公开战报', 'Current Stage Report')}</b>
-              ${(() => {
-                const curId = finiteOrNull(store.state.round?.currentRound);
-                const qCount = finiteOrNull(store.state.round?.qualifiedCandles);
-                if (curId === null) return `<span class="q-small q-muted" id="q-team-round-status">${L('待确认', 'Pending')}</span>`;
-                return `<span class="q-small q-muted q-num" id="q-team-round-status">${L(`第 ${curId} 关`, `Stage ${curId}`)}${qCount !== null ? ` · ${qCount}/12` : ''}</span>`;
-              })()}
-            </div>
-          </div>
-          <a class="q-btn q-btn-ghost q-btn-sm" id="q-team-open-round-report" href="${finiteOrNull(store.state.round?.currentRound) !== null ? `#/round?dl=round&round=${encodeURIComponent(String(store.state.round.currentRound))}` : '#/round'}">
-            ${L('查看战报 ›', 'Report ›')}
-          </a>
         </section>
 
         <section class="q-card" id="team-commission-summary">
@@ -395,10 +380,8 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <div class="q-stat">
               <small>${L('冲关卡返佣记录', 'Quest Card referral records')}</small>
               <b class="q-num">${refCount === null ? '—' : fmtIntOrDash(refCount)}</b>
-              <a class="q-small" href="#/rewards">${L('查看记录', 'View records')}</a>
             </div>
           </div>
-          <p class="q-small q-muted">${L('奖励发放后可在金库查看。', 'Find delivered rewards in Vault.')}</p>
           <a class="q-small" href="#/round?stage=warmup">${L('前往下关预热', 'Go to next warm-up')} ›</a>
         </section>
 
@@ -512,7 +495,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
           })()}
         </section>
 
-        <details class="q-card q-history" id="q-airdrop-draws-card" ${root.querySelector('#q-airdrop-draws-card')?.open ? 'open' : ''}>
+        ${state.airdrops.length ? `<details class="q-card q-history" id="q-airdrop-draws-card" ${root.querySelector('#q-airdrop-draws-card')?.open ? 'open' : ''}>
           <summary class="q-history-summary">
             <span class="q-history-title">${qIcon('dice', 18)} ${L('每关等权空投', 'Stage airdrops')}</span>
             <span class="q-chip q-chip-blue q-num">${L('冲关卡', 'Quest Cards')}</span>
@@ -535,7 +518,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
               }).join('')}
             </div>
           `}
-        </details>
+        </details>` : ''}
 
       </div>
     `;

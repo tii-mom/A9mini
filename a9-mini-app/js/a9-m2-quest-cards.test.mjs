@@ -195,7 +195,7 @@ test('M3 · 冲关卡交易三子标签、藏品详情弹层与零禁用术语',
   for (const token of [
     'data-qc-trade-tab="hall"', 'data-qc-trade-tab="list"', 'data-qc-trade-tab="orders"',
     '买卡', '卖卡', '订单',
-    '链上发行，数量有限', '查看账本', 'qc-floor-strip', 'qc-cover',
+    'qc-floor-strip', 'qc-cover',
   ]) {
     assert.ok(root.innerHTML.includes(token), `market panel must render ${token}`);
   }
@@ -219,6 +219,34 @@ test('M3 · 冲关卡交易三子标签、藏品详情弹层与零禁用术语',
     const src = readFileSync(file, 'utf8');
     assert.doesNotMatch(src, bannedZh, `${file} contains banned Chinese term`);
     assert.doesNotMatch(src, bannedEn, `${file} contains banned English term`);
+  }
+});
+
+test('M3b · 发行公示与账本入口由宝箱页挂载（发行批次 / 存证状态 / 账本入口）', async () => {
+  setupDemoDom();
+  const { renderSupplyLedgerEntry } = await import('./quest/quest-cards-ui.js');
+  const entry = renderSupplyLedgerEntry('qc-chest-supply', 'qc-chest-supply-open');
+  for (const token of [
+    '链上发行，数量有限', '查看账本',
+    'id="qc-chest-supply"', 'id="qc-chest-supply-open"',
+    'aria-label="冲关卡发行"',
+  ]) {
+    assert.ok(entry.includes(token), `supply ledger entry must render ${token}`);
+  }
+
+  const uiSrc = readFileSync(new URL('./quest/quest-cards-ui.js', import.meta.url), 'utf8');
+  const chestSrc = readFileSync(new URL('./quest/chest-view.js', import.meta.url), 'utf8');
+  assert.ok(
+    chestSrc.includes("renderSupplyLedgerEntry('qc-chest-supply', 'qc-chest-supply-open')"),
+    'chest view must mount the supply ledger entry'
+  );
+  assert.ok(
+    !uiSrc.includes("renderSupplyLedgerEntry('qc-supply-cap-bar'"),
+    'market trade panel must not duplicate the supply ledger entry'
+  );
+  // 账本弹层：保留发行批次、存证状态与流通快照的关键覆盖
+  for (const token of ['已发 / 上限', '剩余直发', '链上存证', '首批上限存证状态', '最近流通快照']) {
+    assert.ok(uiSrc.includes(token), `supply ledger sheet must keep ${token}`);
   }
 });
 

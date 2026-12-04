@@ -202,24 +202,28 @@ try {
               const panel = await page.locator(route.includes('cards') ? '#qc-market-panel' : route.includes('fuse') ? '#qc-fusion-panel' : '#q-chest-mall-body').boundingBox();
               assert.ok(panel.width >= main.width - 4, 'market panel must use its content region');
             }
-            if (route === 'market') {
+            if (route.startsWith('market')) {
               await assertSupplyStrip(page, '#qc-chest-supply', width);
+            }
+            if (route === 'market') {
               const supply = await page.locator('#qc-chest-supply').boundingBox();
               const art = await page.locator('#q-mall-head-card .q-art').boundingBox();
               assert.ok(supply.x + supply.width <= art.x + 1 || art.x + art.width <= supply.x + 1
                 || supply.y + supply.height <= art.y + 1 || art.y + art.height <= supply.y + 1,
                 `chest supply strip overlaps chest art: ${JSON.stringify({ supply, art })}`);
             }
-            if (route === 'market?tab=cards') await assertSupplyStrip(page, '#qc-supply-cap-bar', width);
-            if (route === 'market?tab=fuse') await assertSupplyStrip(page, '#qc-forge-supply', width);
             if (route === 'market?tab=cards' && [320, 1440].includes(width) && language === 'zh-CN' && theme === 'light') {
-              await page.locator('#qc-supply-open').click();
+              await page.locator('#qc-chest-supply-open').click();
               await page.locator('.modal-sheet').waitFor({ state: 'visible' });
               await assertDialogLayout(page, width, height);
-              await page.locator('#qc-ledger-overview').getByText('360,880 张', { exact: true }).waitFor();
+              await page.locator('#qc-ledger-overview').getByText('500,000 张', { exact: true }).waitFor();
+              const anchors = page.locator('.qc-ledger-anchors-details');
+              assert.equal(await anchors.evaluate(element => element.open), false);
+              await page.locator('#qc-ledger-jump-anchors').click();
+              assert.equal(await anchors.evaluate(element => element.open), true);
               const modalText = await page.locator('.modal-sheet').innerText();
               assert.ok((modalText.includes('liveSnapshotDigest') || modalText.includes('SHA-256')) && modalText.includes('Merkle Root'));
-              assert.ok(modalText.includes('360,880') && modalText.includes('1,000,000'));
+              assert.ok(modalText.includes('500,000') && modalText.includes('1,000,000'));
               assert.ok(!modalText.includes('340,000,000 A9'));
               await page.getByText('销毁与本轮限量', { exact: true }).click();
               assert.match(await page.locator('[data-qc-round-cap="T4"]').innerText(), /^\d+ \/ \d+$/);
@@ -309,9 +313,7 @@ try {
               assert.ok(await claim.evaluate(e => e.scrollWidth <= e.clientWidth + 1), 'clipped claim label');
               if (width >= 960) {
                 await assertVaultInventory(page);
-                const viewBox = await page.locator('#quest-vault-view').boundingBox();
-                const curveBox = await page.locator('#q-instant-curve-card').boundingBox();
-                assert.ok(curveBox.width >= viewBox.width - 6, `vault bottom instant-curve card half-column void: card=${curveBox.width} view=${viewBox.width}`);
+                assert.equal(await page.locator('#q-instant-curve-card').isVisible(), false, 'cashout estimate is opened from its ticket');
               }
               const contrasts = await page.locator('.qc-sum-pill').evaluateAll(elements => elements.map(e => {
                 const parse = css => {
@@ -342,11 +344,10 @@ try {
             if (route === 'team') {
               assert.equal(await page.locator('#q-promo-cap-card').count(), 0);
               if (width >= 960) {
-                const [left, right, draws, view] = await Promise.all(
-                  ['#q-free-ladder-card', '#team-commission-summary', '#q-airdrop-draws-card', '#quest-team-view'].map(selector => page.locator(selector).boundingBox())
+                const [left, right] = await Promise.all(
+                  ['#q-free-ladder-card', '#team-commission-summary'].map(selector => page.locator(selector).boundingBox())
                 );
                 assert.ok(Math.abs(left.y - right.y) <= 2 && Math.abs(left.width - right.width) <= 2, 'squad columns should align and have equal width');
-                assert.ok(draws.width >= view.width - 6, 'bottom card should fill both columns');
               }
               if (language === 'en-US') {
                 const teamTitle = (await page.locator('#quest-team-view .q-team-hero .q-hero-count').innerText()).trim();
@@ -356,7 +357,7 @@ try {
             }
             if (route === 'team/invite') {
               await page.locator('.q-invite-details').waitFor({ state: 'visible' });
-              assert.equal(await page.locator('#q-team-round-report-card').isVisible(), false);
+              assert.equal(await page.locator('#q-team-round-report-card').count(), 0);
             }
           });
           await page.screenshot({ path: path.join(out, `${route.replaceAll(/[^a-z0-9]/gi, '-')}-${width}-${language}-${theme}.png`), fullPage: true });
@@ -489,9 +490,36 @@ try {
       await page.setViewportSize({ width: 960, height: 900 });
       await page.locator('#q-stage-action-card #qc-stage-goto-records').click();
       await page.waitForURL('**/#/records');
+      await page.locator('a[href="#/round?history=1"]').click();
+      await page.waitForURL('**/#/round?history=1');
+      await page.locator('#q-stage-history-card[open]').waitFor();
+      await page.goBack();
+      await page.waitForURL('**/#/records');
       await page.goBack();
       await page.locator('#q-stage-action-card').waitFor();
       assert.equal(await page.locator('#q-stage-action-card #qc-stage-goto-records').isVisible(), true);
+    });
+    await context.close();
+  }
+  {
+    const context = await contextFor({ demo: true, width: 390, height: 844 });
+    const page = await context.newPage();
+    await ready(page, '#/rewards');
+    await check('vault recent activity opens full records with filters', async () => {
+      await page.locator('#q-vault-activity a[href="#/records?type=activity"]').click();
+      await page.waitForURL('**/#/records?type=activity');
+      await page.locator('#records-activity-root [data-activity-filter="cards"]').click();
+      assert.equal(await page.locator('#records-activity-root [data-activity-filter="cards"]').getAttribute('aria-pressed'), 'true');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      await page.locator('a[href="#/rewards?panel=legacy"]').click();
+      await page.waitForURL('**/#/rewards?panel=legacy');
+      await page.locator('#q-promo-vault-card').waitFor({ state: 'visible' });
+      assert.equal(await page.locator('#q-promo-vault-card').evaluate(element => element.open), true);
+      await ready(page, '#/rewards');
+      assert.equal(await page.locator('#q-promo-vault-card').isVisible(), false);
+      await page.locator('.q-vault-cashout-compare summary').first().click();
+      await page.locator('[data-q-open-curve]').first().click();
+      assert.equal(await page.locator('#q-instant-curve-card').isVisible(), true);
     });
     await context.close();
   }

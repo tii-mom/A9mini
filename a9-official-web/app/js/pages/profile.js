@@ -21,6 +21,7 @@ import { deriveRoundUiState, deriveTicketRoundStatusLabel } from '../round-state
 import { renderMyRewardsPage } from './rewards.js';
 import { buildTonviewerUrl } from '../tx-ux.js';
 import { getOrderSettlementMeta, validatePresaleOrdersPayload } from '../quest/chest-view.js';
+import { createVaultActivity } from '../quest/vault-activity.js';
 
 function renderMiniBarcode() {
   const bars = [2, 1, 3, 1, 2, 2, 1, 3, 1, 2];
@@ -99,9 +100,6 @@ function renderProfileSwitchView({
   const lockedDisplay = hasWallet ? amountDisplay(roundLockedRaw) : '—';
   const pendingDisplay = amountDisplay(predPendingRaw);
 
-  const curLangObj = LANGUAGES.find((l) => l.code === store.state.settings.language) || LANGUAGES[0];
-  const curThemeLabel = getActiveThemeMode() === 'dark' ? L('暗夜', 'Dark') : L('亮色', 'Light');
-  const langShortLabel = curLangObj.code === 'zh-CN' ? '中文' : 'EN';
   const recordsBadge = (certsCount !== null && certsCount !== undefined && Number.isFinite(Number(certsCount)))
     ? L(`${formatNum(certsCount)} 张凭证`, `${formatNum(certsCount)} passes`)
     : '';
@@ -126,20 +124,15 @@ function renderProfileSwitchView({
               <span class="text-sec">${L('轮次可领取', 'Round Claimable')}</span>
               <b class="mono ${roundClaimableDisplayRaw > 0n ? 'text-green' : 'text-sec'}" id="profile-round-claimable">${claimableDisplay}</b>
             </div>
-            ${predPendingRaw > 0n ? `<div class="check-row">
-              <span class="text-sec">${L('历史待激活 A9（只读）', 'Historical Pending A9 (Read-Only)')}</span>
-              <span class="mono text-sec">${pendingDisplay}</span>
-            </div>` : ''}
             <div class="check-row">
               <span class="text-sec">${L('解锁中（14 天）', 'Unlocking (14D)')}</span>
               <span class="mono">${lockedDisplay}</span>
             </div>
-            ${hasLegacyPromo ? `
-              <div class="check-row" id="profile-legacy-promo-row">
-                <span class="text-sec">${L('历史推广余额（只读）', 'Historical Promo (Read-Only)')}</span>
-                <span class="mono text-muted">${formatRoundA9(promoClaimableRaw)}</span>
-              </div>
-            ` : ''}
+            ${predPendingRaw > 0n || hasLegacyPromo ? `<details class="profile-history-assets">
+              <summary>${L('历史资产（只读）', 'Historical assets (read-only)')}</summary>
+              ${predPendingRaw > 0n ? `<div class="check-row"><span class="text-sec">${L('历史待激活 A9', 'Historical pending A9')}</span><span class="mono text-sec">${pendingDisplay}</span></div>` : ''}
+              ${hasLegacyPromo ? `<div class="check-row" id="profile-legacy-promo-row"><span class="text-sec">${L('历史推广余额', 'Historical promo balance')}</span><span class="mono text-muted">${formatRoundA9(promoClaimableRaw)}</span></div>` : ''}
+            </details>` : ''}
           </div>
           ${claimError || predError ? `
             <div class="row-between num-xs text-red" role="alert">
@@ -179,16 +172,6 @@ function renderProfileSwitchView({
           </div>
           <div class="sw-menu-right"><span class="sw-menu-arrow" aria-hidden="true">›</span></div>
         </a>
-        <button type="button" class="sw-menu-row" id="profile-lang-theme-row">
-          <span class="sw-row-icon is-blue" aria-hidden="true">${icon('globe', 16)}</span>
-          <div class="sw-menu-left">
-            <span class="sw-menu-title">${L('语言与主题', 'Language & Theme')}</span>
-          </div>
-          <div class="sw-menu-right">
-            <span class="sw-menu-amount" style="white-space:nowrap;">${escapeHtml(`${langShortLabel} · ${curThemeLabel}`)}</span>
-            <span class="sw-menu-arrow" aria-hidden="true">›</span>
-          </div>
-        </button>
       </div>
     </div>
   `;
@@ -997,14 +980,16 @@ let recordsRenderSeq = 0;
 
 export function renderRecordsPage(root, navigate, _param = null, query = {}) {
   const rawType = String(query?.type || 'round').toLowerCase();
-  const activeType = (rawType === 'ledger' || rawType === 'market') ? rawType : 'round';
+  const activeType = (rawType === 'ledger' || rawType === 'market' || rawType === 'other' || rawType === 'activity') ? (rawType === 'activity' ? 'other' : rawType) : 'round';
 
   const renderTabsHeader = () => `
     <div class="seg-tabs" id="records-type-tabs" role="group" aria-label="${L('记录类型', 'Record type')}" style="margin-bottom:10px;">
       <button class="seg-tab ${activeType === 'round' ? 'active' : ''}" data-rec-type="round" aria-pressed="${activeType === 'round'}" type="button">${L('冲关记录', 'Quest')}</button>
       <button class="seg-tab ${activeType === 'ledger' ? 'active' : ''}" data-rec-type="ledger" aria-pressed="${activeType === 'ledger'}" type="button">${L('收支账本', 'Ledger')}</button>
       <button class="seg-tab ${activeType === 'market' ? 'active' : ''}" data-rec-type="market" aria-pressed="${activeType === 'market'}" type="button">${L('宝箱小票', 'Receipts')}</button>
+      <button class="seg-tab ${activeType === 'other' ? 'active' : ''}" data-rec-type="other" aria-pressed="${activeType === 'other'}" type="button">${L('其他记录', 'Other')}</button>
     </div>
+    ${activeType === 'round' ? `<a class="sw-menu-row" href="#/round?history=1">${L('公开关卡记录', 'Public stage history')} ›</a>` : ''}
   `;
 
   const bindTabs = (container) => {
@@ -1019,6 +1004,18 @@ export function renderRecordsPage(root, navigate, _param = null, query = {}) {
       };
     });
   };
+
+  if (activeType === 'other') {
+    root.innerHTML = `<div class="col-gap anim-page-enter">${renderTabsHeader()}<div id="records-activity-root"><section class="q-card q-activity" id="q-vault-activity"></section></div><a class="sw-menu-row" href="#/rewards?panel=legacy">${L('历史推广账目', 'Historical referral records')} ›</a></div>`;
+    bindTabs(root);
+    const activityRoot = root.querySelector('#records-activity-root');
+    if (activityRoot) {
+      const activity = createVaultActivity(activityRoot);
+      activity.paint();
+      void activity.load({ reset: true, refreshChain: true });
+    }
+    return;
+  }
 
   if (activeType === 'ledger') {
     root.innerHTML = `<div class="col-gap anim-page-enter">${renderTabsHeader()}<div id="records-sub-host"></div></div>`;

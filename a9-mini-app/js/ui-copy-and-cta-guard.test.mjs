@@ -306,16 +306,16 @@ test('5e 结构与去噪守卫：战队/我的极简块数、清除行情条/废
     assert.equal(hasCardNestedMenuGroup(html), false, '#/team/invite must not nest .sw-menu-group inside .card');
   }
 
-  // 3. 我的主页：仅 2 块（资产主卡含唯一主按钮 + 一张 4 项列表卡：记录 / 规则与透明 / 设置 / 语言与主题）
+  // 3. 我的主页：资产主卡和记录 / 规则 / 设置入口。
   for (const [label, html] of [['live profile', liveZh.pages.profile], ['demo profile', demoZh.pages.profile]]) {
     assert.ok(html.includes('id="profile-asset-card"'), `${label} must render asset card`);
     assert.ok(html.includes('id="profile-main-menu"'), `${label} must render single 4-row menu card`);
     assert.ok(html.includes('href="#/records"'), `${label} menu must link to #/records`);
     assert.ok(html.includes('href="#/rules"'), `${label} menu must link to #/rules`);
     assert.ok(html.includes('href="#/settings"'), `${label} menu must link to #/settings`);
-    assert.ok(html.includes('id="profile-lang-theme-row"'), `${label} menu must include Language & Theme row`);
+    assert.ok(!html.includes('id="profile-lang-theme-row"'), `${label} language and theme belong in settings`);
     assert.equal(hasCardNestedMenuGroup(html), false, `${label} must not nest .sw-menu-group inside .card`);
-    assert.equal((html.match(/class="sw-menu-row"/g) || []).length, 4, `${label} menu card must have exactly 4 rows`);
+    assert.equal((html.match(/class="sw-menu-row"/g) || []).length, 3, `${label} menu card must have exactly 3 rows`);
     assert.equal(countPrimaryButtons(html), 1, `${label} must have exactly 1 btn-primary`);
   }
 
