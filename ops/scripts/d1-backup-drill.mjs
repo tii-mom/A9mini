@@ -2,7 +2,7 @@
 /**
  * A9 D1 灾备与完整性恢复演练脚本（纯本地 SQLite 演练，绝不操作 --remote 生产库）。
  * 用法：
- *   node ops/scripts/d1-backup-drill.mjs              # 从 0001..0032 重建临时库，并演练非空账本恢复对账
+ *   node ops/scripts/d1-backup-drill.mjs              # 从现役 0001..0043 重建临时库，并演练非空账本恢复对账
  *   node ops/scripts/d1-backup-drill.mjs --db path    # 仅以只读方式对导出 SQLite 备份副本运行 PRAGMA integrity_check
  */
 
@@ -35,6 +35,7 @@ const CORE_TABLES = [
   'cron_stage_runs',
   'hot_wallet_inventory_cursors',
   'wallet_payment_intents',
+  'rate_limit_counters',
 ];
 
 function collectLedgerCounts(db) {
@@ -70,8 +71,8 @@ export function runBackupDrill({ dbPath = null } = {}) {
     const migrationFiles = readdirSync(migrationsDir)
       .filter((name) => /^\d{4}_.+\.sql$/.test(name))
       .sort();
-    assert.ok(migrationFiles.length >= 42, `Expected >=42 migrations, got ${migrationFiles.length}`);
-    assert.equal(migrationFiles[migrationFiles.length - 1], '0042_inventory_cursor_payment_intents.sql');
+    assert.ok(migrationFiles.length >= 43, `Expected >=43 migrations, got ${migrationFiles.length}`);
+    assert.equal(migrationFiles[migrationFiles.length - 1], '0043_shared_rate_limit_counters.sql');
 
     const migDb = new DatabaseSync(join(dir, 'migrated.sqlite'));
     const freshDb = new DatabaseSync(join(dir, 'fresh.sqlite'));

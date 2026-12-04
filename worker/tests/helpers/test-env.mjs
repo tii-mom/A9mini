@@ -105,6 +105,7 @@ export const MIGRATIONS = [
   '../../migrations/0040_admin_session_audit.sql',
   '../../migrations/0041_lease_fencing_cron.sql',
   '../../migrations/0042_inventory_cursor_payment_intents.sql',
+  '../../migrations/0043_shared_rate_limit_counters.sql',
 ];
 export const WAVE1A_MIGRATIONS = MIGRATIONS.slice(0, 15);
 export const PRE_0017_MIGRATIONS = MIGRATIONS.slice(0, 16);

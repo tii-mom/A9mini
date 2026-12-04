@@ -34,7 +34,7 @@
 ## 数据契约与后端存储
 - `js/data.js` 是唯一前端读取层，复用统一 `ENDPOINTS` 与 `ApiResponse<T>` 信封（`{ok, data, ts}` / `{ok:false,error}`），并以 `PROTOCOL_SPECS` 作为前端参数单源真值。
 - 服务端状态与时间驱动轮次阶段、倒计时、目标价、判定均价与达标时段；缺值用 `null` 并在 UI 显示明确状态（严防 `Number(null) === 0`），**绝不把 0 当成真实价格，也不把演示数字当真实余额**。
-- Worker D1 完整迁移清单为 **`worker/migrations/0001..0032`**。波次 1A 基础库为 `0001..0015`，`0016..0018` 为终局快照、精算预留及出账保护，`0019..0024` 为冲关卡与市场、链上签名及付款核验，`0025_promo_to_quest_cards_v2.sql` 为推广发卡配额、任务、配方快照、告警与旧单回填，`0026_wallet_sessions.sql` 为钱包证明挑战、HttpOnly 钱包会话、6 位邀请码及旧身份映射审计，`0027_admin_audit_logs.sql` 为管理审计留痕，`0028_payout_and_chest_job_leases.sql` 为出账/发卡分布式租约、Webhook 去重与写操作幂等键，`0029_query_indexes_and_cleanup.sql` 为查询组合索引与冗余索引清理，`0030_market_orders_created_at_indexes.sql` 为用户市场订单按 `created_at DESC` 排序的组合索引，`0031_quest_card_batch_supply_and_anchors.sql` 为首批创世冲关卡六池硬上限、原子发卡计数与链上存证登记表。0032 按绑定卡来源校正首批六池计数。各环境按其已应用记录补齐；仓库存在迁移文件不代表远端已应用。依赖对应表的 Worker 或 Daemon 在迁移验收后启用。缺失必需表时资金路径明确拒绝。新变更追加新编号，`worker/schema.sql` 同步维护并通过空库一致性与备份恢复演练（`node ops/scripts/d1-backup-drill.mjs`）测试。
+- Worker D1 现役完整迁移清单为 **`worker/migrations/0001..0043`**（远端已应用版本待核验，按各环境 `d1_migrations` 记录补齐）。波次 1A 基础库为 `0001..0015`，`0016..0018` 为终局快照、精算预留及出账保护，`0019..0024` 为冲关卡与市场、链上签名及付款核验，`0025_promo_to_quest_cards_v2.sql` 为推广发卡配额、任务、配方快照、告警与旧单回填，`0026_wallet_sessions.sql` 为钱包证明挑战、HttpOnly 钱包会话、6 位邀请码及旧身份映射审计，`0027_admin_audit_logs.sql` 为管理审计留痕，`0028_payout_and_chest_job_leases.sql` 为出账/发卡分布式租约、Webhook 去重与写操作幂等键，`0029_query_indexes_and_cleanup.sql` 为查询组合索引与冗余索引清理，`0030_market_orders_created_at_indexes.sql` 为用户市场订单按 `created_at DESC` 排序的组合索引，`0031_quest_card_batch_supply_and_anchors.sql` 为首批创世冲关卡六池硬上限、原子发卡计数与链上存证登记表。0032 按绑定卡来源校正首批六池计数。各环境按其已应用记录补齐；仓库存在迁移文件不代表远端已应用。依赖对应表的 Worker 或 Daemon 在迁移验收后启用。缺失必需表时资金路径明确拒绝。新变更追加新编号，`worker/schema.sql` 同步维护并通过空库一致性与备份恢复演练（`node ops/scripts/d1-backup-drill.mjs`）测试。
 
 ## v17.3 涨价解锁（Price-Unlock）+ 宝箱直发唯一主网架构
 - **4 合约极简架构**（`A9mini/v17/` 为全项目唯一维护与生产合约套件，`17.3.0` 版本，`ci/artifacts.sha256` 4/4 已锁定；严格 O(1) 零待决字典、32 位无限轮次）：标准零魔改 TEP-74 `JettonMaster` + `JettonWallet`（`10,000,000,000 A9` 一次铸完验明即永久弃权）、极简 `RoundController`（4 态状态机，单笔 `SettleRound`，含出账 bounce 恢复队列与无许可重试、锁仓期急停与两步角色交接时锁，附带 >= 0.06 GRAM 的无效入金即时原路退回）、极简 `StakeTicket`（单用户单轮，头矿/普通分账记账）。
@@ -74,11 +74,12 @@
   - `node --check worker/src/server.mjs && node ops/scripts/d1-backup-drill.mjs`
 - 区分「原有失败」与「迁移引入失败」，不得把演示环境结果写成链上实测。
 
-## 安全加固基线（0039–0042，本地已实现，远端未迁移）
-- 新增迁移 `0039_iframe_bearer_sessions.sql`（短时 Bearer 会话用途列）、`0040_admin_session_audit.sql`（管理会话/失败锁定/审计操作人）、`0041_lease_fencing_cron.sql`（租约 epoch + Cron 阶段租约）、`0042_inventory_cursor_payment_intents.sql`（库存 keyset 游标 + 服务端支付意图）。0001–0038 保持原样，远端 D1 迁移需单独书面授权。
+## 安全加固基线（0039–0043，本地已实现，远端未迁移）
+- 新增迁移 `0039_iframe_bearer_sessions.sql`（短时 Bearer 会话用途列）、`0040_admin_session_audit.sql`（管理会话/失败锁定/审计操作人）、`0041_lease_fencing_cron.sql`（租约 epoch + Cron 阶段租约）、`0042_inventory_cursor_payment_intents.sql`（库存 keyset 游标 + 服务端支付意图）、`0043_shared_rate_limit_counters.sql`（D1 共享限流计数器）。0001–0038 保持原样，远端 D1 迁移需单独书面授权；远端已应用版本待核验。
 - Telegram iframe：无 Cookie 时走短时 Bearer（15 分钟，仅内存持有，D1 只存哈希）；Bearer 仅普通钱包 API，禁止 `/api/admin/*`；顶层浏览器 Cookie 流程保持兼容。
-- 热钱包：租约 epoch 单调递增；renew/release/payout 状态写入必须匹配 key+owner+epoch；广播前先落 BROADCASTING 与确定性 query_id；广播超时只查链不重发；库存回执按持久化 keyset 游标每轮 8 笔补扫，链上回执查询失败即 fail-closed。
-- 管理端：`A9_ADMIN_TOKEN` 仅为紧急后门；正常写操作用短时管理员会话（operatorId/scope/iat/exp/jti），`body.operator` 永不参与授权；审计与业务写原子提交，审计失败回滚业务。
-- Cron：全局租约 + 各阶段独立租约；阶段超时/失败不阻塞告警哨兵；阶段运行记录含耗时、状态与积压。
+- 热钱包：租约 epoch 单调递增且软释放保留水位（不回退）；renew/release/payout 状态写入必须匹配 key+owner+epoch **且 lease_until > now**（到期无人接管也不得写入）；广播前复验租约仍有效，先落 BROADCASTING 与确定性 query_id；广播超时只查链不重发；库存回执按持久化 keyset 游标每轮 8 笔补扫，未覆盖扣账用精确 SQL SUM 全量计入准备金，链上回执查询失败或必需表缺失即 fail-closed。
+- 管理端：`A9_ADMIN_TOKEN` 仅为紧急后门，不可签发会话；短时管理员会话（operatorId/scope/iat/exp/jti）的 operatorId/scope 只来自「已验证 Telegram initData + `A9_ADMIN_OPERATORS` allowlist」，`body.operator/operatorId/scope` 永不参与授权；审计与业务写原子提交，异常退款/关单等所有关键管理写审计失败均回滚业务。
+- Cron：全局租约 + 各阶段独立租约；阶段超时后旧任务结束前禁止接管（租约延长到旧任务真正 settle 才释放）；超时/失败不阻塞告警哨兵；阶段运行记录用真实墙钟耗时（含毫秒）、状态与积压。
+- 共享限流：生产/候选 `A9_SHARED_RATE_LIMIT_D1=1` 用 D1（迁移 0043）跨实例共享额度，`A9_REQUIRE_SHARED_RATE_LIMIT=1` 时关键入口后端不可用即 fail-closed（429）；生产只信 `cf-connecting-ip`，XFF 仅本地测试模式。
 - 限流：生产只信 `cf-connecting-ip`，`x-forwarded-for` 仅在 `A9_ALLOW_X_FORWARDED_FOR=1` 的非生产模式生效；POST/PATCH/DELETE 请求体上限 1 MiB；本地内存桶为测试 fallback，生产可通过 `A9_RATE_LIMIT_ADAPTER` 接入共享限流。
 - 只读审计：`node ops/scripts/migration-audit.mjs --db <backup.sqlite>` 或 `--remote`，只查询绝不迁移；`d1-backup-drill.mjs` 同时校验迁移最新记录、必需表、必需列与 Schema 全量一致性。

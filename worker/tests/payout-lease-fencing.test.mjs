@@ -67,11 +67,11 @@ test('claimPayout 带租约 fencing，无法覆盖新 daemon 已领取的 BROADC
   await seedPayout(db, { status: 'PENDING', attempts: 0, queryId: '1' });
   assert.equal(await repo.acquireRunnerLease(KEY, 'daemon-old', 120, 1000), true);
   const claimed = await repo.claimPayout('a9:ord1', ['PENDING'], { status: 'BROADCASTING', attempts: 1, queryId: '999', updatedAt: 1001 },
-    { expectAttempts: 0, lease: { key: KEY, owner: 'daemon-old', epoch: 1 } });
+    { expectAttempts: 0, lease: { key: KEY, owner: 'daemon-old', epoch: 1 }, nowSec: 1001 });
   assert.equal(claimed, true);
   assert.equal((await repo.getPayout('a9:ord1')).queryId, '999');
   assert.equal(await repo.claimPayout('a9:ord1', ['PENDING'], { status: 'BROADCASTING', attempts: 1, queryId: '999', updatedAt: 1002 },
-    { expectAttempts: 0, lease: { key: KEY, owner: 'daemon-old', epoch: 1 } }), false);
+    { expectAttempts: 0, lease: { key: KEY, owner: 'daemon-old', epoch: 1 }, nowSec: 1002 }), false);
 });
 
 test('缺失 runner_leases 列时资金路径 fail-closed（不静默放行）', async () => {
@@ -83,6 +83,84 @@ test('缺失 runner_leases 列时资金路径 fail-closed（不静默放行）',
   const legacyRepo = new D1PresaleRepo({ db: noEpoch });
   await assert.rejects(() => legacyRepo.acquireRunnerLease(KEY, 'daemon', 120, 1000));
   assert.ok(repo, '对照仓库仍然可用');
+});
+
+test('租约到期但无人接管时，旧进程不得回写资金状态（lease_until 必须参与 fencing）', async () => {
+  const { db, repo } = fixture();
+  await seedPayout(db, { status: 'BROADCASTING', attempts: 1, queryId: '12345' });
+  // A 在 t=1000 领取 30s 租约（until=1030），此后无人接管。
+  assert.equal(await repo.acquireRunnerLease(KEY, 'daemon-A', 30, 1000), true);
+  const staleLease = { key: KEY, owner: 'daemon-A', epoch: 1 };
+  // t=2000：租约已过期且无人接管。仅校验 owner+epoch 会误放行，校验 lease_until 才拒绝。
+  assert.equal(await repo.markPayoutSent('a9:ord1', 'A9', 'ord1', 'in1', 'hash-from-expired', 2000, {
+    lease: staleLease, nowSec: 2000,
+  }), false, '过期租约不得回写 payout');
+  assert.equal(await repo.completeA9('a9:ord1', 'ord1', 'hash-from-expired', null, 2000, {
+    lease: staleLease, nowSec: 2000,
+  }), false, '过期租约不得确认订单');
+  const payout = await repo.getPayout('a9:ord1');
+  assert.equal(payout.status, 'BROADCASTING');
+  assert.equal(payout.txHash, null);
+  assert.equal((await repo.getOrder('ord1')).status, 'PAYOUT_PENDING');
+  // 缺少 nowSec 时 fail-closed，绝不静默放行。
+  assert.equal(await repo.markPayoutRetry('a9:ord1', 'A9', 'ord1', 'in1', {}, 2000, { lease: staleLease }), false);
+});
+
+test('过期租约不得被旧 owner 续租复活', async () => {
+  const { repo } = fixture();
+  assert.equal(await repo.acquireRunnerLease(KEY, 'daemon-A', 30, 1000), true); // until=1030
+  assert.equal(await repo.renewRunnerLease(KEY, 'daemon-A', 120, 2000, 1), false, '过期后不得续租');
+  assert.equal((await repo.getRunnerLease(KEY)).epoch, 1, '失败的续租不得推进 epoch');
+});
+
+test('正常释放后重新领取，epoch 不回退到 1（软释放保留水位）', async () => {
+  const { repo } = fixture();
+  assert.equal(await repo.acquireRunnerLease(KEY, 'daemon-A', 120, 1000), true);
+  assert.equal((await repo.getRunnerLease(KEY)).epoch, 1);
+  assert.equal(await repo.releaseRunnerLease(KEY, 'daemon-A', 1), true, '正常释放');
+  const released = await repo.getRunnerLease(KEY);
+  assert.equal(released.epoch, 1, '释放后 epoch 水位必须保留');
+  assert.equal(released.until, 0, '释放后租约立即到期');
+  // 重新领取必须 epoch=2，绝不能回到 1，否则旧 daemon 的 epoch=1 快照又可匹配。
+  assert.equal(await repo.acquireRunnerLease(KEY, 'daemon-B', 120, 1100), true);
+  const reacquired = await repo.getRunnerLease(KEY);
+  assert.equal(reacquired.owner, 'daemon-B');
+  assert.equal(reacquired.epoch, 2, 'epoch 单调递增，不回退');
+  const staleA = { key: KEY, owner: 'daemon-A', epoch: 1 };
+  assert.equal(await repo.renewRunnerLease(KEY, 'daemon-A', 120, 1100, 1), false, '旧 owner 无法续租');
+  assert.equal(reacquired.epoch, 2);
+  assert.ok(staleA.epoch < reacquired.epoch);
+});
+
+test('核链等待跨过租约到期且无人接管：写入点实时时间阻止旧任务改出账/订单（正常入口）', async () => {
+  const { db, repo } = fixture();
+  const T = 2000;
+  // BROADCASTING 且 updatedAt 足够旧，进入 verifier 核链路径。
+  await seedPayout(db, { status: 'BROADCASTING', attempts: 1, queryId: '55555' });
+  await db.prepare('UPDATE presale_payouts SET updated_at = ? WHERE payout_id = ?').bind(T - 300, 'a9:ord1').run();
+  assert.equal(await repo.acquireRunnerLease(KEY, 'daemon-old', 30, T), true);
+
+  let broadcasts = 0;
+  const engine = new PresaleEngine({ hotWalletAddress: HOT, repo });
+  const result = await engine.processPayouts(T, {
+    leaseOwnerId: 'daemon-old',
+    a9Broadcaster: async () => { broadcasts += 1; return { txHash: `late-${broadcasts}` }; },
+    // 核链期间：把租约置为 T+1（仍晚于 curSec=T），并真实等待 >1s 让 liveNowSec() 达到 T+1。
+    // 旧实现用 curSec=T 会通过 lease_until>T 守卫；写入点实时时间 T+1 必须拒绝。
+    verifier: async () => {
+      await db.prepare('UPDATE runner_leases SET lease_until = ? WHERE lease_key = ?').bind(T + 1, KEY).run();
+      await new Promise((r) => setTimeout(r, 1100));
+      return { state: 'CONFIRMED', txHash: 'late-confirm' };
+    },
+  });
+
+  // 旧任务不得修改 payout 与关联订单。
+  const payout = await repo.getPayout('a9:ord1');
+  assert.equal(payout.status, 'BROADCASTING', '核链后租约已到期，不得确认出账');
+  assert.equal(payout.txHash, null);
+  assert.equal((await repo.getOrder('ord1')).status, 'PAYOUT_PENDING', '关联订单不得被旧任务改写');
+  assert.equal(broadcasts, 0, '不得重复广播');
+  assert.equal(result.confirmed, 0, '不得确认出账');
 });
 
 test('双 daemon 并发：只有一个持有租约，另一个必须跳过本轮出账', async () => {

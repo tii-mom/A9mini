@@ -449,7 +449,7 @@ export class D1PresaleRepo {
   }
 
   /** One transaction: close the anomaly (only if still OPEN) + queue the refund + move the owned order. */
-  async resolveAnomaly(txHash, resolution, payout, orderPatch) {
+  async resolveAnomaly(txHash, resolution, payout, orderPatch, auditStatement = null) {
     const stmts = [
       this.db
         .prepare(
@@ -490,6 +490,9 @@ export class D1PresaleRepo {
           .bind(...set.vals, orderPatch.orderId, ...inboundArgs, ...orderPatch.from),
       );
     }
+    // 管理写的审计与业务写在同一 D1 batch 原子提交：审计失败（如表缺失/列缺失/约束失败）
+    // 会使整个 batch 回滚，异常退款/关单业务写随之撤销，绝不留「已退款但无审计」的状态。
+    if (auditStatement) stmts.push(auditStatement);
     const out = await this.db.batch(stmts);
     return changes(out?.[0]) === 1;
   }
@@ -676,7 +679,7 @@ export class D1PresaleRepo {
    * 原子领取出账任务。
    * 比较状态、尝试次数及不确定标记，防止同一秒内失败回写 RETRY 后旧快照再次领取。
    */
-  async claimPayout(id, fromStatuses, patch, { expectUpdatedAt = null, expectAttempts = null, expectAmbiguous = null, lease = null } = {}) {
+  async claimPayout(id, fromStatuses, patch, { expectUpdatedAt = null, expectAttempts = null, expectAmbiguous = null, lease = null, nowSec = null } = {}) {
     const set = buildSet(patch, PAYOUT_COLS);
     const expected = [
       ['updated_at', expectUpdatedAt],
@@ -684,7 +687,7 @@ export class D1PresaleRepo {
       ['ambiguous', expectAmbiguous === null ? null : Number(expectAmbiguous)],
     ].filter(([, value]) => value !== null && value !== undefined);
     const snapshotConditions = expected.map(([column]) => ` AND ${column} = ?`).join('');
-    const leaseGuard = this._payoutOptimisticGuard({ lease });
+    const leaseGuard = this._payoutOptimisticGuard({ lease, nowSec });
     const res = await this.db
       .prepare(`UPDATE presale_payouts SET ${set.sql} WHERE payout_id = ? AND status IN (${fromStatuses.map(() => '?').join(', ')})${snapshotConditions}${leaseGuard.sql}`)
       .bind(...set.vals, id, ...fromStatuses, ...expected.map(([, value]) => value), ...leaseGuard.vals)
@@ -707,7 +710,7 @@ export class D1PresaleRepo {
     return changes(res) === 1;
   }
 
-  _payoutOptimisticGuard({ expectAttempts = null, expectQueryId = null, lease = null } = {}, alias = '') {
+  _payoutOptimisticGuard({ expectAttempts = null, expectQueryId = null, lease = null, nowSec = null } = {}, alias = '') {
     const prefix = alias ? `${alias}.` : '';
     const clauses = [];
     const vals = [];
@@ -721,15 +724,22 @@ export class D1PresaleRepo {
     }
     // 租约 fencing：epoch 在每次 acquire 单调递增；旧 daemon 丢失租约后其 epoch 不再匹配，
     // 因而无法回写订单或 payout 状态（即使它的广播恰好在网络中延迟返回）。
+    // 关键：还必须在 SQL 内校验租约未过期（lease_until > nowSec）。仅校验 owner+epoch 时，
+    // 「租约已到期但尚无人接管」的旧进程仍能写入资金状态，这是 fencing 的漏洞。
+    // nowSec 缺省时 fail-closed（AND 1=0），绝不静默放行。
     if (lease?.key && lease?.owner && lease?.epoch !== null && lease?.epoch !== undefined) {
-      clauses.push(' AND EXISTS (SELECT 1 FROM runner_leases rl WHERE rl.lease_key = ? AND rl.owner_id = ? AND rl.lease_epoch = ?)');
-      vals.push(String(lease.key), String(lease.owner), Number(lease.epoch));
+      if (nowSec === null || nowSec === undefined || !Number.isFinite(Number(nowSec))) {
+        clauses.push(' AND 1 = 0');
+      } else {
+        clauses.push(' AND EXISTS (SELECT 1 FROM runner_leases rl WHERE rl.lease_key = ? AND rl.owner_id = ? AND rl.lease_epoch = ? AND rl.lease_until > ?)');
+        vals.push(String(lease.key), String(lease.owner), Number(lease.epoch), Number(nowSec));
+      }
     }
     return { sql: clauses.join(''), vals };
   }
 
   _payoutLinkedOrderGuard(payoutId, targetStatus, nowSec, opts = {}) {
-    const pGuard = this._payoutOptimisticGuard(opts, 'p');
+    const pGuard = this._payoutOptimisticGuard({ ...opts, nowSec }, 'p');
     return {
       sql: ` AND EXISTS (SELECT 1 FROM presale_payouts p WHERE p.payout_id = ? AND p.status = ? AND p.updated_at = ?${pGuard.sql})`,
       vals: [payoutId, targetStatus, nowSec, ...pGuard.vals],
@@ -767,10 +777,11 @@ export class D1PresaleRepo {
   async renewRunnerLease(leaseKey, ownerId, ttlSec = 120, nowSec = Math.floor(Date.now() / 1000), expectedEpoch = null) {
     const until = Number(nowSec) + Math.max(10, Number(ttlSec || 120));
     const epochGuard = expectedEpoch === null || expectedEpoch === undefined ? '' : ' AND lease_epoch = ?';
-    const args = [until, nowSec, String(leaseKey || '').trim(), String(ownerId || '').trim()];
+    // 已过期的租约不允许被旧 owner 续租复活；否则「到期但无人接管」的进程可借续租重新写入。
+    const args = [until, nowSec, String(leaseKey || '').trim(), String(ownerId || '').trim(), Number(nowSec)];
     if (epochGuard) args.push(Number(expectedEpoch));
     const res = await this.db
-      .prepare(`UPDATE runner_leases SET lease_until = ?, updated_at = ? WHERE lease_key = ? AND owner_id = ?${epochGuard}`)
+      .prepare(`UPDATE runner_leases SET lease_until = ?, updated_at = ? WHERE lease_key = ? AND owner_id = ? AND lease_until > ?${epochGuard}`)
       .bind(...args)
       .run();
     return changes(res) === 1;
@@ -778,17 +789,20 @@ export class D1PresaleRepo {
 
   async releaseRunnerLease(leaseKey, ownerId, expectedEpoch = null) {
     const epochGuard = expectedEpoch === null || expectedEpoch === undefined ? '' : ' AND lease_epoch = ?';
+    // 软释放：保留 lease 行（尤其 lease_epoch 水位），只清空 owner 并把到期时间置 0。
+    // 若 DELETE 整行，下次 acquire 会从 epoch=1 重新开始，旧进程持有 epoch=1 的陈旧快照
+    // 将再次匹配并回写资金状态（ABA 问题）。保留水位使 epoch 单调递增永不回退。
     const args = [String(leaseKey || '').trim(), String(ownerId || '').trim()];
     if (epochGuard) args.push(Number(expectedEpoch));
     const res = await this.db
-      .prepare(`DELETE FROM runner_leases WHERE lease_key = ? AND owner_id = ?${epochGuard}`)
-      .bind(...args)
+      .prepare(`UPDATE runner_leases SET owner_id = '', lease_until = 0, updated_at = ? WHERE lease_key = ? AND owner_id = ?${epochGuard}`)
+      .bind(Math.floor(Date.now() / 1000), ...args)
       .run();
     return changes(res) === 1;
   }
 
   async markPayoutSent(payoutId, kind, orderId, inboundTxHash, txHash, nowSec, opts = {}) {
-    const guard = this._payoutOptimisticGuard(opts);
+    const guard = this._payoutOptimisticGuard({ ...opts, nowSec });
     const linked = this._payoutLinkedOrderGuard(payoutId, 'SENT', nowSec, opts);
     const stmts = [
       this.db
@@ -815,7 +829,7 @@ export class D1PresaleRepo {
   }
 
   async markPayoutRetry(payoutId, kind, orderId, inboundTxHash, { ambiguous = false, lastError = null } = {}, nowSec, opts = {}) {
-    const guard = this._payoutOptimisticGuard(opts);
+    const guard = this._payoutOptimisticGuard({ ...opts, nowSec });
     const linked = this._payoutLinkedOrderGuard(payoutId, 'RETRY', nowSec, opts);
     const stmts = [
       this.db
@@ -842,7 +856,7 @@ export class D1PresaleRepo {
   }
 
   async markPayoutNeedsReview(payoutId, kind, orderId, inboundTxHash, reason, nowSec, opts = {}) {
-    const guard = this._payoutOptimisticGuard(opts);
+    const guard = this._payoutOptimisticGuard({ ...opts, nowSec });
     const linked = this._payoutLinkedOrderGuard(payoutId, 'NEEDS_REVIEW', nowSec, opts);
     const stmts = [
       this.db
@@ -869,7 +883,7 @@ export class D1PresaleRepo {
   }
 
   async completeA9(payoutId, orderId, txHash, credit, nowSec, opts = {}) {
-    const guard = this._payoutOptimisticGuard(opts);
+    const guard = this._payoutOptimisticGuard({ ...opts, nowSec });
     const linked = this._payoutLinkedOrderGuard(payoutId, 'CONFIRMED', nowSec, opts);
     const stmts = [
       this.db
@@ -900,7 +914,7 @@ export class D1PresaleRepo {
    * 任一步失败整个 batch 回滚，重启后可安全重新核验而不重复广播。
    */
   async completeRefund(payoutId, orderId, inboundTxHash, txHash, nowSec, opts = {}) {
-    const guard = this._payoutOptimisticGuard(opts);
+    const guard = this._payoutOptimisticGuard({ ...opts, nowSec });
     const linked = this._payoutLinkedOrderGuard(payoutId, 'CONFIRMED', nowSec, opts);
     const stmts = [
       this.db

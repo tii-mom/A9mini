@@ -78,6 +78,38 @@ test('daemon 重启后从上次游标继续（500/1000 笔同样可扫描）', a
   assert.deepEqual(await getInventoryCursor(db, 'manual'), { createdAt: 9999, payoutId: 'a9:ord9999' });
 });
 
+test('未反映在链上余额的扣账全量计入准备金（精确 SUM，不受游标分批影响）', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  // 4 笔已确认 A9 出账，每笔 1e9。head=9000。
+  // hash-0001: 已在 debit 表且 debit_lt=7001<=head → 已覆盖，不计准备金。
+  // hash-0002: 已在 debit 表但 debit_lt=9500>head → 未覆盖（余额尚未反映）。
+  // hash-0003/0004: 本轮游标回执查询返回 9503/9504>head → 仍未覆盖。
+  await seedPayouts(db, 4);
+  await db.prepare('INSERT INTO hot_wallet_payout_debits(network,jetton_master,jetton_wallet,tx_hash,debit_lt) VALUES(?,?,?,?,?)')
+    .bind('testnet', MASTER, JETTON, 'hash-0001', '7001').run();
+  await db.prepare('INSERT INTO hot_wallet_payout_debits(network,jetton_master,jetton_wallet,tx_hash,debit_lt) VALUES(?,?,?,?,?)')
+    .bind('testnet', MASTER, JETTON, 'hash-0002', '9500').run();
+  const tc = mockTonCenter();
+  tc.fetchHotWalletPayoutDebitLt = async (_w, _o, hash) => String(9500 + Number(hash.split('-')[1]));
+  const d = daemon(db, tc, 'daemon-uncovered');
+  const out = await d.runOnce(5000);
+  const inv = out.inventory.presale;
+  assert.equal(inv.ok, true, JSON.stringify(inv));
+  // 未覆盖 = hash-0002(9500) + hash-0003(9503) + hash-0004(9504) = 3 笔 × 1e9
+  assert.equal(BigInt(inv.reservedA9Raw), 3000000000n,
+    '三笔 debit_lt>head 的扣账必须全量计入准备金，精确 SUM 不受游标分批影响');
+});
+
+test('缺必需表（hot_wallet_inventory_cursors）时库存探测 fail-closed，拒绝新单', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  await seedPayouts(db, 5);
+  db.exec('DROP TABLE hot_wallet_inventory_cursors');
+  const d = daemon(db, mockTonCenter(), 'daemon-missing-cursor-table');
+  const out = await d.runOnce(6000);
+  assert.equal(out.inventory.presale.ok, false);
+  assert.match(out.inventory.presale.reason, /HOT_WALLET_INVENTORY_SCHEMA_MISSING/);
+});
+
 test('链上回执查询失败时库存探测 fail-closed，停止发放新资金订单', async () => {
   const db = createSqliteD1(FRESH_SCHEMA);
   await seedPayouts(db, 1000);
@@ -91,4 +123,78 @@ test('链上回执查询失败时库存探测 fail-closed，停止发放新资�
   assert.equal(saved, 2, '失败点之前的回执保留，失败后不得继续推进游标');
   const heartbeat = await db.prepare('SELECT meta_json FROM runner_heartbeats WHERE runner_id = ?').bind('daemon-failclosed').first();
   assert.equal(JSON.parse(heartbeat.meta_json).status, 'degraded', '异常库存不得刷新健康心跳，下单门禁据此 fail-closed');
+});
+
+async function seedPayoutAmounts(db, amounts) {
+  for (let i = 0; i < amounts.length; i += 1) {
+    await db.prepare(`INSERT INTO presale_payouts
+      (payout_id,order_id,kind,recipient,amount,query_id,status,attempts,tx_hash,created_at,updated_at)
+      VALUES(?,NULL,'A9',?,?,'1','CONFIRMED',0,?,?,?)`)
+      .bind(`a9:big${i}`, '0:' + '4'.repeat(64), amounts[i], `big-hash-${i}`, 1000 + i, 1000 + i).run();
+  }
+}
+
+// 模拟驱动把聚合结果以 Number / 不可解析值返回，验证 fail-closed。
+function wrapAggregate(db, value) {
+  const original = db.prepare;
+  db.prepare = (sql) => {
+    const stmt = original(sql);
+    if (!/uncovered_raw/.test(sql)) return stmt;
+    return {
+      bind(...args) { stmt.bind(...args); return this; },
+      async first() { return { uncovered_raw: value }; },
+      async all() { return stmt.all(); },
+      async run() { return stmt.run(); },
+    };
+  };
+}
+
+function legacyTonCenter() {
+  return {
+    fetchInboundTransfers: async () => [],
+    fetchAccountBalanceNano: async () => 1000000000000n,
+    fetchUserJettonWallet: async () => ({ balanceAvailable: true, a9BalanceRaw: '1000000000000000' }),
+  };
+}
+
+test('现行接口准备金按最小单位精确累加：超安全整数奇数金额与多笔累加逐位相同', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const amounts = ['9007199254740993', '9007199254740995', '1']; // 2^53+1 / 2^53+3 / 1
+  const expected = amounts.reduce((sum, v) => sum + BigInt(v), 0n);
+  await seedPayoutAmounts(db, amounts);
+  const tc = mockTonCenter();
+  tc.fetchHotWalletPayoutDebitLt = async () => '99999'; // 全部未覆盖，纳入准备金
+  const out = await daemon(db, tc, 'daemon-bigint-current').runOnce(8000);
+  assert.equal(out.inventory.presale.reservedA9Raw, expected.toString(),
+    '准备金必须与整数账本逐位相同，不得因 JS Number 丢失末位');
+});
+
+test('旧版余额接口准备金同样精确：超安全整数奇数金额逐位相同', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const amounts = ['9007199254740993', '9007199254740997'];
+  const expected = amounts.reduce((sum, v) => sum + BigInt(v), 0n);
+  await seedPayoutAmounts(db, amounts);
+  const out = await daemon(db, legacyTonCenter(), 'daemon-bigint-legacy').runOnce(8001);
+  assert.equal(out.inventory.presale.reservedA9Raw, expected.toString(),
+    '旧接口同样不得丢失大额末位');
+});
+
+test('聚合结果不可精确解析（Number/异常字符串）时两条接口都 fail-closed，暂停新单', async () => {
+  for (const [label, bad] of [['number', 9007199254740992], ['garbage', 'not-a-number']]) {
+    const db = createSqliteD1(FRESH_SCHEMA);
+    await seedPayoutAmounts(db, ['1']);
+    wrapAggregate(db, bad);
+    const runnerId = `daemon-bad-agg-${label}`;
+    const out = await daemon(db, mockTonCenter(), runnerId).runOnce(8002);
+    assert.equal(out.inventory.presale.ok, false, `${label} 聚合结果必须 fail-closed`);
+    assert.match(out.inventory.presale.reason, /HOT_WALLET_INVENTORY_UNPRECISE_AGGREGATE/);
+    const heartbeat = await db.prepare('SELECT meta_json FROM runner_heartbeats WHERE runner_id = ?').bind(runnerId).first();
+    assert.equal(JSON.parse(heartbeat.meta_json).status, 'degraded', '不可用聚合结果不得刷新健康心跳');
+  }
+  const db = createSqliteD1(FRESH_SCHEMA);
+  await seedPayoutAmounts(db, ['1']);
+  wrapAggregate(db, 9007199254740992);
+  const out = await daemon(db, legacyTonCenter(), 'daemon-bad-agg-legacy').runOnce(8003);
+  assert.equal(out.inventory.presale.ok, false);
+  assert.match(out.inventory.presale.reason, /HOT_WALLET_INVENTORY_UNPRECISE_AGGREGATE/);
 });

@@ -140,7 +140,10 @@ export async function getInventoryCursor(db, scope) {
       .bind(String(scope)).first();
     return { createdAt: Number(row?.last_created_at || 0), payoutId: String(row?.last_payout_id || '') };
   } catch (e) {
-    if (/no such table/i.test(String(e?.message || e))) return { createdAt: 0, payoutId: '' };
+    // 缺必需表（迁移 0042）必须 fail-closed：吞掉会退回全表从头扫描并误报库存充足。
+    if (/no such table/i.test(String(e?.message || e))) {
+      throw new Error('HOT_WALLET_INVENTORY_SCHEMA_MISSING: hot_wallet_inventory_cursors is required');
+    }
     throw e;
   }
 }
@@ -264,6 +267,16 @@ export function createPayoutDaemon({
     lastError: null,
   };
 
+  // 精确聚合解析：SQL 必须用 CAST(... AS TEXT) 返回整数字符串。
+  // 若驱动先转成 Number（>2^53 末位丢失）或返回不可解析值，一律 fail-closed，
+  // 绝不把准备金默认为 0 而放行新单。
+  const parseExactAggregate = (raw, label) => {
+    if (typeof raw !== 'string' || !/^[0-9]+$/.test(raw)) {
+      throw new Error(`HOT_WALLET_INVENTORY_UNPRECISE_AGGREGATE: ${label}`);
+    }
+    return BigInt(raw);
+  };
+
   async function probeHotWalletInventory(nowSec) {
     const shouldProbe = (cfg.executeLive || env.A9_CHECK_HOT_WALLET_INVENTORY === '1')
       && Boolean(cfg.jettonMasterAddress)
@@ -274,29 +287,25 @@ export function createPayoutDaemon({
     const minGramNano = BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000'); // 0.10 GRAM gas floor
     const minPresaleA9Raw = BigInt(env.A9_PRESALE_MIN_A9_RAW || '2500000000000'); // 2,500 A9 (1 Bronze max payout)
 
-    const sumBigInt = (rows, col) => {
-      let acc = 0n;
-      for (const r of rows || []) {
-        const v = String(r?.[col] ?? '0').trim();
-        if (/^\d+$/.test(v)) acc += BigInt(v);
-      }
-      return acc;
-    };
-
     const readInventoryState = async (owner, previous) => {
       if (typeof tc.fetchHotWalletInventoryState !== 'function') {
         // 仅支持旧版余额接口时退回查询近期未确认或已确认出账（避免无边界扫描）
         const jw = await tc.fetchUserJettonWallet(cfg.jettonMasterAddress, owner);
         if (!jw?.balanceAvailable || jw.a9BalanceRaw === null) throw new Error('Hot wallet A9 balance unavailable');
-        let legacyConfirmed = [];
+        // 旧版接口无 debit 表：全部已确认 A9 出账都算未覆盖，用精确 SQL SUM 聚合，不逐行回传。
+        let uncoveredLegacy = 0n;
         try {
-          legacyConfirmed = (await ledger.prepare(
-            "SELECT amount FROM presale_payouts WHERE kind = 'A9' AND status = 'CONFIRMED' ORDER BY updated_at DESC LIMIT 500",
-          ).all())?.results || [];
+          const agg = await ledger.prepare(
+            "SELECT COALESCE(CAST(SUM(CAST(amount AS INTEGER)) AS TEXT), '0') AS uncovered_raw FROM presale_payouts WHERE kind = 'A9' AND status = 'CONFIRMED'",
+          ).first();
+          uncoveredLegacy = parseExactAggregate(agg?.uncovered_raw, 'legacy uncovered A9');
         } catch (dbErr) {
-          if (!/no such table/i.test(String(dbErr?.message || dbErr))) throw dbErr;
+          if (/no such table/i.test(String(dbErr?.message || dbErr))) {
+            throw new Error('HOT_WALLET_INVENTORY_SCHEMA_MISSING: presale_payouts is required');
+          }
+          throw dbErr;
         }
-        return { a9Raw: BigInt(jw.a9BalanceRaw), uncovered: sumBigInt(legacyConfirmed, 'amount') };
+        return { a9Raw: BigInt(jw.a9BalanceRaw), uncovered: uncoveredLegacy };
       }
 
       const jw = await tc.fetchHotWalletInventoryState(cfg.jettonMasterAddress, owner);
@@ -329,7 +338,11 @@ export function createPayoutDaemon({
             ORDER BY p.created_at ASC, p.payout_id ASC LIMIT ?`,
         ).bind(...scope, cursor.createdAt, cursor.createdAt, cursor.payoutId, INVENTORY_SCAN_BATCH).all())?.results || [];
       } catch (dbErr) {
-        if (!/no such table/i.test(String(dbErr?.message || dbErr))) throw dbErr;
+        // 缺 presale_payouts / hot_wallet_payout_debits 等关键表时 fail-closed，绝不吞错放行。
+        if (/no such table/i.test(String(dbErr?.message || dbErr))) {
+          throw new Error('HOT_WALLET_INVENTORY_SCHEMA_MISSING: payout/debit tables are required');
+        }
+        throw dbErr;
       }
       for (const row of batch) {
         const hash = row.tx_hash;
@@ -356,24 +369,26 @@ export function createPayoutDaemon({
         await saveInventoryCursor(ledger, cursorScope, { createdAt: 0, payoutId: '' });
       }
 
-      // 未覆盖出账准备金用纯 DB 聚合（不发起任何链上请求）计算，保证库存快照不因分批而低估。
+      // 未覆盖出账准备金：用精确 SQL 聚合（SUM）在 DB 内计算，绝不把全部 CONFIRMED 行拉回进程。
+      // 覆盖判定与原逻辑一致：debit_lt 存在且 <= 当前链上 head 才算已反映在余额里。
+      // 未反映在链上余额的扣账（含 tx_hash 缺失、回执未查到、debit_lt > head）全部计入准备金。
+      // head 以字符串比较需要数值语义：CAST 为整数后比较；amount 用 SUM 聚合避免逐行回传。
       let uncovered = 0n;
       try {
         const agg = await ledger.prepare(
-          `SELECT p.amount, d.debit_lt
+          `SELECT COALESCE(CAST(SUM(CAST(p.amount AS INTEGER)) AS TEXT), '0') AS uncovered_raw
              FROM presale_payouts p
              LEFT JOIN hot_wallet_payout_debits d
                ON d.network = ? AND d.jetton_master = ? AND d.jetton_wallet = ? AND d.tx_hash = p.tx_hash
-            WHERE p.kind = 'A9' AND p.status = 'CONFIRMED'`,
-        ).bind(...scope).all();
-        for (const row of agg?.results || []) {
-          const covered = String(row.debit_lt || '').length > 0 && BigInt(row.debit_lt) <= head;
-          if (covered) continue;
-          const value = String(row.amount || '0').trim();
-          if (/^\d+$/.test(value)) uncovered += BigInt(value);
-        }
+            WHERE p.kind = 'A9' AND p.status = 'CONFIRMED'
+              AND (d.debit_lt IS NULL OR CAST(d.debit_lt AS INTEGER) > ?)`,
+        ).bind(...scope, headStr).first();
+        uncovered = parseExactAggregate(agg?.uncovered_raw, 'uncovered A9 reserve');
       } catch (dbErr) {
-        if (!/no such table/i.test(String(dbErr?.message || dbErr))) throw dbErr;
+        if (/no such table/i.test(String(dbErr?.message || dbErr))) {
+          throw new Error('HOT_WALLET_INVENTORY_SCHEMA_MISSING: payout/debit tables are required');
+        }
+        throw dbErr;
       }
       return { a9Raw: BigInt(jw.a9BalanceRaw), jettonWallet, walletLt, uncovered };
     };
@@ -418,7 +433,12 @@ export function createPayoutDaemon({
             }
           }
         } catch (dbErr) {
-          if (!/no such table/i.test(String(dbErr?.message || dbErr))) throw dbErr;
+          // 准备金计算依赖 presale_payouts / presale_orders / presale_order_reservations。
+          // 缺表时 fail-closed，绝不把准备金当 0 放行新单。
+          if (/no such table/i.test(String(dbErr?.message || dbErr))) {
+            throw new Error('HOT_WALLET_INVENTORY_SCHEMA_MISSING: presale ledger tables are required');
+          }
+          throw dbErr;
         }
         const gramNano = await tc.fetchAccountBalanceNano(cfg.presaleAddr);
         const { a9Raw, jettonWallet, walletLt, uncovered } = await readInventoryState(cfg.presaleAddr, prevInv?.presale);

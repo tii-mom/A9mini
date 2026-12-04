@@ -1,9 +1,11 @@
 // A9 Cron 协调（迁移 0041）：全局租约 + 各阶段独立租约，保证同阶段不被两个 Cron 实例重入。
 // 单阶段失败或超时绝不阻塞告警哨兵；每次执行都落耗时、成功/失败、积压数量。
+// 租约 fencing：run() 只能通过 isActive() 写入；旧任务一旦失去租约（续租失败/被接管），isActive() 立即为 false。
 import { randomHex } from './auth.mjs';
 
 const lastResults = new Map();
 const changes = (r) => Number(r?.meta?.changes ?? r?.changes ?? 0);
+const wallClockSec = () => Math.floor(Date.now() / 1000);
 
 export function getLastCronStageResults() {
   return Object.fromEntries(lastResults);
@@ -13,28 +15,50 @@ export function resetCronStageResults() {
   lastResults.clear();
 }
 
-export async function acquireCronLease(db, stage, nowSec, ttlSec = 300) {
-  if (!db) return { key: stage, owner: `memory:${stage}`, epoch: 1, until: nowSec + ttlSec };
+export async function acquireCronLease(db, stage, atSec, ttlSec = 300) {
+  if (!db) return { key: stage, owner: `memory:${stage}`, epoch: 1, until: Number(atSec) + Number(ttlSec) };
   const owner = randomHex(16);
-  const until = Number(nowSec) + Math.max(10, Number(ttlSec || 300));
+  const until = Number(atSec) + Math.max(10, Number(ttlSec || 300));
   const res = await db.prepare(`INSERT INTO cron_stage_leases(stage,owner_id,lease_epoch,lease_until,updated_at) VALUES(?,?,1,?,?)
     ON CONFLICT(stage) DO UPDATE SET owner_id=excluded.owner_id,lease_epoch=cron_stage_leases.lease_epoch+1,
       lease_until=excluded.lease_until,updated_at=excluded.updated_at
     WHERE cron_stage_leases.lease_until <= ?`)
-    .bind(String(stage), owner, until, Number(nowSec), Number(nowSec)).run();
+    .bind(String(stage), owner, until, Number(atSec), Number(atSec)).run();
   if (changes(res) !== 1) return null;
   const row = await db.prepare('SELECT lease_epoch FROM cron_stage_leases WHERE stage = ?').bind(String(stage)).first();
   return { key: String(stage), owner, epoch: Number(row?.lease_epoch || 0), until };
 }
 
-export async function releaseCronLease(db, lease, nowSec = 0) {
+/** 读取当前租约，用于 isActive  fencing 判定。 */
+export async function getCronLease(db, stage) {
+  if (!db) return null;
+  const row = await db.prepare('SELECT stage,owner_id,lease_epoch,lease_until FROM cron_stage_leases WHERE stage = ?')
+    .bind(String(stage)).first();
+  if (!row) return null;
+  return { key: String(row.stage), owner: String(row.owner_id), epoch: Number(row.lease_epoch), until: Number(row.lease_until) };
+}
+
+/** 带 epoch 守卫的续租：只有仍持有该租约的 owner 才能续期。 */
+export async function renewCronLease(db, lease, ttlSec, atSec) {
+  if (!db || !lease || lease.owner?.startsWith('memory:')) return false;
+  const until = Number(atSec) + Math.max(10, Number(ttlSec || 300));
+  const res = await db.prepare(
+    'UPDATE cron_stage_leases SET lease_until = ?, updated_at = ? WHERE stage = ? AND owner_id = ? AND lease_epoch = ?',
+  ).bind(until, Number(atSec), lease.key, lease.owner, Number(lease.epoch)).run();
+  return changes(res) === 1;
+}
+
+export async function releaseCronLease(db, lease, atSec = 0) {
   if (!lease || lease.owner?.startsWith('memory:')) return;
   await db.prepare('DELETE FROM cron_stage_leases WHERE stage = ? AND owner_id = ? AND lease_epoch = ?')
     .bind(lease.key, lease.owner, Number(lease.epoch)).run();
 }
 
-async function recordRun(db, { stage, owner, startedAt, finishedAt, status, backlog, error }) {
-  const durationMs = Math.max(0, Number(finishedAt - startedAt) * 1000);
+async function recordRun(db, { stage, owner, startedAt, finishedAt, status, backlog, error, durationMs: exactMs = null }) {
+  // 必须用真实墙钟毫秒；用整秒 finishedAt-startedAt 会把亚秒阶段错误记成 0ms。
+  const durationMs = exactMs !== null
+    ? Math.max(0, Math.round(Number(exactMs)))
+    : Math.max(0, Number(finishedAt - startedAt) * 1000);
   lastResults.set(stage, { stage, status, durationMs, backlog: Number(backlog || 0), error: error || null });
   if (!db) return;
   try {
@@ -49,42 +73,124 @@ async function recordRun(db, { stage, owner, startedAt, finishedAt, status, back
 
 /**
  * 执行单个 Cron 阶段。永不抛错：返回结构化结果，调用方据此决定是否继续告警哨兵。
- * run({ nowSec, batchLimit }) 可返回 { backlog } 供监控。
+ * run({ nowSec, batchLimit, lease, isActive }) 可返回 { backlog } 供监控。
+ * isActive() 是唯一合法的写入前置条件：租约被接管/续租失败/实例退出后立即返回 false。
  */
 export async function runCronStage({
-  db = null, stage, nowSec = Math.floor(Date.now() / 1000), ttlSec = 300,
-  batchLimit = 50, timeoutSec = 120, run,
+  db = null, stage, nowSec = wallClockSec(), ttlSec = 300,
+  batchLimit = 50, timeoutSec = 120, renewIntervalSec = null,
+  hardDeadlineSec = null, run,
 } = {}) {
   const name = String(stage || '');
   if (!name || typeof run !== 'function') throw new Error('stage and run are required');
   const startedAt = Number(nowSec);
+  // 按本阶段实际启动时间领租约，不复用整轮 cronNow。
   const lease = await acquireCronLease(db, name, startedAt, ttlSec);
   if (!lease) {
     const result = { stage: name, status: 'SKIPPED_REENTRY', durationMs: 0, backlog: 0, error: null };
     lastResults.set(name, result);
     return result;
   }
+
+  const startedMs = Date.now();
+  // 硬期限：超时后心跳最多续租到这里；到点撤销旧任务写入能力并释放租约，
+  // 防止挂死的旧任务无限占用租约。默认给 2×ttl（至少 60s）的收尾窗口。
+  const hardMs = startedMs + Math.max(1,
+    Number(hardDeadlineSec || Math.max(60, Number(ttlSec || 300) * 2)) * 1000);
   let timer = null;
+  let hardTimer = null;
+  let heartbeat = null;
   let timedOut = false;
+  let workSettled = false;
+  let revoked = false;
+  let released = false;
+
+  const releaseOnce = async () => {
+    if (released) return;
+    released = true;
+    try { await releaseCronLease(db, lease, wallClockSec()); } catch { /* best effort */ }
+  };
+
+  // fencing：旧任务只有持续持有租约才能写。
+  const isActive = async () => {
+    if (revoked || workSettled) return false;
+    if (Date.now() >= hardMs) { revoked = true; return false; }
+    if (!db || lease.owner?.startsWith('memory:')) return true;
+    try {
+      const cur = await getCronLease(db, name);
+      if (!cur || cur.owner !== lease.owner || Number(cur.epoch) !== Number(lease.epoch) || Number(cur.until) <= wallClockSec()) {
+        revoked = true;
+        return false;
+      }
+      return true;
+    } catch {
+      revoked = true;
+      return false;
+    }
+  };
+
+  // 租约心跳：旧任务超过 timeout 仍在运行时，持续续租直到它真正结束。
+  // 不再用「固定宽限期后放任过期」的写法——那会让宽限期结束后新实例接管而旧任务仍在写。
+  const startHeartbeat = () => {
+    if (!db || lease.owner?.startsWith('memory:') || heartbeat) return;
+    const intervalMs = Math.max(20, Number(renewIntervalSec || Math.max(1, Math.floor(Number(ttlSec || 300) / 3))) * 1000);
+    heartbeat = setInterval(async () => {
+      if (workSettled || revoked) return;
+      if (Date.now() >= hardMs) {
+        revoked = true;
+        clearInterval(heartbeat);
+        await releaseOnce();
+        return;
+      }
+      let ok = false;
+      try { ok = await renewCronLease(db, lease, ttlSec, wallClockSec()); } catch { ok = false; }
+      if (!ok) {
+        // 续租失败：旧任务立刻失去写入能力，并释放租约让新实例接管。
+        revoked = true;
+        clearInterval(heartbeat);
+        await releaseOnce();
+      }
+    }, intervalMs);
+    // 硬期限定时器：旧任务彻底挂死、不再调用 isActive 时也能撤销并释放租约。
+    hardTimer = setTimeout(() => {
+      revoked = true;
+      if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
+      releaseOnce().catch(() => {});
+    }, Math.max(1, hardMs - Date.now()));
+  };
+
+  const work = Promise.resolve().then(() => run({ nowSec: startedAt, batchLimit, lease, isActive }));
+  work.then(() => { workSettled = true; }, () => { workSettled = true; });
   try {
-    const work = Promise.resolve().then(() => run({ nowSec: startedAt, batchLimit, lease }));
     const timeout = new Promise((_, reject) => {
+      // 不 unref：阶段超时是执行本身的一部分，必须保证定时器被触发。
       timer = setTimeout(() => { timedOut = true; reject(new Error(`CRON_STAGE_TIMEOUT:${name}`)); },
         Math.max(0.01, Number(timeoutSec || 120)) * 1000);
-      if (typeof timer.unref === 'function') timer.unref();
     });
+    startHeartbeat();
     const detail = await Promise.race([work, timeout]);
-    const finishedAt = Number(nowSec) + Math.floor(Math.max(0, Date.now() % 1000) / 1000);
-    await recordRun(db, { stage: name, owner: lease.owner, startedAt, finishedAt, status: 'OK', backlog: detail?.backlog || 0 });
-    return { stage: name, status: 'OK', durationMs: Math.max(0, finishedAt - startedAt) * 1000,
+    const durationMs = Math.max(0, Date.now() - startedMs);
+    const finishedAt = startedAt + Math.floor(durationMs / 1000);
+    await recordRun(db, { stage: name, owner: lease.owner, startedAt, finishedAt, durationMs, status: 'OK', backlog: detail?.backlog || 0 });
+    return { stage: name, status: 'OK', durationMs,
       backlog: Number(detail?.backlog || 0), error: null, detail };
   } catch (e) {
-    const finishedAt = Number(nowSec);
+    const durationMs = Math.max(0, Date.now() - startedMs);
+    const finishedAt = startedAt + Math.floor(durationMs / 1000);
     const error = timedOut ? `CRON_STAGE_TIMEOUT:${name}` : (e?.message || String(e));
-    await recordRun(db, { stage: name, owner: lease.owner, startedAt, finishedAt, status: 'FAILED', backlog: 0, error });
-    return { stage: name, status: 'FAILED', durationMs: 0, backlog: 0, error };
+    await recordRun(db, { stage: name, owner: lease.owner, startedAt, finishedAt, durationMs, status: 'FAILED', backlog: 0, error });
+    return { stage: name, status: 'FAILED', durationMs, backlog: 0, error };
   } finally {
     if (timer) clearTimeout(timer);
-    await releaseCronLease(db, lease, Number(nowSec));
+    // 心跳持续到旧任务真正结束；结束后才释放租约，期间新实例无法接管。
+    work.then(async () => {
+      if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
+      if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+      if (!revoked) await releaseOnce();
+    }, async () => {
+      if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
+      if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+      if (!revoked) await releaseOnce();
+    }).catch(() => {});
   }
 }

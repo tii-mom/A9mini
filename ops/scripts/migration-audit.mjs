@@ -14,11 +14,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { createD1HttpClient } from '../../worker/src/d1-http-client.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
-export const LATEST_MIGRATION = '0042_inventory_cursor_payment_intents.sql';
+export const LATEST_MIGRATION = '0043_shared_rate_limit_counters.sql';
 export const REQUIRED_TABLES = [
   'auth_wallet_sessions', 'admin_sessions', 'admin_auth_failures', 'admin_audit_logs',
   'runner_leases', 'cron_stage_leases', 'cron_stage_runs',
-  'hot_wallet_inventory_cursors', 'wallet_payment_intents',
+  'hot_wallet_inventory_cursors', 'wallet_payment_intents', 'rate_limit_counters',
   'quest_card_supply_reservations', 'd1_migrations',
 ];
 export const REQUIRED_COLUMNS = [

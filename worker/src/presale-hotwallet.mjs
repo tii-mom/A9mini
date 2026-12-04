@@ -999,7 +999,7 @@ export class PresaleEngine {
    * - 所有权隔离（P0-B）：仅当该异常入账就是订单本人的错额付款且该订单确实绑定了该 txHash（PAYMENT_EXCEPTION）时，
    *   才关联该订单并驱动其状态；其他误付/重复付款的退款 orderId = null，绝不触碰原备注引用的任何订单。
    */
-  async resolveAnomaly(txHash, { decision, faultParty, operator, note = '' } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  async resolveAnomaly(txHash, { decision, faultParty, operator, note = '', auditStatement = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
     const a = await this.repo.getInbound(txHash);
     if (!a || a.decision !== 'ANOMALY') throw new PresaleError('NOT_FOUND', 'anomaly not found');
     if (a.anomalyStatus !== ANOMALY_STATUS.OPEN) throw new PresaleError('ALREADY_RESOLVED', 'anomaly already resolved');
@@ -1009,7 +1009,7 @@ export class PresaleEngine {
     const resolution = { faultParty, operator: String(operator), note: String(note || '').slice(0, 500), resolvedAt: nowSec };
     if (decision === 'CLOSE_NO_REFUND') {
       if (!String(note || '').trim()) throw new PresaleError('BAD_REQUEST', 'a note is required when closing without refund');
-      const ok = await this.repo.resolveAnomaly(txHash, { ...resolution, status: ANOMALY_STATUS.CLOSED_NO_REFUND, feeNano: 0n }, null, null);
+      const ok = await this.repo.resolveAnomaly(txHash, { ...resolution, status: ANOMALY_STATUS.CLOSED_NO_REFUND, feeNano: 0n }, null, null, auditStatement);
       if (!ok) throw new PresaleError('ALREADY_RESOLVED', 'anomaly already resolved');
       return { txHash, status: ANOMALY_STATUS.CLOSED_NO_REFUND };
     }
@@ -1061,7 +1061,7 @@ export class PresaleEngine {
           patch: { status: PRESALE_STATUS.REFUND_PENDING, refundTonNano: refundNano, updatedAt: nowSec },
         }
       : null;
-    const ok = await this.repo.resolveAnomaly(txHash, { ...resolution, status: ANOMALY_STATUS.REFUND_QUEUED, feeNano }, payout, orderPatch);
+    const ok = await this.repo.resolveAnomaly(txHash, { ...resolution, status: ANOMALY_STATUS.REFUND_QUEUED, feeNano }, payout, orderPatch, auditStatement);
     if (!ok) throw new PresaleError('ALREADY_RESOLVED', 'anomaly already resolved');
     return { txHash, status: ANOMALY_STATUS.REFUND_QUEUED, refundNano: refundNano.toString(), feeNano: feeNano.toString(), recipient: payout.recipient };
   }
@@ -1389,13 +1389,16 @@ export class PresaleEngine {
           }
           if ((p.status === PAYOUT_STATUS.BROADCASTING && age >= STALE_BROADCAST_SEC) || (p.status === PAYOUT_STATUS.RETRY && p.ambiguous)) {
             if (typeof verifier !== 'function') {
-              await this._needsReview(p, 'uncertain broadcast and no chain verifier configured', curSec, lease);
+              await this._needsReview(p, 'uncertain broadcast and no chain verifier configured', liveNowSec(), lease);
               s.review += 1;
               continue;
             }
             const v = await verifier(p);
+            // 核链等待可能跨越租约到期：所有资金状态写入必须用「写入点」的实时时间，
+            // 否则旧 daemon 拿着核链前的 curSec 仍能通过 lease_until > nowSec 的数据库守卫。
+            const verifyWriteSec = liveNowSec();
             if (v?.state === 'CONFIRMED') {
-              await this._markConfirmed(p, v.txHash || p.txHash, curSec, logger, lease);
+              await this._markConfirmed(p, v.txHash || p.txHash, verifyWriteSec, logger, lease);
               s.confirmed += 1;
               continue;
             }
@@ -1404,11 +1407,11 @@ export class PresaleEngine {
               // 绝不把无 hash 记录误标成 SENT（超期后转 NEEDS_REVIEW 人工核对）。
               const resolvedHash = v?.state === 'PENDING' ? (v.txHash || p.txHash || null) : null;
               if (resolvedHash) {
-                const sentOk = await this.repo.markPayoutSent(p.payoutId, p.kind, p.orderId, p.inboundTxHash, resolvedHash, curSec, lockOpts());
+                const sentOk = await this.repo.markPayoutSent(p.payoutId, p.kind, p.orderId, p.inboundTxHash, resolvedHash, verifyWriteSec, lockOpts());
                 if (!sentOk) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突`, 409);
                 s.waiting += 1;
               } else if (age > UNCONFIRMED_REVIEW_SEC) {
-                await this._needsReview(p, 'uncertain broadcast requires reconciliation; absence from index is not proof of non-delivery', curSec, lease);
+                await this._needsReview(p, 'uncertain broadcast requires reconciliation; absence from index is not proof of non-delivery', verifyWriteSec, lease);
                 s.review += 1;
               } else {
                 s.waiting += 1;
@@ -1417,11 +1420,11 @@ export class PresaleEngine {
             }
             // Only an explicit terminal failure permits an automatic retry.
             // NOT_FOUND (even after a full scan) cannot rule out indexer lag.
-            const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: false, lastError: p.lastError || null }, curSec, lockOpts());
+            const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: false, lastError: p.lastError || null }, verifyWriteSec, lockOpts());
             if (!retryOk) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突`, 409);
             p.status = PAYOUT_STATUS.RETRY;
             p.ambiguous = false;
-            p.updatedAt = curSec;
+            p.updatedAt = verifyWriteSec;
           }
           if (p.status === PAYOUT_STATUS.BROADCASTING) {
             s.waiting += 1; // another worker is mid-broadcast
@@ -1436,7 +1439,7 @@ export class PresaleEngine {
             if (typeof verifier === 'function') {
               const prior = await verifier(p, { preflight: true, nowSec: curSec });
               if (prior?.reason === 'LEGACY_QUERY_ID_REQUIRES_RECONCILIATION') {
-                await this._needsReview(p, prior.reason, curSec, lease);
+                await this._needsReview(p, prior.reason, liveNowSec(), lease);
                 s.review += 1;
                 continue;
               }
@@ -1465,7 +1468,7 @@ export class PresaleEngine {
             }
             const baseAttempts = Math.max(Number(p.attempts || 0), observedFailedAttempt);
             if (baseAttempts >= MAX_PAYOUT_ATTEMPTS) {
-              await this._needsReview(p, 'max payout attempts reached', curSec, lease);
+              await this._needsReview(p, 'max payout attempts reached', liveNowSec(), lease);
               s.review += 1;
               continue;
             }
@@ -1482,10 +1485,13 @@ export class PresaleEngine {
                 })
               : (nextAttempt > 1 ? newQueryId() : p.queryId);
             const queryChanged = String(nextQueryId) !== String(p.queryId || '');
+            // 领取任务本身是资金状态写入：queryId 派生与 preflight 核链都可能耗时，
+            // 必须用写入点实时时间，且 updatedAt 与租约守卫 nowSec 取同一时刻。
+            const claimSec = liveNowSec();
             const claimPatch = {
               status: PAYOUT_STATUS.BROADCASTING,
               attempts: nextAttempt,
-              updatedAt: curSec,
+              updatedAt: claimSec,
               queryId: nextQueryId,
               ...((nextAttempt > 1 || queryChanged) ? { txHash: null } : {}),
             };
@@ -1494,14 +1500,34 @@ export class PresaleEngine {
               expectAttempts: Number(p.attempts || 0),
               expectAmbiguous: Boolean(p.ambiguous),
               lease,
+              nowSec: claimSec,
             });
             if (!claimed) continue;
             p.attempts = nextAttempt;
             p.status = PAYOUT_STATUS.BROADCASTING;
-            p.updatedAt = curSec;
+            p.updatedAt = claimSec;
             if (nextAttempt > 1 || queryChanged) {
               p.queryId = nextQueryId;
               p.txHash = null;
+            }
+            // 广播前再次验证租约仍有效：claim 到广播之间租约可能到期或被接管。
+            // 若 getRunnerLease 可用而校验不通过，则放弃本轮广播（状态留在 BROADCASTING，
+            // 由下一轮 verifier/超时路径核验链上，绝不盲目重发）。
+            if (leaseTableAvailable && leaseHeld && typeof this.repo.getRunnerLease === 'function') {
+              let live = null;
+              try {
+                live = await this.repo.getRunnerLease(leaseKey);
+              } catch (leaseErr) {
+                s.errors.push({ code: 'LEASE_CHECK_FAILED', message: leaseErr?.message || String(leaseErr) });
+                s.skipped = true;
+                break;
+              }
+              const broadcastSec = liveNowSec();
+              if (!live || live.owner !== leaseOwner || Number(live.epoch || 0) !== Number(lease?.epoch || 0) || Number(live.until || 0) <= broadcastSec) {
+                s.errors.push({ code: 'LEASE_LOST_BEFORE_BROADCAST', message: '租约在广播前失效，放弃广播' });
+                s.skipped = true;
+                break;
+              }
             }
             let justBroadcast = false;
             try {
@@ -1558,7 +1584,7 @@ export class PresaleEngine {
               const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: false, lastError: 'on-chain transfer failed' }, liveNowSec(), lockOpts());
               if (!retryOk) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突`, 409);
               s.retry += 1;
-            } else if (curSec - Number(p.updatedAt || 0) > UNCONFIRMED_REVIEW_SEC) {
+            } else if (liveNowSec() - Number(p.updatedAt || 0) > UNCONFIRMED_REVIEW_SEC) {
               await this._needsReview(p, 'sent but unconfirmed for too long', liveNowSec(), lease);
               s.review += 1;
             } else {
@@ -1706,13 +1732,15 @@ export class MemoryPresaleRepo {
     return true;
   }
 
-  _payoutMatchesLock(p, { expectAttempts = null, expectQueryId = null, lease = null } = {}) {
+  _payoutMatchesLock(p, { expectAttempts = null, expectQueryId = null, lease = null, nowSec = null } = {}) {
     if (!p) return false;
     if (expectAttempts !== null && expectAttempts !== undefined && Number(p.attempts || 0) !== Number(expectAttempts)) return false;
     if (expectQueryId !== null && expectQueryId !== undefined && expectQueryId !== '' && String(p.queryId || '') !== String(expectQueryId)) return false;
     if (lease?.key && lease?.owner && lease?.epoch !== null && lease?.epoch !== undefined) {
       const cur = this.leases.get(String(lease.key));
       if (!cur || cur.ownerId !== String(lease.owner) || Number(cur.epoch || 0) !== Number(lease.epoch)) return false;
+      // 与 D1 fencing 一致：租约必须仍在有效期内；否则「到期但无人接管」的旧进程仍可写入。
+      if (nowSec === null || nowSec === undefined || !Number.isFinite(Number(nowSec)) || Number(cur.leaseUntil || 0) <= Number(nowSec)) return false;
     }
     return true;
   }
@@ -1737,6 +1765,8 @@ export class MemoryPresaleRepo {
     const cur = this.leases.get(key);
     if (!cur || cur.ownerId !== String(ownerId || '').trim()) return false;
     if (expectedEpoch !== null && expectedEpoch !== undefined && Number(cur.epoch || 0) !== Number(expectedEpoch)) return false;
+    // 已过期租约不得被旧 owner 续租复活。
+    if (Number(cur.leaseUntil || 0) <= Number(nowSec)) return false;
     cur.leaseUntil = Number(nowSec) + Math.max(10, Number(ttlSec || 120));
     cur.updatedAt = nowSec;
     return true;
@@ -1747,7 +1777,11 @@ export class MemoryPresaleRepo {
     const cur = this.leases.get(key);
     if (!cur || cur.ownerId !== String(ownerId || '').trim()) return false;
     if (expectedEpoch !== null && expectedEpoch !== undefined && Number(cur.epoch || 0) !== Number(expectedEpoch)) return false;
-    return this.leases.delete(key);
+    // 软释放：保留 epoch 水位，只清空 owner 并令租约立即到期，避免重新领取从 epoch=1 回退。
+    cur.ownerId = '';
+    cur.leaseUntil = 0;
+    cur.updatedAt = Math.floor(Date.now() / 1000);
+    return true;
   }
 
   _reserves(o, nowSec) {
@@ -2140,12 +2174,17 @@ export class MemoryPresaleRepo {
 
   async getPayout(id) { return clone(this.payouts.get(id)); }
 
-  async claimPayout(id, fromStatuses, patch, { expectUpdatedAt = null, expectAttempts = null, expectAmbiguous = null } = {}) {
+  async claimPayout(id, fromStatuses, patch, { expectUpdatedAt = null, expectAttempts = null, expectAmbiguous = null, lease = null, nowSec = null } = {}) {
     const p = this.payouts.get(id);
     if (!p || !fromStatuses.includes(p.status)) return false;
     if (expectUpdatedAt !== null && expectUpdatedAt !== undefined && Number(p.updatedAt) !== Number(expectUpdatedAt)) return false;
     if (expectAttempts !== null && Number(p.attempts || 0) !== expectAttempts) return false;
     if (expectAmbiguous !== null && Boolean(p.ambiguous) !== expectAmbiguous) return false;
+    if (lease?.key && lease?.owner && lease?.epoch !== null && lease?.epoch !== undefined) {
+      const cur = this.leases.get(String(lease.key));
+      if (!cur || cur.ownerId !== String(lease.owner) || Number(cur.epoch || 0) !== Number(lease.epoch)) return false;
+      if (nowSec === null || nowSec === undefined || !Number.isFinite(Number(nowSec)) || Number(cur.leaseUntil || 0) <= Number(nowSec)) return false;
+    }
     Object.assign(p, patch);
     return true;
   }
@@ -2161,7 +2200,7 @@ export class MemoryPresaleRepo {
 
   async markPayoutSent(payoutId, kind, orderId, inboundTxHash, txHash, nowSec, opts = {}) {
     const p = this.payouts.get(payoutId);
-    if (!p || !['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status) || !this._payoutMatchesLock(p, opts)) return false;
+    if (!p || !['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status) || !this._payoutMatchesLock(p, { ...opts, nowSec })) return false;
     const nextHash = txHash || p.txHash || null;
     Object.assign(p, { status: 'SENT', txHash: nextHash, ambiguous: false, lastError: null, updatedAt: nowSec });
     const o = orderId ? this.orders.get(orderId) : null;
@@ -2180,7 +2219,7 @@ export class MemoryPresaleRepo {
 
   async markPayoutRetry(payoutId, kind, orderId, inboundTxHash, { ambiguous = false, lastError = null } = {}, nowSec, opts = {}) {
     const p = this.payouts.get(payoutId);
-    if (!p || !['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status) || !this._payoutMatchesLock(p, opts)) return false;
+    if (!p || !['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status) || !this._payoutMatchesLock(p, { ...opts, nowSec })) return false;
     Object.assign(p, { status: 'RETRY', ambiguous: Boolean(ambiguous), lastError, updatedAt: nowSec });
     if (kind === 'A9') {
       this._patchOwnedOrderSync('A9', orderId, inboundTxHash, ['PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT'], {
@@ -2196,7 +2235,7 @@ export class MemoryPresaleRepo {
 
   async markPayoutNeedsReview(payoutId, kind, orderId, inboundTxHash, reason, nowSec, opts = {}) {
     const p = this.payouts.get(payoutId);
-    if (!p || !['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status) || !this._payoutMatchesLock(p, opts)) return false;
+    if (!p || !['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status) || !this._payoutMatchesLock(p, { ...opts, nowSec })) return false;
     Object.assign(p, { status: 'NEEDS_REVIEW', lastError: reason, updatedAt: nowSec });
     if (kind === 'A9') {
       this._patchOwnedOrderSync('A9', orderId, inboundTxHash, ['PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT'], {
@@ -2212,7 +2251,7 @@ export class MemoryPresaleRepo {
 
   async completeA9(payoutId, orderId, txHash, credit, nowSec, opts = {}) {
     const p = this.payouts.get(payoutId);
-    if (!p || p.kind !== 'A9' || !['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status) || !this._payoutMatchesLock(p, opts)) return false;
+    if (!p || p.kind !== 'A9' || !['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status) || !this._payoutMatchesLock(p, { ...opts, nowSec })) return false;
     Object.assign(p, { status: 'CONFIRMED', txHash: txHash || p.txHash, updatedAt: nowSec });
     const o = this.orders.get(orderId);
     const completed = this._patchOwnedOrderSync('A9', orderId, p.inboundTxHash, ['PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT'], {
@@ -2224,7 +2263,7 @@ export class MemoryPresaleRepo {
 
   async completeRefund(payoutId, orderId, inboundTxHash, txHash, nowSec, opts = {}) {
     const p = this.payouts.get(payoutId);
-    if (!p || p.kind !== 'REFUND' || !['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status) || !this._payoutMatchesLock(p, opts)) return false;
+    if (!p || p.kind !== 'REFUND' || !['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status) || !this._payoutMatchesLock(p, { ...opts, nowSec })) return false;
     Object.assign(p, { status: 'CONFIRMED', txHash: txHash || p.txHash, updatedAt: nowSec });
     const o = orderId ? this.orders.get(orderId) : null;
     this._patchOwnedOrderSync('REFUND', orderId, inboundTxHash, ['REFUND_PENDING', 'REFUND_SENT'], {

@@ -35,8 +35,8 @@
 > **生产写操作红线**：本步中的**远程生产 D1 迁移（`--remote`）**与**生产 Worker Secrets 注入（`wrangler secret put`）**均直接写入生产 Cloudflare 环境，**必须由业主单独书面授权后方可执行**；未获单独授权前仅可进行本地只读预演与静态资产核对。
 
 1. **发布静态前端与元数据（含官网分域对齐）**：若独立官网（`a9-official-web/`）占根域 `https://a9.lat`，推荐 Mini App 部署至 `https://app.a9.lat` 并同步更新 `tonconnect-manifest.json` 的 `url`、`A9_PUBLIC_ORIGIN` 与 `A9_TON_PROOF_DOMAINS`，同时确保根域或静态域上的 `a9.json`、`tonconnect-manifest.json` 与 `assets/token/a9-token-2048.png` 返回 `HTTP 200` 且带 `Access-Control-Allow-Origin: *`（`a9-mini-app/_headers` 已内置）；确认 `window.__A9_CONFIG__.liveFundsEnabled = false`；
-2. **生产 D1 迁移（波次 1A 须取得全量 `0001..0030` 清单的单独书面授权；`0031` 在波次 1C 前另行授权）**：
-   - **全量迁移口径**：当前 Worker 的钱包会话、审计、只读查询与冲关卡透明账本依赖完整 `0001..0032`。按环境 `d1_migrations` 已应用记录补齐，不重复应用。以下是结构分组，不是分别可独立上线的范围：
+2. **生产 D1 迁移（波次 1A 须取得全量 `0001..0030` 清单的单独书面授权；`0031` 在波次 1C 前另行授权；安全加固 `0039..0043` 见本文末节单独授权）**：
+   - **现役全量迁移口径**：仓库当前共有 `0001..0043`（43 个）迁移。当前 Worker 的钱包会话、审计、只读查询、冲关卡透明账本与本轮安全加固（Bearer 会话、管理会话/租约 fencing、Cron 协调、库存游标、共享限流）依赖完整 `0001..0043`。按环境 `d1_migrations` 已应用记录补齐，不重复应用。**远端各环境实际已应用到哪一版必须单独核验，本 Runbook 不声明任何远端已应用版本**；用 `node ops/scripts/migration-audit.mjs --remote`（只读）取得实际最新记录后再决定待应用清单。以下是结构分组，不是分别可独立上线的范围：
      - **历史基础库（`0001..0015`）**：覆盖主网只读基础设施、宝箱商城与 v17.3 涨价解锁 / 宝箱直发核心账本；
      - **终局与精算加固（`0016..0018`）**：`0016_v17_finality_snapshots.sql`（终局证据快照）、`0017_actuarial_reservations_and_vouchers.sql`（精算订单预留、48H 待激活凭证账本与存量对账表）、`0018_hot_wallet_payout_debits.sql`（热钱包出账扣账缓存）；**按环境 `d1_migrations` 已应用记录顺序补齐**，任何依赖 `0016–0018` 表的 Worker 或 Daemon 必须在对应迁移通过验收后方可启用（缺失 `0017` 时商城下单/开箱/结算返回 `503 MIGRATION_0017_REQUIRED`，缺失 `0018` 时商城新单返回 `503 MIGRATION_0018_REQUIRED`，热钱包扣账核验停止放行）。
      - **冲关卡、会话与安全加固（`0019..0031`）**：`0019..0024` 覆盖冲关卡、市场、链上签名及付款核验；`0025_promo_to_quest_cards_v2.sql` 覆盖推广发卡配额、任务与配方快照；`0026_wallet_sessions.sql` 增加钱包证明挑战、钱包会话、6 位邀请码与旧身份映射审计；`0027_admin_audit_logs.sql` 增加管理审计留痕；`0028_payout_and_chest_job_leases.sql` 增加出账与发卡分布式租约、Webhook 去重及写操作幂等键；`0029_query_indexes_and_cleanup.sql` 增加热查询组合索引并清理冗余索引；`0030_market_orders_created_at_indexes.sql` 补齐用户市场订单按 `created_at DESC` 排序组合索引；`0031_quest_card_batch_supply_and_anchors.sql` 建立首批创世额度池、原子发卡计数器与链上存证账本。对待换绑、未绑定与冲突记录先核对审计状态，不把未迁移记录视为完成。仓库有迁移文件不代表任何远端环境已应用。
@@ -54,7 +54,7 @@ A9_D1_RESTORE_DIR="$(mktemp -d)"
 wrangler d1 execute a9-restore-check --local --config "${A9_D1_ISOLATED_CONFIG:?set the isolated config path}" \
   --persist-to "$A9_D1_RESTORE_DIR" --file "${A9_D1_BACKUP_FILE:?set the secured SQL backup path}"
 ```
-   - **应用迁移**：在从已验收提交导出的专用目录核对全量 `0001..0032` 及环境待应用清单。`migrations apply` 会应用该目录全部未应用迁移；仅当待应用清单与逐文件书面授权完全一致，且备份恢复演练通过后才执行。若仅获 `0001..0015` 等部分授权，必须使用独立迁移目录及指向该目录的专用 Wrangler 配置，禁止直接运行下面仓库全量命令；部分迁移不满足 1D 验收，禁止启用当前 Worker。
+   - **应用迁移**：在从已验收提交导出的专用目录核对现役全量 `0001..0043` 及环境待应用清单（以只读迁移审计实测的最远已应用版本为准）。`migrations apply` 会应用该目录全部未应用迁移；仅当待应用清单与逐文件书面授权完全一致，且备份恢复演练通过后才执行。若仅获 `0001..0015` 等部分授权，必须使用独立迁移目录及指向该目录的专用 Wrangler 配置，禁止直接运行下面仓库全量命令；部分迁移不满足 1D 验收，禁止启用当前 Worker。
 ```bash
 wrangler d1 migrations list a9mini-v15-prod --remote --env production
 wrangler d1 migrations apply a9mini-v15-prod --remote --env production
@@ -238,10 +238,11 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
 - Worker 的 `A9_PUBLIC_ORIGIN`、`A9_ALLOWED_ORIGINS`、`A9_TON_PROOF_DOMAINS` 与实际 Pages 域对应；`A9_PILOT_ALLOWLIST_WALLETS` 使用已核验测试钱包。不得以放开公开模式替代灰度名单。
 - 使用浏览器核验同源挑战、`__Host-a9_session`、邀请码、钱包回跳以及四种海报扫码落地；确认 Cookies、`Origin` 和认证请求头通过代理，认证响应不被缓存。真机测试中只使用测试网资产。
 
-## 安全加固迁移（0039–0042）上线前置条件
+## 安全加固迁移（0039–0043）上线前置条件
 - 本轮加固仅完成本地代码、测试与 Schema 演练；**未执行远端迁移、未广播链上交易、未开启任何生产资金开关**。
-- 生产 D1 必须按序应用 0039→0040→0041→0042，且先备份并跑 `node ops/scripts/d1-backup-drill.mjs`；应用前用 `node ops/scripts/migration-audit.mjs --remote`（只读）确认当前最新记录为 0038。
-- 应用后再次只读审计，确认 `latestMigration = 0042_inventory_cursor_payment_intents.sql`、必需表/列齐全；`A9_REQUIRE_LATEST_MIGRATION=1` 时 `/api/health` 才会把最新迁移不匹配判为未就绪。
-- 管理员短时会话需通过 `POST /api/admin/sessions`（紧急 token 换取）签发；上线后应限制紧急 token 使用范围并保留审计。
-- 共享限流：生产若要求 `A9_REQUIRE_SHARED_RATE_LIMIT=1`，必须先注入 `A9_RATE_LIMIT_ADAPTER`（Durable Object / Cloudflare Rate Limiting 适配层），否则 readiness 失败。
+- **远端已应用版本：待核验。** 本 Runbook 不假定任何远端环境已应用 0038 或更早版本；上线前必须用 `node ops/scripts/migration-audit.mjs --remote`（只读）实测各环境 `d1_migrations` 最新记录，据此生成待应用清单。
+- 生产 D1 必须按序应用 0039→0040→0041→0042→0043，且先备份并跑 `node ops/scripts/d1-backup-drill.mjs`（当前应报 `latestMigration = 0043_shared_rate_limit_counters.sql`，43 个迁移）。
+- 应用后再次只读审计，确认 `latestMigration = 0043_shared_rate_limit_counters.sql`、`rate_limit_counters` 等必需表/列齐全；`A9_REQUIRE_LATEST_MIGRATION=1` 时 `/api/health` 才会把最新迁移不匹配判为未就绪。
+- 管理员短时会话：`POST /api/admin/sessions` 只接受**已验证 Telegram initData**（`A9_BOT_TOKEN` HMAC）+ 服务端 `A9_ADMIN_OPERATORS` allowlist 映射得到 operatorId/scope；body.operatorId/scope 一律忽略，静态 `A9_ADMIN_TOKEN` 仅作紧急后门直接授权、不可签发会话。上线前须配置 `A9_ADMIN_OPERATORS`（JSON：`{"<telegramUserId>":{"operatorId":"...","scope":"admin:write"}}`）并限制紧急 token 使用范围。
+- 共享限流：生产/候选已配置 `A9_SHARED_RATE_LIMIT_D1=1` + `A9_REQUIRE_SHARED_RATE_LIMIT=1`，Worker 用现有 `DB` 绑定构建 D1 共享适配器（迁移 0043 `rate_limit_counters`），两个实例共享同一额度；后端不可用（含缺表）时资金 / ton-proof / admin / webhook 关键入口 **fail-closed**（429），general 组保持可用。上线前须在隔离候选环境用两实例验证共享额度与 fail-closed 行为。
 - 生产开关保持：`A9_PRESALE_OPEN=0`、`A9_CHEST_OPEN_ENABLED=0`、`A9_CARD_MARKET_ENABLED=0`、`A9_CARD_FUSE_ENABLED=0`、`A9_CARD_OFFICIAL_CAP_ENABLED=0`、`A9_CARD_STAKE_ENABLED=0`、`A9_BROADCAST_ENABLED=0`、`A9_REQUIRE_RUNNER_HEARTBEAT=1`。

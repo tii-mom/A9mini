@@ -25,7 +25,7 @@ import { PILOT_ALLOWLIST_VAR, validatePilotAllowlistConfig } from './pilot-allow
 import { AuditLog, clientIpFromHeaders } from './audit-log.mjs';
 import { acquireCronLease, releaseCronLease, runCronStage } from './cron-coordinator.mjs';
 import {
-  MAX_BODY_BYTES, RATE_LIMIT_GROUPS, checkSharedRateLimit,
+  MAX_BODY_BYTES, RATE_LIMIT_GROUPS, createD1RateLimitAdapter,
   classifyRateLimitRoute, resolveClientIp,
 } from './rate-limit.mjs';
 
@@ -518,10 +518,31 @@ function extractClientIp(request, env = {}) {
 export async function checkEdgeRateLimitAsync(method, pathname, clientIp, nowSec, env = {}, request = null) {
   const group = classifyRateLimitRoute(method, pathname);
   const rule = RATE_LIMIT_GROUPS[group] || RATE_LIMIT_GROUPS.general;
-  const shared = await checkSharedRateLimit(env, {
-    key: `${group}:${clientIp}`, group, limit: rule.limit, windowSec: rule.windowSec, nowSec,
-  });
-  if (shared) return shared;
+  const args = { key: `${group}:${clientIp}`, group, limit: rule.limit, windowSec: rule.windowSec, nowSec };
+  // 生产/候选环境：若要求共享限流，则从 D1 绑定创建共享适配器并绑定同一额度。
+  // A9_RATE_LIMIT_ADAPTER 若被显式注入优先；否则在 A9_SHARED_RATE_LIMIT_D1=1 时用 DB 构建。
+  const strictShared = isStrictDeployEnv(env) && env.A9_SHARED_RATE_LIMIT_D1 === '1';
+  const required = strictShared || env.A9_REQUIRE_SHARED_RATE_LIMIT === '1';
+  let adapter = env.A9_RATE_LIMIT_ADAPTER;
+  if (!adapter && strictShared && env.DB) adapter = createD1RateLimitAdapter(env.DB);
+  const critical = ['funds', 'tonProof', 'admin', 'webhook'].includes(group);
+  if (adapter && typeof adapter.check === 'function') {
+    try {
+      const shared = await adapter.check(args);
+      if (shared) return shared;
+    } catch (e) {
+      // 共享后端不可用：关键入口 fail-closed，绝不静默退回单实例内存桶（否则多实例额度翻倍）。
+      if (required && critical) {
+        return { allowed: false, retryAfter: 30, reason: 'RATE_LIMIT_BACKEND_UNAVAILABLE', shared: false };
+      }
+      // 本地/测试环境或非关键组允许退回内存桶。
+      return checkEdgeRateLimit(method, pathname, clientIp, nowSec, env);
+    }
+  }
+  // 强制要求共享限流但无可用适配器：关键入口 fail-closed，general 组保持可访问避免整站不可用。
+  if (required && critical && !adapter) {
+    return { allowed: false, retryAfter: 30, reason: 'SHARED_RATE_LIMIT_REQUIRED', shared: false };
+  }
   return checkEdgeRateLimit(method, pathname, clientIp, nowSec, env);
 }
 
@@ -963,7 +984,8 @@ export default {
           const tableRows = await env.DB.prepare(`SELECT name FROM sqlite_master
             WHERE type = 'table' AND name IN ('auth_wallet_sessions','quest_card_batch_caps','quest_card_supply_anchors',
               'quest_card_supply_reservations','admin_sessions','admin_auth_failures','runner_leases',
-              'cron_stage_leases','cron_stage_runs','hot_wallet_inventory_cursors','wallet_payment_intents','d1_migrations')`).all();
+              'cron_stage_leases','cron_stage_runs','hot_wallet_inventory_cursors','wallet_payment_intents',
+              'rate_limit_counters','d1_migrations')`).all();
           const present = new Set((tableRows?.results || []).map((r) => String(r?.name || '')));
           if (!present.has('auth_wallet_sessions')) missingMigrations.push('MIGRATION_0026_MISSING');
           if (!present.has('quest_card_batch_caps') || !present.has('quest_card_supply_anchors')) {
@@ -973,6 +995,7 @@ export default {
           if (!present.has('admin_sessions') || !present.has('admin_auth_failures')) missingMigrations.push('MIGRATION_0040_MISSING');
           if (!present.has('cron_stage_leases') || !present.has('cron_stage_runs')) missingMigrations.push('MIGRATION_0041_MISSING');
           if (!present.has('hot_wallet_inventory_cursors') || !present.has('wallet_payment_intents')) missingMigrations.push('MIGRATION_0042_MISSING');
+          if (!present.has('rate_limit_counters')) missingMigrations.push('MIGRATION_0043_MISSING');
           const requiredColumns = [
             ['auth_wallet_sessions', 'purpose', '0039'],
             ['runner_leases', 'lease_epoch', '0041'],
@@ -992,7 +1015,7 @@ export default {
             if (!m0032) missingMigrations.push('MIGRATION_0032_MISSING');
             const latest = await env.DB.prepare(`SELECT name FROM d1_migrations ORDER BY name DESC LIMIT 1`).first();
             if (!latest?.name) missingMigrations.push('MIGRATION_TRACKING_EMPTY');
-            else if (String(latest.name) !== '0042_inventory_cursor_payment_intents.sql'
+            else if (String(latest.name) !== '0043_shared_rate_limit_counters.sql'
               && env.A9_REQUIRE_LATEST_MIGRATION === '1') {
               missingMigrations.push('MIGRATION_LATEST_MISMATCH');
             }
@@ -1142,8 +1165,18 @@ export default {
       globalLease = await acquireCronLease(env.DB, 'cron:global', cronNow, 300);
       if (!globalLease) return { skipped: true, reason: 'CRON_REENTRY' };
     }
+    // 写前 fencing：租约被接管或续租失败后，旧任务在下一个写入点立即终止，不再产生任何写操作。
+    // isActive() 由 runCronStage 提供并持续校验 owner/epoch/until。
+    const fence = (ctx) => async () => {
+      if (!ctx || typeof ctx.isActive !== 'function' || !(await ctx.isActive())) {
+        const err = new Error('CRON_LEASE_REVOKED');
+        err.code = 'CRON_LEASE_REVOKED';
+        throw err;
+      }
+    };
     try {
-    await runCronStage({ db: env.DB, stage: 'cleanup', nowSec: cronNow, batchLimit: 500, run: async () => {
+    await runCronStage({ db: env.DB, stage: 'cleanup', batchLimit: 500, run: async (ctx) => {
+    const guard = fence(ctx);
     if (env.DB) {
       const now = Math.floor(Date.now() / 1000);
       // 每分钟有界分批（LIMIT 500）按索引清理，彻底消除 OR 全表扫描与百万行删表锁竞争。
@@ -1156,6 +1189,7 @@ export default {
         ['DELETE FROM api_idempotency_keys WHERE rowid IN (SELECT rowid FROM api_idempotency_keys WHERE expires_at < ? LIMIT ?)', [now - 86400, CLEANUP_BATCH_LIMIT]],
         ['DELETE FROM telegram_webhook_updates WHERE rowid IN (SELECT rowid FROM telegram_webhook_updates WHERE received_at < ? LIMIT ?)', [now - 7 * 86400, CLEANUP_BATCH_LIMIT]],
       ]) {
+        await guard();
         try {
           await env.DB.prepare(sql).bind(...binds).run();
         } catch (cleanupErr) {
@@ -1171,7 +1205,8 @@ export default {
     if (!candCheck.ok) {
       throw new Error(`Candidate scheduled job aborted: missing ${candCheck.missing.join(', ')}`);
     }
-    await runCronStage({ db: env.DB, stage: 'telegram_retry', nowSec: cronNow, batchLimit: 50, run: async () => {
+    await runCronStage({ db: env.DB, stage: 'telegram_retry', batchLimit: 50, run: async (ctx) => {
+    await fence(ctx)();
     await buildBroadcaster(env, { hasD1: Boolean(env.DB), socialStore: null, identityStore: null })
       .retryPendingDeliveries({ nowSec: Math.floor(Date.now() / 1000) }).catch((error) => {
         console.error('[a9mini-worker] Telegram delivery retry failed:', error?.message || error);
@@ -1179,7 +1214,8 @@ export default {
       return { backlog: 0 };
     } });
     const rewardNetwork = String(env.A9_NETWORK || '').trim().toLowerCase();
-    await runCronStage({ db: env.DB, stage: 'warmup_reward', nowSec: cronNow, batchLimit: 50, run: async () => {
+    await runCronStage({ db: env.DB, stage: 'warmup_reward', batchLimit: 50, run: async (ctx) => {
+    await fence(ctx)();
     if (env.DB && ['mainnet', 'testnet'].includes(rewardNetwork)) {
       try {
         const result = await runWarmupRewardJobs({ db: env.DB, network: rewardNetwork,
@@ -1199,9 +1235,10 @@ export default {
       testnet: String(env.A9_NETWORK || '').trim().toLowerCase() === 'testnet',
     });
     const hasD1 = Boolean(env.DB);
-    await runCronStage({ db: env.DB, stage: 'market_reconcile', nowSec: cronNow, batchLimit: 50, run: async () => {
+    await runCronStage({ db: env.DB, stage: 'market_reconcile', batchLimit: 50, run: async (ctx) => {
     // New-order switches never disable reconciliation of existing obligations.
     if (hasD1 && env.A9_TEAM_WALLET_ADDRESS && env.A9_JETTON_MASTER_ADDRESS) {
+      await fence(ctx)();
       try {
         const paidCardEngine = new D1QuestCardEngine({
           db: env.DB,
@@ -1219,6 +1256,7 @@ export default {
     }
     // 即便二级市场关闭期间，定时任务也继续核验并释放存量过期锁单
     if (hasD1 && env.A9_TEAM_WALLET_ADDRESS && env.A9_JETTON_MASTER_ADDRESS) {
+      await fence(ctx)();
       const questCards = new D1QuestCardEngine({
         db: env.DB,
         teamWalletAddress: env.A9_TEAM_WALLET_ADDRESS,
@@ -1237,6 +1275,7 @@ export default {
       }
     }
     if (hasD1 && env.A9_ROUND_CONTROLLER_ADDRESS) {
+      await fence(ctx)();
       try {
         await new D1QuestCardEngine({
           db: env.DB,
@@ -1272,14 +1311,16 @@ export default {
 
     const obsSec = Number(env.A9_OBS_SECONDS || 43200);
     const nowSec = Math.floor(Date.now() / 1000);
-    await runCronStage({ db: env.DB, stage: 'card_rebroadcast', nowSec: cronNow, batchLimit: 50, run: async () => {
+    await runCronStage({ db: env.DB, stage: 'card_rebroadcast', batchLimit: 50, run: async (ctx) => {
     // 买家掉卡与购箱返佣发卡补跑：独立于行情同步和 A9_PRESALE_OPEN 开关（关单后仍可完成售后）
     if (hasD1) {
+      await fence(ctx)();
       try {
         await retryPaidChestCardJobs({ db: env.DB, questCardEngine: cronQuestCardEngine, nowSec });
       } catch (cardJobErr) {
         console.error('[a9mini-v15-worker] retryPaidChestCardJobs error:', cardJobErr?.message || cardJobErr);
       }
+      await fence(ctx)();
       try {
         await retryPromoCardJobs({ db: env.DB, questCardEngine: cronQuestCardEngine, identityStore, broadcaster, nowSec });
       } catch (promoJobErr) {
@@ -1289,7 +1330,8 @@ export default {
       return { backlog: 0 };
     } });
     let synced = [];
-    await runCronStage({ db: env.DB, stage: 'round_sync', nowSec: cronNow, batchLimit: 12, run: async () => {
+    await runCronStage({ db: env.DB, stage: 'round_sync', batchLimit: 12, run: async (ctx) => {
+    const guard = fence(ctx);
     try {
       const ps = await tc.fetchProtocolState(env.A9_ROUND_CONTROLLER_ADDRESS);
       if (ps?.currentRoundId && ps.currentRoundId > 0) {
@@ -1301,6 +1343,7 @@ export default {
           synced.push({ roundId: rId, round: rd, candles: roundCandles });
           if (rId >= Math.max(1, ps.currentRoundId - 1)) {
             if (rd.status === 2 || rd.status === 3) {
+              await guard();
               try {
                 const stats = await predictionEngine.getRoundStats(rId);
                 if (!stats.settled) {
@@ -1310,6 +1353,7 @@ export default {
                 console.error(`[a9mini-v15-worker] round #${rId} prediction settle error:`, settleErr?.message || settleErr);
               }
             }
+            await guard();
             try {
               await broadcaster.processRoundSnapshot({
                 roundId: rId,
@@ -1324,7 +1368,7 @@ export default {
             }
           }
         }
-        if (hasD1) await writeRoundsCacheToD1(env.DB, synced, nowSec);
+        if (hasD1) { await guard(); await writeRoundsCacheToD1(env.DB, synced, nowSec); }
         const jmAddr = env.A9_JETTON_MASTER_ADDRESS || null;
         const jmState = jmAddr ? await tc.fetchJettonMasterState(jmAddr).catch(() => null) : null;
         const cacheKey = `${env.TONCENTER_API_BASE || ''}:${env.A9_ROUND_CONTROLLER_ADDRESS}`;
@@ -1340,10 +1384,12 @@ export default {
         });
       }
     } catch (e) {
+      if (e?.code === 'CRON_LEASE_REVOKED') throw e;
       console.error('[a9mini-v15-worker] scheduled sync error:', e?.message || e);
     } finally {
       try {
-        if (typeof predictionEngine.reclaimExpiredVouchers === 'function') {
+        if (typeof predictionEngine.reclaimExpiredVouchers === 'function'
+          && (!ctx || typeof ctx.isActive !== 'function' || await ctx.isActive())) {
           await predictionEngine.reclaimExpiredVouchers(nowSec * 1000, { budgetLedger, limit: 50 });
         }
       } catch (reclaimErr) {
@@ -1353,8 +1399,9 @@ export default {
       return { backlog: 0 };
     } });
     // 告警哨兵独立阶段：任何前置阶段失败/超时都不影响它运行（fallback 传空轮次快照）。
-    await runCronStage({ db: env.DB, stage: 'alert_sentinel', nowSec: cronNow, batchLimit: 50, run: async () => {
+    await runCronStage({ db: env.DB, stage: 'alert_sentinel', batchLimit: 50, run: async (ctx) => {
       if (env.DB) {
+        await fence(ctx)();
         try {
           await runAdminAlertSentinel({ db: env.DB, env, broadcaster, syncedRounds: synced, nowSec, obsSec });
         } catch (alertErr) {

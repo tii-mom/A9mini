@@ -260,9 +260,22 @@ export async function handleAdminRoutes(ctx) {
     }
     const m = method === 'POST' && pathname.match(/^\/api\/admin\/presale\/anomalies\/([^/]+)\/resolve$/);
     if (m) {
-      return ok(await presaleEngine.resolveAnomaly(safeDecodeParam(m[1], 'anomalyId'), {
+      const anomalyId = safeDecodeParam(m[1], 'anomalyId');
+      const db = presaleEngine.repo?.db || questCardEngine?.db || null;
+      // 审计与异常处置（含退款 payout 入队、订单状态变更）在同一 D1 batch 原子提交。
+      // operator 只来自已验证身份 adm.operatorId，body.operator 全程不参与。
+      const auditStatement = db ? createVerifiedAuditStatement(db, {
+        action: 'admin.presale.anomaly.resolve', path: pathname, method, statusCode: 200,
+        actorHint: adm.operatorId, operatorId: adm.operatorId, jti: adm.jti,
+        clientIp: clientIpFromHeaders(headers), createdAt: nowSec,
+        detail: { target: `presale_anomaly:${String(anomalyId).slice(0, 80)}`, decision: body?.decision },
+      }) : null;
+      const result = await presaleEngine.resolveAnomaly(anomalyId, {
         decision: body?.decision, faultParty: body?.faultParty, operator: adm.operatorId, note: body?.note,
-      }, nowSec));
+        auditStatement,
+      }, nowSec);
+      // 已在此处原子落审计，避免 auditedRequest 再写一条旁路记录（标记由路由返回体携带）。
+      return ok({ ...result, __atomicAudit: Boolean(db) });
     }
     return err('NOT_FOUND', 'route not found', 404);
   }

@@ -8,6 +8,7 @@ export const ADMIN_SESSION_TTL = 900;
 export const ADMIN_MAX_FAILURES = 5;
 export const ADMIN_LOCK_SEC = 300;
 const codePattern = /^[a-f0-9]{64}$/;
+const ADMIN_SCOPES = new Set(['admin:read', 'admin:write']);
 
 function hex(bytes) {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -29,6 +30,32 @@ export function adminSessionTokenFromHeaders(headers = {}) {
   return codePattern.test(raw) ? raw : null;
 }
 
+/**
+ * 可信身份层：管理员操作人来自「已验证的 Telegram 身份 → 服务端 allowlist 配置」映射，
+ * 绝不来自请求体。env.A9_ADMIN_OPERATORS 形如：
+ *   {"123456789":{"operatorId":"ops-alice","scope":"admin:write"}}
+ * 其中 key 是 verifyTelegramInitData 返回的 telegramUserId。
+ * 静态 A9_ADMIN_TOKEN 只作为紧急后门直接授权，不能签发带任意 operatorId 的会话。
+ */
+export function parseAdminOperatorAllowlist(env = {}) {
+  const raw = String(env.A9_ADMIN_OPERATORS || '').trim();
+  if (!raw) return null;
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const out = new Map();
+  for (const [tgId, entry] of Object.entries(parsed)) {
+    if (!/^\d{1,20}$/.test(String(tgId))) continue;
+    const operatorId = String(entry?.operatorId || '').trim();
+    if (!/^[A-Za-z0-9._-]{2,64}$/.test(operatorId)) continue;
+    const scope = String(entry?.scope ?? '').trim();
+    // 严格白名单：缺失、空值、拼写错误一律不进入 allowlist，绝不降级为写权限。
+    if (!ADMIN_SCOPES.has(scope)) continue;
+    out.set(String(tgId), { operatorId, scope });
+  }
+  return out.size ? out : null;
+}
+
 export function adminSessionFailureBucket(headers = {}, tokenFingerprint = '') {
   const get = (name) => {
     if (typeof headers?.get === 'function') return headers.get(name);
@@ -39,10 +66,14 @@ export function adminSessionFailureBucket(headers = {}, tokenFingerprint = '') {
   return `${ip}:${String(tokenFingerprint || 'none').slice(0, 32)}`;
 }
 
-export async function issueAdminSession(db, { operatorId, scope = 'admin:write', nowSec, ttlSec = ADMIN_SESSION_TTL } = {}) {
+export async function issueAdminSession(db, { operatorId, scope, nowSec, ttlSec = ADMIN_SESSION_TTL } = {}) {
   const id = String(operatorId || '').trim();
   if (!id || !db) throw new Error('operatorId and D1 binding are required for admin sessions');
-  const allowedScopes = scope === 'admin:read' ? 'admin:read' : 'admin:write';
+  // 不设默认值：scope 缺失或不在白名单内必须拒绝签发，不得降级为写权限。
+  if (!ADMIN_SCOPES.has(String(scope ?? ''))) {
+    throw new Error('admin session scope must be explicitly admin:read or admin:write');
+  }
+  const allowedScopes = String(scope);
   const token = randomHex(32);
   const hash = await digest(token);
   const jti = randomHex(16);
@@ -60,7 +91,8 @@ export async function verifyAdminSession(db, token, { nowSec, requiredScope = 'a
     .bind(hash, Number(nowSec)).first();
   if (!row) return null;
   const scope = String(row.scope || '');
-  if (requiredScope === 'admin:write' ? scope !== 'admin:write' : !['admin:read', 'admin:write'].includes(scope)) return null;
+  if (!ADMIN_SCOPES.has(scope) || !ADMIN_SCOPES.has(String(requiredScope || ''))) return null;
+  if (requiredScope === 'admin:write' && scope !== 'admin:write') return null;
   return { operatorId: String(row.operator_id), scope, iat: Number(row.issued_at), exp: Number(row.expires_at), jti: String(row.jti) };
 }
 

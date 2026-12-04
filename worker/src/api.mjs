@@ -22,7 +22,7 @@ import {
 } from './chest-engine.mjs';
 import { GrowthError, renderOgCardPng, renderOgCardSvg, renderOgLandingHtml } from './growth-engine.mjs';
 import { SocialError, parseStartAppParam, createTelegramBotGroupVerifier } from './social-store.mjs';
-import { AuthError, MemoryIdentityStore, allowedProofDomains, createRequestAuth, expectedChainId, verifyTonProof, verifyTelegramInitData } from './auth.mjs';
+import { AuthError, MemoryIdentityStore, allowedProofDomains, createRequestAuth, expectedChainId, extractInitData, verifyTonProof, verifyTelegramInitData } from './auth.mjs';
 import { V17RewardError } from './v17-rewards.mjs';
 import {
   QuestCardError,
@@ -48,7 +48,7 @@ import { AuditLog, clientIpFromHeaders } from './audit-log.mjs';
 import { handleAdminRoutes } from './routes/admin-routes.mjs';
 import {
   adminSessionFailureBucket, adminSessionTokenFromHeaders, checkAdminFailureLock,
-  clearAdminFailures, issueAdminSession, recordAdminFailure, revokeAdminSession, verifyAdminSession,
+  clearAdminFailures, issueAdminSession, parseAdminOperatorAllowlist, recordAdminFailure, revokeAdminSession, verifyAdminSession,
 } from './admin-session.mjs';
 import { handleChestPresaleRoutes } from './routes/chest-presale-routes.mjs';
 import { handleSocialPredictionRoutes } from './routes/social-prediction-routes.mjs';
@@ -600,22 +600,41 @@ export function createApiRouter({
           return err('ADMIN_BEARER_FORBIDDEN', 'wallet bearer tokens cannot access admin routes', 403);
         }
       }
-      // 用受控静态后门换取短时管理员会话；body.operator 绝不参与授权决定。
+      // 管理员会话签发：operatorId/scope 只能来自「已验证 Telegram 身份 → 服务端 allowlist」，
+      // 绝不接受 body.operatorId/body.scope，也不因持有共享静态 token 而允许调用方自报身份。
+      // 静态 A9_ADMIN_TOKEN 仅作为紧急后门直接授权（authorizeAdmin），不用于签发会话。
       if (method === 'POST' && pathname === '/api/admin/sessions') {
-        const emergency = String(env.A9_ADMIN_TOKEN || '').trim();
-        if (!emergency || !timingSafeEqualStr(extractAdminToken(headers), emergency)) {
-          return err('UNAUTHORIZED', 'emergency admin token required to issue a session', 401);
+        const bucket = adminSessionFailureBucket(headers, 'issue');
+        const lock = await checkAdminFailureLock(dbHandle, bucket, nowSec);
+        if (lock.locked) return err('ADMIN_LOCKED', 'too many failed session issuances', 429);
+        const allowlist = parseAdminOperatorAllowlist(env);
+        if (!allowlist) {
+          return err('ADMIN_SESSION_UNAVAILABLE', 'admin operator allowlist is not configured', 503);
         }
-        const operatorId = String(body?.operatorId || '').trim();
-        if (!/^[A-Za-z0-9._-]{2,64}$/.test(operatorId)) return err('BAD_REQUEST', 'valid operatorId is required', 400);
         if (!dbHandle) return err('ADMIN_SESSION_UNAVAILABLE', 'persistent ledger required', 503);
-        const scope = body?.scope === 'admin:read' ? 'admin:read' : 'admin:write';
-        const session = await issueAdminSession(dbHandle, { operatorId, scope, nowSec });
+        const initData = extractInitData(headers) || String(body?.initData || '').trim();
+        let identity = null;
+        try {
+          identity = await verifyTelegramInitData(initData, env.A9_BOT_TOKEN, { nowSec });
+        } catch {
+          await recordAdminFailure(dbHandle, bucket, nowSec);
+          return err('UNAUTHORIZED', 'verified Telegram identity is required to issue an admin session', 401);
+        }
+        const allowed = allowlist.get(identity.telegramUserId);
+        if (!allowed) {
+          await recordAdminFailure(dbHandle, bucket, nowSec);
+          return err('FORBIDDEN', 'this Telegram identity is not an allowed admin operator', 403);
+        }
+        // operatorId/scope 取自服务端配置，body 中的同名字段被彻底忽略。
+        const session = await issueAdminSession(dbHandle, {
+          operatorId: allowed.operatorId, scope: allowed.scope, nowSec,
+        });
+        await clearAdminFailures(dbHandle, bucket);
         await auditLog.record({
           action: 'admin.session.issue', path: pathname, method, statusCode: 200,
-          actorHint: 'emergency-backdoor', operatorId: 'emergency-backdoor',
+          actorHint: allowed.operatorId, operatorId: allowed.operatorId, jti: session.jti,
           clientIp: clientIpFromHeaders(headers), createdAt: nowSec,
-          detail: { target: 'admin_session', actorRole: scope },
+          detail: { target: 'admin_session', actorRole: allowed.scope },
         });
         return ok({ token: session.token, operatorId: session.operatorId, scope: session.scope,
           iat: session.issuedAt, exp: session.expiresAt, jti: session.jti });
@@ -1444,8 +1463,15 @@ export function createApiRouter({
       && result.status === 200
       && Boolean(questCardEngine?.db)
     );
+    // 异常退款/关单在路由内已把审计与业务写放进同一 D1 batch 原子提交，避免重复旁路审计。
+    const anomalyAtomicAudited = (
+      method === 'POST'
+      && /^\/api\/admin\/presale\/anomalies\/[^/]+\/resolve$/.test(pathname)
+      && result.status === 200
+      && result.body?.data?.__atomicAudit === true
+    );
     // 所有 /api/admin/*（含 GET 只读运维查询与 401/5xx 失败访问）全部落盘审计日志
-    if (adminRequest && pathname !== '/api/admin/sessions/revoke' && !anchorAtomicAudited) {
+    if (adminRequest && pathname !== '/api/admin/sessions/revoke' && !anchorAtomicAudited && !anomalyAtomicAudited) {
       await auditLog.record({
         action: method === 'GET' ? 'admin.read' : 'admin.request',
         path: pathname,

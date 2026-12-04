@@ -1415,3 +1415,14 @@ CREATE INDEX IF NOT EXISTS idx_wallet_payment_intents_expiry
   ON wallet_payment_intents(expires_at);
 CREATE INDEX IF NOT EXISTS idx_wallet_payment_intents_wallet
   ON wallet_payment_intents(wallet_key, network, created_at DESC);
+
+-- 0043: 生产共享限流计数器（D1，跨实例共享额度）。
+CREATE TABLE IF NOT EXISTS rate_limit_counters (
+  bucket_key TEXT NOT NULL,
+  window_start INTEGER NOT NULL,
+  hit_count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (bucket_key, window_start)
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_counters_window
+  ON rate_limit_counters(window_start);

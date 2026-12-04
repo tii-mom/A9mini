@@ -14,7 +14,7 @@
 |---|---|
 | `v17/` | A9 v17.3 唯一主网 4 合约套件（标准 TEP-74 `JettonMaster` / `JettonWallet` + `RoundController` + `StakeTicket`）、Acton 单测与锁定哈希 `ci/artifacts.sha256` |
 | `ops/` | v17.3 主网部署包与控制台（`deploy-console/bundle-mainnet-v17.json`）、部署与轮次运维脚本（`deploy-v15.mjs --protocol v17` / `round-ops.mjs --protocol v17`）、D1 备份恢复演练（`d1-backup-drill.mjs`）、外部可用性探测（`external-uptime-check.mjs`）、Bot Webhook 注册（`setup-tg-bot.mjs`）及分波次主网上线手册（`MAINNET_LAUNCH_RUNBOOK.md`） |
-| `worker/` | Cloudflare Worker + D1 后端（`0001..0032` 增量迁移与 `schema.sql`、模块化路由 `src/routes/*` 与 `src/d1-presale-repo.mjs`、钱包 Cookie 会话、6 位邀请码、轮次状态、商城出账、冲关卡及私人告警） |
+| `worker/` | Cloudflare Worker + D1 后端（现役 `0001..0043` 增量迁移与 `schema.sql`、模块化路由 `src/routes/*` 与 `src/d1-presale-repo.mjs`、钱包 Cookie 会话、6 位邀请码、轮次状态、商城出账、冲关卡、私人告警及 D1 共享限流；远端已应用版本待核验） |
 | `a9-mini-app/` | Telegram Mini App（原生 ES Modules，零构建）、合规条款页（`terms.html` / `privacy.html`）、TEP-64 代币元数据（`a9.json`）及本地开发辅助 Bot（`bot/a9_bot.py`） |
 | `a9-official-web/` | 项目官网（独立 worktree 维护，含 Cloudflare Worker 静态托管配置与红皮书） |
 | `docs/` | 现役索引、[冲关卡产品方案](docs/25-A9冲关卡产品方案与实施任务.md)与[用户指南](docs/a9-user-guide.html)。历史过程资料保存在 Git 记录中 |

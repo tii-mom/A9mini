@@ -51,6 +51,10 @@ A9_PILOT_ALLOWLIST_WALLETS = ""
 A9_ENVIRONMENT = "production"
 A9_PROTOCOL_VERSION = "v17"
 A9_NETWORK = "mainnet"
+# 生产共享限流：绑定同一 D1 的多个 Worker 实例共享同一额度；后端不可用时关键入口 fail-closed。
+# 关键资金入口（资金/ton-proof/admin/webhook）不得退回单实例内存桶。
+A9_SHARED_RATE_LIMIT_D1 = "1"
+A9_REQUIRE_SHARED_RATE_LIMIT = "1"
 A9_OBS_SECONDS = "43200"
 A9_VESTING_SECONDS = "1209600"
 A9_EARLY_WINDOW_SECONDS = "21600"
@@ -104,6 +108,9 @@ crons = []
 A9_ENVIRONMENT = "candidate"
 A9_PROTOCOL_VERSION = "v17"
 A9_NETWORK = "testnet"
+# 候选环境同样启用共享限流，用于隔离环境验证两个实例共享同一额度。
+A9_SHARED_RATE_LIMIT_D1 = "1"
+A9_REQUIRE_SHARED_RATE_LIMIT = "1"
 A9_STAKE_SECONDS = "120"
 A9_EARLY_WINDOW_SECONDS = "30"
 A9_OBS_SECONDS = "60"
