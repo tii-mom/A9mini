@@ -59,7 +59,7 @@ import {
   computeRoundSlotUsage,
   describeCardBlockReason,
   describeCardLoadError,
-} from './quest-cards-ui.js';
+} from './quest-card-slots.js';
 
 let stageViewSeq = 0;
 const historicalRoundLoader = createHistoricalRoundLoader(fetchRoundReport);
