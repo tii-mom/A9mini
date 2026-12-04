@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/cf-worker.mjs';
+import { D1QuestCardEngine } from '../src/d1-quest-card-store.mjs';
+import { TonCenterClient } from '../src/toncenter.mjs';
 import {
   acquireCronLease, getLastCronStageResults, releaseCronLease,
   resetCronStageResults, runCronStage,
@@ -192,4 +194,50 @@ test('阶段租约按各自启动时间领取，不复用整轮 cronNow', async 
     assert.ok(lease.until >= before + 60 - 1, '未显式传 nowSec 时必须取实际墙钟');
     return { backlog: 0 };
   } });
+});
+
+test('scheduled rejects stake writes after a suspended proof loses its lease', async (t) => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const walletAddress = '0:' + '4'.repeat(64);
+  const engine = new D1QuestCardEngine({ db });
+  const card = await engine.mintCard({ userId: '431', walletAddress, tier: 'T1' }, 100);
+  const intent = await engine.createStakeIntent({ userId: '431', walletAddress, roundId: 7, cardIds: [card.cardId] }, 101);
+  await engine.prepareStakeSigning({ intentId: intent.intentId, userId: '431', walletAddress }, 102);
+  const { promise: entered, resolve: verifierEntered } = Promise.withResolvers();
+  const { promise: proof, resolve: returnProof } = Promise.withResolvers();
+  const txHash = 'b'.repeat(64);
+  t.mock.method(TonCenterClient.prototype, 'verifyQuestCardStake', async () => {
+    verifierEntered();
+    return proof;
+  });
+  t.mock.method(TonCenterClient.prototype, 'fetchProtocolState', async () => null);
+  t.mock.method(console, 'error', () => {});
+  const env = {
+    DB: db, TONCENTER_API_BASE: 'https://rpc.example',
+    A9_ROUND_CONTROLLER_ADDRESS: '0:' + '3'.repeat(64),
+  };
+  const readState = async () => ({
+    intent: await db.prepare('SELECT status, stake_tx_hash, updated_at FROM quest_card_stake_intents WHERE intent_id = ?')
+      .bind(intent.intentId).first(),
+    card: await db.prepare('SELECT status, locked_round_id, updated_at FROM quest_cards WHERE card_id = ?')
+      .bind(card.cardId).first(),
+    events: (await db.prepare('SELECT * FROM quest_card_events ORDER BY event_id').all()).results,
+  });
+  const before = await readState();
+  const old = worker.scheduled(null, env);
+  await Promise.race([entered, old.then(() => assert.fail('scheduled never reached the stake verifier'))]);
+
+  const now = Math.floor(Date.now() / 1000);
+  await db.prepare('UPDATE cron_stage_leases SET lease_until = ? WHERE stage = ?').bind(now, 'market_reconcile').run();
+  const replacement = await acquireCronLease(db, 'market_reconcile', now);
+  assert.ok(replacement);
+  returnProof({ verified: true, txHash });
+  await old;
+  assert.deepEqual(await readState(), before);
+  assert.equal(getLastCronStageResults().alert_sentinel.status, 'OK');
+  await releaseCronLease(db, replacement);
+
+  await worker.scheduled(null, env);
+  assert.deepEqual((await readState()).intent.status, 'VERIFIED');
+  assert.equal((await readState()).intent.stake_tx_hash, txHash);
 });

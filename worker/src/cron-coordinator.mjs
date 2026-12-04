@@ -1,6 +1,6 @@
 // A9 Cron 协调（迁移 0041）：全局租约 + 各阶段独立租约，保证同阶段不被两个 Cron 实例重入。
 // 单阶段失败或超时绝不阻塞告警哨兵；每次执行都落耗时、成功/失败、积压数量。
-// 租约 fencing：run() 只能通过 isActive() 写入；旧任务一旦失去租约（续租失败/被接管），isActive() 立即为 false。
+// 阶段业务写入与租约检查使用同一个 D1 事务。
 import { randomHex } from './auth.mjs';
 
 const lastResults = new Map();
@@ -43,7 +43,8 @@ export async function renewCronLease(db, lease, ttlSec, atSec) {
   if (!db || !lease || lease.owner?.startsWith('memory:')) return false;
   const until = Number(atSec) + Math.max(10, Number(ttlSec || 300));
   const res = await db.prepare(
-    'UPDATE cron_stage_leases SET lease_until = ?, updated_at = ? WHERE stage = ? AND owner_id = ? AND lease_epoch = ?',
+    `UPDATE cron_stage_leases SET lease_until = ?, updated_at = ? WHERE stage = ? AND owner_id = ?
+       AND lease_epoch = ? AND lease_until > unixepoch('now')`,
   ).bind(until, Number(atSec), lease.key, lease.owner, Number(lease.epoch)).run();
   return changes(res) === 1;
 }
@@ -52,6 +53,48 @@ export async function releaseCronLease(db, lease, atSec = 0) {
   if (!lease || lease.owner?.startsWith('memory:')) return;
   await db.prepare('DELETE FROM cron_stage_leases WHERE stage = ? AND owner_id = ? AND lease_epoch = ?')
     .bind(lease.key, lease.owner, Number(lease.epoch)).run();
+}
+
+function createStageDatabase(db, lease, deadlineMs, canWrite) {
+  if (!db) return db;
+  const statements = new WeakMap();
+  const writeBatch = async (batch) => {
+    if (!canWrite()) throw new Error('CRON_LEASE_REVOKED');
+
+    // A failed assertion aborts the D1 transaction. A SELECT keeps changes()
+    // semantics intact for business statements that depend on earlier writes.
+    const assertion = db.prepare(`
+      SELECT CASE WHEN (julianday('now') - 2440587.5) * 86400000 < ?
+        AND EXISTS (
+          SELECT 1 FROM cron_stage_leases
+          WHERE stage = ? AND owner_id = ? AND lease_epoch = ? AND lease_until > unixepoch('now')
+        ) THEN 1 ELSE abs(-9223372036854775808) END
+    `).bind(deadlineMs, lease.key, lease.owner, lease.epoch);
+    const [, ...results] = await db.batch([assertion, ...batch]);
+    return results;
+  };
+
+  const wrap = (statement, isSelect) => {
+    const execute = async (method, ...args) => {
+      if (isSelect) return statement[method](...args);
+      const [result] = await writeBatch([statement]);
+      if (method !== 'first') return result;
+      const row = result.results?.[0] ?? null;
+      return row && args.length ? row[args[0]] : row;
+    };
+    const wrapped = {
+      bind: (...args) => wrap(statement.bind(...args), isSelect),
+      run: () => execute('run'),
+      all: () => execute('all'),
+      first: (...args) => execute('first', ...args),
+    };
+    statements.set(wrapped, statement);
+    return wrapped;
+  };
+  return {
+    prepare: (sql) => wrap(db.prepare(sql), /^\s*SELECT\b/i.test(sql)),
+    batch: (batch) => writeBatch(batch.map((statement) => statements.get(statement))),
+  };
 }
 
 async function recordRun(db, { stage, owner, startedAt, finishedAt, status, backlog, error, durationMs: exactMs = null }) {
@@ -159,7 +202,8 @@ export async function runCronStage({
     }, Math.max(1, hardMs - Date.now()));
   };
 
-  const work = Promise.resolve().then(() => run({ nowSec: startedAt, batchLimit, lease, isActive }));
+  const stageDb = createStageDatabase(db, lease, hardMs, () => !revoked && !workSettled);
+  const work = Promise.resolve().then(() => run({ nowSec: startedAt, batchLimit, lease, isActive, db: stageDb }));
   work.then(() => { workSettled = true; }, () => { workSettled = true; });
   try {
     const timeout = new Promise((_, reject) => {
