@@ -1,6 +1,6 @@
 // AUTO-GENERATED — do not edit by hand.
 // Source: a9-mini-app/js/data.js (single source of truth for ENDPOINTS / PROTOCOL_SPECS)
-// Source sha256: d776a0dfdbb880393c9f06becee32f208456a358ff484bc94318148999857e9a
+// Source sha256: 763830e6950ef34b37d87c34662219ca980765e44dced1d0319cc21efe2a519d
 // Regenerate: node scripts/sync-shared.mjs
 
 export const PROTOCOL_SPECS = Object.freeze({
@@ -60,6 +60,8 @@ export const ENDPOINTS = Object.freeze({
   presaleOrders: (addr) => `/api/presale/orders/${encodeURIComponent(addr)}`,
   presaleOrderCancel: (id) => `/api/presale/orders/${encodeURIComponent(id)}/cancel`,
   warmupCurrent: (roundId = null) => `/api/warmup/current${roundId ? `?roundId=${encodeURIComponent(roundId)}` : ''}`,
+  warmupRewards: '/api/warmup/rewards',
+  warmupRewardClaim: (id) => `/api/warmup/rewards/${encodeURIComponent(id)}/claim`,
   warmupRegister: '/api/warmup/register',
   warmupCancel: '/api/warmup/cancel',
   warmupLeaderboard: '/api/warmup/leaderboard',

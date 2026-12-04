@@ -787,7 +787,7 @@ export async function renderCurrentRoute({ restoreScroll = false } = {}) {
     : null;
   const focusValue = focusAttribute && focused.getAttribute(focusAttribute);
   const previousRiskDetails = route.path === '/round' && lastFullHash === currentHash
-    ? mainEl.querySelector?.('#quest-stage-view > .q-hero > .q-how-to[open]')
+    ? mainEl.querySelector?.('#quest-stage-view .q-how-to[open]')
     : null;
   // 每次路由切换均创建全新子挂载容器，确保旧页面的 root.isConnected 立即变为 false，
   // 彻底根治弱网快切 Tab 异步回调覆写新页面 DOM 与页面内 setInterval 定时器泄漏。
@@ -851,7 +851,7 @@ export async function renderCurrentRoute({ restoreScroll = false } = {}) {
     replacement?.focus({ preventScroll: true });
   }
   if (previousRiskDetails?.dataset?.roundId) {
-    const riskDetails = renderTarget.querySelector('#quest-stage-view > .q-hero > .q-how-to');
+    const riskDetails = renderTarget.querySelector('#quest-stage-view .q-how-to');
     if (riskDetails?.dataset?.roundId === previousRiskDetails.dataset.roundId) riskDetails.open = true;
   }
   if (prevPath && route.path !== prevPath) {
@@ -1275,9 +1275,9 @@ document.addEventListener('keydown', (e) => {
 function syncLivePriceDomInPlace(r) {
   if (document.getElementById('quest-stage-view')?.dataset?.reportMode === 'historical') return;
   const race = document.getElementById('q-race-plot');
-  // Demo ticks update the reference series only. Hourly points reflect their fixture/round snapshot.
+  // Demo ticks update the displayed quote without restoring the retired chart.
   if (race && r.rawState === 'STAKING_OPEN' && !race.querySelector('[data-race-point]')) {
-    race.innerHTML = racePriceChart(r, config.isDemo);
+    race.innerHTML = racePriceChart(r, config.isDemo, null, { quotesOnly: true });
   }
   const live = finiteOrNull(r.livePrice ?? r.twap24h);
   const target = finiteOrNull(r.targetPrice);

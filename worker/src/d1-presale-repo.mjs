@@ -1,6 +1,8 @@
 // A9 Protocol v17.3 — D1 / SQLite 预售商城与出账原子仓储（从 d1-growth-store.mjs 拆分）。
 import { PresaleError, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET } from './presale-hotwallet.mjs';
 import { addressKey, addressAliases } from './ton-address.mjs';
+import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
+import { buildSupplyReserveStatements } from './d1-card-supply-reservations.mjs';
 
 // ---------------------------------------------------------------------------
 // 3. D1 presale repository (presale_orders + presale_inbound_txs + presale_payouts +
@@ -1067,6 +1069,41 @@ export class D1PresaleRepo {
   async createOrderAtomic(o, resv, { capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null } = {}) {
     await this._assertOrderSchema();
 
+    const cardRequirements = o.skuId ? maximumChestCardRequirements(o.skuId) : null;
+    let cardRound = 1;
+    if (cardRequirements) {
+      try {
+        await this.db.prepare('SELECT 1 FROM quest_card_supply_reservations LIMIT 1').first();
+      } catch (error) {
+        if (isMissingTableErr(error)) return { ok: false, code: 'MIGRATION_0038_REQUIRED', message: '宝箱库存暂不可用' };
+        throw error;
+      }
+      if (resv.promoCardStatus === 'RESERVED' && resv.promoCardTier && Number(resv.promoCardCount) > 0) {
+        let quota;
+        try {
+          quota = await this.db.prepare("SELECT cap_count,reserved_count,minted_count FROM quest_card_promo_quotas WHERE channel='CHEST_REFERRAL' AND tier=?")
+            .bind(resv.promoCardTier).first();
+        } catch (error) {
+          if (isMissingTableErr(error)) return { ok: false, code: 'PROMO_CARD_QUOTA_UNAVAILABLE', message: '冲关卡额度暂不可用' };
+          throw error;
+        }
+        if (!quota || Number(quota.reserved_count) + Number(quota.minted_count) + Number(resv.promoCardCount) > Number(quota.cap_count)) {
+          return { ok: false, code: 'PROMO_CARD_QUOTA_EXHAUSTED', message: '邀请奖励额度不足' };
+        }
+      }
+      const legacy = await this.db.prepare(`SELECT o.order_id FROM presale_orders o
+        LEFT JOIN quest_card_chest_jobs j ON j.order_id = o.order_id
+        WHERE o.sku_id IS NOT NULL AND o.status NOT IN ('EXPIRED','CANCELLED','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE','DUST_IGNORED')
+          AND (o.status <> 'COMPLETED' OR j.status IS NULL OR j.status <> 'DONE')
+          AND NOT EXISTS (SELECT 1 FROM quest_card_supply_reservations r
+            WHERE r.owner_type='CHEST' AND r.owner_ref=o.order_id)
+        LIMIT 1`).first();
+      if (legacy) return { ok: false, code: 'CARD_INVENTORY_RECONCILIATION_REQUIRED', message: '历史宝箱订单待核对，请稍后重试' };
+      const current = await this.db.prepare('SELECT MAX(round_id) AS round_id FROM rounds_cache WHERE stake_open_at > 0 AND stake_open_at <= ?').bind(nowSec).first();
+      cardRound = Math.max(1, Number(current?.round_id || 1));
+      if (!Number.isSafeInteger(cardRound) || cardRound > 10) return { ok: false, code: 'CARD_SUPPLY_EXHAUSTED', message: '本批宝箱卡片库存暂不可用' };
+    }
+
     const addA9 = split9(o.a9AmountRaw);
     const capA9 = split9(capA9Raw);
     const hasUserQuota = userQuotaNano !== null && userQuotaNano !== undefined;
@@ -1249,6 +1286,15 @@ export class D1PresaleRepo {
         );
       }
 
+      if (cardRequirements) stmts.push(...buildSupplyReserveStatements(this.db, {
+        ownerType: 'CHEST', ownerRef: o.orderId, requirements: cardRequirements, roundId: cardRound, nowSec,
+      }));
+      // 邀请人奖励卡同样占用全局批次库存：与买家掉落在同一批次内预留，取消/退款/过期时一并释放
+      if (cardRequirements && needCardReserve) stmts.push(...buildSupplyReserveStatements(this.db, {
+        ownerType: 'CHEST', ownerRef: `${o.orderId}:ref`, requirements: { [resv.promoCardTier]: Number(resv.promoCardCount) },
+        roundId: cardRound, nowSec,
+      }));
+
       if (budgetPrep) {
         stmts.push(
           budgetPrep.buildStrictUpdateStmt(
@@ -1301,6 +1347,28 @@ export class D1PresaleRepo {
             .catch(() => null);
           if (!qRow || Number(qRow.reserved_count) + Number(qRow.minted_count) + Number(resv.promoCardCount) > Number(qRow.cap_count)) {
             return { ok: false, code: 'PROMO_CARD_QUOTA_EXHAUSTED', message: `CHEST_REFERRAL 渠道 ${resv.promoCardTier} 冲关卡额度已耗尽` };
+          }
+        }
+        if (cardRequirements) {
+          const requiredByTier = { ...cardRequirements };
+          if (needCardReserve) requiredByTier[resv.promoCardTier] = (requiredByTier[resv.promoCardTier] || 0) + Number(resv.promoCardCount);
+          for (const [tier, count] of Object.entries(requiredByTier)) {
+            if (!count) continue;
+            const available = await this.db.prepare(`SELECT max_supply - minted_count - COALESCE((
+              SELECT SUM(reserved_count) FROM quest_card_supply_reservations r
+              WHERE r.batch_id=c.batch_id AND r.pool_key=c.pool_key AND r.status='RESERVED'), 0) AS n
+              FROM quest_card_batch_caps c WHERE batch_id='batch_1' AND pool_key=?`).bind(`${tier}_TRADABLE`).first();
+            if (!available || Number(available.n) < count) return { ok: false, code: 'CARD_SUPPLY_EXHAUSTED', message: '宝箱库存不足' };
+          }
+          for (const [tier, buyerCount] of Object.entries(cardRequirements)) {
+            if (!buyerCount) continue;
+            const budget = await this.db.prepare(`SELECT b.max_count - (SELECT COUNT(*) FROM quest_cards q WHERE q.source_kind='CHEST' AND q.tier=?)
+              - COALESCE((SELECT SUM(r.reserved_count) FROM quest_card_supply_reservations r
+                WHERE r.batch_id=b.batch_id AND r.pool_key=b.pool_key AND r.owner_type='CHEST'
+                  AND r.owner_ref NOT LIKE '%:ref' AND r.status='RESERVED'), 0) AS n
+              FROM quest_card_supply_budgets b WHERE b.batch_id='batch_1' AND b.owner_type='CHEST' AND b.pool_key=?`)
+              .bind(tier, `${tier}_TRADABLE`).first().catch(() => null);
+            if (budget && Number(budget.n) < buyerCount) return { ok: false, code: 'CARD_SUPPLY_EXHAUSTED', message: '宝箱渠道库存不足' };
           }
         }
         return { ok: false, code: 'EXCEEDS_POOL' };
@@ -1515,7 +1583,9 @@ export class D1PresaleRepo {
                      promo_card_status = CASE WHEN promo_card_status = 'RESERVED' THEN 'RELEASED' ELSE promo_card_status END,
                      status = CASE
                        WHEN status = 'ACTIVE'
-                        AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status IN ('REFUNDED', 'REFUNDED_FREE', 'REFUNDED_MINUS_FEE', 'CANCELLED'))
+                        AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND
+                          (status IN ('REFUNDED', 'REFUNDED_FREE', 'REFUNDED_MINUS_FEE', 'CANCELLED')
+                           OR (status = 'EXPIRED' AND inbound_tx_hash IS NULL)))
                         AND NOT EXISTS (
                           SELECT 1 FROM presale_payouts
                           WHERE order_id = ? AND kind = 'A9'
@@ -1541,6 +1611,12 @@ export class D1PresaleRepo {
               .bind(Number(r.promoCardCount), nowSec, r.promoCardTier, r.orderId),
           );
         }
+
+        stmts.push(this.db.prepare(`UPDATE quest_card_supply_reservations
+          SET status='RELEASED', reserved_count=0, updated_at=?
+          WHERE owner_type='CHEST' AND owner_ref IN (?, ?) AND status='RESERVED'
+            AND EXISTS (SELECT 1 FROM presale_order_reservations WHERE order_id=? AND status='RELEASED')`)
+          .bind(nowSec, r.orderId, `${r.orderId}:ref`, r.orderId));
 
         if (releasePrep) {
           stmts.push(

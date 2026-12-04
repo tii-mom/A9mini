@@ -606,6 +606,26 @@ body.quest-shell-active {
   margin-top: 8px;
   border-top: 1px solid rgba(255, 255, 255, 0.34);
 }
+.q-next-warmup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.4);
+  color: #fff;
+  text-decoration: none;
+}
+.q-next-warmup span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+.q-next-warmup strong { font-size: 15px; }
+.q-next-warmup small { font-size: 12px; opacity: 0.9; }
+.q-next-warmup svg { flex: none; }
+.q-next-warmup:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.q-stage-action-card .q-how-to { border-top-color: var(--q-line); color: var(--q-ink); padding-top: 12px; }
+#q-race-plot .q-price-row { margin-bottom: 16px; }
+.q-quote-status { margin: -8px 0 12px; color: var(--q-ink-2); font-size: 12px; }
 .q-how-to > summary {
   display: flex;
   align-items: center;
@@ -5522,6 +5542,36 @@ a.q-chip,
 
 .q-view a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 .qc-sum-pill:not(.is-active) { color: var(--q-ink); }
+
+/* Price comparison and the twelve independently verified hourly periods. */
+#q-race-card #q-race-plot { margin: 4px 0 18px; }
+#q-race-card .q-price-row { gap: 0; border-block: 1px solid var(--q-line); }
+#q-race-card .q-price-cell { padding: 15px 12px 15px 0; }
+#q-race-card .q-race-quote-target { padding: 15px 0 15px 14px; border-left: 1px solid var(--q-line); text-align: left; }
+#q-race-card .q-price-cell small { min-height: 30px; margin: 0 0 5px; white-space: normal; line-height: 1.3; }
+#q-race-card .q-price-row b { font-size: 23px; line-height: 1.15; letter-spacing: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#q-race-card .q-price-gap { margin-top: 6px; line-height: 1.35; }
+#q-race-card .q-quote-status { color: var(--q-ink-2); font-size: 11px; font-weight: 700; margin-top: 7px; }
+#q-race-card .q-race-period-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin: 0 0 10px; }
+#q-race-card .q-race-period-heading b { font-size: 14px; }
+#q-race-card .q-race-period-heading span { color: var(--q-ink-2); font-size: 11px; font-weight: 800; text-align: right; }
+#q-race-card .q-flags { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px; overflow: visible; padding: 0; }
+#q-race-card .q-flag { display: flex; align-items: center; justify-content: center; gap: 3px; min-width: 0; min-height: 46px; padding: 2px; border-radius: 8px; font-size: 13px; }
+#q-race-card .q-flag svg { flex: 0 0 auto; }
+#q-race-card .q-flag[data-q-flag-idx="8"],
+#q-race-card .q-flag[data-q-flag-idx="8"].pass { box-shadow: 0 2px 0 var(--q-stroke); }
+#q-race-card .q-flag[data-q-flag-idx="8"]::after { content: none; }
+#q-race-card .q-flag-status { margin-top: 14px; }
+@media (max-width: 639px) {
+  #q-race-card .q-price-row b { font-size: 18px; }
+}
+@media (max-width: 359px) {
+  #q-race-card .q-price-row b { font-size: 16px; }
+  #q-race-card .q-flags { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (min-width: 960px) {
+  html[data-surface="browser"] #q-race-card .q-flags { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); overflow: visible; padding: 0; }
+}
 @media (max-width: 374px) {
   .q-flags { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }

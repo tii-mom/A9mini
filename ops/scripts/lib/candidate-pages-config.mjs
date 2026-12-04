@@ -112,7 +112,7 @@ export function buildCandidateTokenMetadata(pagesOrigin, botHandle = CANDIDATE_T
     name: 'A9',
     symbol: 'A9',
     decimals: '9',
-    description: 'A9 (TON Testnet Candidate v17.0) — 10,000,000,000 fixed supply TON Jetton powering the Price-Unlock protocol.',
+    description: 'A9 is a token on the TON testnet used in the Price-Unlock protocol. Participants can lock A9 to enter price-challenge rounds and may receive rewards according to the protocol rules.',
     image: `${origin}/assets/token/a9-token-2048.png`,
     websites: [origin],
     social: [`https://t.me/${handle}`],

@@ -256,6 +256,17 @@ export function resolveSupplyTransparencyState(input) {
     anchors.filter((a) => String(a?.anchorKind || '').trim().toUpperCase() === 'SUPPLY_SNAPSHOT')
   );
   const latestSnapshotAnchor = snapshotAnchors[0] || null;
+  const revisionAnchor = batch?.capRevision?.network === activeNet && isValidTxHash(batch.capRevision.chainTxHash)
+    ? batch.capRevision : null;
+
+  if (revisionAnchor) {
+    return {
+      code: 'revision_anchored', tone: 'ok', label: L('调整后上限已存证', 'Revised cap anchored'),
+      isDemo: state.isDemo, canRetry: false, data, batch, batchRangeLabel,
+      tradableCapCardsText, newbieCapCardsText, explorerHost, txUrl,
+      genesisAnchors, validGenesisAnchor, revisionAnchor, snapshotAnchors, latestSnapshotAnchor,
+    };
+  }
 
   if (validGenesisAnchor) {
     return {
@@ -368,7 +379,7 @@ export function renderSupplyLedgerEntry(id, buttonId) {
 }
 
 function buildQuestCardSupplySheetHtml(resolved, roundCaps) {
-  const { data, code, label, isDemo, batchRangeLabel, tradableCapCardsText, newbieCapCardsText, txUrl, genesisAnchors, validGenesisAnchor, snapshotAnchors, latestSnapshotAnchor } = resolved;
+  const { data, code, label, isDemo, batchRangeLabel, tradableCapCardsText, newbieCapCardsText, txUrl, genesisAnchors, validGenesisAnchor, revisionAnchor, snapshotAnchors, latestSnapshotAnchor } = resolved;
   const migrationMissing = code === 'migration_pending';
   const isUnavailable = code === 'loading' || code === 'error';
   const pools = Array.isArray(data?.pools) ? data.pools : [];
@@ -397,6 +408,8 @@ function buildQuestCardSupplySheetHtml(resolved, roundCaps) {
 
   const genesisStatusText = migrationMissing || isUnavailable
     ? '—'
+    : revisionAnchor
+      ? `${L('调整后上限已存证', 'Revised cap anchored')} · ${formatAnchorTimestamp(revisionAnchor.anchoredAt)}`
     : validGenesisAnchor
       ? `${L('首批上限已存证', 'Batch 1 cap anchored')} · ${formatAnchorTimestamp(validGenesisAnchor.anchoredAt)}`
       : L('待多签存证', 'Awaiting multisig anchor');
@@ -427,6 +440,8 @@ function buildQuestCardSupplySheetHtml(resolved, roundCaps) {
           <div class="q-kv"><span>${L('合成销毁', 'Fusion burns')}</span><b class="q-num">${escapeHtml(cardUnit(pool?.burnedByFusionCount))}</b></div>
           <div class="q-kv"><span>${L('参赛消耗', 'Round consumption')}</span><b class="q-num">${escapeHtml(cardUnit(pool?.consumedInRoundCount))}</b></div>
           <div class="q-kv"><span>${L('当前有效流通', 'Active circulation')}</span><b class="q-num">${escapeHtml(cardUnit(pool?.activeCirculatingCount))}</b></div>
+          <div class="q-kv"><span>${L('已预留', 'Reserved')}</span><b class="q-num">${escapeHtml(cardUnit(pool?.reservedCount))}</b></div>
+          <div class="q-kv"><span>${L('可用直发', 'Available to issue')}</span><b class="q-num">${escapeHtml(cardUnit(pool?.availableCount))}</b></div>
           ${Number(unboundCount || 0) > 0 ? `<div class="q-kv"><span>${L('待绑钱包旧卡', 'Unbound legacy active')}</span><b class="q-num">${escapeHtml(cardUnit(unboundCount))}</b></div>` : ''}
         </div>
       </details>
@@ -541,7 +556,8 @@ function buildQuestCardSupplySheetHtml(resolved, roundCaps) {
         ${renderHashRow(L('当前账本摘要（SHA-256）', 'Current Ledger Digest (SHA-256)'), migrationMissing || isUnavailable ? null : data?.liveSnapshotDigest, { copyLabel: L('当前账本摘要', 'Live Snapshot Digest') })}
         ${renderHashRow(L('当前账本 Merkle Root', 'Current Ledger Merkle Root'), migrationMissing || isUnavailable ? null : data?.currentMerkleRoot, { copyLabel: L('当前 Merkle Root', 'Current Merkle Root') })}
 
-        <div class="qc-ledger-subhead">${L('首批上限存证', 'Batch 1 Cap Anchor')}</div>
+        ${revisionAnchor ? `<div class="qc-ledger-subhead">${L('上限调整存证', 'Cap Revision Anchor')}</div>${renderAnchorCard(revisionAnchor, L('上限调整存证', 'Cap Revision Anchor'))}` : ''}
+        <div class="qc-ledger-subhead">${L('初始上限存证', 'Original Cap Anchor')}</div>
         ${genesisAnchors.length
           ? genesisAnchors.map((a) => renderAnchorCard(a, L('首批上限存证', 'Batch 1 Cap Anchor'), false)).join('')
           : `<p class="qc-ledger-note">${migrationMissing || isUnavailable ? '—' : L('首批上限尚未上链存证，开售前由 2/3 主网多签公示。', 'Batch 1 cap is not anchored yet; a 2-of-3 mainnet multisig publishes before launch.')}</p>`}
@@ -557,10 +573,10 @@ function buildQuestCardSupplySheetHtml(resolved, roundCaps) {
         <details class="qc-ledger-rules-details">
           <summary>${L('统计口径与下一批规则', 'Accounting Scope and Next-Batch Rules')}</summary>
           <div class="qc-ledger-rules-body">
-            <p>${L('剩余直发 = 直发张数上限 − 原始已发。有效流通另计合成与消耗。', 'Remaining direct = Direct issuance cap − Original minted. Active circulation includes fusion and consumption.')}</p>
+            <p>${L('剩余直发 = 直发张数上限 − 原始已发，其中含已预留卡；可用直发扣除预留。有效流通另计合成与消耗。', 'Remaining direct = Direct issuance cap − Original minted, including reservations; available excludes reservations. Active circulation includes fusion and consumption.')}</p>
             <p>${L('10 合 1 合成：销毁 10 张同档卡产 1 张高一档卡，不占第 1 批直发张数上限。', '10-to-1 fusion burns 10 same-tier cards for 1 higher-tier card; excluded from Batch 1 direct card caps.')}</p>
             <p>${L('下一批：消耗超 80% 或第 11 轮前，提前 48 小时由 2/3 主网多签上链公示。', 'Batch 2: published on-chain by 2-of-3 multisig 48h ahead at >80% usage or before Round 11.')}</p>
-            <p>${L('首批六池含可交易五池（T1–T5 共 360,880 张）与新人绑定 T1（1,000,000 张上限）；其他绑定卡独立核算不占上限。', 'Batch 1 6 pools: 5 tradable pools (T1–T5, 360,880 cards) + Bound Newbie T1 (1,000,000 cap). Other bound cards are tracked separately.')}</p>
+            <p>${L('首批包含可交易五池与独立的新人绑定 T1 池；其他绑定卡独立核算。', 'Batch 1 includes five tradable pools and a separate bound newbie T1 pool. Other bound cards are tracked separately.')}</p>
           </div>
         </details>
       </section>

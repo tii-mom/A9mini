@@ -12,7 +12,7 @@ import { store } from '../store.js';
 import { config } from '../config.js';
 import { A9Haptic } from '../tma.js';
 import { A9Audio } from '../audio.js';
-import { escapeHtml, formatNum, showToast, closeModal } from '../components.js';
+import { escapeHtml, formatNum, showToast, closeModal, copyText } from '../components.js';
 import { L } from '../i18n.js';
 import { tonConnect, LIVE_READONLY_REASON } from '../tonconnect.js';
 import { pendingTxManager } from '../tx-ux.js';
@@ -31,6 +31,7 @@ import {
   stakeTicketAmount,
   getEffectiveUserId,
   fetchWarmupCurrent,
+  fetchWarmupRewards,
   registerWarmup,
   cancelWarmup,
   fetchRoundReport,
@@ -378,6 +379,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     warmup: null,
     warmupLoading: false,
     warmupError: null,
+    warmupRewards: null,
     warmupBusy: false,
     selectedFlagIdx: null,
     claimedPackWallet: null,
@@ -1643,7 +1645,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       const d = describeCandleSlotDetail(c, hr.targetPrice, { roundState: hr.rawState });
       const aria = escapeHtml(L(`第 ${c.index} 小时 · ${d.statusText}`, `Hour ${c.index} · ${d.statusText}`));
       const stateClass = { win: 'pass', lose: 'fail', active: 'now', paused: 'missing', missing: 'missing', idle: 'idle' }[d.tone] || 'idle';
-      const marker = d.tone === 'win' ? qIcon('check', 12, 3) : d.tone === 'lose' ? qIcon('x', 11, 3) : `<span>${c.index}</span>`;
+      const marker = `<span class="q-flag-number">${c.index}</span>${d.tone === 'win' ? qIcon('check', 13, 3) : d.tone === 'lose' ? qIcon('x', 13, 3) : ''}`;
       return `<button type="button" class="q-flag ${stateClass}${isPicked ? ' is-picked' : ''}" data-q-flag-idx="${c.index}" aria-pressed="${isPicked}" aria-label="${aria}">${marker}</button>`;
     }).join('');
     const flagDetailHtml = pickedCandle ? (() => {
@@ -1689,7 +1691,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             <h3><span class="q-badge red">${qIcon('flag', 16)}</span> ${L(`第 ${reqId} 关 · 12 时段判定`, `Stage ${reqId} · 12-Slot Verification`)}</h3>
             <span class="q-chip q-num ${qualified !== null && qualified >= threshold ? 'q-chip-green' : ''}">${qualified !== null ? L(`${qualified} / ${slotCount} 达标`, `${qualified} / ${slotCount} met`) : L('待确认', 'Pending')}</span>
           </div>
-          <div id="q-race-plot">${racePriceChart(hr, isDemoReport, pickedCandle ? Number(pickedCandle.index) : null)}</div>
+          <div id="q-race-plot">${racePriceChart(hr, isDemoReport, pickedCandle ? Number(pickedCandle.index) : null, { quotesOnly: true })}</div>
+          <div class="q-race-period-heading"><b>${L('12H 冲价', '12H push')}</b><span>${qualified !== null ? L(`已确认 ${qualified} / ${slotCount} 达标`, `${qualified} / ${slotCount} confirmed`) : L('等待确认', 'Awaiting confirmation')}</span></div>
           <div class="q-flags" role="group" aria-label="${L(`第 ${reqId} 关 12 个冲价时段`, `Stage ${reqId} hourly slots`)}">${flagsHtml}</div>
           ${flagDetailHtml}
           <p class="q-foot-note">${escapeHtml(outcome.sub)}</p>
@@ -1748,7 +1751,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const nowMs = serverNowMs();
     const ui = deriveRoundUiState({ detail: r, user: u, rewards: local.portfolio, serverNowMs: nowMs });
     const roundId = finiteOrNull(r.currentRound);
-    const previousRiskDetails = root.querySelector('#quest-stage-view > .q-hero > .q-how-to[open]');
+    const previousRiskDetails = root.querySelector('#quest-stage-view .q-how-to[open]');
     const riskDetailsOpen = roundId !== null && previousRiskDetails?.dataset?.roundId === String(roundId);
     const cdText = fmtStageCountdown(ui.countdownMs, ui.countdownLabel);
     const track = calcTrackSegments(r, nowMs);
@@ -1809,7 +1812,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       const isRes = Boolean(wu?.isReserved);
       heroCtaHtml = `
         <div class="q-hero-ctas">
-          <button class="q-btn q-btn-white q-grow" id="q-wu-action" type="button" ${local.warmupBusy || (wu && !wu.open) ? 'disabled' : ''}>
+          <button class="q-btn q-btn-white q-grow" id="q-wu-action" type="button" ${local.warmupBusy || !wu || !wu.open ? 'disabled' : ''}>
             ${qIcon(isRes ? 'check' : 'bolt', 18)}
             ${isRes ? L('已预约 · 取消预约', 'Reserved · Cancel') : L('零门槛预约下轮', 'Reserve Next Stage')}
           </button>
@@ -1900,7 +1903,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       const { tone, statusText } = describeCandleSlotDetail(c, r.targetPrice, { roundState: r.rawState });
       const aria = escapeHtml(L(`第 ${c.index} 小时 · ${statusText}`, `Hour ${c.index} · ${statusText}`));
       const stateClass = { win: 'pass', lose: 'fail', active: 'now', paused: 'missing', missing: 'missing', idle: 'idle' }[tone] || 'idle';
-      const marker = tone === 'win' ? qIcon('check', 12, 3) : tone === 'lose' ? qIcon('x', 11, 3) : `<span>${c.index}</span>`;
+      const marker = `<span class="q-flag-number">${c.index}</span>${tone === 'win' ? qIcon('check', 13, 3) : tone === 'lose' ? qIcon('x', 13, 3) : ''}`;
       return `<button type="button" class="q-flag ${stateClass}${isPicked ? ' is-picked' : ''}" data-q-flag-idx="${c.index}" aria-pressed="${isPicked}" aria-label="${aria}" ${showSlots ? '' : 'disabled'}>${marker}</button>`;
     }).join('');
     const flagDetailHtml = pickedCandle ? (() => {
@@ -1933,7 +1936,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const warmupCardHtml = showWarmupCard ? `
       <section class="q-card" id="q-warmup-card">
         <div class="q-card-h">
-          <h3>${qIcon('gift', 18)} ${L('下轮预热 · 预约宝箱', 'Next-Stage Warm-Up')}</h3>
+          <h3>${qIcon('gift', 18)} ${wu?.rewardCampaign && !wu?.myWarmupChest ? L('下轮预热 · 邀请奖励', 'Warm-up · Invite rewards') : L('下轮预热 · 预约宝箱', 'Next-Stage Warm-Up')}</h3>
           <span class="q-chip q-chip-yellow">${wu?.roundId ? L(`目标第 ${wu.roundId} 关`, `Stage ${wu.roundId}`) : L('预热同步中', 'Syncing')}</span>
         </div>
         ${local.warmupError ? `
@@ -1947,10 +1950,14 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             </div>
             <div class="q-stat">
               <small>${L('我的预约状态', 'My Status')}</small>
-              <b>${wu?.isReserved ? L('已预约', 'Reserved') : L('未预约', 'Not Reserved')}</b>
-              <span>${wu?.myWarmupChest?.totalA9Raw ? escapeHtml(formatRoundA9(wu.myWarmupChest.totalA9Raw)) : L('预约后领预热箱', 'Reserve for chest')}</span>
+              <b>${!wu ? L('待同步', 'Pending') : wu.isReserved ? L('已预约', 'Reserved') : L('未预约', 'Not Reserved')}</b>
+              <span>${L('奖励以实际发放为准', 'Rewards are subject to issuance')}</span>
             </div>
           </div>
+          ${wu?.rewardCampaign && !wu?.myWarmupChest ? `<p class="q-small q-muted">${wu.rewardCampaign.enabled ? L(`可交易 T1–T4 · 奖励名额剩余 ${fmtIntOrDash(wu.rewardCampaign.remainingSlots)}`, `Tradable T1–T4 · ${fmtIntOrDash(wu.rewardCampaign.remainingSlots)} rewards left`) : L('邀请奖励暂未开放', 'Invite rewards are not open')}</p>` : ''}
+          ${wu?.rewardCampaign && wu?.isReserved && !wu?.myWarmupChest ? `<div class="q-kv"><span>${L('本关奖励资格', 'Stage reward entries')}</span><a href="#/rewards">${Array.isArray(local.warmupRewards) ? `${local.warmupRewards.filter(item => Number(item.roundId) === Number(wu.roundId)).length} / ${fmtIntOrDash(wu.rewardCampaign.perRoundLimit)}` : L('待同步', 'Pending')} ›</a></div>` : ''}
+          ${ui.stage !== 'warmup' ? `<button class="q-btn q-btn-red q-btn-block" id="q-wu-action" type="button" ${local.warmupBusy || !wu || !wu.open ? 'disabled' : ''}>${wu?.isReserved ? L('已预约 · 取消预约', 'Reserved · Cancel') : L('预约下关', 'Reserve next stage')}</button>` : ''}
+          ${wu?.isReserved && wu.inviteDeepLink ? `<button class="q-btn q-btn-ghost q-btn-block" id="q-wu-invite" type="button">${qIcon('share', 16)} ${L('复制预热邀请链接', 'Copy warm-up invite')}</button>` : ''}
         `}
       </section>
     ` : '';
@@ -2042,7 +2049,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
               ${roundId !== null ? `<button type="button" class="q-chip" id="q-share-round-report" style="border:0;cursor:pointer;">${qIcon('share', 12)} ${L('分享战报', 'Share')}</button>` : ''}
             </div>
           </div>
-          <div id="q-race-plot">${racePriceChart(r, config.isDemo, pickedCandle ? Number(pickedCandle.index) : null)}</div>
+          <div id="q-race-plot">${racePriceChart(r, config.isDemo, pickedCandle ? Number(pickedCandle.index) : null, { quotesOnly: true })}</div>
+          <div class="q-race-period-heading"><b>${L('12H 冲价', '12H push')}</b><span>${showSlots && qualified !== null ? L(`已确认 ${qualified} / ${slotCount} 达标`, `${qualified} / ${slotCount} confirmed`) : L(`满 ${threshold} / ${slotCount} 达标通关`, `${threshold} / ${slotCount} to pass`)}</span></div>
           <div class="q-flags" role="group" aria-label="${L('冲价时段', 'Hourly periods')}">${flagsHtml}</div>
           ${flagDetailHtml}
           <div class="q-flag-status ${flagStatus.tone}" id="q-flag-status">
@@ -2302,6 +2310,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           ${r.confirmedUnopened ? `
             <div class="q-hero-label">${L('尚未开轮', 'Not open yet')}</div>
             <div class="q-hero-ctas"><a class="q-btn q-btn-white q-btn-block" href="#/rules">${L('先看规则', 'Read Rules')}</a></div>
+            <a class="q-next-warmup" href="#/round?stage=warmup"><span><strong>${L('下关预热', 'Next-stage warm-up')}</strong><small>${local.warmupError ? L('暂时无法读取', 'Temporarily unavailable') : local.warmup ? (local.warmup.open ? L('预约中', 'Open') : L('预约已结束', 'Closed')) : L('正在同步', 'Loading')}</small></span>${qIcon('chevR', 16)}</a>
           ` : `
           <span class="q-corner-badge">${qIcon(ui.stage === 'passed' ? 'trophy' : ui.stage === 'failed' || ui.stage === 'aborted' ? 'shield' : 'lock', 21)}</span>
           <div class="q-hero-top">
@@ -2310,6 +2319,9 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           </div>
           <div class="q-hero-count q-num" id="${ui.inFirst6h ? 'early-window-cd' : 'round-cd'}">${ui.inFirst6h ? fmtStageCountdown(ui.earlyCountdownMs) : escapeHtml(cdText)}</div>
           ${['stake', 'charge'].includes(ui.stage) ? '' : `<div class="q-hero-sub">${escapeHtml(ui.subtitle)}</div>`}
+          <a class="q-next-warmup" href="#/round?stage=warmup">
+            <span><strong>${local.warmup?.roundId ? L(`第 ${local.warmup.roundId} 关预热`, `Stage ${local.warmup.roundId} warm-up`) : L('下关预热', 'Next-stage warm-up')}</strong><small>${local.warmupError ? L('暂时无法读取', 'Temporarily unavailable') : local.warmup ? (local.warmup.open ? (local.warmup.isReserved ? L('已预约', 'Reserved') : L('预约中', 'Open')) : L('预约已结束', 'Closed')) : L('正在同步', 'Loading')}</small></span>${qIcon('chevR', 16)}
+          </a>
           <details class="q-how-to" data-round-id="${roundId ?? ''}"${riskDetailsOpen ? ' open' : ''}>
             <summary>${L('玩法与风险说明', 'How it works and risks')}${qIcon('chevR', 16)}</summary>
             <div class="q-how-panel">
@@ -2365,6 +2377,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           ${ui.stage === 'stake' && !hasExistingPos ? '' : heroStatPreviewHtml}
           `}
         </section>
+        ${warmupCardHtml}
         <div class="q-stage-workspace">
           <aside class="q-stage-side">
             <section class="q-card q-stage-action-card" id="q-stage-action-card" aria-label="${L('我的参赛', 'My participation')}">
@@ -2423,11 +2436,13 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           <button type="button" class="q-st ${stepClass('win')}" data-q-step="win">${qIcon('trophy', 17)}${L('达标分奖', 'Split Pool')}<small>${L('单人封顶 5×', '5× Cap')}</small></button>
         </div>
 
-        ${warmupCardHtml}
-
         ${historyHtml}
       </div>
     `;
+
+    const riskDetails = root.querySelector('.q-how-to');
+    const actionCard = root.querySelector('#q-stage-action-card');
+    if (riskDetails && actionCard) actionCard.appendChild(riskDetails);
 
     const newbieHost = root.querySelector('#qc-stage-newbie-host');
     if (newbieHost) mountNewbieCardPackBanner(newbieHost, {
@@ -2581,6 +2596,9 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       };
     }
 
+    const wuInvite = root.querySelector('#q-wu-invite');
+    if (wuInvite) wuInvite.onclick = () => copyText(local.warmup.inviteDeepLink, L('已复制预热邀请链接', 'Warm-up invite copied'));
+
   };
 
   const loadAuxData = async () => {
@@ -2594,7 +2612,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const reqWallet = u.connected ? u.address : null;
     const reqRound = r.currentRound;
     const ui = deriveRoundUiState({ detail: r, user: u, serverNowMs: serverNowMs() });
-    const needWarmup = ui.stage === 'warmup' || query?.stage === 'warmup';
+    const needWarmup = true;
 
     if (isLive && reqWallet) {
       local.portfolioLoading = true;
@@ -2613,7 +2631,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       needWarmup ? fetchWarmupCurrent(null) : Promise.resolve(null),
       (!isLive || store.state.user.walletVerified) ? fetchMyQuestCards() : Promise.resolve(null),
     ];
-    const [pfRes, wuRes, cardsRes] = await Promise.allSettled(tasks);
+    tasks.push(isLive && reqWallet && u.walletVerified ? fetchWarmupRewards() : Promise.resolve(null));
+    const [pfRes, wuRes, cardsRes, warmupRewardsRes] = await Promise.allSettled(tasks);
     const curWallet = store.state.user.connected ? store.state.user.address : null;
     if (seq !== stageViewSeq || reqAuxSeq !== auxSeq || !root.isConnected) return;
     if (isLive && reqWallet !== curWallet) return;
@@ -2646,6 +2665,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         local.warmupError = wuRes.reason?.message || L('预热数据暂不可用', 'Warm-up data unavailable');
       }
     }
+    local.warmupRewards = warmupRewardsRes.status === 'fulfilled' && Array.isArray(warmupRewardsRes.value?.items)
+      ? warmupRewardsRes.value.items : null;
     paint();
   };
 

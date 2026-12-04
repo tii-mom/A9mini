@@ -530,6 +530,7 @@ test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy
   ]);
   dbLeg.exec(MIG_0025_SQL);
   dbLeg.exec(fs.readFileSync(new URL('../migrations/0031_quest_card_batch_supply_and_anchors.sql', import.meta.url),'utf8'));
+  dbLeg.exec(fs.readFileSync(new URL('../migrations/0038_warmup_reward_ledger.sql', import.meta.url),'utf8'));
   const legJob = await dbLeg.prepare("SELECT status, recipient_user_id FROM quest_card_promo_jobs WHERE channel = 'CHEST_REFERRAL' AND source_ref = 'ord_pre25_1'").first();
   assert.equal(legJob?.status, 'PENDING');
   assert.equal(legJob?.recipient_user_id, '9102');

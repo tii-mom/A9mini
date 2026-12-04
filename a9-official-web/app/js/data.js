@@ -70,6 +70,8 @@ export const ENDPOINTS = Object.freeze({
   presaleOrders: (addr) => `/api/presale/orders/${encodeURIComponent(addr)}`,
   presaleOrderCancel: (id) => `/api/presale/orders/${encodeURIComponent(id)}/cancel`,
   warmupCurrent: (roundId = null) => `/api/warmup/current${roundId ? `?roundId=${encodeURIComponent(roundId)}` : ''}`,
+  warmupRewards: '/api/warmup/rewards',
+  warmupRewardClaim: (id) => `/api/warmup/rewards/${encodeURIComponent(id)}/claim`,
   warmupRegister: '/api/warmup/register',
   warmupCancel: '/api/warmup/cancel',
   warmupLeaderboard: '/api/warmup/leaderboard',
@@ -180,6 +182,12 @@ export function sanitizeUserErrorMessage(errorOrCode, rawMessage = '', status = 
   }
   if (code === 'HOT_WALLET_LOW_INVENTORY') {
     return L('本档位库存补充中，请稍后再试或选择其他档位。', 'This tier is being restocked. Please retry later or choose another tier.');
+  }
+  if (code === 'CARD_SUPPLY_EXHAUSTED') {
+    return L('本档位卡片库存不足，请选择其他宝箱。', 'This chest is out of cards. Please choose another chest.');
+  }
+  if (code === 'CARD_INVENTORY_RECONCILIATION_REQUIRED' || code === 'MIGRATION_0038_REQUIRED') {
+    return L('宝箱暂不可购买，请稍后重试。', 'Chest purchases are temporarily unavailable. Please try again later.');
   }
   if (code === 'PRESALE_CLOSED' || code === 'PRESALE_DISABLED') {
     return L('宝箱商城付费通道暂未开放，请等待官方开启通知。', 'Chest Mall paid orders are not open yet.');
@@ -1083,6 +1091,13 @@ export function normalizeWarmupCurrent(raw) {
     isReserved: Boolean(raw.myReservation && raw.myReservation.status === 'ACTIVE'),
     myWarmupChest: chest ? { ...chest, totalA9Raw: chestTotalA9Raw } : null,
     inviteDeepLink: typeof raw.inviteDeepLink === 'string' ? raw.inviteDeepLink : '',
+    rewardCampaign: raw.rewardCampaign && typeof raw.rewardCampaign === 'object' ? {
+      enabled: raw.rewardCampaign.enabled === true,
+      remainingSlots: optNonNegNum(raw.rewardCampaign.remainingSlots),
+      confirmationSeconds: optNonNegNum(raw.rewardCampaign.confirmationSeconds),
+      perRoundLimit: optNonNegNum(raw.rewardCampaign.perRoundLimit),
+      campaignLimit: optNonNegNum(raw.rewardCampaign.campaignLimit),
+    } : null,
   };
 }
 
@@ -1090,6 +1105,19 @@ export function normalizeWarmupCurrent(raw) {
 export async function fetchWarmupCurrent(roundId = null) {
   const raw = config.isDemo ? (await loadDemoModule()).demoWarmupCurrent() : await request(ENDPOINTS.warmupCurrent(roundId));
   return normalizeWarmupCurrent(raw);
+}
+
+export async function fetchWarmupRewards() {
+  if (config.isDemo) return { items: [] };
+  const data = await request(ENDPOINTS.warmupRewards);
+  if (!Array.isArray(data?.items)) throw new ApiError('BAD_RESPONSE', L('奖励数据暂不可用', 'Reward data unavailable'));
+  return data;
+}
+
+export async function claimWarmupReward(eligibilityId) {
+  if (!/^wrh_[a-f0-9]+$/.test(String(eligibilityId || ''))) throw new ApiError('BAD_REQUEST', L('奖励编号无效', 'Invalid reward ID'));
+  if (config.isDemo) throw new ApiError('BAD_REQUEST', L('演示模式不可领取', 'Unavailable in demo mode'));
+  return request(ENDPOINTS.warmupRewardClaim(eligibilityId), { method: 'POST', body: {} });
 }
 
 /** 预热报名（零门槛 TG 预约，支持透传 roundId、referrerId、可选 intentTier 与 remindEnabled） */

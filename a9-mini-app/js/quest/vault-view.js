@@ -28,6 +28,8 @@ import {
   fetchUserPortfolio,
   fetchPromoBalance,
   fetchPromoClaim,
+  fetchWarmupRewards,
+  claimWarmupReward,
 } from '../data.js';
 import {
   qIcon,
@@ -429,6 +431,9 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     promo: null,
     promoError: null,
     promoNeedsVerification: false,
+    warmupRewards: [],
+    warmupRewardsError: null,
+    warmupRewardsBusy: null,
     busyTicket: null,
     legacyClaimId: initialClaimId,
     legacyClaimStatus: null,
@@ -1043,6 +1048,16 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
 
         <section class="q-card" id="q-vault-quest-cards-card"></section>
 
+        <section class="q-card" id="q-vault-warmup-rewards">
+          <div class="q-card-h"><h3>${qIcon('gift', 18)} ${L('预热奖励', 'Warm-up rewards')}</h3><a class="q-chip" href="#/round?stage=warmup">${L('下关预热', 'Warm-up')} ›</a></div>
+          ${!d.hasWallet ? `<p class="q-small q-muted">${L('连接钱包后查看奖励', 'Connect a wallet to view rewards')}</p>`
+            : isLive && !store.state.user.walletVerified ? `<p class="q-small q-muted">${L('验证钱包后查看奖励', 'Verify your wallet to view rewards')}</p>`
+            : state.loading ? `<p class="q-small q-muted">${L('正在读取…', 'Loading…')}</p>`
+            : state.warmupRewardsError ? `<div class="q-row"><span class="q-small q-muted">${L('奖励读取失败', 'Rewards unavailable')}</span><button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-warmup-rewards-retry">${L('重试', 'Retry')}</button></div>`
+            : state.warmupRewards.length ? state.warmupRewards.map(item => `<div class="q-kv"><span>${L(`第 ${Number(item.roundId)} 关预热`, `Stage ${Number(item.roundId)} warm-up`)}</span><span>${item.status === 'PENDING' ? L('确认中', 'Confirming') : item.cardId ? `${escapeHtml(item.tier || '—')} · ${L('已到账', 'Delivered')}` : `${escapeHtml(item.tier || '—')} · <button type="button" class="q-btn q-btn-ghost q-btn-sm" data-warmup-claim="${escapeHtml(item.eligibilityId)}" ${state.warmupRewardsBusy ? 'disabled' : ''}>${L('领取', 'Claim')}</button>`}</span></div>`).join('')
+            : `<p class="q-small q-muted">${L('暂无预热奖励', 'No warm-up rewards yet')}</p>`}
+        </section>
+
         <details class="q-card q-legacy-details" id="q-promo-vault-card" ${(root.querySelector('#q-promo-vault-card')?.open ?? Boolean(initialClaimId)) ? 'open' : ''}>
           <summary>${L('推广奖励与历史账目', 'Referral rewards and historical records')}</summary>
           <div class="q-card-h">
@@ -1205,6 +1220,26 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
 
     const retryBtn = root.querySelector('#q-vault-retry');
     if (retryBtn) retryBtn.onclick = () => loadAll({ fresh: true });
+    const warmupRetryBtn = root.querySelector('#q-warmup-rewards-retry');
+    if (warmupRetryBtn) warmupRetryBtn.onclick = () => loadAll({ fresh: true });
+    root.querySelectorAll('[data-warmup-claim]').forEach((button) => {
+      button.onclick = async () => {
+        const id = button.dataset.warmupClaim;
+        if (state.warmupRewardsBusy) return;
+        state.warmupRewardsBusy = id;
+        paint();
+        try {
+          await claimWarmupReward(id);
+          showToast(L('冲关卡已发放', 'Quest Card delivered'));
+          await loadAll({ fresh: true });
+        } catch (error) {
+          showToast(error?.message || L('领取失败，请重试', 'Claim failed. Please retry.'), 'error');
+        } finally {
+          state.warmupRewardsBusy = null;
+          if (root.isConnected) paint();
+        }
+      };
+    });
     const loadEarlierBtn = root.querySelector('#q-load-earlier-tickets');
     if (loadEarlierBtn) loadEarlierBtn.onclick = () => void loadEarlierTickets();
     const promoRetryBtn = root.querySelector('#q-promo-retry');
@@ -1371,6 +1406,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       state.lastWallet = addr;
       state.portfolio = null;
       state.promo = null;
+      state.warmupRewards = [];
       claimLookupSeq += 1;
       state.legacyClaimId = '';
       state.legacyClaimStatus = null;
@@ -1391,14 +1427,16 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     state.portfolioError = null;
     state.promoError = null;
     state.promoNeedsVerification = false;
+    state.warmupRewardsError = null;
     paint();
 
     if (!isLive && !peekDemoModule()) {
       try { await loadDemoModule(); } catch (_) {}
     }
-    const [pfRes, prRes] = await Promise.allSettled([
+    const [pfRes, prRes, warmupRes] = await Promise.allSettled([
       isLive && addr ? fetchUserPortfolio(addr, { fresh }) : null,
       isLive && addr ? fetchPromoBalance(addr, { fresh }) : null,
+      isLive && addr && store.state.user.walletVerified ? fetchWarmupRewards() : { items: [] },
     ]);
     if (seq !== vaultViewSeq || reqLoadSeq !== loadSeq || !root.isConnected || addr !== (store.state.user.connected ? store.state.user.address : null)) return;
 
@@ -1423,6 +1461,8 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       state.promoNeedsVerification = true;
       state.promoError = L('请在钱包面板验证钱包归属，再查看推广余额', 'Verify ownership in the wallet panel to view your promo balance');
     } else state.promoError = L('推广余额读取失败，请重试', 'Failed to load promo balance. Please retry.');
+    if (warmupRes.status === 'fulfilled') state.warmupRewards = warmupRes.value?.items || [];
+    else { state.warmupRewards = []; state.warmupRewardsError = true; }
 
     state.loading = false;
     paint();

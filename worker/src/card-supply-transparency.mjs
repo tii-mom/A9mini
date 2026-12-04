@@ -1,12 +1,23 @@
 import { GENESIS_BATCH_1_CAPS as caps, QuestCardError, supplyPoolKey } from './quest-card-engine.mjs';
 import { holdingsMerkleRoot, holdingFields, canonicalJson, sha256 } from './card-supply-proof.mjs';
-import { genesisPayload, snapshotPayload, multisigAddress, countFields } from './card-supply-anchor.mjs';
+import { genesisPayload, snapshotPayload, revisedBatchCaps, multisigAddress, countFields } from './card-supply-anchor.mjs';
 import { createAuditStatement } from './audit-log.mjs';
 
-const { pools: limits, ...batch } = caps;
 const fields = ['mintedCount', 'fusionMintedCount', 'burnedByFusionCount', 'consumedInRoundCount', 'activeCirculatingCount'];
 
 export async function readTransparency(engine, roundId) {
+  let revision = null;
+  if (engine.db) {
+    try {
+      revision = await engine.db.prepare(`SELECT network,payload_sha256 AS payloadSha256,chain_tx_hash AS chainTxHash,
+        signer_address AS signerAddress,anchored_at AS anchoredAt FROM quest_card_supply_cap_revisions WHERE batch_id='batch_1'`).first();
+    } catch (error) {
+      if (!/no such table/i.test(String(error))) throw error;
+    }
+  }
+  const activeCaps = revision ? revisedBatchCaps() : caps;
+  const { pools: limits, ...batch } = activeCaps;
+  if (revision) batch.capRevision = revision;
   let cacheTableAvailable = false;
   let seqAtBatch = null;
   if (engine.db) {
@@ -19,7 +30,7 @@ export async function readTransparency(engine, roundId) {
         if (stateRow.cached_json && Number(stateRow.cached_seq) === Number(stateRow.ledger_seq)) {
           try {
             const cached = JSON.parse(stateRow.cached_json);
-            if (cached && Array.isArray(cached.pools) && cached.conservation && typeof cached.currentMerkleRoot === 'string') {
+            if (cached && Array.isArray(cached.pools) && cached.pools.every(p => Number.isSafeInteger(p.reservedCount)) && cached.conservation && typeof cached.currentMerkleRoot === 'string') {
               const roundSupplyCaps = roundId ? await engine.getRoundSupplyStatus(roundId) : null;
               const snapshot = {
                 batch,
@@ -56,13 +67,16 @@ export async function readTransparency(engine, roundId) {
     ...Object.fromEntries(fields.map((key) => [key, 0])),
     boundOriginalMintedCount: 0,
     unboundLegacyActiveCount: 0,
+    reservedCount: 0,
   }));
   let groups;
   let anchors;
   if (engine.db) {
     try {
       const stmts = [
-        engine.db.prepare("SELECT pool_key,max_supply,minted_count FROM quest_card_batch_caps WHERE batch_id='batch_1'"),
+        engine.db.prepare(`SELECT c.pool_key,c.max_supply,c.minted_count,COALESCE((SELECT SUM(r.reserved_count)
+          FROM quest_card_supply_reservations r WHERE r.batch_id=c.batch_id AND r.pool_key=c.pool_key AND r.status='RESERVED'),0) AS reserved_count
+          FROM quest_card_batch_caps c WHERE c.batch_id='batch_1'`),
         engine.db.prepare(`SELECT owner_wallet_key AS walletKey, tier, tradable,
           source_kind AS sourceKind, status, COUNT(*) AS n
           FROM quest_cards GROUP BY owner_wallet_key, tier, tradable, source_kind, status`),
@@ -80,6 +94,7 @@ export async function readTransparency(engine, roundId) {
         const row = capRows.results.find((r) => r.pool_key === pool.poolKey);
         if (row?.max_supply !== pool.maxSupply) throw new Error('unexpected first batch cap');
         pool.mintedCount = Number(row.minted_count);
+        pool.reservedCount = Number(row.reserved_count);
       }
       groups = cardRows.results;
       anchors = anchorRows.results;
@@ -87,7 +102,7 @@ export async function readTransparency(engine, roundId) {
         seqAtBatch = Number(seqRows.results[0].ledger_seq);
       }
     } catch (error) {
-      if (/no such table: .*quest_card_(batch_caps|supply_anchors)/i.test(String(error))) {
+      if (/no such table: .*quest_card_(batch_caps|supply_anchors|supply_reservations)/i.test(String(error))) {
         return {
           migrationRequired: true,
           batch,
@@ -165,7 +180,10 @@ export async function readTransparency(engine, roundId) {
     }
   }
 
-  for (const p of pools) p.remainingCount = p.maxSupply - p.mintedCount;
+  for (const p of pools) {
+    p.remainingCount = p.maxSupply - p.mintedCount;
+    p.availableCount = Math.max(0, p.remainingCount - p.reservedCount);
+  }
   const sum = (field) => pools.reduce((n, p) => n + p[field], 0);
   const tradablePools = pools.filter((p) => p.tradable);
   const newbiePool = pools.find((p) => p.poolKey === 'T1_NEWBIE_BOUND');
@@ -226,7 +244,8 @@ export async function registerAnchor(engine, body, audit, nowSec, opts = {}) {
   let payload;
   try {
     const supplied = typeof body?.payloadJson === 'string' ? JSON.parse(body.payloadJson) : body?.payloadJson;
-    payload = body?.anchorKind === 'GENESIS_CAP_COMMITMENT' ? genesisPayload() : snapshotPayload(supplied);
+    const revision = engine.db ? await engine.db.prepare("SELECT batch_id FROM quest_card_supply_cap_revisions WHERE batch_id='batch_1'").first() : null;
+    payload = body?.anchorKind === 'GENESIS_CAP_COMMITMENT' ? genesisPayload() : snapshotPayload(supplied, revision ? revisedBatchCaps() : caps);
     if (canonicalJson(supplied) !== canonicalJson(payload) ||
         ['anchorKind', 'batchId', 'snapshotSeq', 'merkleRoot'].some((key) => body[key] !== payload[key]) ||
         body.payloadSha256 !== await sha256(canonicalJson(payload)) ||
@@ -249,11 +268,11 @@ export async function registerAnchor(engine, body, audit, nowSec, opts = {}) {
     }
     const poolsMatch = Array.isArray(live?.pools) && payload.pools.every((suppliedPool) => {
       const actualPool = live.pools.find((p) => p.poolKey === suppliedPool.poolKey);
-      return Boolean(actualPool && countFields.every((field) => suppliedPool[field] === actualPool[field]));
+      return Boolean(actualPool && suppliedPool.maxSupply === actualPool.maxSupply && countFields.every((field) => suppliedPool[field] === actualPool[field]));
     });
     const unboundTotalMatch = (payload.unboundLegacyActiveCards ?? 0) === live.conservation.unboundLegacyActiveCards;
     const unboundPoolMatch = !payload.unboundLegacyActiveCards || (
-      payload.unboundLegacyByPool && Object.keys(limits).every(
+      payload.unboundLegacyByPool && Object.keys(caps.pools).every(
         (poolKey) => Number(payload.unboundLegacyByPool[poolKey] || 0) === Number(live.conservation.unboundLegacyByPool?.[poolKey] || 0),
       )
     );

@@ -32,6 +32,7 @@ import { D1PromoBudgetLedger } from './promo-budget.mjs';
 import { addressKey, addressAliases, normalizeTonAddress } from './ton-address.mjs';
 import { randomHex } from './auth.mjs';
 import { D1PresaleRepo, isUnique, isNotNullOrConstraint, isMissingTableErr, changes } from './d1-presale-repo.mjs';
+import { D1WarmupRewardHolds } from './d1-warmup-reward-holds.mjs';
 export { D1PresaleRepo };
 
 // ---------------------------------------------------------------------------
@@ -673,7 +674,7 @@ export class D1SocialStore {
   }
 
   async reserveWarmup(
-    { roundId = 1, tgUserId, walletAddress = null, walletActive = false, referrerId = null, intentTier = undefined, remindEnabled = undefined },
+    { roundId = 1, tgUserId, walletAddress = null, walletActive = false, referrerId = null, intentTier = undefined, remindEnabled = undefined, rewardCampaign = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     const rId = Number(roundId);
@@ -694,8 +695,17 @@ export class D1SocialStore {
     }
 
     const rawRef = String(referrerId || '').trim() || null;
+    // 记录本次请求之前是否已有邀请绑定：仅当本次新建归因时，预约事务失败才需要回收，历史绑定绝不触碰
+    let freshBindingSubjects = null;
     if (rawRef && rawRef !== uid) {
+      const hadBinding = Boolean((await this.getReferrer(uid)) || (cleanWallet ? await this.getReferrer(cleanWallet) : null));
       await this.bindReferral(uid, rawRef, nowSec, { aliases: cleanWallet ? [cleanWallet] : [] });
+      if (!hadBinding) {
+        freshBindingSubjects = [...new Set([
+          uid, cleanWallet, wKey, normalizeTonAddress(uid), cleanWallet ? normalizeTonAddress(cleanWallet) : null,
+          ...(cleanWallet ? addressAliases(cleanWallet) : []),
+        ].filter(Boolean))];
+      }
     }
     const storedRef = (await this.getReferrer(uid)) || (cleanWallet ? await this.getReferrer(cleanWallet) : null) || rawRef;
     const effectiveRef = storedRef && storedRef !== uid && (!wKey || addressKey(storedRef) !== wKey) ? storedRef : null;
@@ -714,7 +724,7 @@ export class D1SocialStore {
     const nextRemind = remindEnabled !== undefined ? (remindEnabled ? 1 : 0) : Number(existing?.remind_enabled ?? 1);
 
     try {
-      await this.db
+      const reservationStatement = this.db
         .prepare(
           `INSERT INTO warmup_reservations
            (round_id, tg_user_id, wallet_address, wallet_key, wallet_active, referrer_tg_id, intent_tier, remind_enabled, status, created_at, updated_at)
@@ -729,9 +739,34 @@ export class D1SocialStore {
              status = 'ACTIVE',
              updated_at = excluded.updated_at`,
         )
-        .bind(rId, uid, nextWallet, nextWalletKey, nextWalletActive, nextRef, nextIntent, nextRemind, existing ? Number(existing.created_at) : nowSec, nowSec)
-        .run();
+        .bind(rId, uid, nextWallet, nextWalletKey, nextWalletActive, nextRef, nextIntent, nextRemind, existing ? Number(existing.created_at) : nowSec, nowSec);
+      const statements = [reservationStatement];
+      if (rewardCampaign && nextRef && nextWalletKey && nextWalletActive && rId <= 10) {
+        const inviter = await this._findActiveReservationRowByRef(rId, nextRef);
+        if (inviter?.wallet_key && inviter.wallet_key !== nextWalletKey) {
+          const reward = new D1WarmupRewardHolds({ db: this.db }).buildReserveStatement({
+            campaignId: rewardCampaign.campaignId, network: rewardCampaign.network,
+            roundId: rId, inviterKey: String(inviter.wallet_key), inviteeKey: nextWalletKey, excludeLegacyChest: true,
+          }, nowSec);
+          statements.push(reward.statement);
+        }
+      }
+      await this.db.batch(statements);
     } catch (e) {
+      // 预约与奖励暂留事务整体失败：同步回收本次请求新建的邀请归因，避免残留永久归因
+      if (freshBindingSubjects?.length) {
+        const refKeys = [...new Set([rawRef, normalizeTonAddress(rawRef)].filter(Boolean))];
+        const subjectMarks = freshBindingSubjects.map(() => '?').join(', ');
+        const refMarks = refKeys.map(() => '?').join(', ');
+        try {
+          await this.db
+            .prepare(`DELETE FROM referrals WHERE subject_key IN (${subjectMarks}) AND bound_at = ? AND referrer_id IN (${refMarks})`)
+            .bind(...freshBindingSubjects, nowSec, ...refKeys)
+            .run();
+        } catch (cleanupError) {
+          console.error('[d1-growth-store] referral rollback failed:', cleanupError?.message || cleanupError);
+        }
+      }
       if (/UNIQUE|constraint/i.test(String(e?.message || e))) {
         throw new SocialError('WALLET_ALREADY_RESERVED', '该 TON 钱包已在本轮完成预热预约');
       }
@@ -797,15 +832,19 @@ export class D1SocialStore {
     return updates;
   }
 
-  async cancelWarmupReservation({ roundId = 1, tgUserId }, nowSec = Math.floor(Date.now() / 1000)) {
+  async cancelWarmupReservation({ roundId = 1, tgUserId, network = null }, nowSec = Math.floor(Date.now() / 1000)) {
     const rId = Number(roundId);
     const uid = String(tgUserId || '').trim();
     const existing = await this.db.prepare('SELECT * FROM warmup_reservations WHERE round_id = ? AND tg_user_id = ? LIMIT 1').bind(rId, uid).first();
     if (!existing) return null;
-    await this.db
-      .prepare("UPDATE warmup_reservations SET status = 'CANCELLED', updated_at = ? WHERE round_id = ? AND tg_user_id = ?")
-      .bind(nowSec, rId, uid)
-      .run();
+    const cancel = this.db.prepare("UPDATE warmup_reservations SET status = 'CANCELLED', updated_at = ? WHERE round_id = ? AND tg_user_id = ?")
+      .bind(nowSec, rId, uid);
+    const table = await this.db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type='table' AND name='warmup_reward_eligibilities'").first();
+    if (table && existing.wallet_key && ['mainnet', 'testnet'].includes(network)) {
+      await this.db.batch([cancel, this.db.prepare(`UPDATE warmup_reward_eligibilities SET status='CANCELLED',updated_at=?
+        WHERE network=? AND round_id=? AND (invitee_key=? OR inviter_key=?) AND status='PENDING'`)
+        .bind(nowSec, network, rId, existing.wallet_key, existing.wallet_key)]);
+    } else await cancel.run();
     let referrerUpdated = null;
     if (existing.referrer_tg_id) {
       const updated = await this._recomputeReferrerInvites(rId, existing.referrer_tg_id, nowSec);

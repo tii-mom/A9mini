@@ -6,6 +6,7 @@ import { buildReadiness } from './readiness.mjs';
 import { TonCenterClient } from './toncenter.mjs';
 import { PromoHotWalletEngine } from './promo-hotwallet.mjs';
 import { PresaleHotWalletEngine, retryPaidChestCardJobs, retryPromoCardJobs } from './presale-hotwallet.mjs';
+import { runWarmupRewardJobs } from './d1-warmup-reward-holds.mjs';
 import { SocialStore } from './social-store.mjs';
 import { PredictionEngine, ProgressionEngine } from './growth-engine.mjs';
 import { ChestEngine } from './chest-engine.mjs';
@@ -476,6 +477,8 @@ const RATE_LIMIT_RULES = Object.freeze([
   { method: 'GET', prefix: '/api/admin/', limit: 60, windowSec: 60 },
   { method: 'POST', prefix: '/api/warmup/register', limit: 30, windowSec: 60 },
   { method: 'POST', prefix: '/api/warmup/cancel', limit: 30, windowSec: 60 },
+  { method: 'POST', prefix: '/api/warmup/rewards/', limit: 20, windowSec: 60 },
+  { method: 'GET', prefix: '/api/warmup/rewards', limit: 60, windowSec: 60 },
   { method: 'POST', prefix: '/api/prediction/bet', limit: 30, windowSec: 60 },
   { method: 'POST', prefix: '/api/prediction/activate', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/presale/intent', limit: 20, windowSec: 60 },
@@ -937,12 +940,13 @@ export default {
       if (dbOk && hasD1) {
         try {
           const tableRows = await env.DB.prepare(`SELECT name FROM sqlite_master
-            WHERE type = 'table' AND name IN ('auth_wallet_sessions','quest_card_batch_caps','quest_card_supply_anchors','d1_migrations')`).all();
+            WHERE type = 'table' AND name IN ('auth_wallet_sessions','quest_card_batch_caps','quest_card_supply_anchors','quest_card_supply_reservations','d1_migrations')`).all();
           const present = new Set((tableRows?.results || []).map((r) => String(r?.name || '')));
           if (!present.has('auth_wallet_sessions')) missingMigrations.push('MIGRATION_0026_MISSING');
           if (!present.has('quest_card_batch_caps') || !present.has('quest_card_supply_anchors')) {
             missingMigrations.push('MIGRATION_0031_MISSING');
           }
+          if (!present.has('quest_card_supply_reservations')) missingMigrations.push('MIGRATION_0038_MISSING');
           if (!present.has('d1_migrations')) {
             missingMigrations.push('MIGRATION_TRACKING_MISSING');
           } else {
@@ -1118,6 +1122,16 @@ export default {
       .retryPendingDeliveries({ nowSec: Math.floor(Date.now() / 1000) }).catch((error) => {
         console.error('[a9mini-worker] Telegram delivery retry failed:', error?.message || error);
       });
+    const rewardNetwork = String(env.A9_NETWORK || '').trim().toLowerCase();
+    if (env.DB && ['mainnet', 'testnet'].includes(rewardNetwork)) {
+      try {
+        const result = await runWarmupRewardJobs({ db: env.DB, network: rewardNetwork,
+          cardEngine: new D1QuestCardEngine({ db: env.DB }), nowSec: Math.floor(Date.now() / 1000) });
+        if (result.errors) console.error('[a9-worker] warmup reward jobs need retry:', result.errors);
+      } catch (error) {
+        console.error('[a9-worker] warmup reward jobs failed:', error?.message || error);
+      }
+    }
     if (!env.TONCENTER_API_BASE || !env.A9_ROUND_CONTROLLER_ADDRESS) return;
     const tc = new TonCenterClient({
       apiBase: env.TONCENTER_API_BASE,

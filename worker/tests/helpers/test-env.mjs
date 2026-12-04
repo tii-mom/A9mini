@@ -100,6 +100,7 @@ export const MIGRATIONS = [
   '../../migrations/0035_phase3_hotspot_indexes.sql',
   '../../migrations/0036_transparency_rollup_cache.sql',
   '../../migrations/0037_vault_activity_indexes.sql',
+  '../../migrations/0038_warmup_reward_ledger.sql',
 ];
 export const WAVE1A_MIGRATIONS = MIGRATIONS.slice(0, 15);
 export const PRE_0017_MIGRATIONS = MIGRATIONS.slice(0, 16);

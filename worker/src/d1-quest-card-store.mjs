@@ -7,6 +7,7 @@ import { addressAliases, addressKey, normalizeTonAddress } from './ton-address.m
 import { D1V17RewardEngine } from './v17-rewards.mjs';
 import { randomHex } from './auth.mjs';
 import { resolvePartialMarketPayment } from './market-resolution.mjs';
+import { buildSupplyConsumeStatements } from './d1-card-supply-reservations.mjs';
 import {
   QUEST_CARD_TIERS,
   TIER_ORDER,
@@ -342,7 +343,11 @@ export class D1QuestCardEngine {
       : null;
     return [
       this.db.prepare(`UPDATE quest_card_batch_caps SET minted_count=minted_count+?, updated_at=?
-        WHERE batch_id='batch_1' AND pool_key=? AND minted_count+?<=max_supply
+        WHERE batch_id='batch_1' AND pool_key=? AND minted_count+?+COALESCE((
+          SELECT SUM(r.reserved_count) FROM quest_card_supply_reservations r
+          WHERE r.batch_id=quest_card_batch_caps.batch_id AND r.pool_key=quest_card_batch_caps.pool_key
+            AND r.status='RESERVED'
+        ),0)<=max_supply
         AND COALESCE(?, (SELECT MAX(round_id) FROM rounds_cache), 1) BETWEEN start_round AND end_round`)
         .bind(count, nowSec, key, count, boundRound),
       // A named CHECK constraint aborts the entire D1 transaction when the CAS misses.
@@ -354,6 +359,9 @@ export class D1QuestCardEngine {
 
   _checkSupplyError(error) {
     const message = String(error?.message) + ' ' + String(error?.cause);
+    if (/no such table: .*quest_card_supply_reservations/i.test(message)) {
+      throw new QuestCardError('MIGRATION_0038_REQUIRED', '须先应用迁移 0038', 503);
+    }
     if (/no such table: .*quest_card_(batch_caps|supply_anchors)/i.test(message)) {
       throw new QuestCardError('MIGRATION_0031_REQUIRED', '须先应用迁移 0031', 503);
     }
@@ -363,7 +371,7 @@ export class D1QuestCardEngine {
   }
 
   async mintCard(
-    { userId, walletAddress = null, tier, tradable = true, fusable = null, sourceKind = 'EVENT', sourceRef = null, roundId = null, enforceSupplyCap = false, chestSlotIndex = null },
+    { userId, walletAddress = null, tier, tradable = true, fusable = null, sourceKind = 'EVENT', sourceRef = null, roundId = null, enforceSupplyCap = false, chestSlotIndex = null, supplyReservation = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     const uid = String(userId || '').trim();
@@ -375,12 +383,19 @@ export class D1QuestCardEngine {
     const useCap = Boolean(enforceSupplyCap && rId && rId > 0 && (t === 'T4' || t === 'T5'));
     const canFuse = (fusable !== null ? Boolean(fusable) : Boolean(tradable && spec.fusableTo !== null)) && spec.fusableTo !== null;
     const wKey = walletAddress ? addressKey(walletAddress) : null;
+    if (supplyReservation && (!tradable || !sourceRef || supplyReservation.ownerRef !== sourceRef ||
+        !['CHEST', 'WARMUP'].includes(supplyReservation.ownerType))) {
+      throw new QuestCardError('BAD_REQUEST', 'invalid card supply reservation', 400);
+    }
 
     // 原子配额扣减 + 唯一编号铸造（遇 serial_no 并发冲突自动重试，绝不提前扣减配额）
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const cardId = `qc_${randomHex(6)}`;
       const serialNo = await this._nextSerial(t);
-      const stmts = this._batchDebit(t, tradable, 1, nowSec, rId, sourceKind);
+      const stmts = supplyReservation
+        ? buildSupplyConsumeStatements(this.db, { ...supplyReservation, tier: t, count: 1, nowSec })
+        : [];
+      stmts.push(...this._batchDebit(t, tradable, 1, nowSec, supplyReservation?.batchRoundId ?? rId, sourceKind));
       if (useCap) {
         const defCap = DEFAULT_ROUND_SUPPLY_CAPS[t];
         stmts.push(
@@ -454,6 +469,14 @@ export class D1QuestCardEngine {
             'SELECT status FROM quest_card_chest_drop_plans WHERE order_id = ? AND slot_index = ?',
           ).bind(sourceRef, chestSlotIndex).first();
           if (slot?.status !== 'PLANNED') return null;
+        }
+        if (supplyReservation && isNotNullAbortError(e)) {
+          const reservation = await this.db.prepare(`SELECT status,reserved_count FROM quest_card_supply_reservations
+            WHERE batch_id='batch_1' AND pool_key=? AND owner_type=? AND owner_ref=?`)
+            .bind(`${t}_TRADABLE`, supplyReservation.ownerType, supplyReservation.ownerRef).first();
+          if (!reservation || reservation.status !== 'RESERVED' || Number(reservation.reserved_count) < 1) {
+            throw new QuestCardError('SUPPLY_RESERVATION_UNAVAILABLE', '卡片预留待核验，请稍后重试', 409);
+          }
         }
         if (useCap && isNotNullAbortError(e)) return null;
         if (isUniqueConstraintError(e) && attempt < 4) continue; // Serial collision retry
@@ -541,6 +564,9 @@ export class D1QuestCardEngine {
     const wKey = walletAddress ? addressKey(walletAddress) : null;
 
     // 1) 查询或持久化掉落计划（同一 orderId 永不重掷稀有掉落，半单失败可安全续发）
+    const reservedSupply = await this.db.prepare(`SELECT batch_round_id FROM quest_card_supply_reservations
+      WHERE batch_id='batch_1' AND owner_type='CHEST' AND owner_ref=? LIMIT 1`).bind(oid).first();
+    const hasReservedSupply = Boolean(reservedSupply);
     let planRes = await this.db
       .prepare('SELECT * FROM quest_card_chest_drop_plans WHERE order_id = ? ORDER BY slot_index ASC')
       .bind(oid)
@@ -586,6 +612,7 @@ export class D1QuestCardEngine {
           roundId: slot.round_id,
           enforceSupplyCap: Number(slot.enforce_supply_cap) === 1,
           chestSlotIndex: Number(slot.slot_index),
+          supplyReservation: hasReservedSupply ? { ownerType: 'CHEST', ownerRef: oid, batchRoundId: Number(reservedSupply.batch_round_id) } : null,
         },
         nowSec,
       );
@@ -597,6 +624,13 @@ export class D1QuestCardEngine {
           .bind(nowSec, oid, slot.slot_index)
           .run();
       }
+    }
+
+    if (hasReservedSupply) {
+      await this.db.prepare(`UPDATE quest_card_supply_reservations SET status='RELEASED', reserved_count=0, updated_at=?
+        WHERE batch_id='batch_1' AND owner_type='CHEST' AND owner_ref=? AND status='RESERVED'
+          AND NOT EXISTS (SELECT 1 FROM quest_card_chest_drop_plans WHERE order_id=? AND status='PLANNED')`)
+        .bind(nowSec, oid, oid).run();
     }
 
     const cardsRes = await this.db
@@ -1200,6 +1234,7 @@ export class D1QuestCardEngine {
       sourceKind = null,
       roundId = null,
       markReservationOrderId = null,
+      supplyReservation = null,
       extraPreStatements = [],
       extraPostStatements = [],
     },
@@ -1310,7 +1345,13 @@ export class D1QuestCardEngine {
         );
       }
 
-      for (const spec of specs) stmts.push(...this._batchDebit(spec.tier, spec.tradable, spec.count, nowSec, effectiveRoundId, cardSourceKind));
+      for (const spec of specs) {
+        if (supplyReservation) {
+          // 已在下单时预留全局库存：先核销预留再扣批次计数，预留缺失则整批回滚（失败即关闭）
+          stmts.push(...buildSupplyConsumeStatements(this.db, { ...supplyReservation, tier: spec.tier, count: spec.count, nowSec }));
+        }
+        stmts.push(...this._batchDebit(spec.tier, spec.tradable, spec.count, nowSec, effectiveRoundId, cardSourceKind));
+      }
       const nextSerials = {};
       for (const s of specs) {
         if (QUEST_CARD_TIERS[s.tier]?.serialTracked && nextSerials[s.tier] === undefined) {
@@ -1443,7 +1484,24 @@ export class D1QuestCardEngine {
         specs[0].tier !== reservation.promo_card_tier || specs[0].count !== Number(reservation.promo_card_count)) {
       throw new QuestCardError('HISTORICAL_DUPLICATE_CONFLICT', '商城返佣预留需人工核对', 409);
     }
-    return { preReserved: true, markReservationOrderId: orderId };
+    return { preReserved: true, markReservationOrderId: orderId, supplyReservation: await this._chestReferralSupplyReservation(orderId) };
+  }
+
+  /** 邀请奖励的全局库存预留（owner_ref = orderId:ref）；旧订单无该预留时保持原有行为。 */
+  async _chestReferralSupplyReservation(orderId) {
+    let row;
+    try {
+      row = await this.db.prepare(`SELECT status FROM quest_card_supply_reservations
+        WHERE batch_id='batch_1' AND owner_type='CHEST' AND owner_ref=? LIMIT 1`).bind(`${orderId}:ref`).first();
+    } catch (error) {
+      if (/no such table/i.test(String(error?.message || error))) return null;
+      throw error;
+    }
+    if (!row) return null;
+    if (row.status !== 'RESERVED') {
+      throw new QuestCardError('HISTORICAL_DUPLICATE_CONFLICT', '商城返佣库存预留需人工核对', 409);
+    }
+    return { ownerType: 'CHEST', ownerRef: `${orderId}:ref` };
   }
 
   async claimPendingWalletPromoJobs({ userId, walletAddress, broadcaster = null, nowSec = Math.floor(Date.now() / 1000) } = {}) {

@@ -3,6 +3,8 @@ import { createTelegramBotGroupVerifier, parseStartAppParam } from '../social-st
 import { computeWarmupChestCards } from '../quest-card-engine.mjs';
 import { addressKey, normalizeTonAddress } from '../ton-address.mjs';
 import { authCookie, REFERRAL_COOKIE } from '../wallet-sessions.mjs';
+import { D1WarmupRewardHolds } from '../d1-warmup-reward-holds.mjs';
+import { WARMUP_REWARD_CAMPAIGN } from '../warmup-reward-pool.mjs';
 
 export async function handleSocialPredictionRoutes(ctx) {
   const {
@@ -25,6 +27,40 @@ export async function handleSocialPredictionRoutes(ctx) {
     return null;
   }
 
+  if (method === 'GET' && pathname === '/api/warmup/rewards') {
+    const id = await auth.wallet();
+    const network = String(env.A9_NETWORK || '').trim().toLowerCase();
+    if (!['mainnet', 'testnet'].includes(network) || !socialStore?.db) return err('REWARDS_UNAVAILABLE', '奖励暂不可用', 503);
+    try {
+      const rows = await socialStore.db.prepare(`SELECT h.eligibility_id AS eligibilityId,h.campaign_id AS campaignId,
+        h.round_id AS roundId,h.status,h.prize_tier AS tier,h.confirm_after AS confirmAfter,h.updated_at AS updatedAt,
+        c.card_id AS cardId FROM warmup_reward_eligibilities h
+        LEFT JOIN quest_cards c ON c.source_kind='WARMUP_REWARD' AND c.source_ref=h.eligibility_id
+        WHERE h.network=? AND h.inviter_key=? AND h.status IN ('PENDING','CONFIRMED')
+        ORDER BY h.created_at DESC,h.eligibility_id DESC LIMIT 20`).bind(network, id.walletKey).all();
+      return ok({ items: rows.results || [] });
+    } catch (error) {
+      if (/no such table/i.test(String(error?.message || error))) return err('MIGRATION_0038_REQUIRED', '奖励暂不可用', 503);
+      throw error;
+    }
+  }
+
+  const warmupClaim = method === 'POST' && pathname.match(/^\/api\/warmup\/rewards\/(wrh_[a-f0-9]+)\/claim$/);
+  if (warmupClaim) {
+    const id = await auth.wallet();
+    const network = String(env.A9_NETWORK || '').trim().toLowerCase();
+    if (!['mainnet', 'testnet'].includes(network) || !socialStore?.db || !questCardEngine) return err('REWARDS_UNAVAILABLE', '奖励暂不可用', 503);
+    const hold = await socialStore.db.prepare(`SELECT campaign_id FROM warmup_reward_eligibilities
+      WHERE eligibility_id=? AND network=? AND inviter_key=? AND status='CONFIRMED'`)
+      .bind(warmupClaim[1], network, id.walletKey).first();
+    if (!hold) return err('NOT_FOUND', '奖励不存在或尚未确认', 404);
+    const card = await new D1WarmupRewardHolds({ db: socialStore.db }).claim({
+      campaignId: hold.campaign_id, network, eligibilityId: warmupClaim[1], inviterKey: id.walletKey,
+      walletAddress: id.walletAddress, cardEngine: questCardEngine,
+    }, nowSec);
+    return ok(card);
+  }
+
   if (method === 'GET' && pathname === '/api/warmup/current') {
     if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
     const ps = stateStore?.getProtocolState?.() || null;
@@ -43,6 +79,7 @@ export async function handleSocialPredictionRoutes(ctx) {
     let myReservation = null;
     let myWarmupChest = null;
     let inviteDeepLink = null;
+    let rewardCampaign = null;
     try {
       const id = await auth.wallet();
       if (typeof socialStore.getWarmupReservation === 'function') {
@@ -54,6 +91,30 @@ export async function handleSocialPredictionRoutes(ctx) {
       inviteDeepLink = await buildWarmupInviteLink(requestedRoundId, id);
     } catch (_) {
       // 匿名浏览仍可查看公开预约人数与目标进度
+    }
+    const rewardNetwork = String(env.A9_NETWORK || '').trim().toLowerCase();
+    if (socialStore.db && ['mainnet', 'testnet'].includes(rewardNetwork)) {
+      try {
+        const campaign = await socialStore.db.prepare(`SELECT c.capacity,
+          (SELECT COUNT(*) FROM warmup_reward_eligibilities h WHERE h.campaign_id=c.campaign_id
+            AND h.network=c.network AND h.status IN ('PENDING','CONFIRMED')) AS used,
+          CASE WHEN (SELECT COALESCE(SUM(i.initial_count),0) FROM warmup_reward_inventory i WHERE i.campaign_id=c.campaign_id)=c.capacity
+            AND NOT EXISTS (SELECT 1 FROM warmup_reward_inventory i LEFT JOIN quest_card_supply_reservations r
+              ON r.batch_id='batch_1' AND r.pool_key=i.tier || '_TRADABLE' AND r.owner_type='WARMUP_POOL' AND r.owner_ref=i.campaign_id
+              WHERE i.campaign_id=c.campaign_id AND (r.owner_ref IS NULL OR r.initial_count<>i.initial_count
+                OR r.reserved_count<>i.initial_count-i.allocated_count)) THEN 1 ELSE 0 END AS inventory_ready
+          FROM warmup_reward_campaigns c WHERE c.campaign_id=? AND c.network=? AND c.status='OPEN'`)
+          .bind(WARMUP_REWARD_CAMPAIGN.id, rewardNetwork).first();
+        if (campaign) rewardCampaign = {
+          enabled: String(env.A9_CHEST_OPEN_ENABLED || '') === '1' && Number(campaign.inventory_ready) === 1 && requestedRoundId <= 10,
+          remainingSlots: Math.max(0, Number(campaign.capacity) - Number(campaign.used)),
+          confirmationSeconds: WARMUP_REWARD_CAMPAIGN.confirmationSeconds,
+          perRoundLimit: WARMUP_REWARD_CAMPAIGN.perRoundLimit,
+          campaignLimit: WARMUP_REWARD_CAMPAIGN.campaignLimit,
+        };
+      } catch (error) {
+        if (!/no such table/i.test(String(error?.message || error))) throw error;
+      }
     }
     const minInvites = Number(config.chestMinInvites);
     const maxInvites = Number(config.chestMaxInvites);
@@ -73,6 +134,7 @@ export async function handleSocialPredictionRoutes(ctx) {
       myReservation,
       myWarmupChest,
       inviteDeepLink,
+      rewardCampaign,
     });
   }
 
@@ -84,16 +146,49 @@ export async function handleSocialPredictionRoutes(ctx) {
     if (!Number.isInteger(targetRoundId) || targetRoundId < 1) {
       return err('BAD_REQUEST', 'roundId must be a positive integer', 400);
     }
+    const rewardNetwork = String(env.A9_NETWORK || '').trim().toLowerCase();
+    let rewardCampaign = null;
+    if (socialStore.db && ['mainnet', 'testnet'].includes(rewardNetwork)) {
+      try {
+        rewardCampaign = await socialStore.db.prepare(`SELECT campaign_id FROM warmup_reward_campaigns
+          WHERE campaign_id=? AND network=? AND status='OPEN'`).bind(WARMUP_REWARD_CAMPAIGN.id, rewardNetwork).first();
+      } catch (error) {
+        if (!/no such table/i.test(String(error?.message || error))) throw error;
+      }
+    }
+    if (rewardCampaign) {
+      if (!questCardEngine || typeof chestEngine?.getWarmupRoundChest !== 'function') {
+        return err('REWARDS_UNAVAILABLE', '预热奖励暂不可用', 503);
+      }
+      const ps = stateStore?.getProtocolState?.();
+      if (ps?.dataAvailable !== true || !Number.isInteger(ps.currentRoundId) || ps.currentRoundId < 0) {
+        return err('WARMUP_ROUND_UNAVAILABLE', '下轮信息暂不可用，请稍后重试', 503);
+      }
+      if (targetRoundId !== ps.currentRoundId + 1) return err('WARMUP_ROUND_CHANGED', '预热关卡已更新，请刷新后重试', 409);
+    }
     const binding = id;
     const boundWallet = binding?.walletAddress || null;
     let walletActive = false;
+    let walletStateUnavailable = !boundWallet || typeof walletStateResolver !== 'function';
     if (boundWallet && walletStateResolver) {
       try {
         const ws = await walletStateResolver(boundWallet);
+        walletStateUnavailable = !ws || typeof ws.state !== 'string';
         walletActive = ws?.state === 'active';
       } catch (_) {
-        walletActive = false;
+        walletStateUnavailable = true;
       }
+    }
+    const referrerId = await resolveReferrer(body?.referrerId, id.network);
+    // 历史已绑定的邀请人同样会产生奖励暂留，必须与本次请求携带的邀请码一同纳入钱包状态校验
+    let hasEffectiveReferrer = Boolean(referrerId);
+    if (!hasEffectiveReferrer && typeof socialStore.getReferrer === 'function') {
+      hasEffectiveReferrer = Boolean((await socialStore.getReferrer(id.accountId))
+        || (boundWallet ? await socialStore.getReferrer(boundWallet) : null));
+    }
+    if (rewardCampaign && String(env.A9_CHEST_OPEN_ENABLED || '') === '1' && hasEffectiveReferrer) {
+      if (walletStateUnavailable) return err('WARMUP_WALLET_UNAVAILABLE', '钱包状态暂不可核验，请稍后重试', 503);
+      if (!walletActive) return err('WARMUP_WALLET_INACTIVE', '钱包尚未激活，暂无法确认邀请奖励', 409);
     }
     const result = await socialStore.reserveWarmup(
       {
@@ -101,9 +196,11 @@ export async function handleSocialPredictionRoutes(ctx) {
         tgUserId: id.accountId,
         walletAddress: boundWallet,
         walletActive,
-        referrerId: await resolveReferrer(body?.referrerId, id.network),
+        referrerId,
         intentTier: body?.intentTier,
         remindEnabled: body?.remindEnabled,
+        rewardCampaign: rewardCampaign && String(env.A9_CHEST_OPEN_ENABLED || '') === '1'
+          ? { campaignId: rewardCampaign.campaign_id, network: rewardNetwork } : null,
       },
       nowSec,
     );
@@ -119,7 +216,9 @@ export async function handleSocialPredictionRoutes(ctx) {
     let warmupChest = null;
     let starterGranted = false;
     if (chestEngine) {
-      if (typeof chestEngine.ensureWarmupRoundChest === 'function') {
+      const existingWarmupChest = rewardCampaign && typeof chestEngine.getWarmupRoundChest === 'function'
+        ? await chestEngine.getWarmupRoundChest(id.accountId, targetRoundId) : null;
+      if ((!rewardCampaign || existingWarmupChest) && typeof chestEngine.ensureWarmupRoundChest === 'function') {
         const wc = await chestEngine.ensureWarmupRoundChest(
           {
             userId: id.accountId,
@@ -139,10 +238,13 @@ export async function handleSocialPredictionRoutes(ctx) {
         );
         starterGranted = Boolean(st?.created);
       }
-      if (result.referrerUpdated && typeof chestEngine.syncWarmupChestProgress === 'function') {
-        await chestEngine.syncWarmupChestProgress(
+      if (result.referrerUpdated) {
+        const referrerId = result.referrerUpdated.tgUserId;
+        const legacyChest = rewardCampaign && typeof chestEngine.getWarmupRoundChest === 'function'
+          ? await chestEngine.getWarmupRoundChest(referrerId, targetRoundId) : null;
+        if ((!rewardCampaign || legacyChest) && typeof chestEngine.syncWarmupChestProgress === 'function') await chestEngine.syncWarmupChestProgress(
           {
-            userId: result.referrerUpdated.tgUserId,
+            userId: referrerId,
             roundId: targetRoundId,
             validInvites: result.referrerUpdated.validInvites,
             config: chestCfg,
@@ -169,7 +271,7 @@ export async function handleSocialPredictionRoutes(ctx) {
     const id = await auth.wallet();
     if (!pilotAllows(env, id.accountId)) return pilotDenied();
     const targetRoundId = body?.roundId ? Number(body.roundId) : resolveUpcomingWarmupRoundId();
-    const resCancel = await socialStore.cancelWarmupReservation({ roundId: targetRoundId, tgUserId: id.accountId }, nowSec);
+    const resCancel = await socialStore.cancelWarmupReservation({ roundId: targetRoundId, tgUserId: id.accountId, network: String(env.A9_NETWORK || '').trim().toLowerCase() }, nowSec);
     if (resCancel?.referrerUpdated && chestEngine && typeof chestEngine.syncWarmupChestProgress === 'function') {
       const cfg = typeof socialStore.getWarmupRoundConfig === 'function'
         ? await socialStore.getWarmupRoundConfig(targetRoundId)

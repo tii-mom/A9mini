@@ -183,6 +183,8 @@ test('Evidence 1: Fresh wallet-free session opens ?startapp=round_2 while curren
   assert.match(root.innerHTML, /data-returned-round="2"/);
   assert.match(root.innerHTML, /data-current-round="3"/);
   assert.match(root.innerHTML, /第 02 关 · 战报/);
+  assert.doesNotMatch(root.innerHTML, /q-race-chart-canvas/);
+  assert.equal((root.innerHTML.match(/class="q-flag-number"/g) || []).length, 12);
   assert.match(root.innerHTML, /已结算通关/);
   assert.match(root.innerHTML, /id="q-report-score"><strong[^>]*>9<\/strong><span[^>]*> \/ 12<\/span>/);
   assert.match(root.innerHTML, /链上已结算通关/);

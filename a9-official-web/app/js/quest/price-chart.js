@@ -114,7 +114,7 @@ function buildMonotoneSplinePath(rawCoords) {
   return d;
 }
 
-export function racePriceChart(round, demo, selectedSlot = null) {
+export function racePriceChart(round, demo, selectedSlot = null, { quotesOnly = false } = {}) {
   const accepting = canShowProvisionalPrice(round);
   const { protocolConfig } = round;
   const configuredCount = asPositive(protocolConfig?.candleCount);
@@ -188,6 +188,13 @@ export function racePriceChart(round, demo, selectedSlot = null) {
       ${deltaText ? `<div class="q-price-gap ${basePct >= 0 ? 'q-up' : 'q-down'}">${L(`${deltaText} 较基准`, `${deltaText} vs baseline`)}</div>` : ''}</div>
     <div class="q-price-cell q-race-quote-target"><small>${targetLabel}</small><b class="q-num q-target-price">${fmtUsdOrDash(target)}</b>${gapHtml}</div>
   </div>`;
+
+  if (quotesOnly) {
+    const validTime = resolveLastValidTime(round, last, accepting);
+    return header + (status
+      ? `<div class="q-quote-status" role="status">${escapeHtml(status)}</div>`
+      : validTime && !demo ? `<div class="q-quote-status">${L('有效行情', 'Valid price')} · ${escapeHtml(validTime)}</div>` : '');
+  }
 
   const values = points.map(point => point.price);
   if (base !== null) values.push(base * 0.95);

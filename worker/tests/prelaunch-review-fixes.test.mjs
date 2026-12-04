@@ -270,6 +270,11 @@ test('cf-worker /api/health returns 503 when d1_migrations, 0026, 0031, or 0032 
     const j32 = await r32.json();
     assert.ok(j32.data.checks.reasons.includes('MIGRATION_0032_MISSING'));
 
+    const envNo38 = await mkEnv(async (db) => { await db.prepare('DROP TABLE quest_card_supply_reservations').run(); });
+    const r38 = await worker.fetch(new Request('https://a9-v17-testnet-candidate.pages.dev/api/health'), envNo38);
+    assert.equal(r38.status, 503);
+    assert.ok((await r38.json()).data.checks.reasons.includes('MIGRATION_0038_MISSING'));
+
     // Complete schema -> 200
     const envOk = await mkEnv();
     const rOk = await worker.fetch(new Request('https://a9-v17-testnet-candidate.pages.dev/api/health'), envOk);

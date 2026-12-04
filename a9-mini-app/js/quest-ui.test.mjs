@@ -261,6 +261,10 @@ test('live race chart preserves missing hourly samples and excludes paused provi
   assert.match(paused, /最近确认均价/);
   assert.match(paused, /判定暂停/);
   assert.doesNotMatch(paused, /0\.00180000|class="q-ch-line"/);
+  const quotes = racePriceChart({ ...round, rawState: 'ORACLE_PAUSED' }, false, null, { quotesOnly: true });
+  assert.match(quotes, /判定暂停/);
+  assert.match(quotes, /最近确认均价/);
+  assert.doesNotMatch(quotes, /q-race-chart-canvas|0\.00180000/);
   assert.match(active, /采样周期: 1 小时 \/ 格 · 共 12 格/);
   assert.match(active, /最后有效行情:/);
   const demo = racePriceChart({ ...round, rawState: 'STAKING_OPEN', candles: [], priceHistory: [0.001, 0.0012], syncedAt: Date.now() }, true, 2);
@@ -3626,6 +3630,16 @@ test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps,
     data: { ...basePayload, anchors: [{ anchorKind: 'GENESIS_CAP_COMMITMENT', chainTxHash: validHash, payloadSha256: digestSnap, anchoredAt: 1764000000 }] },
   }).label, '首批上限已存证');
   assert.equal(resolveSupplyTransparencyState({ loading: false, error: null, data: { ...basePayload, demo: true } }).isDemo, true);
+  const revision = { network: 'mainnet', chainTxHash: validHash, payloadSha256: digestSnap, anchoredAt: 1764000000 };
+  const revised = { ...basePayload, batch: { ...basePayload.batch, capRevision: revision },
+    conservation: { ...basePayload.conservation, tradableMaxSupplyCards: 500000 } };
+  assert.equal(resolveSupplyTransparencyState({ data: revised }).code, 'revision_anchored');
+  assert.equal(resolveSupplyTransparencyState({ data: revised }).tradableCapCardsText, '500,000 张');
+  assert.equal(resolveSupplyTransparencyState({ data: { ...revised, batch: { ...revised.batch,
+    capRevision: { ...revision, network: 'testnet' } } } }).code, 'awaiting_anchor');
+  openQuestCardSupplySheet({ data: revised });
+  assert.match(document.getElementById('modal-root').innerHTML, /上限调整存证/);
+  assert.match(document.getElementById('modal-root').innerHTML, /500,000 张/);
   const unknownCaps = resolveSupplyTransparencyState({
     data: { batch: { startRound: null, endRound: null }, pools: [], conservation: { tradableMaxSupplyCards: null, newbieBoundMaxSupplyCards: null }, anchors: [] },
   });

@@ -228,9 +228,9 @@ try {
               await page.locator('#q-sheet-close').click();
             }
             if (route === 'round') {
-              const howTo = page.locator('#quest-stage-view > .q-hero details.q-how-to');
-              assert.equal(await howTo.count(), 1, 'stage hero has collapsible how-to');
-              assert.equal(await howTo.evaluate(e => e.open), false, 'stage hero how-to is collapsed by default');
+              const howTo = page.locator('#q-stage-action-card details.q-how-to');
+              assert.equal(await howTo.count(), 1, 'participation card has collapsible how-to');
+              assert.equal(await howTo.evaluate(e => e.open), false, 'participation how-to is collapsed by default');
               const panel = howTo.locator('.q-how-panel');
               assert.equal(await panel.isVisible(), false);
               await howTo.locator('summary').press('Enter');
@@ -390,6 +390,10 @@ try {
           await page.keyboard.press('Escape');
         });
         await check(`12 hourly periods and corrected demo clock ${width} ${language} ${theme}`, async () => {
+          if (width === 390 && language === 'zh-CN' && theme === 'light') {
+            await page.waitForTimeout(1500);
+            assert.equal(await page.locator('#q-race-card .q-race-chart-canvas').count(), 0);
+          }
           await page.evaluate(async () => {
             const { store } = await import('/app/js/store.js');
             const { setDemoRoundStage } = await import('/app/js/demo-data.js');
@@ -404,8 +408,8 @@ try {
           assert.ok(Number(clock.split(':')[0]) <= 12, clock);
           await page.locator('#q-race-card [data-q-flag-idx="1"]').click();
           await page.locator('#q-flag-detail').waitFor();
-          const chart = await page.locator('.q-race-chart-canvas').boundingBox();
-          if (width >= 960) assert.ok(chart.height >= 300 && chart.height <= 360);
+          assert.equal(await page.locator('#q-race-card .q-race-chart-canvas').count(), 0);
+          assert.equal(await page.locator('#q-race-card .q-price-cell').count(), 2);
           await page.evaluate(() => window.scrollTo(0, 0));
           await page.screenshot({ path: path.join(out, `push-${width}-${language}-${theme}.png`), fullPage: true });
         });
@@ -594,7 +598,7 @@ try {
     });
     await check('round risk disclosure stays open or closed as selected during live refresh', async () => {
       await page.goto(base + '/?poll=1000#/round', { waitUntil: 'networkidle' });
-      const details = page.locator('#quest-stage-view > .q-hero > .q-how-to');
+      const details = page.locator('#q-stage-action-card > .q-how-to');
       const summary = details.locator('summary');
       const initialTarget = await page.evaluate(async () => (await import('/app/js/store.js')).store.state.round.targetPrice);
       const readAfterPoll = async (offset) => {

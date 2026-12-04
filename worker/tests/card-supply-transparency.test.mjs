@@ -13,6 +13,19 @@ import { createSqliteD1, MIGRATIONS } from './helpers/test-env.mjs';
 import { createApiRouter } from '../src/api.mjs';
 import { AuditLog } from '../src/audit-log.mjs';
 
+test('cap revision proposal preserves the genesis digest and is network-specific', async () => {
+  const original = await exportAnchor('genesis-commitment');
+  const testnet = await exportAnchor('cap-revision-proposal', { network: 'testnet' });
+  const mainnet = await exportAnchor('cap-revision-proposal', { network: 'mainnet' });
+  const payload = JSON.parse(testnet.payloadJson);
+  assert.equal(testnet.status, 'PROPOSAL_ONLY');
+  assert.equal(payload.previousGenesisSha256, original.payloadSha256);
+  assert.equal(payload.proposedTradableCardCap, 500000);
+  assert.equal(payload.pools.T5_TRADABLE, 200);
+  assert.notEqual(testnet.payloadSha256, mainnet.payloadSha256);
+  assert.deepEqual(await exportAnchor('genesis-commitment'), original);
+  await assert.rejects(exportAnchor('cap-revision-proposal', {}));
+});
 const wallet = '0:' + '11'.repeat(32);
 
 test('memory batch caps isolate bound and tradable T1, and fusion burns 10 without mint debit', async () => {
@@ -161,6 +174,7 @@ test('P1-2: 6-pool isolation keeps non-NEWBIE_FREE bound cards and OFFICIAL_CAP 
   dbPre31.exec(readFileSync(new URL('../migrations/0031_quest_card_batch_supply_and_anchors.sql', import.meta.url), 'utf8'));
   await dbPre31.prepare("UPDATE quest_card_batch_caps SET minted_count=2 WHERE pool_key='T1_NEWBIE_BOUND'").run();
   dbPre31.exec(readFileSync(new URL('../migrations/0032_reconcile_genesis_card_counts.sql', import.meta.url), 'utf8'));
+  dbPre31.exec(readFileSync(new URL('../migrations/0038_warmup_reward_ledger.sql', import.meta.url), 'utf8'));
   const postMigView = await readTransparency(preEngine, 1);
   assert.equal(postMigView.pools.find((p) => p.poolKey === 'T1_NEWBIE_BOUND').mintedCount, 1);
   assert.equal(postMigView.pools.find((p) => p.poolKey === 'T1_TRADABLE').mintedCount, 0);

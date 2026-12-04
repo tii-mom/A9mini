@@ -632,6 +632,9 @@ export class PresaleEngine {
         if (outcome?.code === 'HOT_WALLET_LOW_INVENTORY') {
           throw new PresaleError('HOT_WALLET_LOW_INVENTORY', outcome.message || 'presale hot-wallet A9 inventory insufficient for concurrent orders');
         }
+        if (outcome?.code === 'CARD_INVENTORY_RECONCILIATION_REQUIRED' || outcome?.code === 'CARD_SUPPLY_EXHAUSTED' || outcome?.code === 'MIGRATION_0038_REQUIRED') {
+          throw new PresaleError(outcome.code, outcome.message || '宝箱卡片库存暂不可用');
+        }
         if (outcome?.code === 'PROMO_CARD_QUOTA_EXHAUSTED') {
           throw new PresaleError('PROMO_CARD_QUOTA_EXHAUSTED', outcome.message || 'CHEST_REFERRAL promo card quota exhausted');
         }
@@ -711,8 +714,8 @@ export class PresaleEngine {
     if (typeof this.repo.expireUnpaidOrder !== 'function') throw new PresaleError('CANCEL_UNSUPPORTED', 'order cancel unsupported');
     const changed = await this.repo.expireUnpaidOrder(orderId, walletKey, nowSec);
     if (!changed) throw new PresaleError('ORDER_NOT_CANCELLABLE', 'only unpaid pending orders can be cancelled');
-    if (typeof this.releaseExpiredReservations === 'function') {
-      await this.releaseExpiredReservations(nowSec).catch(() => null);
+    if (typeof this.releaseExpiredOrRefundedReservations === 'function') {
+      await this.releaseExpiredOrRefundedReservations(nowSec).catch(() => null);
     }
     return this.formatOrder(await this.repo.getOrder(orderId, { includeCardDelivery: true }));
   }

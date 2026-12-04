@@ -357,7 +357,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             </div>
             `}
             ${access === 'ready' && !activeTeamId ? `<p class="q-team-invite-note">${L('加入战队后可生成招募海报。', 'Join a squad to create its recruitment poster.')}</p>` : ''}
-            <p class="q-team-invite-note">${L('好友购箱、通关可返冲关卡。每次购箱计 3 次助力。', 'Earn Quest Cards when friends buy chests or pass. Each chest counts as 3 assists.')}</p>
+            <p class="q-team-invite-note">${L('好友购箱可获得冲关卡奖励。', 'Friends’ chest purchases may earn Quest Cards.')}</p>
           ` : `
             <p class="q-invite-status" role="status">${inviteLabels[access][0]}</p>
             ${access !== 'loading' ? `<button class="q-btn q-btn-red q-btn-block" id="${access === 'retry' ? 'q-invite-retry' : 'q-invite-wallet'}" type="button">${inviteLabels[access][1]}</button>` : ''}
@@ -398,7 +398,8 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
               <a class="q-small" href="#/rewards">${L('查看记录', 'View records')}</a>
             </div>
           </div>
-          <p class="q-small q-muted">${L('购箱、助力和通关奖励发到金库。', 'Find chest, assist, and round reward cards in Vault.')}</p>
+          <p class="q-small q-muted">${L('奖励发放后可在金库查看。', 'Find delivered rewards in Vault.')}</p>
+          <a class="q-small" href="#/round?stage=warmup">${L('前往下关预热', 'Go to next warm-up')} ›</a>
         </section>
 
         <section class="q-card" id="q-captain-tg-card">

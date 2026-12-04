@@ -509,6 +509,8 @@ test('B1 & B2: Full live read-only lifecycle — config 503, rounds 503, timeout
   assert.equal(offlineMsg.includes('轮次暂不可用'), false);
   const lowInvMsg = sanitizeUserErrorMessage({ code: 'HOT_WALLET_LOW_INVENTORY', message: 'low inventory', status: 503 });
   assert.ok(lowInvMsg.includes('库存'), `unexpected lowInv msg: ${lowInvMsg}`);
+  const cardStockMsg = sanitizeUserErrorMessage({ code: 'CARD_SUPPLY_EXHAUSTED', status: 503 });
+  assert.ok(cardStockMsg.includes('卡片库存不足'), `unexpected card stock msg: ${cardStockMsg}`);
   const closedMsg = sanitizeUserErrorMessage({ code: 'PRESALE_DISABLED', message: 'disabled', status: 503 });
   assert.ok(closedMsg.includes('宝箱商城'), `unexpected closed msg: ${closedMsg}`);
   const rateMsg = sanitizeUserErrorMessage({ code: 'RATE_LIMITED', message: 'too many requests', status: 429 });

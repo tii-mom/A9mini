@@ -1,4 +1,7 @@
 import { registerAnchor } from '../card-supply-transparency.mjs';
+import { activateCapRevision } from '../card-supply-revision.mjs';
+import { initializeTestnetWarmupCampaign, setWarmupCampaignStatus } from '../warmup-campaign-init.mjs';
+import { multisigAddress } from '../card-supply-anchor.mjs';
 // A9 Protocol v17.3 — /api/admin/* 管理与运维只读/写端路由模块。
 import { validateAdminPredictionPoolOverride } from '../prediction-config.mjs';
 import { expectedChainId } from '../auth.mjs';
@@ -15,6 +18,45 @@ export async function handleAdminRoutes(ctx) {
     extractAdminToken, timingSafeEqualStr, resolveUpcomingWarmupRoundId,
   } = ctx;
   if (!pathname.startsWith('/api/admin/')) return null;
+
+  if (method === 'POST' && pathname === '/api/admin/warmup/initialize') {
+    const admin = authorizeAdmin(headers, env);
+    if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', 401);
+    const network = String(env.A9_NETWORK || '').trim().toLowerCase();
+    const currentRound = stateStore?.getProtocolState?.();
+    if (network !== 'testnet' || currentRound?.dataAvailable !== true || !Number.isSafeInteger(currentRound.currentRoundId)) {
+      return err('WARMUP_UNAVAILABLE', '测试网轮次或活动状态暂不可用', 503);
+    }
+    return ok(await initializeTestnetWarmupCampaign({ db: questCardEngine?.db, network,
+      roundId: currentRound.currentRoundId + 1, nowSec,
+      audit: { actorHint: admin.actorHint, path: pathname, clientIp: clientIpFromHeaders(headers) } }));
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/warmup/status') {
+    const admin = authorizeAdmin(headers, env);
+    if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', 401);
+    const network = String(env.A9_NETWORK || '').trim().toLowerCase();
+    if (!questCardEngine?.db || !['mainnet', 'testnet'].includes(network)) {
+      return err('WARMUP_UNAVAILABLE', '奖励活动暂不可用', 503);
+    }
+    return ok(await setWarmupCampaignStatus({
+      db: questCardEngine.db,
+      network,
+      status: body?.status,
+      nowSec,
+      audit: { actorHint: admin.actorHint, path: pathname, clientIp: clientIpFromHeaders(headers) },
+    }));
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/cards/cap-revision') {
+    const admin = authorizeAdmin(headers, env);
+    if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', 401);
+    const network = String(env.A9_NETWORK || '').trim().toLowerCase();
+    if (!questCardEngine?.db || !['mainnet', 'testnet'].includes(network)) return err('REWARDS_UNAVAILABLE', '发行存证暂不可用', 503);
+    return ok(await activateCapRevision({ db: questCardEngine.db, network, chainTxHash: body?.chainTxHash,
+      signerAddress: network === 'mainnet' ? multisigAddress : env.A9_SUPPLY_REVISION_SIGNER,
+      verifier: ctx.supplyAnchorVerifier, audit: { actorHint: admin.actorHint, path: pathname, clientIp: clientIpFromHeaders(headers) }, nowSec }));
+  }
 
   if (method === 'POST' && pathname === '/api/admin/cards/supply-anchors') {
     const admin = authorizeAdmin(headers, env);

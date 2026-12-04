@@ -1318,7 +1318,7 @@ export function createApiRouter({
       if (e instanceof GrowthError && e.code === 'MIGRATION_0017_REQUIRED') {
         return err(e.code, sanitizePublicErrorMessage(e.code, e.message), 503);
       }
-      if (e instanceof PresaleError && ['HOT_WALLET_LOW_INVENTORY', 'PROMO_WALLET_LOW_INVENTORY', 'INVENTORY_SNAPSHOT_UNAVAILABLE', 'INVENTORY_SNAPSHOT_STALE', 'INVENTORY_SNAPSHOT_MISMATCH', 'MIGRATION_0017_REQUIRED', 'MIGRATION_0018_REQUIRED', 'MIGRATION_0028_REQUIRED'].includes(e.code)) {
+      if (e instanceof PresaleError && ['HOT_WALLET_LOW_INVENTORY', 'PROMO_WALLET_LOW_INVENTORY', 'CARD_INVENTORY_RECONCILIATION_REQUIRED', 'CARD_SUPPLY_EXHAUSTED', 'INVENTORY_SNAPSHOT_UNAVAILABLE', 'INVENTORY_SNAPSHOT_STALE', 'INVENTORY_SNAPSHOT_MISMATCH', 'MIGRATION_0017_REQUIRED', 'MIGRATION_0018_REQUIRED', 'MIGRATION_0028_REQUIRED', 'MIGRATION_0038_REQUIRED'].includes(e.code)) {
         return err(e.code, sanitizePublicErrorMessage(e.code, e.message), 503);
       }
       // 幂等键冲突 -> 409（同一意图换了业务参数）；新单超出未支付上限 -> 429（可重试，读原订单）。

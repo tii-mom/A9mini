@@ -916,7 +916,7 @@ await test('Blocker P1 #4: after 0016 -> 0017 backfill, new orders cannot crowd 
   assert.equal(rec.reservedBudgetCount, 1);
   assert.equal((await pre.budgetLedger.getBucket('presale_promo')).spentRaw, String(90n * A9));
 
-  // Exhaust CHEST_REFERRAL T1 cap -> new referred bronze order MUST be rejected BEFORE payment!
+  // Exhaust CHEST_REFERRAL T1 cap before accepting a referred order.
   await pre.db.prepare("UPDATE quest_card_promo_quotas SET cap_count = 1 WHERE channel = 'CHEST_REFERRAL' AND tier = 'T1'").run();
   await assert.rejects(
     () => pre.presaleEngine.createOrderIntent(W('92'), null, tNow + 1, { skuId: 'chest_bronze', referrerId: W('9b') }),
