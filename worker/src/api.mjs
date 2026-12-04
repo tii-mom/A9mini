@@ -1,5 +1,6 @@
 import { WalletSessions, bearerValue, cookieValue, authCookie, allowedBrowserOrigin, isValidAttemptToken, ATTEMPT_COOKIE, SESSION_COOKIE, REFERRAL_COOKIE, LOGIN_TTL, SESSION_TTL, BEARER_TTL } from './wallet-sessions.mjs';
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
+import { reviewWalletTransaction } from './wallet-signing-review.mjs';
 // A9 Protocol v15 — Unified API router (compatible with Cloudflare Worker & Node HTTP).
 // Uses `await` on all storage/engine calls to support both sync in-memory engines and async D1 stores.
 import { buildV15ConfigPayload, mapV15RoundDetail, computeTicketClaimPreview } from './v15-indexer.mjs';
@@ -544,6 +545,19 @@ export function createApiRouter({
       checkRunnerHeartbeatGate, resolveRequestedChestSku, extractAdminToken,
       timingSafeEqualStr, extractHeader,
     };
+      if (method === 'POST' && pathname === '/api/wallet/signing-review') {
+        const wallet = await auth.wallet();
+        if (!['claim', 'early_exit'].includes(body?.action) && !pilotAllows(env, wallet.walletKey)) return pilotDenied();
+        try {
+          return ok(await reviewWalletTransaction({ db: dbHandle, env, stateStore, userReader, wallet, body, nowSec }));
+        } catch (error) {
+          const code = String(error?.message || '');
+          if (code.startsWith('SIGNING_') || code === 'INVALID_SIGNING_REQUEST') {
+            return err(code, '交易信息无法核验，请刷新后重试', code === 'SIGNING_STATE_UNAVAILABLE' ? 503 : 409);
+          }
+          return err('SIGNING_STATE_UNAVAILABLE', '交易信息暂不可核验，请稍后重试', 503);
+        }
+      }
       if (method === 'GET' && pathname === '/api/health') {
         if (typeof healthChecker === 'function') {
           const checks = await healthChecker({ nowSec });

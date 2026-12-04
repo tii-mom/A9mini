@@ -1053,7 +1053,8 @@ export default {
             }
           }
           const cacheKey = `${env.TONCENTER_API_BASE || ''}:${jmAddr || ''}:${rcAddr || ''}:${wallet}:${roundIds.join(',')}`;
-          if (!bypassUserCache) {
+          const bypass = bypassUserCache || rangeOpts?.fresh === true;
+          if (!bypass) {
             const cached = memUserPortfolioCache.get(cacheKey);
             if (cached && (nowSec - cached.fetchedAt) <= USER_PORTFOLIO_CACHE_TTL_SEC) {
               return Promise.resolve(cached.data);
@@ -1077,7 +1078,7 @@ export default {
           }).finally(() => {
             if (memUserPortfolioInflight.get(cacheKey) === p) memUserPortfolioInflight.delete(cacheKey);
           });
-          if (!bypassUserCache) memUserPortfolioInflight.set(cacheKey, p);
+          if (!bypass) memUserPortfolioInflight.set(cacheKey, p);
           return p;
         }
       : null;

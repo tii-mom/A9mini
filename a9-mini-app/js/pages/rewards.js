@@ -623,7 +623,7 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
         state.claimingTicketAddr = ticketAddr;
         paint();
         try {
-          const walletResult = await tonConnect.sendV15TicketClaim(ticketAddr);
+          const walletResult = await tonConnect.sendV15TicketClaim(ticketAddr, BigInt(Date.now()), { roundId: ticket.roundId });
           A9Haptic.success();
           A9Audio.confirm();
           showToast(L('已提交领取交易，正在核验链上到账…', 'Claim transaction submitted, awaiting finality…'));
@@ -701,7 +701,7 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
         state.claimingTicketAddr = ticketAddr;
         paint();
         try {
-          const walletResult = await tonConnect.sendV15TicketClaim(ticketAddr, BigInt(Date.now()), { instantDiscount: true });
+          const walletResult = await tonConnect.sendV15TicketClaim(ticketAddr, BigInt(Date.now()), { instantDiscount: true, roundId: ticket.roundId });
           A9Haptic.success();
           const tx = pendingTxManager.start({ txId: walletResult?.pendingTxId,
             kind: 'claim_instant', explorerAddress: ticketAddr, targetRoute: '/rewards' });
@@ -756,7 +756,7 @@ export function renderMyRewardsPage(root, _navigate, _param, query = {}) {
         state.claimingTicketAddr = ticketAddr;
         paint();
         try {
-          const walletResult = await tonConnect.sendV17TicketEarlyExit(ticketAddr);
+          const walletResult = await tonConnect.sendV17TicketEarlyExit(ticketAddr, BigInt(Date.now()), { roundId: ticket.roundId });
           A9Haptic.success();
           const tx = pendingTxManager.start({ txId: walletResult?.pendingTxId,
             kind: 'early_exit', explorerAddress: ticketAddr, targetRoute: '/rewards' });

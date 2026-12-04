@@ -101,6 +101,7 @@ export const ENDPOINTS = Object.freeze({
   tonProofPayload: '/api/auth/ton-proof/payload',
   tonProofVerify: '/api/auth/ton-proof/verify',
   authSession: '/api/auth/session',
+  walletSigningReview: '/api/wallet/signing-review',
   logout: '/api/auth/logout',
   logoutAll: '/api/auth/logout-all',
   cardsClaimNewbie: '/api/cards/claim-newbie',
@@ -983,6 +984,11 @@ export async function fetchMe({ fresh = false } = {}) {
     if (error.status === 401) return null;
     throw error;
   }
+}
+
+export function reviewWalletTransaction(body) {
+  requireWalletSession();
+  return request(ENDPOINTS.walletSigningReview, { method: 'POST', body, fresh: true });
 }
 
 export async function requestTonProofPayload() {

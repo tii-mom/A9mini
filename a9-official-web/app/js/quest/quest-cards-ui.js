@@ -1972,6 +1972,7 @@ export function mountQuestCardMarketPanel(container, {
         }
         const preparation = await prepareQuestCardListingPayment(lid, { memo: plan.memo, walletAddress: walletAddress() });
         const paid = await tonConnect.sendDualA9MarketTransfer({
+          listingId: lid,
           userJettonWallet,
           sellerAddress: seller.to,
           sellerA9Raw: seller.a9AmountRaw,
@@ -2474,6 +2475,7 @@ export function mountQuestCardFusionPanel(container, {
           });
           if (!accepted) return;
           const walletResult = await tonConnect.sendA9OfficialCapTransfer({
+            intentId: payment.intentId,
             userJettonWallet: portfolio.jettonWallet,
             teamWallet: payment.recipient,
             amountA9Raw: payment.amountRaw,
@@ -2622,6 +2624,7 @@ export function mountQuestCardFusionPanel(container, {
             throw new Error(L('付款信息已更新，请核对原单', 'Payment terms changed. Review the existing order.'));
           }
           const walletResult = await tonConnect.sendA9FusionFeeTransfer({
+            intentId: paymentIntent.intentId,
             userJettonWallet,
             teamWallet: teamWalletAddr,
             fusionFeeA9Raw: feeRaw,

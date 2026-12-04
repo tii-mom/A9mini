@@ -40,7 +40,7 @@ export function classifyRateLimitRoute(method, pathname) {
   if (p === '/api/telegram/webhook') return 'webhook';
   if (p.startsWith('/api/admin/')) return 'admin';
   if (p.startsWith('/api/auth/ton-proof/')) return 'tonProof';
-  if (/^\/api\/(presale|market|cards|chests|cards|prediction|progression)\//.test(p) && m !== 'GET') return 'funds';
+  if (/^\/api\/(presale|market|cards|chests|wallet|prediction|progression)\//.test(p) && m !== 'GET') return 'funds';
   return 'general';
 }
 

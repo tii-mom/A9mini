@@ -24,7 +24,7 @@ import {
   parseTonAddress,
   formatTonAddress,
 } from './v15-tx.js';
-import { fetchPresaleOrders, fetchMe, requestTonProofPayload, submitTonProof, logoutWalletSession, setWalletSession, getWalletSession } from './data.js';
+import { fetchPresaleOrders, fetchMe, requestTonProofPayload, submitTonProof, logoutWalletSession, setWalletSession, getWalletSession, reviewWalletTransaction } from './data.js';
 import { openTxRiskConfirmModal, pendingTxManager } from './tx-ux.js';
 
 const proofFlowEnabled = () => !config.isDemo;
@@ -766,9 +766,9 @@ class A9TonConnect {
     return `client_${Date.now().toString(16)}_${rand}`;
   }
 
-  async _sendWalletTransaction(tx, kind) {
+  async _sendWalletTransaction(tx, kind, existingId = null) {
     // Synchronous claim before the first await: no second wallet prompt can enter this slot.
-    const id = pendingTxManager.beginSigning({ kind });
+    const id = existingId || pendingTxManager.beginSigning({ kind });
     let signed = false;
     try {
       await this.assertWalletReadyForLiveTx();
@@ -796,22 +796,34 @@ class A9TonConnect {
    * - Live 签名成功只保留 boc 与客户端提示 ID；真实 txHash 由后端 TonCenter 链上核验回填，
    *   前端不再伪造 live_* 哈希作为入账凭证。
    */
-  async _sendDirectLiveTx(tx, action, liveActionKind = null) {
-    await this.assertWalletReadyForLiveTx();
+  async _sendDirectLiveTx(tx, action, liveActionKind = null, review = {}) {
+    const expectedChainBeforeAwait = this.getExpectedChainId();
+    const selectedChain = store.state.user.walletChain;
+    if (selectedChain && String(selectedChain) !== String(expectedChainBeforeAwait)) {
+      throw Object.assign(new Error(L('钱包网络与当前应用不一致', 'Wallet network does not match this app')), { code: 'WRONG_WALLET_NETWORK' });
+    }
+    if (!getWalletSession()?.walletKey) await this.assertWalletReadyForLiveTx();
     if (!liveActionKind || !config.allowedLiveActions.includes(liveActionKind)) {
       throw Object.assign(new Error(L('当前阶段未开放此签名', 'Signing this action is disabled')), { code: 'LIVE_ACTION_DISABLED' });
     }
-    const expectedChain = this.getExpectedChainId();
-    const wallet = store.state.user.address;
-    const fromAddr = this.ui?.wallet?.account?.address || wallet || undefined;
-    if (canonicalWalletKey(fromAddr) !== canonicalWalletKey(wallet)) throw invalidPaymentIntent();
-    const outboundTx = {
-      ...tx,
-      ...(expectedChain ? { network: expectedChain } : {}),
-      ...(fromAddr ? { from: fromAddr } : {}),
-    };
+    const signingId = pendingTxManager.beginSigning({ kind: liveActionKind });
+    let handedOff = false;
     try {
-      const res = await this._sendWalletTransaction(outboundTx, liveActionKind);
+      await this.assertWalletReadyForLiveTx();
+      const expectedChain = this.getExpectedChainId();
+      const wallet = store.state.user.address;
+      const fromAddr = this.ui?.wallet?.account?.address || wallet || undefined;
+      if (canonicalWalletKey(fromAddr) !== canonicalWalletKey(wallet)) throw invalidPaymentIntent();
+      const checkedTx = JSON.parse(JSON.stringify(tx));
+      const reviewed = await reviewWalletTransaction({ ...review, action: liveActionKind, transaction: checkedTx });
+      if (!reviewed?.intentId) throw new Error(L('交易核验未完成，请刷新后重试', 'Transaction review did not complete; refresh and retry'));
+      const outboundTx = {
+        ...checkedTx,
+        ...(expectedChain ? { network: expectedChain } : {}),
+        ...(fromAddr ? { from: fromAddr } : {}),
+      };
+      const res = await this._sendWalletTransaction(outboundTx, liveActionKind, signingId);
+      handedOff = true;
       return {
         simulated: false,
         boc: res?.boc || null,
@@ -830,11 +842,14 @@ class A9TonConnect {
         : (msg || L('钱包交易签名失败，请重试', 'Wallet signing failed; please retry')));
       err.code = rejected ? 'USER_REJECTED' : 'WALLET_TX_FAILED';
       throw err;
+    } finally {
+      if (!handedOff) pendingTxManager.releaseSigning(signingId);
     }
   }
 
   /** 冲关卡交易买单：双消息 A9 Jetton Transfer（96% 卖家 / 4% 团队钱包），demo 返回模拟回执。 */
   async sendDualA9MarketTransfer({
+    listingId,
     userJettonWallet,
     sellerAddress,
     sellerA9Raw,
@@ -858,11 +873,12 @@ class A9TonConnect {
       userJettonWallet, sellerAddress, sellerA9Raw, teamWallet, teamFeeA9Raw, memo, userAddress, queryId,
       network: network || this.getExpectedNetwork(), expiresAt,
     });
-    return await this._sendDirectLiveTx(tx, 'demo_a9_market_transfer', 'card_market');
+    return await this._sendDirectLiveTx(tx, 'demo_a9_market_transfer', 'card_market', { refId: listingId, queryId: String(queryId) });
   }
 
   /** 阶梯合成费：单笔 A9 Jetton Transfer 至团队钱包，demo 返回模拟回执。 */
   async sendA9FusionFeeTransfer({
+    intentId,
     userJettonWallet,
     teamWallet,
     fusionFeeA9Raw,
@@ -884,11 +900,12 @@ class A9TonConnect {
       userJettonWallet, teamWallet, fusionFeeA9Raw, memo, userAddress, queryId,
       network: network || this.getExpectedNetwork(), expiresAt,
     });
-    return await this._sendDirectLiveTx(tx, 'demo_a9_fusion_fee', 'card_fuse');
+    return await this._sendDirectLiveTx(tx, 'demo_a9_fusion_fee', 'card_fuse', { refId: intentId, queryId: String(queryId) });
   }
 
   /** 官方封顶价购卡费：独立于合成的白名单动作（official_cap），避免开放合成时误放行购卡签名。 */
   async sendA9OfficialCapTransfer({
+    intentId,
     userJettonWallet,
     teamWallet,
     amountA9Raw,
@@ -910,7 +927,7 @@ class A9TonConnect {
       userJettonWallet, teamWallet, fusionFeeA9Raw: amountA9Raw, memo, userAddress, queryId,
       network: network || this.getExpectedNetwork(), expiresAt,
     });
-    return await this._sendDirectLiveTx(tx, 'demo_a9_official_cap', 'official_cap');
+    return await this._sendDirectLiveTx(tx, 'demo_a9_official_cap', 'official_cap', { refId: intentId, queryId: String(queryId) });
   }
 
   /** 旧版演示质押入口（仅 demo 模式允许；live 模式一律强制走 sendV15StakeA9）。 */
@@ -927,7 +944,7 @@ class A9TonConnect {
   }
 
   /** v17 锁仓 A9 Jetton（demo 返回模拟回执；live 仅在 liveFundsEnabled=true 且 allowedLiveActions 包含 stake 时真实签名）。 */
-  async sendV15StakeA9({ userJettonWallet, roundController, userAddress, amountA9Raw, roundId, queryId = BigInt(Date.now()), protocolVersion = null, expiresAt = null }) {
+  async sendV15StakeA9({ intentId, userJettonWallet, roundController, userAddress, amountA9Raw, roundId, queryId = BigInt(Date.now()), protocolVersion = null, expiresAt = null }) {
     if (config.isDemo) return (await loadDemoModule()).demoWalletSendResult('demo_v15_stake');
     if (!liveFundsReady()) throw createFundsDisabledError();
     if (!userJettonWallet || !roundController || !userAddress) {
@@ -946,11 +963,11 @@ class A9TonConnect {
       protocolVersion: resolvedVersion, expiresAt,
       network: this.getExpectedNetwork(),
     });
-    return await this._sendDirectLiveTx(tx, 'demo_v15_stake', 'stake');
+    return await this._sendDirectLiveTx(tx, 'demo_v15_stake', 'stake', { refId: intentId, queryId: String(queryId) });
   }
 
   /** v17 领取本金/止损退本 + 已解锁奖励，或勾选 3 折急提（普通 0.22 GRAM / 3 折急提 0.34 GRAM，余量全退）。 */
-  async sendV15TicketClaim(ticketAddress, queryId = BigInt(Date.now()), { instantDiscount = false } = {}) {
+  async sendV15TicketClaim(ticketAddress, queryId = BigInt(Date.now()), { instantDiscount = false, roundId = null } = {}) {
     if (config.isDemo) return (await loadDemoModule()).demoWalletSendResult(instantDiscount ? 'demo_v17_instant_cashout' : 'demo_v15_claim');
     if (!liveFundsReady()) throw createFundsDisabledError();
     const target = ticketAddress || '';
@@ -960,11 +977,11 @@ class A9TonConnect {
       throw err;
     }
     const tx = buildV15ClaimTx(target, queryId, { network: this.getExpectedNetwork(), instantDiscount: Boolean(instantDiscount) });
-    return await this._sendDirectLiveTx(tx, instantDiscount ? 'demo_v17_instant_cashout' : 'demo_v15_claim', 'claim');
+    return await this._sendDirectLiveTx(tx, instantDiscount ? 'demo_v17_instant_cashout' : 'demo_v15_claim', 'claim', { roundId, queryId: String(queryId), instantDiscount: Boolean(instantDiscount) });
   }
 
   /** v17 24H 锁仓期提前解押（退 85% 本金 / 扣 15% 销毁，附 0.34 GRAM Gas，余量全退；12H 冲价期合约自动禁止）。 */
-  async sendV17TicketEarlyExit(ticketAddress, queryId = BigInt(Date.now())) {
+  async sendV17TicketEarlyExit(ticketAddress, queryId = BigInt(Date.now()), { roundId = null } = {}) {
     if (config.isDemo) return (await loadDemoModule()).demoWalletSendResult('demo_v17_early_exit');
     if (!liveFundsReady()) throw createFundsDisabledError();
     const target = ticketAddress || '';
@@ -974,7 +991,7 @@ class A9TonConnect {
       throw err;
     }
     const tx = buildV17EarlyExitTx(target, queryId, { network: this.getExpectedNetwork() });
-    return await this._sendDirectLiveTx(tx, 'demo_v17_early_exit', 'early_exit');
+    return await this._sendDirectLiveTx(tx, 'demo_v17_early_exit', 'early_exit', { roundId, queryId: String(queryId) });
   }
 
   /** 旧推广 A9 热钱包领币已下线：签名层彻底退役，禁止唤起钱包签名。 */
