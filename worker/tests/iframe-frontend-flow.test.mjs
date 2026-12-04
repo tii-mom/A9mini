@@ -9,7 +9,7 @@ import { createSqliteD1, FRESH_SCHEMA, makeV5R1Wallet, signTonProof } from './he
 
 test('embedded frontend completes wallet proof, reads its account and revokes its session', async () => {
   const origin = 'https://app.a9.lat';
-  const now = Math.floor(Date.now() / 1000);
+  let now = Math.floor(Date.now() / 1000);
   const db = createSqliteD1(FRESH_SCHEMA);
   const cards = new D1QuestCardEngine({ db });
   const route = createApiRouter({
@@ -45,4 +45,15 @@ test('embedded frontend completes wallet proof, reads its account and revokes it
   await logoutWalletSession();
   assert.equal(await fetchMe(), null);
   assert.ok(requests.every((request) => request.cookies.length === 0));
+  const reconnect = async () => {
+    const next = await requestTonProofPayload();
+    const signed = await signTonProof(wallet, { payload: next.payload, domain: 'app.a9.lat', timestamp: now });
+    const renewed = await submitTonProof({ address: wallet.address, network: '-3', publicKey: wallet.pubHex, proof: signed });
+    setWalletSession(renewed);
+  };
+  await reconnect();
+  now += 901;
+  assert.equal(await fetchMe({ fresh: true }), null);
+  await reconnect();
+  assert.equal((await fetchMe({ fresh: true })).walletKey, wallet.address);
 });

@@ -18,9 +18,11 @@ test('P2-7: wallet prompt owns the global signing slot synchronously, hands off 
   }, `
     const { tonConnect } = await import(JS_URL + '/tonconnect.js');
     const { pendingTxManager, renderPendingTxBannerHtml } = await import(JS_URL + '/tx-ux.js');
+    const { setWalletSession } = await import(JS_URL + '/data.js');
     const { store } = await import(JS_URL + '/store.js');
     const wallet = '0:' + '11'.repeat(32);
     store.state.user.address = wallet;
+    setWalletSession({ walletKey: wallet, walletAddress: wallet, network: '-3' });
     tonConnect.assertWalletReadyForLiveTx = async () => true;
     let resolveWallet, sends = 0;
     tonConnect.ui = { wallet: { account: { address: wallet } }, sendTransaction: () => {
@@ -156,6 +158,9 @@ globalThis.fetch = async (target, init = {}) => {
       const common = { walletAddress: '0:' + '11'.repeat(32), expiresAt: Math.floor(Date.now()/1000) + 300 };
       if (new URL(String(target), url).pathname === '/api/me') {
         return { ok: true, data: { walletAddress: common.walletAddress, walletKey: common.walletAddress, network: opts.injectedConfig?.network === 'mainnet' ? '-239' : '-3', referralCode: 'ABC234' } };
+      }
+      if (new URL(String(target), url).pathname === '/api/wallet/signing-review') {
+        return { ok: true, data: { intentId: 'review_fixture', expiresAt: Math.floor(Date.now() / 1000) + 300 } };
       }
       if (String(target).includes('/api/presale/orders/')) return { ok: true, data: [{
         ...common, orderId: 'ord_live_1',

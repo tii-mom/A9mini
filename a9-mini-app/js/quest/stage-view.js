@@ -1251,6 +1251,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           const signing = await prepareQuestCardStakeSigning(createdIntentId, wallet);
           signingStarted = true;
           const walletResult = await tonConnect.sendV15StakeA9({
+            intentId: createdIntentId,
             userJettonWallet,
             roundController,
             userAddress: wallet,
@@ -1478,7 +1479,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             paint();
             return;
           }
-          const walletResult = await tonConnect.sendV17TicketEarlyExit(origTicketAddr);
+          const walletResult = await tonConnect.sendV17TicketEarlyExit(origTicketAddr, BigInt(Date.now()), { roundId });
           A9Haptic.success();
           const tx = pendingTxManager.start({ txId: walletResult?.pendingTxId,
             kind: 'early_exit',
