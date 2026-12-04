@@ -285,7 +285,7 @@ function renderHeader(route) {
         ${demoBalance === null ? icon('wallet', 16) : ''}
         ${demoBalance === null
           ? `<span>${escapeHtml(balanceLabel)}</span>`
-          : `<span class="wallet-balance-text"><span class="wallet-balance-amount">${escapeHtml(balanceLabel).replaceAll(',', ',<wbr>')}</span> <span class="wallet-balance-unit">A9</span></span>`}
+          : `<span class="wallet-balance-text"><span class="wallet-balance-amount">${escapeHtml(balanceLabel).replaceAll(',', ',<wbr>')}</span><span class="wallet-balance-unit">A9</span></span>`}
       </button>
       <button class="icon-btn" id="btn-header-more" type="button" aria-label="${L('设置', 'Settings')}">${icon('sliders', 16)}</button>
   `;

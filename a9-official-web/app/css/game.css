@@ -6,7 +6,7 @@
 .realm-banner {
   margin: 2px 14px 4px;
   padding: 8px 12px;
-  border-radius: 15px;
+  border-radius: 14px;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
   box-shadow: var(--surface-shadow);
@@ -18,7 +18,7 @@
 .realm-sticker {
   width: 42px;
   height: 42px;
-  border-radius: 12px;
+  border-radius: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -36,7 +36,7 @@
 
 .realm-banner h1 {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 900;
   color: var(--ink);
   line-height: 1.2;
@@ -60,7 +60,7 @@
   background: var(--card-bg);
   box-shadow: var(--surface-shadow);
   padding: 14px 15px;
-  transition: border-color 0.25s ease;
+  transition: border-color 200ms ease;
 }
 
 .observatory-stage.is-matchpoint {
@@ -83,7 +83,7 @@
   padding: 4px 10px;
   border-radius: 999px;
   background: var(--paper-tray);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--ink-soft);
 }
@@ -114,7 +114,7 @@
 
 .obs-hero-ratio .ratio-cur { color: var(--nt-green); }
 .obs-hero-ratio .ratio-sep { color: var(--ink-muted); margin: 0 2px; font-weight: 700; }
-.obs-hero-ratio .ratio-req { color: var(--ink-soft); font-size: 21px; }
+.obs-hero-ratio .ratio-req { color: var(--ink-soft); font-size: 22px; }
 
 .obs-sub-row {
   margin-top: 8px;
@@ -177,7 +177,7 @@
 
 .counter-keeper h2 {
   margin: 0;
-  font-size: 16.5px;
+  font-size: 17px;
   font-weight: 900;
   color: var(--ink);
 }
@@ -185,7 +185,7 @@
 .counter-label {
   display: block;
   margin-bottom: 6px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--ink-soft);
 }
@@ -212,7 +212,7 @@
   gap: 8px;
   margin: 10px 0 12px;
   padding: 8px 10px;
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--paper-tray);
   font-size: 11px;
   font-weight: 700;
@@ -255,7 +255,7 @@
   gap: 5px;
   margin-bottom: 10px;
   padding: 4px;
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--paper-tray);
   border: 1px solid var(--card-border);
 }
@@ -263,10 +263,10 @@
 .ticket-tabs button {
   padding: 7px 4px;
   border: 0;
-  border-radius: 9px;
+  border-radius: 10px;
   background: transparent;
   color: var(--ink-soft);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease;
@@ -284,11 +284,11 @@
   background: var(--card-bg) !important;
   border: 1.5px solid var(--card-border) !important;
   border-left: 4px solid var(--nt-blue) !important;
-  border-radius: 15px !important;
+  border-radius: 14px !important;
   padding: 11px 12px !important;
   box-shadow: 0 2.5px 0 var(--card-thickness);
   gap: 10px;
-  transition: transform 0.12s var(--ease-spring), box-shadow 0.12s ease;
+  transition: transform 140ms var(--ease-spring), box-shadow 140ms ease;
 }
 
 .collectible-ticket[data-ticket-state="settled"] {
@@ -303,7 +303,7 @@
 .collectible-ticket-badge {
   width: 38px;
   height: 38px;
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--paper-tray);
   border: 1px solid var(--card-border);
   display: inline-flex;
@@ -406,7 +406,7 @@
 
 .cert-id-title {
   font-family: var(--font-mono);
-  font-size: 21px;
+  font-size: 22px;
   font-weight: 900;
   line-height: 1.15;
   color: var(--ink);
@@ -467,7 +467,7 @@
 
 .cert-metric-tile {
   padding: 8px 9px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--paper-tray);
   border: 1px solid var(--card-border);
   display: flex;
@@ -484,7 +484,7 @@
 
 .cert-metric-tile strong {
   font-family: var(--font-mono);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 900;
   color: var(--ink);
   word-break: break-word;
@@ -515,7 +515,7 @@
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 /* 7. 规则页可扫读 FAQ 问答卡片 */
@@ -533,7 +533,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--ink);
 }
@@ -546,7 +546,7 @@
 
 .faq-arrow {
   color: var(--ink-muted);
-  transition: transform 0.16s ease;
+  transition: transform 140ms ease;
   flex-shrink: 0;
 }
 
@@ -563,7 +563,7 @@
 .claim-chest-stage {
   --chest-open: 0;
   position: relative;
-  border-radius: 22px;
+  border-radius: 24px;
   border: 1px solid var(--card-border);
   background: var(--card-bg);
   box-shadow: var(--surface-shadow);
@@ -603,7 +603,7 @@
 
 .claim-chest-stage.is-opened .nt-vault-chest-svg .chest-lid {
   transform: translateY(-20px) rotate(-42deg);
-  transition: transform 380ms var(--ease-spring);
+  transition: transform 320ms var(--ease-spring);
 }
 
 .nt-vault-chest-svg .chest-glow {
@@ -611,18 +611,18 @@
   transform-box: fill-box;
   transform-origin: 50% 100%;
   transform: scaleY(calc(0.45 + var(--chest-open) * 0.7));
-  transition: opacity 100ms linear, transform 100ms linear;
+  transition: opacity 90ms linear, transform 90ms linear;
 }
 
 .claim-chest-stage.is-opened .nt-vault-chest-svg .chest-glow {
   opacity: 1;
   transform: scaleY(1.18);
-  transition: opacity 320ms ease, transform 360ms var(--ease-spring);
+  transition: opacity 320ms ease, transform 320ms var(--ease-spring);
 }
 
 .nt-vault-chest-svg .chest-coins-peek {
   transform: translateY(calc(var(--chest-open) * -7px));
-  transition: transform 110ms linear;
+  transition: transform 90ms linear;
 }
 
 .claim-chest-hint {
@@ -676,8 +676,8 @@
   justify-content: center;
   box-shadow: 0 2px 0 var(--nt-gold-edge), 0 4px 10px rgba(20, 22, 30, 0.22);
   pointer-events: none;
-  z-index: 180;
-  animation: coin-arc-fly 640ms cubic-bezier(0.2, 0.85, 0.3, 1) forwards;
+  z-index: var(--z-toast, 120);
+  animation: coin-arc-fly 640ms var(--ease-decelerate) forwards;
 }
 
 /* 9. 参与成功页：红色圆形橡皮钢印 + 下半屏角色欢呼出征卡 */
@@ -746,7 +746,7 @@
   gap: 2px;
   cursor: pointer;
   box-shadow: 0 2.5px 0 var(--card-thickness);
-  transition: transform 0.12s var(--ease-spring), border-color 0.14s ease, background 0.14s ease;
+  transition: transform 140ms var(--ease-spring), border-color 0.14s ease, background 0.14s ease;
 }
 
 .weight-fold-btn:active {
@@ -779,7 +779,7 @@
 
 .rule-verdict-box {
   padding: 10px 12px;
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--paper-tray);
   border: 1.5px solid var(--card-border);
   display: flex;
@@ -848,7 +848,7 @@
 .nt-chest-svg {
   display: block;
   flex-shrink: 0;
-  transition: transform 0.18s var(--ease-spring);
+  transition: transform 200ms var(--ease-spring);
 }
 
 .nt-chest-svg.state-locked {
@@ -904,7 +904,7 @@
   cursor: pointer;
   white-space: nowrap;
   box-shadow: 0 2px 0 var(--card-thickness);
-  transition: transform 0.1s ease, box-shadow 0.1s ease;
+  transition: transform 90ms ease, box-shadow 90ms ease;
 }
 
 .mall-quick-btn:active {
@@ -1023,7 +1023,7 @@
   cursor: pointer;
   text-align: center;
   box-shadow: 0 2.5px 0 var(--card-thickness);
-  transition: transform 0.12s var(--ease-spring), border-color 0.14s ease, box-shadow 0.12s ease;
+  transition: transform 140ms var(--ease-spring), border-color 0.14s ease, box-shadow 140ms ease;
 }
 
 .chest-shelf-item:active {
@@ -1119,7 +1119,7 @@
 /* 免费宝箱：5 阶横向闯关进度轨 */
 .free-stage-card {
   padding: 12px 13px;
-  border-radius: 18px;
+  border-radius: 20px;
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
   box-shadow: var(--surface-shadow);
@@ -1140,7 +1140,7 @@
   align-items: center;
   gap: 3px;
   padding: 7px 3px 6px;
-  border-radius: 12px;
+  border-radius: 14px;
   border: 1.5px solid var(--card-border);
   background: var(--paper-tray);
   color: var(--ink-muted);
@@ -1165,7 +1165,7 @@
 /* 免费宝箱：当前唯一聚焦主卡 */
 .free-focus-card {
   padding: 14px;
-  border-radius: 18px;
+  border-radius: 20px;
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
   box-shadow: var(--interactive-shadow);
@@ -1184,7 +1184,7 @@
 .free-focus-icon {
   width: 76px;
   height: 76px;
-  border-radius: 15px;
+  border-radius: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1200,7 +1200,7 @@
 .free-seg-bar i {
   display: block;
   height: 9px;
-  border-radius: 4px;
+  border-radius: 3px;
   background: var(--paper-tray-deep);
 }
 
@@ -1277,7 +1277,7 @@
     height: 80px;
   }
   .chest-stage-total {
-    font-size: 19px;
+    font-size: 20px;
   }
 }
 
@@ -1291,7 +1291,7 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   padding: 12px 14px;
-  border-radius: 18px;
+  border-radius: 20px;
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
   border-top: 4px solid var(--nt-red);
@@ -1322,7 +1322,7 @@
 
 .nt-receipt-ticket {
   position: relative;
-  border-radius: 18px;
+  border-radius: 20px;
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
   border-top: 4px solid var(--nt-green);
@@ -1354,7 +1354,7 @@
 .receipt-chest-badge {
   width: 48px;
   height: 48px;
-  border-radius: 13px;
+  border-radius: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1372,7 +1372,7 @@
 
 .receipt-a9-val {
   font-family: var(--font-mono);
-  font-size: 16.5px;
+  font-size: 17px;
   font-weight: 900;
   color: var(--ink);
   line-height: 1.15;
@@ -1448,7 +1448,7 @@
   align-items: center;
   gap: 5px;
   padding: 3px 8px;
-  border-radius: 7px;
+  border-radius: 6px;
   border: 1px solid var(--card-border);
   background: var(--paper-tray);
   color: var(--ink);
@@ -1457,7 +1457,7 @@
   font-weight: 800;
   cursor: pointer;
   max-width: 100%;
-  transition: transform 0.1s ease, border-color 0.14s ease;
+  transition: transform 90ms ease, border-color 0.14s ease;
 }
 
 .receipt-hash-btn:active {
@@ -1495,7 +1495,7 @@
 .receipt-barcode i {
   display: block;
   background: var(--ink);
-  border-radius: 1px;
+  border-radius: 3px;
 }
 
 /* ==========================================================================
@@ -1514,7 +1514,7 @@
 
 .profile-telemetry-cell {
   padding: 8px 8px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--paper-tray);
   border: 1px solid var(--card-border);
   display: flex;
@@ -1531,7 +1531,7 @@
 
 .profile-telemetry-cell strong {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 900;
   color: var(--ink);
   word-break: break-word;
@@ -1558,7 +1558,7 @@
   color: var(--ink);
   cursor: pointer;
   box-shadow: 0 3px 0 var(--card-thickness);
-  transition: transform 0.12s var(--ease-spring), box-shadow 0.12s ease, border-color 0.14s ease;
+  transition: transform 140ms var(--ease-spring), box-shadow 140ms ease, border-color 0.14s ease;
 }
 
 .profile-dock-tile:active {
@@ -1569,7 +1569,7 @@
 .profile-dock-icon {
   width: 38px;
   height: 38px;
-  border-radius: 12px;
+  border-radius: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1621,7 +1621,7 @@
 
 .ledger-kpi-box {
   padding: 7px 8px;
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--paper-tray);
   display: flex;
   flex-direction: column;
@@ -1636,7 +1636,7 @@
 
 .ledger-kpi-box strong {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 900;
   color: var(--ink);
 }
@@ -1653,7 +1653,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 11px 12px;
-  border-radius: 15px;
+  border-radius: 14px;
   background: var(--card-bg);
   border: 1.5px solid var(--card-border);
   box-shadow: 0 2.5px 0 var(--card-thickness);
@@ -1698,7 +1698,7 @@
   border-left: 4px solid var(--nt-blue);
   box-shadow: 0 3px 0 var(--card-thickness);
   cursor: pointer;
-  transition: transform 0.12s var(--ease-spring), box-shadow 0.12s ease;
+  transition: transform 140ms var(--ease-spring), box-shadow 140ms ease;
 }
 
 .record-pass-card.is-settled {
@@ -1744,7 +1744,7 @@
 
 .renew-preview-cell {
   padding: 9px 8px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--paper-tray);
   border: 1px solid var(--card-border);
   display: flex;
@@ -1760,7 +1760,7 @@
 
 .renew-preview-cell strong {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 900;
   color: var(--ink);
 }
@@ -1776,7 +1776,7 @@
   align-items: flex-start;
   gap: 10px;
   padding: 10px 11px;
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--paper-tray);
   border: 1px solid var(--card-border);
 }
@@ -1784,7 +1784,7 @@
 .renew-step-num {
   width: 24px;
   height: 24px;
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--nt-red);
   color: #FFFFFF;
   font-family: var(--font-mono);
@@ -1799,7 +1799,7 @@
 
 .renew-step-copy strong {
   display: block;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 800;
   color: var(--ink);
 }
@@ -1833,7 +1833,7 @@
   flex-direction: column;
   gap: 8px;
   box-shadow: 0 3px 0 var(--card-thickness);
-  transition: transform 0.12s var(--ease-spring), border-color 0.14s ease, box-shadow 0.12s ease;
+  transition: transform 140ms var(--ease-spring), border-color 0.14s ease, box-shadow 140ms ease;
 }
 
 .theme-preview-card:active {
@@ -1891,7 +1891,7 @@
 
 .swatch-card-mini {
   height: 18px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: #FFFFFF;
   border: 1px solid #E0E3EC;
   border-top: 3px solid #E60012;
@@ -1911,7 +1911,7 @@
 }
 
 .theme-card-foot strong {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 900;
   color: var(--ink);
 }
@@ -1956,7 +1956,7 @@
 
 .settings-row.clickable {
   cursor: pointer;
-  border-radius: 12px;
+  border-radius: 14px;
   padding: 10px 6px;
   margin: 0 -4px;
   transition: background 0.14s ease;
@@ -1995,7 +1995,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 9px 13px;
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--paper-tray);
   border: 1px solid var(--card-border);
   font-family: var(--font-mono);
@@ -2050,7 +2050,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 10px 11px;
-  border-radius: 15px;
+  border-radius: 14px;
   background: var(--paper-tray);
   border: 1.5px solid var(--card-border);
 }
@@ -2066,7 +2066,7 @@
 .chest-inv-icon {
   width: 44px;
   height: 44px;
-  border-radius: 12px;
+  border-radius: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2114,7 +2114,7 @@
   width: auto;
   min-height: 34px;
   padding: 0 10px;
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -2177,7 +2177,7 @@
 
 .chest-burst-cell {
   padding: 8px 10px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--paper-tray);
   border: 1px solid var(--card-border);
   display: flex;
@@ -2215,7 +2215,7 @@
   display: block;
   width: 2.5px;
   height: 12px;
-  border-radius: 2px;
+  border-radius: 3px;
   background: rgba(255, 255, 255, 0.40);
 }
 
@@ -2225,7 +2225,7 @@
   gap: 5px;
   margin-top: 4px;
   padding: 3px 8px;
-  border-radius: 8px;
+  border-radius: 10px;
   border: 1px solid var(--card-border);
   background: var(--paper-tray);
   color: var(--ink-soft);
@@ -2233,7 +2233,7 @@
   font-weight: 800;
   cursor: pointer;
   max-width: 100%;
-  transition: transform 0.1s ease, border-color 0.14s ease;
+  transition: transform 90ms ease, border-color 0.14s ease;
 }
 
 .cert-hash-copy-btn:active {

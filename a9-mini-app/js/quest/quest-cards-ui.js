@@ -458,7 +458,12 @@ function buildQuestCardSupplySheetHtml(resolved, roundCaps) {
           <span class="qc-ledger-tier-stat q-num"><small>${L('已发 / 上限', 'Minted / Cap')}</small><b>${escapeHtml(mintedText)} / ${escapeHtml(capText)}</b></span>
           <span class="qc-ledger-tier-stat q-num"><small>${L('剩余直发', 'Remaining')}</small><b>${escapeHtml(remText)}</b></span>
           <span class="qc-ledger-chevron" aria-hidden="true">${qIcon('chevR', 16)}</span>
-          ${progressAvailable ? `<progress class="qc-ledger-tier-progress" value="${pool.mintedCount}" max="${pool.maxSupply}" aria-label="${escapeHtml(L(`${tier} 直发进度`, `${tier} direct issuance progress`))}"></progress>` : ''}
+          ${progressAvailable ? (() => {
+            // 用 role=progressbar 自绘代替 <progress>：原生 ::-webkit-progress-value
+            // 不支持 min-width，占比 1/1,800 时只渲染约 1px，看起来像孤立脏点。
+            const pct = pool.maxSupply > 0 ? Math.min(100, Math.max(0, (pool.mintedCount / pool.maxSupply) * 100)) : 0;
+            return `<div class="qc-ledger-tier-progress" role="progressbar" aria-valuenow="${pool.mintedCount}" aria-valuemin="0" aria-valuemax="${pool.maxSupply}" aria-label="${escapeHtml(L(`${tier} 直发进度`, `${tier} direct issuance progress`))}"><i style="width:${pct.toFixed(4)}%"></i></div>`;
+          })() : ''}
         </summary>
         <div class="qc-ledger-tier-detail">
           <div class="q-kv"><span>${L('合成产出（不占直发上限）', 'Fusion outputs (outside direct cap)')}</span><b class="q-num">${escapeHtml(cardUnit(pool?.fusionMintedCount))}</b></div>
@@ -539,7 +544,10 @@ function buildQuestCardSupplySheetHtml(resolved, roundCaps) {
           <span class="qc-ledger-summary-label">${L('第 1 批可交易冲关卡上限', 'Batch 1 tradable card cap')}</span>
           <strong class="q-num">${escapeHtml(migrationMissing || isUnavailable ? '—' : tradableCapCardsText)}</strong>
           <span class="qc-ledger-summary-batch">${escapeHtml(migrationMissing || isUnavailable ? '—' : batchRangeLabel)}</span>
-          ${issuanceProgressAvailable ? `<progress class="qc-ledger-progress" value="${tradableMintedCards}" max="${tradableCapCards}" aria-label="${L('可交易卡直发进度', 'Tradable direct issuance progress')}"></progress>` : ''}
+          ${issuanceProgressAvailable ? (() => {
+            const pct = tradableCapCards > 0 ? Math.min(100, Math.max(0, (tradableMintedCards / tradableCapCards) * 100)) : 0;
+            return `<div class="qc-ledger-progress" role="progressbar" aria-valuenow="${tradableMintedCards}" aria-valuemin="0" aria-valuemax="${tradableCapCards}" aria-label="${L('可交易卡直发进度', 'Tradable direct issuance progress')}"><i style="width:${pct.toFixed(4)}%"></i></div>`;
+          })() : ''}
           <div class="qc-ledger-progress-label"><span>${L('原始已发', 'Original minted')} <b class="q-num">${escapeHtml(cardUnit(tradableMintedCards))}</b></span><span>${L('剩余直发', 'Remaining direct')} <b class="q-num">${escapeHtml(cardUnit(tradableRemainingCards))}</b></span></div>
         </div>
         <div class="qc-ledger-kpi-grid">

@@ -28,7 +28,7 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
-  transition: background-color 0.24s ease, color 0.24s ease;
+  transition: background-color 200ms ease, color 200ms ease;
 }
 
 html.modal-open,
@@ -138,7 +138,7 @@ img {
 .app-header {
   position: sticky;
   top: 0;
-  z-index: 40;
+  z-index: var(--z-dock, 40);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -243,7 +243,7 @@ img {
   cursor: pointer;
   flex-shrink: 0;
   box-shadow: inset 0 1px 0 var(--card-highlight), 0 2.5px 0 var(--card-thickness);
-  transition: transform 0.1s ease, box-shadow 0.1s ease;
+  transition: transform 90ms ease, box-shadow 90ms ease;
 }
 
 .icon-btn.has-demo-pip::after {
@@ -282,7 +282,7 @@ img {
   overflow: hidden;
   text-overflow: ellipsis;
   box-shadow: inset 0 1px 0 var(--card-highlight), 0 2.5px 0 var(--card-thickness);
-  transition: transform 0.1s ease, box-shadow 0.1s ease;
+  transition: transform 90ms ease, box-shadow 90ms ease;
 }
 
 @media (max-width: 374px) {
@@ -439,7 +439,7 @@ img {
 /* 可点击整卡（实体玩具硬边，按下有物理下沉反馈） */
 .card.clickable {
   box-shadow: var(--card-shadow-sm);
-  transition: transform 0.11s var(--ease-spring), box-shadow 0.11s ease;
+  transition: transform 90ms var(--ease-spring), box-shadow 90ms ease;
 }
 
 .card.clickable:active {
@@ -488,7 +488,7 @@ img {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 800;
   color: var(--ink);
   margin: 0;
@@ -549,7 +549,7 @@ img {
   font-weight: 900;
   line-height: 1.25;
   cursor: pointer;
-  transition: transform 0.1s var(--ease-spring), box-shadow 0.1s ease, opacity 0.14s ease;
+  transition: transform 90ms var(--ease-spring), box-shadow 90ms ease, opacity 0.14s ease;
 }
 
 .btn-primary {
@@ -654,7 +654,7 @@ img {
   border: 1px solid var(--card-border);
   background: var(--card-bg);
   color: var(--ink);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   box-shadow: 0 2px 0 var(--card-thickness);
@@ -678,7 +678,7 @@ img {
   border: 0;
   background: transparent;
   color: var(--nt-blue);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -710,7 +710,7 @@ img {
   background: var(--paper-tray);
   border: 1.5px solid var(--card-border);
   box-shadow: inset 0 1.5px 3px rgba(20, 22, 30, 0.05);
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 140ms ease, background 140ms ease;
 }
 
 .input-box:focus-within {
@@ -741,7 +741,7 @@ img {
   font-weight: 800;
   cursor: pointer;
   box-shadow: 0 2.5px 0 var(--card-thickness);
-  transition: transform 0.1s ease, background 0.14s ease, color 0.14s ease;
+  transition: transform 90ms ease, background 0.14s ease, color 0.14s ease;
 }
 
 .quick-btn:active, .hero-amt-pill:active {
@@ -775,11 +775,11 @@ img {
   border: 1px solid var(--card-border);
   background: var(--card-bg);
   color: var(--ink);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   box-shadow: var(--card-shadow-sm);
-  transition: transform 0.12s var(--ease-spring), box-shadow 0.12s ease;
+  transition: transform 140ms var(--ease-spring), box-shadow 140ms ease;
 }
 
 .cmd-tile:active {
@@ -795,7 +795,7 @@ img {
   gap: 10px;
   padding: 9px 4px;
   border-bottom: 1px solid var(--card-border);
-  font-size: 12.5px;
+  font-size: 13px;
   min-width: 0;
 }
 
@@ -833,7 +833,7 @@ img {
   border-radius: 12px;
   border-bottom: 0;
   background: var(--paper-tray);
-  transition: background 0.14s ease, transform 0.1s ease;
+  transition: background 0.14s ease, transform 90ms ease;
 }
 
 .list-row.clickable:active {
@@ -853,7 +853,7 @@ img {
   gap: 8px;
   padding: 7px 0;
   border-bottom: 1px solid var(--card-border);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .check-row:last-child { border-bottom: 0; }
@@ -871,7 +871,7 @@ img {
   height: 100%;
   border-radius: 999px;
   background: var(--nt-green);
-  transition: width 360ms var(--ease-standard);
+  transition: width 320ms var(--ease-standard);
 }
 
 .progress-fill.red { background: var(--nt-rose); }
@@ -897,7 +897,7 @@ img {
   border-radius: var(--radius-md, 12px);
   background: var(--card-bg);
   box-shadow: 0 2px 0 var(--card-thickness);
-  transition: transform 220ms var(--ease-standard), width 220ms var(--ease-standard);
+  transition: transform 200ms var(--ease-standard), width 200ms var(--ease-standard);
   z-index: 0;
 }
 
@@ -940,7 +940,7 @@ img {
   border: 1px solid var(--card-border);
   background: var(--card-bg);
   color: var(--ink-soft);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
   box-shadow: 0 2px 0 var(--card-thickness);
@@ -969,7 +969,7 @@ img {
   border-radius: var(--radius-md, 12px);
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--ink-soft);
   cursor: pointer;
@@ -1073,7 +1073,7 @@ img {
   justify-content: center;
   gap: 1px;
   cursor: pointer;
-  transition: transform 0.13s var(--ease-spring);
+  transition: transform 140ms var(--ease-spring);
 }
 
 .candle-cell:active { transform: scale(0.94); }
@@ -1233,7 +1233,7 @@ img {
   font-weight: 800;
   cursor: pointer;
   box-shadow: 0 2.5px 0 var(--card-thickness);
-  transition: transform 0.1s ease, background 0.14s ease, border-color 0.14s ease;
+  transition: transform 90ms ease, background 0.14s ease, border-color 0.14s ease;
 }
 
 .pred-side-btn:active { transform: translateY(2px); box-shadow: none; }
@@ -1320,7 +1320,7 @@ img {
   border: 0;
   background: transparent;
   color: var(--ink-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   text-decoration: underline;
@@ -1382,7 +1382,7 @@ img {
   border: 1px solid var(--card-border);
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.18s ease;
+  transition: background 200ms ease;
 }
 
 .a9-switch::after {
@@ -1395,7 +1395,7 @@ img {
   border-radius: 50%;
   background: var(--card-bg);
   box-shadow: 0 2px 4px rgba(20, 22, 30, 0.18);
-  transition: transform 0.18s var(--ease-spring);
+  transition: transform 200ms var(--ease-spring);
 }
 
 .a9-switch.on {
@@ -1522,7 +1522,7 @@ img {
   height: min(40dvh, 385px);
   max-width: 100%;
   object-fit: contain;
-  border-radius: 8px;
+  border-radius: 12px;
 }
 .share-image-preview p,
 .share-sheet-note,
@@ -1615,7 +1615,7 @@ img {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
-  z-index: 45;
+  z-index: var(--z-dock, 40);
 }
 
 .quest-lock-card,
@@ -1712,7 +1712,7 @@ img {
 .modal-root, .sim-drawer {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: var(--z-sheet, 80);
   background: rgba(32, 26, 23, 0.48);
   backdrop-filter: blur(4px);
   display: flex;
@@ -1751,7 +1751,7 @@ img {
   left: 50%;
   transform: translateX(-50%);
   width: min(calc(100% - 28px - var(--wv-safe-left) - var(--wv-safe-right)), 390px);
-  z-index: 95;
+  z-index: var(--z-toast, 120);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1872,7 +1872,7 @@ img {
    - 仅资产卡、图块与主要按钮保留轻底边阴影；按压下沉 2px
    ========================================================================== */
 .sw-section-label {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--ink-muted);
   letter-spacing: 0.04em;
@@ -1929,7 +1929,7 @@ img {
 
 .sw-asset-main-unit {
   font-family: var(--font-sans);
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 800;
   color: var(--ink-soft);
   margin-left: 2px;
@@ -2016,7 +2016,7 @@ img {
   text-align: left;
   cursor: pointer;
   min-width: 0;
-  transition: background-color 0.12s ease, transform 0.1s var(--ease-spring);
+  transition: background-color 140ms ease, transform 90ms var(--ease-spring);
 }
 
 .sw-menu-row:last-child {
@@ -2049,7 +2049,7 @@ img {
 }
 
 .sw-menu-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--ink-muted);
   line-height: 1.3;
@@ -2169,7 +2169,7 @@ img {
   text-decoration: none;
   text-align: center;
   box-shadow: var(--card-shadow-sm);
-  transition: transform 0.11s var(--ease-spring), box-shadow 0.11s ease;
+  transition: transform 90ms var(--ease-spring), box-shadow 90ms ease;
   min-width: 0;
 }
 
@@ -2231,7 +2231,7 @@ img {
   gap: 1px;
   padding: 0;
   font-style: normal;
-  transition: transform 0.12s var(--ease-spring), box-shadow 0.12s ease;
+  transition: transform 140ms var(--ease-spring), box-shadow 140ms ease;
 }
 
 .sw-stamp-grid .sw-stamp-cell {
@@ -2339,7 +2339,7 @@ img {
   color: var(--ink);
   text-decoration: none;
   box-shadow: var(--card-shadow-sm);
-  transition: transform 0.11s var(--ease-spring), box-shadow 0.11s ease;
+  transition: transform 90ms var(--ease-spring), box-shadow 90ms ease;
   min-width: 0;
 }
 
@@ -2428,7 +2428,7 @@ img {
 }
 
 .sw-gate-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--ink-muted);
   line-height: 1.3;
@@ -2497,7 +2497,7 @@ img {
 }
 
 .sw-status-step strong {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 900;
   color: var(--ink-soft);
   line-height: 1.2;
@@ -2527,7 +2527,7 @@ img {
   background: var(--nt-gold-soft);
   border: 1px solid var(--gold-border);
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 800;
   line-height: 1.4;
 }
@@ -2566,7 +2566,7 @@ img {
 
 .sw-rank-id {
   font-family: var(--font-mono);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--ink);
   flex: 1 1 auto;
@@ -2743,7 +2743,7 @@ img {
   height: 100%;
   border-radius: 999px;
   background: var(--nt-red);
-  transition: width 320ms var(--ease-standard), background-color 240ms ease;
+  transition: width 320ms var(--ease-standard), background-color 200ms ease;
 }
 
 .sw-price-ruler-fill.is-up {
@@ -2784,7 +2784,7 @@ img {
   border-bottom: 1px solid var(--card-border);
   text-decoration: none;
   color: var(--ink);
-  transition: background-color 0.12s ease, transform 0.1s var(--ease-spring);
+  transition: background-color 140ms ease, transform 90ms var(--ease-spring);
 }
 
 .sw-roadmap-step:last-child {
@@ -2820,14 +2820,14 @@ img {
 }
 
 .sw-roadmap-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 900;
   color: var(--ink);
   line-height: 1.25;
 }
 
 .sw-roadmap-desc {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--ink-muted);
   line-height: 1.35;
@@ -2846,7 +2846,7 @@ img {
     text-align: left;
   }
   .sw-price-main {
-    font-size: 19px;
+    font-size: 20px;
   }
 }
 
@@ -2915,7 +2915,7 @@ img {
   border-radius: var(--radius-lg, 20px);
   box-shadow: var(--interactive-shadow);
   text-decoration: none;
-  transition: transform .1s var(--ease-spring), box-shadow .1s ease;
+  transition: transform 90ms var(--ease-spring), box-shadow 90ms ease;
 }
 .guide-tile-icon {
   display: grid;
@@ -2933,7 +2933,7 @@ img {
 
 /* 底部快捷选择 / 操作面板样式（复用 tokens.css 单源变量） */
 .sw-sheet-subtitle {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--ink-muted);
   margin-top: 2px;
@@ -2974,11 +2974,11 @@ img {
   border: 1.5px solid var(--card-border);
   background: var(--card-bg);
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 800;
   cursor: pointer;
   box-shadow: var(--card-shadow-sm);
-  transition: transform 0.1s var(--ease-spring), box-shadow 0.1s ease;
+  transition: transform 90ms var(--ease-spring), box-shadow 90ms ease;
 }
 
 .sw-filter-trigger:active {
@@ -3263,7 +3263,7 @@ img {
 .rewards-secondary-fold > summary::after {
   content: '›';
   font-size: 15px;
-  transition: transform 0.16s ease;
+  transition: transform 140ms ease;
 }
 .rewards-secondary-fold[open] > summary::after {
   transform: rotate(90deg);
@@ -3378,7 +3378,7 @@ img {
   white-space: nowrap;
 }
 .plaza-status-val {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 800;
   color: var(--ink);
   white-space: nowrap;
@@ -3433,7 +3433,7 @@ img {
 }
 .plaza-one-line-status {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 800;
   line-height: 1.35;
   color: var(--ink);
@@ -3638,4 +3638,94 @@ img {
     align-items: flex-end;
     text-align: right;
   }
+}
+
+/* ==========================================================================
+   Stage A · 交互态基础设施
+   背景：全站此前只设计了「正常态」。实测 CSS 中 [aria-busy] 0 处、
+   .is-loading 0 处、::placeholder 0 处、骨架屏无基础类。
+   本区块补齐这些缺口，供各视图按需组合，不改变现有正常态外观。
+   ========================================================================== */
+
+/* ---- 输入框占位符：统一为弱化墨色，避免浏览器默认灰与品牌风格冲突 ---- */
+.input-box::placeholder,
+input::placeholder,
+textarea::placeholder {
+  color: var(--ink-muted);
+  opacity: 0.72;
+}
+[data-theme="dark"] .input-box::placeholder,
+[data-theme="dark"] input::placeholder,
+[data-theme="dark"] textarea::placeholder {
+  color: var(--ink-muted);
+  opacity: 0.62;
+}
+
+/* ---- 骨架屏：形状由使用方按真实布局给宽高，这里只提供表面与扫光 ---- */
+.q-skeleton {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  border-radius: var(--radius-sm, 10px);
+  background: var(--paper-tray, #E8EBF0);
+  color: transparent;
+  user-select: none;
+  pointer-events: none;
+}
+.q-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--glare-color, rgba(255, 255, 255, 0.55)) 50%,
+    transparent 100%
+  );
+  animation: q-skeleton-sweep 1200ms var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1)) infinite;
+}
+@keyframes q-skeleton-sweep {
+  100% { transform: translateX(100%); }
+}
+/* 骨架屏内的文字一律不可见，避免尺寸跳动时露出半截数字 */
+.q-skeleton * { visibility: hidden; }
+
+/* ---- 内联加载：卡片内局部刷新，保持旧内容不闪 ---- */
+.q-inline-loader {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs, 11px);
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+.q-inline-loader::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: q-inline-spin 800ms linear infinite;
+}
+@keyframes q-inline-spin {
+  100% { transform: rotate(360deg); }
+}
+
+/* ---- 忙碌容器：数据未就绪时整体降饱和，明确「还在取数」而非「就这样」 ---- */
+[aria-busy="true"] {
+  cursor: progress;
+}
+[aria-busy="true"] .q-busy-dim {
+  opacity: 0.55;
+  transition: opacity var(--dur-base, 200ms) var(--ease-standard, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+/* ---- 尊重减弱动效：骨架扫光与旋转环都停 ---- */
+@media (prefers-reduced-motion: reduce) {
+  .q-skeleton::after { animation: none; opacity: 0.4; }
+  .q-inline-loader::before { animation: none; border-top-color: currentColor; opacity: 0.5; }
+  [aria-busy="true"] .q-busy-dim { transition: none; }
 }

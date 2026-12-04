@@ -3709,10 +3709,12 @@ test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps,
   assert.match(html, /第 1 批新人绑定 T1 上限/);
   assert.match(html, /360,880 张/);
   assert.match(html, /1,000,000 张/);
-  assert.match(html, /<progress class="qc-ledger-progress" value="164" max="360880"/);
+  // 进度条改为 role=progressbar 自绘：原生 <progress> 占比极小时只渲染 1px，
+  // 详见 quest-cards-ui.js 的 qc-ledger-progress 注释。
+  assert.match(html, /<div class="qc-ledger-progress" role="progressbar" aria-valuenow="164" aria-valuemin="0" aria-valuemax="360880"/);
   assert.match(html, /剩余直发 = 直发张数上限 − 原始已发/);
   assert.match(html, /data-qc-ledger-tier="T5"[\s\S]*?0 \/ 80/);
-  assert.match(html, /data-qc-ledger-tier="T5"[\s\S]*?<progress class="qc-ledger-tier-progress" value="0" max="80"/);
+  assert.match(html, /data-qc-ledger-tier="T5"[\s\S]*?<div class="qc-ledger-tier-progress" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="80"/);
   assert.match(html, /<details class="qc-ledger-anchors-details">/);
   assert.match(html, /data-qc-ledger-tier="T1"[\s\S]*?class="qc-ledger-chevron"/);
   assert.match(html, /当前账本摘要（SHA-256）/);

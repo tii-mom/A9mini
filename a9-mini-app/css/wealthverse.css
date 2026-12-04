@@ -15,7 +15,7 @@
 
 .diorama-stage {
   position: relative;
-  border-radius: 22px;
+  border-radius: 24px;
   border: 1px solid var(--card-border);
   background: var(--card-bg);
   box-shadow: var(--interactive-shadow);
@@ -39,7 +39,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  transition: background 0.35s ease, border-color 0.3s ease;
+  transition: background 320ms ease, border-color 320ms ease;
 }
 
 /* 高频主卡状态指示：纯平底面 + 顶部 4px 任天堂语义色条（零渐变零发光） */
@@ -81,7 +81,7 @@
   border-radius: 999px;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--ink);
   white-space: nowrap;
@@ -95,7 +95,7 @@
   border-radius: 999px;
   background: var(--paper-tray);
   color: var(--ink-soft);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   white-space: nowrap;
 }
@@ -139,7 +139,7 @@
 .focus-denom { color: var(--ink-soft); font-size: 0.72em; }
 .focus-unit {
   font-family: var(--font-sans);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--ink-soft);
   margin-left: 2px;
@@ -171,7 +171,7 @@
   background: var(--card-bg);
   border: 1px solid var(--card-border);
   box-shadow: var(--surface-shadow);
-  transition: transform 0.12s var(--ease-spring), border-color 0.2s ease;
+  transition: transform 140ms var(--ease-spring), border-color 0.2s ease;
 }
 
 .city-slot-strip.is-matchpoint {
@@ -194,9 +194,9 @@
   position: relative;
   display: block;
   height: 12px;
-  border-radius: 4px;
+  border-radius: 3px;
   background: var(--paper-tray-deep);
-  transition: transform 0.16s var(--ease-spring);
+  transition: transform 140ms var(--ease-spring);
 }
 
 .slot-dot.pass {
@@ -228,11 +228,11 @@
   padding: 0 4px;
   height: 13px;
   line-height: 13px;
-  border-radius: 4px 4px 4px 1px;
+  border-radius: 3px 3px 3px 3px;
   background: var(--nt-gold);
   color: #FFFFFF;
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 10px;
   font-weight: 900;
   font-style: normal;
   box-shadow: 0 1.5px 0 var(--nt-gold-edge);
@@ -246,7 +246,7 @@
   bottom: -3px;
   right: -2px;
   width: 2px;
-  border-radius: 99px;
+  border-radius: 999px;
   background: var(--nt-gold);
   opacity: 0.92;
 }
@@ -276,7 +276,7 @@
 
 .city-price-cell {
   padding: 9px 11px;
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
   display: flex;
@@ -287,7 +287,7 @@
 }
 
 .city-price-cell strong {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 800;
   color: var(--ink);
 }
@@ -320,16 +320,16 @@
   width: 100%;
   min-height: 47px;
   padding: 10px 16px;
-  border-radius: 15px;
+  border-radius: 14px;
   background: var(--nt-red);
   color: #FFFFFF;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 900;
   box-shadow:
     inset 0 2px 0 rgba(255, 255, 255, 0.34),
     0 4px 0 var(--nt-red-edge),
     0 8px 16px rgba(230, 0, 18, 0.22);
-  transition: transform 0.11s var(--ease-spring), box-shadow 0.11s ease;
+  transition: transform 90ms var(--ease-spring), box-shadow 90ms ease;
 }
 
 .game-play:active {
@@ -345,7 +345,7 @@
   gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--card-border);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--ink-soft);
 }
@@ -369,7 +369,7 @@
   background: var(--card-bg);
   color: var(--ink);
   box-shadow: var(--card-shadow-sm);
-  transition: transform 0.13s var(--ease-spring), box-shadow 0.13s ease;
+  transition: transform 140ms var(--ease-spring), box-shadow 140ms ease;
 }
 
 .game-gates a:active {
@@ -380,7 +380,7 @@
 .game-gates .nt-gate-icon-wrap {
   width: 46px;
   height: 46px;
-  border-radius: 13px;
+  border-radius: 14px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -394,14 +394,14 @@
 .game-gates a:nth-child(4) .nt-gate-icon-wrap { background: var(--nt-green-soft); border-color: rgba(18, 168, 93, 0.22); }
 
 .game-gates span {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   text-align: center;
   line-height: 1.2;
 }
 
 .game-gates small {
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--ink-muted);
   text-align: center;
@@ -414,13 +414,13 @@
 }
 
 .city-pred-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 900;
   color: var(--ink);
 }
 
 .city-pred-go {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--nt-blue);
   white-space: nowrap;
@@ -428,7 +428,7 @@
 
 .city-pred-desc {
   margin: 6px 0 0;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--ink-soft);
   line-height: 1.45;
@@ -451,7 +451,7 @@
   background: var(--card-bg);
   border: 1px solid var(--card-border);
   box-shadow: var(--card-shadow-sm);
-  transition: transform 0.12s var(--ease-spring), box-shadow 0.12s ease;
+  transition: transform 140ms var(--ease-spring), box-shadow 140ms ease;
 }
 
 .city-meta-tile:active {
@@ -460,21 +460,21 @@
 }
 
 .city-meta-tile small {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--ink-muted);
 }
 
 .city-meta-tile strong {
   font-family: var(--font-mono);
-  font-size: 15.5px;
+  font-size: 16px;
   font-weight: 900;
   color: var(--ink);
 }
 
 .city-meta-tile span {
   margin-top: 2px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 800;
   color: var(--nt-blue);
 }
@@ -574,11 +574,11 @@
   gap: 6px;
   min-height: 42px;
   padding: 8px 10px;
-  border-radius: 13px;
+  border-radius: 14px;
   border: 1px solid var(--card-border);
   background: var(--card-bg);
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 800;
   box-shadow: var(--card-shadow-sm);
 }
@@ -654,7 +654,7 @@
   color: var(--nt-rose);
 }
 .wv-windows:not(.stamp-board) span[data-state="active"] {
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--nt-blue);
   border: 1.5px solid #FFFFFF;
   color: #FFFFFF;
@@ -682,7 +682,7 @@
   justify-content: center;
   gap: 1px;
   cursor: pointer;
-  transition: transform 0.12s var(--ease-spring);
+  transition: transform 140ms var(--ease-spring);
 }
 
 
@@ -705,7 +705,7 @@
 }
 
 .stamp-pad[data-state="active"] {
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--nt-blue);
   color: #FFFFFF;
   border-color: #FFFFFF;
@@ -744,7 +744,7 @@
 }
 .key-pass { background: var(--nt-green); }
 .key-miss { background: var(--nt-rose); }
-.key-active { background: var(--nt-blue); border-radius: 2px; }
+.key-active { background: var(--nt-blue); border-radius: 3px; }
 .key-pending { background: var(--card-thickness); }
 
 /* 固定高度单段判定明细卡（切格零跳动） */
@@ -801,7 +801,7 @@
 
 .star-reading dl div {
   padding: 8px 6px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--paper-tray);
   text-align: center;
 }
@@ -825,7 +825,7 @@
   margin: 0;
   padding-top: 8px;
   border-top: 1px solid var(--card-border);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--ink-soft);
 }
@@ -852,7 +852,7 @@
   align-items: center;
   text-align: center;
   padding: 10px 4px 11px;
-  border-radius: 15px 15px 0 0;
+  border-radius: 14px 14px 0 0;
   background: var(--paper-tray);
 }
 
@@ -879,14 +879,14 @@
 .wv-podium b {
   margin-top: 4px;
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 800;
   color: var(--ink);
 }
 
 .wv-podium small {
   margin-top: 2px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--ink-soft);
   max-width: 100%;
@@ -915,7 +915,7 @@
   justify-content: center;
   gap: 2px;
   padding: 8px 4px;
-  border-radius: 13px;
+  border-radius: 14px;
   border: 1.5px dashed var(--card-border-strong, var(--card-border));
   background: var(--paper-tray);
   color: var(--ink);
@@ -965,7 +965,7 @@
 }
 
 .handbook-task-meta {
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--ink-muted);
   line-height: 1.15;
@@ -989,7 +989,7 @@
   align-items: center;
   padding: 3px 8px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   border: 1px dashed var(--card-border);
   background: var(--paper-tray);
@@ -1041,7 +1041,7 @@
 .vault-step-line {
   flex: 1;
   height: 2px;
-  border-radius: 2px;
+  border-radius: 3px;
   background: var(--nt-green);
 }
 
@@ -1072,7 +1072,7 @@
 
 .shield-col {
   padding: 10px 9px;
-  border-radius: 13px;
+  border-radius: 14px;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1119,7 +1119,7 @@
 }
 
 .handbook-collapse {
-  border-radius: 18px;
+  border-radius: 20px;
   border: 1px solid var(--card-border);
   background: var(--card-bg);
   padding: 11px 14px;
@@ -1176,7 +1176,7 @@
 }
 
 .handbook-seal {
-  border-radius: 9px;
+  border-radius: 10px;
 }
 
 .handbook-stamp-cell {
@@ -1217,13 +1217,13 @@
   justify-content: space-between;
   gap: 8px;
   padding: 7px 11px;
-  border-radius: 12px;
+  border-radius: 14px;
   border: 1.5px solid rgba(18, 168, 93, 0.30);
   background: var(--nt-green-soft);
   color: var(--ink);
   cursor: pointer;
   text-align: left;
-  transition: transform 0.12s var(--ease-spring), border-color 0.15s ease;
+  transition: transform 140ms var(--ease-spring), border-color 140ms ease;
 }
 
 .plaza-trust-badge:active {
@@ -1231,7 +1231,7 @@
 }
 
 .plaza-trust-text {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--ink);
   overflow: hidden;
@@ -1253,7 +1253,7 @@
 
 .plaza-hp-card {
   padding: 11px 12px;
-  border-radius: 15px;
+  border-radius: 14px;
   background: var(--paper-tray);
   border: 1px solid var(--card-border);
 }
@@ -1279,7 +1279,7 @@
   height: 100%;
   border-radius: 999px;
   background: var(--nt-green);
-  transition: width 0.3s ease;
+  transition: width 320ms ease;
 }
 
 .plaza-hp-fill.is-burn {
@@ -1312,14 +1312,14 @@
   justify-content: space-between;
   gap: 10px;
   padding: 9px 11px;
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
   color: var(--ink);
   text-decoration: none;
   text-align: left;
   cursor: pointer;
-  transition: transform 0.12s var(--ease-spring), border-color 0.15s ease;
+  transition: transform 140ms var(--ease-spring), border-color 140ms ease;
 }
 
 .unified-vault-row:active {
@@ -1340,12 +1340,12 @@
 }
 
 .unified-vault-val b {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 900;
 }
 
 .unified-vault-val span {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 800;
   color: var(--nt-blue);
 }
@@ -1364,15 +1364,15 @@
 
 .payback-w-btn {
   padding: 7px 6px;
-  border-radius: 11px;
+  border-radius: 10px;
   border: 1.5px solid var(--card-border);
   background: var(--paper-tray);
   color: var(--ink-soft);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
-  transition: transform 0.1s ease, border-color 0.15s ease, background 0.15s ease;
+  transition: transform 90ms ease, border-color 140ms ease, background 140ms ease;
 }
 
 .payback-w-btn.active {
@@ -1390,7 +1390,7 @@
 
 .payback-kpi-box {
   padding: 9px 10px;
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--paper-tray);
   border: 1px solid var(--card-border);
   display: flex;
@@ -1400,7 +1400,7 @@
 }
 
 .payback-kpi-box small {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--ink-muted);
 }
@@ -1413,7 +1413,7 @@
 
 .payback-curve-box {
   padding: 10px 11px;
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--paper-tray);
   border: 1px solid var(--card-border);
 }
@@ -1468,7 +1468,7 @@
   min-height: 36px;
   max-height: 44px;
   padding: 5px 10px;
-  border-radius: 11px;
+  border-radius: 10px;
   border: 1px solid var(--card-border);
   border-left: 3px solid var(--nt-gold);
   background: var(--paper-tray);
@@ -1488,7 +1488,7 @@
 .plaza-mini-cell {
   position: relative;
   height: 8px;
-  border-radius: 2px;
+  border-radius: 3px;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
 }
@@ -1504,7 +1504,7 @@
   right: -1.5px;
   width: 2px;
   background: var(--nt-red);
-  border-radius: 99px;
+  border-radius: 999px;
   z-index: 2;
 }
 
@@ -1526,7 +1526,7 @@
 }
 
 .plaza-compact-text {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--ink);
   overflow: hidden;
@@ -1551,7 +1551,7 @@
   border: 1px solid rgba(18, 168, 93, 0.34);
   background: var(--nt-green-soft);
   color: var(--nt-green);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 900;
   white-space: nowrap;
   cursor: pointer;
@@ -1601,7 +1601,7 @@
 
 .payback-outcome-box {
   padding: 9px 10px;
-  border-radius: 13px;
+  border-radius: 14px;
   border: 1.5px solid var(--card-border);
   background: var(--paper-tray);
   display: flex;
@@ -1638,7 +1638,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 800;
   color: var(--ink-soft);
   cursor: pointer;
