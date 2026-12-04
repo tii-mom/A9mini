@@ -7,6 +7,7 @@ import { fetchVaultActivity, fetchVaultChainActivity, formatNanoTokenAmount, for
 const categories = [
   ['all', '全部', 'All'], ['chest', '宝箱', 'Chests'],
   ['round', '冲关', 'Quest'], ['cards', '卡片与市场', 'Cards & Trade'],
+  ['other', '其他记录', 'Other'],
 ];
 
 function transactionLink(hash, label) {
@@ -55,6 +56,23 @@ function describe(item) {
     detail.push(d.tier || '');
   } else if (item.type === 'assist') {
     title = L('助力宝箱', 'Chest assist');
+    detail.push(L('已为好友完成助力', 'Helped a friend'));
+  } else if (item.type === 'warmup_reservation') {
+    title = L(`第 ${d.roundId} 关预热预约`, `Stage ${d.roundId} warm-up`);
+    status = String(d.status || '').toUpperCase() === 'ACTIVE' ? L('已预约', 'Reserved') : L('已取消', 'Cancelled');
+    if (Number(d.validInvites || 0) > 0 || Number(d.rawInvites || 0) > 0) {
+      detail.push(L(`有效邀请 ${d.validInvites || 0} · 邀请 ${d.rawInvites || 0}`, `${d.validInvites || 0} valid · ${d.rawInvites || 0} total`));
+    }
+  } else if (item.type === 'warmup_invite') {
+    title = L(`第 ${d.roundId} 关有效预约`, `Stage ${d.roundId} invited reservation`);
+    status = Number(d.walletActive) === 1 ? L('已验证钱包', 'Wallet verified') : L('待验证钱包', 'Wallet pending');
+  } else if (item.type === 'warmup_reward') {
+    title = L(`第 ${d.roundId} 关预热奖励`, `Stage ${d.roundId} warm-up reward`);
+    status = statusText(d.status);
+    if (d.tier) detail.push(d.tier);
+    if (d.status === 'PENDING') detail.push(L('确认后可领取', 'Claim after confirmation'));
+    else if (d.cardId) detail.push(L('冲关卡已到账', 'Quest Card delivered'));
+    else if (d.status === 'CONFIRMED') detail.push(L('可在金库领取', 'Ready to claim in Vault'));
   } else if (item.type === 'stake') {
     title = L(`第 ${d.roundId} 关锁仓`, `Stage ${d.roundId} lock`);
     status = statusText(d.status);
@@ -116,23 +134,23 @@ function describeChainEvent(item) {
     <div class="q-activity-meta"><time>${escapeHtml(date)}</time><div class="q-activity-links">${transactionLink(item.txHash, L('链上事件', 'Chain event'))}</div></div></li>`;
 }
 
-export function createVaultActivity(root) {
+export function createVaultActivity(root, { preview = false } = {}) {
   const state = { category: 'all', items: [], cursor: null, loading: false, error: false, wallet: null, seq: 0 };
   const chain = { items: [], cursor: null, status: 'idle', loading: false, seq: 0 };
   const paint = () => {
     const host = root.querySelector('#q-vault-activity');
     if (!host) return;
     const hasWallet = Boolean(store.state.user.connected && store.state.user.address);
-    host.innerHTML = `<div class="q-card-h"><h3>${L('交互记录', 'Activity')}</h3></div>
-      <div class="q-activity-filters" role="group" aria-label="${L('记录分类', 'Activity filters')}">${categories.map(([key, zh, en]) => `<button type="button" class="q-chip ${state.category === key ? 'q-chip-blue' : ''}" data-activity-filter="${key}" aria-pressed="${state.category === key}">${L(zh, en)}</button>`).join('')}</div>
+    host.innerHTML = `<div class="q-card-h"><h3>${preview ? L('最近其他记录', 'Recent other records') : L('其他记录', 'Other records')}</h3>${preview ? `<a href="#/records?type=other">${L('查看全部', 'View all')} ›</a>` : ''}</div>
+      ${preview ? '' : `<div class="q-activity-filters" role="group" aria-label="${L('记录分类', 'Activity filters')}">${categories.map(([key, zh, en]) => `<button type="button" class="q-chip ${state.category === key ? 'q-chip-blue' : ''}" data-activity-filter="${key}" aria-pressed="${state.category === key}">${L(zh, en)}</button>`).join('')}</div>`}
       ${!hasWallet ? `<p class="q-small q-muted">${L('连接钱包后查看记录', 'Connect a wallet to view activity')}</p>` : ''}
       ${hasWallet && config.isDemo ? `<p class="q-small q-muted">${L('演示记录', 'Demo activity')}</p>` : ''}
       ${hasWallet && state.error ? `<p class="q-small" role="alert">${L('记录读取失败', 'Could not load activity')} <button class="q-btn q-btn-ghost q-btn-sm" type="button" data-activity-retry>${L('重试', 'Retry')}</button></p>` : ''}
-      ${hasWallet && !state.loading && !state.error && !state.items.length ? `<p class="q-small q-muted">${L('暂无平台订单记录', 'No platform orders yet')}</p>` : ''}
-      ${state.items.length ? `<ul class="q-activity-list">${state.items.map(describe).join('')}</ul>` : ''}
+      ${hasWallet && !state.loading && !state.error && !state.items.length ? `<p class="q-small q-muted">${L('暂无其他记录', 'No other records yet')}</p>` : ''}
+      ${state.items.length ? `<ul class="q-activity-list">${(preview ? state.items.slice(0, 3) : state.items).map(describe).join('')}</ul>` : ''}
       ${state.loading ? `<p class="q-small q-muted" role="status">${L('读取中…', 'Loading…')}</p>` : ''}
-      ${state.cursor && !state.loading ? `<button class="q-btn q-btn-ghost q-btn-sm q-btn-block" type="button" data-activity-more>${L('加载更多', 'Load more')}</button>` : ''}
-      ${hasWallet && !config.isDemo && (state.category === 'all' || state.category === 'round') ? `
+      ${!preview && state.cursor && !state.loading ? `<button class="q-btn q-btn-ghost q-btn-sm q-btn-block" type="button" data-activity-more>${L('加载更多', 'Load more')}</button>` : ''}
+      ${!preview && hasWallet && !config.isDemo && (state.category === 'all' || state.category === 'round') ? `
         <div class="q-activity-chain">
           <h4>${L('链上出账事件', 'On-chain payout events')}</h4>
           <p class="q-small q-muted">${L('事件不代表到账，到账状态待核验。', 'Events are not proof of receipt. Receipt remains unverified.')}</p>
@@ -189,7 +207,7 @@ export function createVaultActivity(root) {
     if (!wallet) { state.loading = false; paint(); return; }
     state.loading = true;
     paint();
-    if (!config.isDemo && chain.status === 'idle' && (state.category === 'all' || state.category === 'round')) void loadChain();
+    if (!preview && !config.isDemo && chain.status === 'idle' && (state.category === 'all' || state.category === 'round')) void loadChain();
     try {
       const result = await fetchVaultActivity({ category: state.category, cursor: state.cursor });
       if (seq !== state.seq || wallet !== store.state.user.address || !root.isConnected) return;

@@ -59,7 +59,7 @@ import {
   computeRoundSlotUsage,
   describeCardBlockReason,
   describeCardLoadError,
-} from './quest-cards-ui.js';
+} from './quest-card-slots.js';
 
 let stageViewSeq = 0;
 const historicalRoundLoader = createHistoricalRoundLoader(fetchRoundReport);
@@ -1812,7 +1812,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       const isRes = Boolean(wu?.isReserved);
       heroCtaHtml = `
         <div class="q-hero-ctas">
-          <button class="q-btn q-btn-white q-grow" id="q-wu-action" type="button" ${local.warmupBusy || !wu || !wu.open ? 'disabled' : ''}>
+          <button class="q-btn ${isRes ? 'q-btn-glass' : 'q-btn-white'} q-grow" id="q-wu-action" type="button" ${local.warmupBusy || !wu || !wu.open ? 'disabled' : ''}>
             ${qIcon(isRes ? 'check' : 'bolt', 18)}
             ${isRes ? L('已预约 · 取消预约', 'Reserved · Cancel') : L('零门槛预约下轮', 'Reserve Next Stage')}
           </button>
@@ -1956,7 +1956,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
           </div>
           ${wu?.rewardCampaign && !wu?.myWarmupChest ? `<p class="q-small q-muted">${wu.rewardCampaign.enabled ? L(`可交易 T1–T4 · 奖励名额剩余 ${fmtIntOrDash(wu.rewardCampaign.remainingSlots)}`, `Tradable T1–T4 · ${fmtIntOrDash(wu.rewardCampaign.remainingSlots)} rewards left`) : L('邀请奖励暂未开放', 'Invite rewards are not open')}</p>` : ''}
           ${wu?.rewardCampaign && wu?.isReserved && !wu?.myWarmupChest ? `<div class="q-kv"><span>${L('本关奖励资格', 'Stage reward entries')}</span><a href="#/rewards">${Array.isArray(local.warmupRewards) ? `${local.warmupRewards.filter(item => Number(item.roundId) === Number(wu.roundId)).length} / ${fmtIntOrDash(wu.rewardCampaign.perRoundLimit)}` : L('待同步', 'Pending')} ›</a></div>` : ''}
-          ${ui.stage !== 'warmup' ? `<button class="q-btn q-btn-red q-btn-block" id="q-wu-action" type="button" ${local.warmupBusy || !wu || !wu.open ? 'disabled' : ''}>${wu?.isReserved ? L('已预约 · 取消预约', 'Reserved · Cancel') : L('预约下关', 'Reserve next stage')}</button>` : ''}
+          ${ui.stage !== 'warmup' ? `<button class="q-btn ${wu?.isReserved ? 'q-btn-ghost' : 'q-btn-red'} q-btn-block" id="q-wu-action" type="button" ${local.warmupBusy || !wu || !wu.open ? 'disabled' : ''}>${wu?.isReserved ? L('已预约 · 取消预约', 'Reserved · Cancel') : L('预约下关', 'Reserve next stage')}</button>` : ''}
           ${wu?.isReserved && wu.inviteDeepLink ? `<button class="q-btn q-btn-ghost q-btn-block" id="q-wu-invite" type="button">${qIcon('share', 16)} ${L('复制预热邀请链接', 'Copy warm-up invite')}</button>` : ''}
         `}
       </section>
@@ -1964,6 +1964,10 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
 
     const isHistoricalDl = Boolean(local.dlType && local.dlRoundId !== null && roundId !== null && local.dlRoundId !== roundId);
     let pendingScrollSelector = null;
+    if (query?.history === '1' && !local.deepLinkApplied) {
+      local.deepLinkApplied = true;
+      pendingScrollSelector = '#q-stage-history-card';
+    }
     if (!local.deepLinkApplied && local.dlType) {
       local.deepLinkApplied = true;
       if (isHistoricalDl) {
@@ -2006,8 +2010,8 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       .sort((a, b) => b.roundId - a.roundId)
       .slice(0, 8);
     const successCount = Number.isSafeInteger(r.successCount) && r.successCount >= 0 ? r.successCount : null;
-    const historyOpen = root.querySelector('#q-stage-history-card')?.open === true;
-    const historyHtml = settledRounds.length || successCount > 0 ? `
+    const historyOpen = root.querySelector('#q-stage-history-card')?.open ?? (query?.history === '1');
+    const historyHtml = query?.history === '1' || isHistoricalDl ? `
       <details class="q-card q-history" id="q-stage-history-card" ${historyOpen ? 'open' : ''}>
         <summary class="q-history-summary">
           <span class="q-history-title">${qIcon('clock', 18)} ${L('关卡记录', 'Stage History')}</span>
@@ -2029,14 +2033,6 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         ` : `<p class="q-small q-muted">${L('历史结算明细暂未同步。', 'Past settlement details have not synced yet.')}</p>`}
       </details>
     ` : '';
-
-    const stepClass = (key) => {
-      if (key === 'lock' && (ui.stage === 'stake' || ui.stage === 'warmup')) return 'on';
-      if (key === 'push' && (ui.stage === 'sealed' || ui.stage === 'charge' || ui.stage === 'settling')) return 'on ink';
-      if (key === 'win' && ui.stage === 'passed') return 'on green';
-      if (key === 'win' && (ui.stage === 'failed' || ui.stage === 'aborted')) return 'on ink';
-      return '';
-    };
 
     const raceCardHtml = `
         <section class="q-card" id="q-race-card">
@@ -2076,7 +2072,6 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             <div class="q-stat">
               <small>${L('总锁仓', 'Total Locked')} · A9</small>
               <b class="q-num">${escapeHtml(formatRoundA9(r.totalStakedRaw).replace(/ A9$/, ''))}</b>
-              <span>${finiteOrNull(r.stakerCount) !== null ? `${fmtIntOrDash(r.stakerCount)} ${L('人次', 'entries')}` : L('人数待同步', 'Entries pending')}</span>
             </div>
           </div>
           <div class="q-mult">
@@ -2089,11 +2084,13 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             </div>
             ${estPer1A9 !== null ? `<div class="q-bar" aria-hidden="true"><i style="width:${multPct.toFixed(1)}%"></i></div>` : ''}
           </div>
-          <div class="q-race-pool-balances">
+          <details class="q-details q-race-pool-balances" ${root.querySelector('.q-race-pool-balances')?.open ? 'open' : ''}>
+            <summary>${L('奖池详情', 'Pool details')}</summary>
+            <div class="q-kv"><span>${L('参与人次', 'Entries')}</span><b class="q-num">${fmtIntOrDash(r.stakerCount)}</b></div>
             <div class="q-kv"><span>${L('主奖池链上余额', 'On-chain Pool Balance')}</span><b class="q-num">${escapeHtml(formatRoundA9(poolRemRaw))}</b></div>
             ${carryA9 !== null && carryA9 > 0 ? `<div class="q-kv"><span>${L('下轮已确认滚存', 'Confirmed Carry-over')}</span><b class="q-num">${escapeHtml(formatRoundA9(r.nextRoundCarryRaw))}</b></div>` : ''}
-          </div>
-          <div class="q-foot-note">${L('超出封顶的奖励滚存下一关', 'Rewards above the cap carry over')}</div>
+            <div class="q-foot-note">${L('超出封顶的奖励滚存下一关', 'Rewards above the cap carry over')}</div>
+          </details>
         </section>
     `;
 
@@ -2428,14 +2425,6 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         })()}
 
 
-        <div class="q-steps3" role="group" aria-label="${L('冲关流程', 'Quest timeline')}">
-          <button type="button" class="q-st ${stepClass('lock')}" data-q-step="lock">${qIcon('lock', 17)}${L('锁仓 24 小时', '24H Lock')}<small>${L('头矿止损 5%', 'First 6H 5%')}</small></button>
-          <span class="q-arrow">${qIcon('chevR', 15)}</span>
-          <button type="button" class="q-st ${stepClass('push')}" data-q-step="push">${qIcon('chart', 17)}${L('冲价 12 小时', '12H Push')}<small>${L('8 / 12 达标', '8 / 12 Met')}</small></button>
-          <span class="q-arrow">${qIcon('chevR', 15)}</span>
-          <button type="button" class="q-st ${stepClass('win')}" data-q-step="win">${qIcon('trophy', 17)}${L('达标分奖', 'Split Pool')}<small>${L('单人封顶 5×', '5× Cap')}</small></button>
-        </div>
-
         ${historyHtml}
       </div>
     `;
@@ -2484,27 +2473,6 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
         paint();
       };
     }
-    const stepExplainText = {
-      lock: L('锁仓 24H（最低 100 A9）：头矿 6H 未通关退 95%（烧 5%），普通时段退 90%（烧 10%），封盘前提前解押退 85%（烧 15%）；按 A9 计，不含 Gas 与币价波动。', '24H lock (min 100 A9): First 6H refunds 95% if missed (-5%), Standard 90% (-10%), early exit 85% (-15%). In A9 units, excl. gas & price changes.'),
-      push: L('封盘后 12H 冲价（禁进禁出）：每小时均价 ≥ 目标价记 1 旗，满 8/12 旗通关。', '12H push after close (no entry/exit): hourly avg ≥ target = 1 flag; 8/12 passes.'),
-      win: L('通关：全退本金，奖金 20% 秒提、80% 14 天逐秒解锁（封顶 5×）。未通关退 95%/90%，提前解押退 85%（按 A9 计，不含 Gas 与币价波动）。', 'On a pass, get 100% of principal back and 20% of rewards immediately. The other 80% unlocks every second for 14 days (5× reward cap). A miss returns 95% or 90%. Early exit returns 85%. All figures are in A9 before gas and price changes.'),
-    };
-    const stepTitleText = {
-      lock: L('锁仓 24 小时', '24H Lock'),
-      push: L('冲价 12 小时', '12H Push'),
-      win: L('达标分奖', 'Split Pool'),
-    };
-    root.querySelectorAll('[data-q-step]').forEach((btn) => {
-      btn.onclick = () => {
-        A9Haptic.light();
-        const key = btn.dataset.qStep;
-        openQuestSheet(
-          stepTitleText[key] || L('冲关流程', 'Quest Timeline'),
-          `<div class="q-small" style="line-height:1.6;">${escapeHtml(stepExplainText[key] || '')}</div>`,
-          { footHtml: `<a class="q-btn q-btn-ghost q-btn-block" href="#/rules">${L('查看完整规则', 'View full rules')}</a>` }
-        );
-      };
-    });
     const retryBtn = root.querySelector('#q-stage-retry');
     if (retryBtn) retryBtn.onclick = () => window.dispatchEvent(new Event('a9:force-sync'));
 

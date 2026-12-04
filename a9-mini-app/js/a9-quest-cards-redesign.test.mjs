@@ -165,8 +165,9 @@ test('Batch 2 · 本轮卡槽计数、Demo 全闭环（领卡→金库→选入�
   assert.ok(stageSrc.includes('if (createdIntentId && !txSubmitted)'), '用户拒签后须取消未签名预登记释放卡槽');
   assert.ok(stageSrc.includes('renderSubmittedOrderBox'), '交易已提交后须进入原单核验');
   assert.ok(stageSrc.includes('q-stake-refresh-avail'), '余额未知须提供明确原因与刷新余额按钮');
-  assert.ok(cardsUiSrc.includes('data-qc-step-minus=') && cardsUiSrc.includes('data-qc-step-plus='), '选卡须支持按卡种加减与移除');
-  assert.ok(cardsUiSrc.includes('data-qc-stake-reverify'), '待核验原单须提供再次核验原单入口');
+  const slotsSrc = readFileSync(join(jsDir, 'quest', 'quest-card-slots.js'), 'utf8');
+  assert.ok(slotsSrc.includes('data-qc-step-minus=') && slotsSrc.includes('data-qc-step-plus='), '选卡须支持按卡种加减与移除');
+  assert.ok(slotsSrc.includes('data-qc-stake-reverify'), '待核验原单须提供再次核验原单入口');
   assert.ok(cardsUiSrc.includes('/round?action=stake&cardId='), '金库须携带 cardId 直达本轮参赛');
 });
 

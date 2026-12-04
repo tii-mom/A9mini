@@ -45,6 +45,11 @@
   --q-r-lg: 20px;
   --q-r-md: 14px;
   --q-r-sm: 10px;
+
+  /* 金库主卡（安静表面）：沿用品牌绿 #007A3D，白字对比 5.41:1 */
+  --q-vault-hero-bg: var(--q-green);
+  --q-vault-hero-edge: var(--q-green-d);
+  --q-vault-hero-ink: #FFFFFF;
 }
 
 [data-theme="dark"] {
@@ -80,6 +85,11 @@
 
   --q-shadow: 0 4px 0 var(--q-stroke);
   --q-shadow-sm: 0 3px 0 var(--q-stroke);
+
+  /* 金库主卡：暗色改用深绿 #0F6B3B，白字对比 6.54:1，避免亮绿刺眼 */
+  --q-vault-hero-bg: #0F6B3B;
+  --q-vault-hero-edge: #084A28;
+  --q-vault-hero-ink: #FFFFFF;
 }
 
 /* ---------------- 真实设备全屏壳 & 蘑菇王国晴空波点背景 ---------------- */
@@ -200,7 +210,14 @@ body.quest-shell-active {
     padding-left: calc(11px + var(--wv-safe-left, 0px));
     padding-right: calc(11px + var(--wv-safe-right, 0px));
   }
-  .quest-shell-active .wallet-pill-balance { max-width: 120px; }
+  /* 极窄屏放宽余额上限：120px 会把「48,200 A9」这类常规金额挤成两行 */
+  .quest-shell-active .app-header .wallet-pill-balance {
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 1px;
+    max-width: 148px;
+  }
 }
 
 /* ---------------- Quest 通用工具与浑圆粗描边玩具卡片 ---------------- */
@@ -244,11 +261,22 @@ body.quest-shell-active {
   text-align: right;
 }
 
+/* 价格涨跌：中文币圈惯例红涨绿跌（与 q-gain / q-warn 语义解耦） */
 .q-up {
-  color: var(--q-green-ink);
+  color: var(--q-red-ink);
 }
 
 .q-down {
+  color: var(--q-green-ink);
+}
+
+/* 正收益 / 多保金额：金额语义，固定绿色，不随涨跌色变化 */
+.q-gain {
+  color: var(--q-green-ink);
+}
+
+/* 错误 / 差额警告：固定红色，不随涨跌色变化 */
+.q-warn {
   color: var(--q-red-ink);
 }
 
@@ -373,6 +401,18 @@ body.quest-shell-active {
   border: 2px solid var(--q-stroke);
   box-shadow: 0 4px 0 var(--q-stroke);
 }
+
+/* 按钮层级（单屏至多一个主操作）：
+   主操作 .q-btn-red / Hero 内 .q-btn-white
+   次级   .q-btn-ghost（中性）、.q-btn-outline-red（涉资金但非主）、.q-btn-blue（流程引导）
+   三级   .q-btn-ghost-text / .q-link-subtle
+   风险   .q-btn-danger（销毁、解押等不可逆动作；禁止用于普通提交） */
+.q-btn-danger {
+  background: var(--q-red-d);
+  color: #FFFFFF;
+  box-shadow: inset 0 2.5px 0 rgba(255, 255, 255, 0.26), 0 4px 0 var(--q-stroke);
+}
+.q-btn-danger:active { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 0 var(--q-stroke); }
 .q-btn-row { display: flex; gap: 10px; }
 .q-btn .q-sub {
   font-size: 11px;
@@ -1394,14 +1434,16 @@ body.quest-shell-active {
   gap: 8px;
   align-items: center;
   padding: 10px 12px;
-  border-radius: var(--q-r-md);
-  border: 2px solid var(--q-stroke);
+  border-radius: 8px;
+  border: 1px solid var(--q-line);
   background: var(--q-surface);
   font-size: 12px;
-  font-weight: 800;
-  line-height: 1.45;
-  box-shadow: 0 3px 0 var(--q-stroke);
+  font-weight: 600;
+  line-height: 1.5;
+  box-shadow: none;
 }
+.q-notice > svg { flex: 0 0 auto; }
+.q-notice > span { min-width: 0; overflow-wrap: anywhere; }
 
 .q-notice.red { background: var(--q-red-soft); color: var(--q-red-ink); }
 .q-notice.blue { background: var(--q-blue-soft); color: var(--q-blue-ink); }
@@ -1788,7 +1830,7 @@ body.quest-shell-active {
   gap: 8px;
   padding-bottom: 10px;
 }
-.q-sheet-head .card-title { min-width: 0; overflow-wrap: anywhere; font-size: 17px; font-weight: 900; }
+.q-sheet-head .card-title { min-width: 0; overflow-wrap: anywhere; font-size: 17px; font-weight: 700; line-height: 1.35; }
 .q-sheet-head .row-start { flex-shrink: 0; gap: 6px; }
 .q-sheet-head .icon-btn { min-width: 44px; min-height: 44px; }
 .q-sheet-body {
@@ -3293,6 +3335,16 @@ html[data-kb-open="true"] .app-tabbar {
   color: #ffffff;
   box-shadow: 0 2px 0 rgba(120, 0, 10, 0.35);
 }
+/* 三级入口键盘焦点：双环，保证红底激活态与浅底都可见 */
+.qc-subtab:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--q-surface), 0 0 0 4px var(--q-blue-ink);
+}
+.qc-history-more:focus-visible,
+.qc-history-error button:focus-visible {
+  outline: 2px solid var(--q-blue-ink);
+  outline-offset: 2px;
+}
 .qc-newbie-pack {
   display: flex;
   align-items: center;
@@ -3564,6 +3616,7 @@ html[data-kb-open="true"] .app-tabbar {
   color: var(--q-ink);
   font-size: 28px;
   line-height: 1.15;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 .qc-ledger-progress {
@@ -3613,6 +3666,7 @@ html[data-kb-open="true"] .app-tabbar {
   font-size: 14px;
   font-weight: 900;
   color: var(--q-ink);
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 .qc-ledger-subhead {
@@ -3694,6 +3748,23 @@ html[data-kb-open="true"] .app-tabbar {
   cursor: pointer;
 }
 .qc-ledger-anchors-details > :not(summary) { margin-top: 8px; }
+.qc-ledger-anchors-details > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  list-style: none;
+}
+.qc-ledger-anchors-details > summary::-webkit-details-marker { display: none; }
+.qc-ledger-anchor-summary-status {
+  color: var(--q-ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.qc-ledger-anchor-summary-status::after { content: ' +'; color: var(--q-red-ink); }
+.qc-ledger-anchors-details[open] .qc-ledger-anchor-summary-status::after { content: ' −'; }
 .qc-ledger-anchor-card {
   display: grid;
   gap: 6px;
@@ -3800,6 +3871,36 @@ html[data-kb-open="true"] .app-tabbar {
   line-height: 1.55;
   color: var(--q-ink-2);
 }
+.qc-ledger-root .qc-ledger-summary {
+  margin-top: 12px;
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--q-surface-2);
+}
+.qc-ledger-root .qc-ledger-progress { height: 8px; background: var(--q-line); }
+.qc-ledger-root .qc-ledger-progress::-webkit-progress-bar { background: var(--q-line); }
+.qc-ledger-root .qc-ledger-progress-label { font-size: 12px; }
+.qc-ledger-root .qc-ledger-kpi-grid { margin-top: 14px; }
+.qc-ledger-tier-progress {
+  grid-column: 1 / -2;
+  display: block;
+  width: 100%;
+  height: 5px;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--q-surface-2);
+}
+.qc-ledger-tier-progress::-webkit-progress-bar { background: var(--q-surface-2); }
+.qc-ledger-tier-progress::-webkit-progress-value { background: var(--q-red); }
+.qc-ledger-tier-progress::-moz-progress-bar { background: var(--q-red); }
+.qc-ledger-root .qc-ledger-anchors-details {
+  padding: 0 12px 8px;
+  border: 1px solid var(--q-line);
+  border-radius: 8px;
+}
+.qc-ledger-root .qc-ledger-anchors-details:not([open]) { padding-bottom: 0; }
 @media (max-width: 380px) {
   .qc-supply-pool { grid-template-columns: minmax(0, 1fr); }
   .qc-supply-pool > b { grid-column: 1; }
@@ -4029,7 +4130,7 @@ html[data-kb-open="true"] .app-tabbar {
 .qc-fee-list { margin: 8px 0 6px; font-size: 11.5px; }
 .qc-fee-list > div { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 1px dashed var(--q-line, rgba(18, 19, 24, 0.12)); }
 .qc-fee-list dt { color: var(--q-ink-3, #5c6270); flex: 1 1 auto; min-width: 0; }
-.qc-fee-list dd { margin: 0; font-weight: 900; text-align: right; white-space: nowrap; }
+.qc-fee-list dd { margin: 0; min-width: 0; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .qc-fee-wallet { font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; color: var(--q-ink-3, #5c6270); }
 .qc-fee-wallet code { font-size: 11px; word-break: break-all; }
 
@@ -5572,6 +5673,80 @@ a.q-chip,
 @media (min-width: 960px) {
   html[data-surface="browser"] #q-race-card .q-flags { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); overflow: visible; padding: 0; }
 }
+
+/* Quiet surfaces keep the stage and vault figures ahead of decoration. */
+#quest-stage-view > .q-hero[data-lock-phase="first6h"],
+#quest-stage-view > .q-hero[data-lock-phase="standard"] {
+  background: #C90010;
+  border: 1px solid #A9000D;
+  box-shadow: none;
+}
+#quest-stage-view > .q-hero[data-lock-phase="first6h"]::before,
+#quest-stage-view > .q-hero[data-lock-phase="standard"]::before,
+#quest-vault-view > .q-vault-overview::before { content: none; }
+#quest-stage-view > .q-hero .q-hero-count {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  text-shadow: none;
+}
+#quest-stage-view .q-stage-action-card,
+#quest-stage-view #q-race-card,
+#quest-stage-view #q-my-pos-card,
+#quest-vault-view > .q-card {
+  box-shadow: none;
+}
+#quest-stage-view #q-race-card .q-price-row b,
+#quest-stage-view #q-my-pos-card .q-position-item b,
+#quest-vault-view .q-v-strip b,
+#quest-vault-view .qc-cart-face {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+#quest-vault-view > .q-vault-overview {
+  background: var(--q-vault-hero-bg);
+  border: 1px solid var(--q-vault-hero-edge);
+  color: var(--q-vault-hero-ink);
+  box-shadow: none;
+}
+#quest-vault-view .q-vault-lcd {
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 8px;
+  background: #17212D;
+  box-shadow: none;
+}
+#quest-vault-view .q-v-strip {
+  border: 0;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.16);
+}
+#quest-vault-view .q-v-strip b { font-size: 14px; font-weight: 700; }
+#quest-vault-view .q-vault-lcd .q-ticker:not(.q-ticker-empty) {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 2px;
+}
+#quest-vault-view .q-vault-lcd .q-ticker b {
+  min-width: 0;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+#quest-vault-view .q-vault-lcd .q-ticker span {
+  color: #B5F4D1;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+#quest-vault-view .q-vault-lcd .q-ticker em { margin-left: 4px; }
+#quest-vault-view .q-vault-lcd .q-v-rate {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
 @media (max-width: 374px) {
   .q-flags { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
@@ -5584,6 +5759,161 @@ a.q-chip,
   #quest-stage-view > .q-hero .q-hero-count { font-size: 30px; margin-block: 0; line-height: 1.1; }
   #quest-stage-view > .q-hero .q-hero-sub { font-size: 11px; margin-top: 2px; }
   #q-stage-action-card { padding: 6px 12px 10px; }
-  #q-stage-action-card > .q-small { display: none; }
+  /* 参赛条件属关键信息：矮屏压缩保留而非隐藏（原规则会隐藏「参赛需自备等额 A9 和 GRAM」） */
+  #q-stage-action-card > .q-small { margin: 2px 0 0; font-size: 11px; line-height: 1.3; }
+  /* 卡槽明细在矮屏降级隐藏，可从标题右侧「参赛记录」查看 */
+  #q-stage-action-card > .q-stage-slots-desktop { display: none; }
   #q-stage-action-card .q-hero-ctas { margin-top: 2px; }
+}
+
+/* Shared navigation and secondary surfaces use the same restrained hierarchy. */
+.quest-shell-active .app-tabbar {
+  border: 1px solid var(--q-line);
+  box-shadow: 0 4px 16px rgba(18, 19, 24, 0.14);
+}
+.quest-shell-active .app-tabbar .tab-item[data-tab-key].active {
+  background: #C90010;
+  border-color: #C90010;
+  color: #FFFFFF;
+  box-shadow: none;
+  transform: none;
+}
+html[data-surface="browser"] .quest-shell-active .app-tabbar .tab-item[data-tab-key].active {
+  border-color: #C90010;
+  box-shadow: none;
+}
+
+#quest-chest-view .q-mall-hero {
+  background: #F8D65D;
+  border: 1px solid #D0AE3C;
+  box-shadow: none;
+}
+#quest-chest-view .q-mall-hero::before,
+#quest-chest-view .q-chest-card.featured::after,
+#quest-chest-view .q-chest-card.tier-diamond::after,
+#quest-team-view > .q-team-hero::before { content: none; }
+#quest-chest-view .q-mall-free-strip { border: 1px solid var(--q-line); box-shadow: none; }
+#quest-chest-view .q-chest-card,
+#quest-chest-view .qc-card-item {
+  border: 1px solid var(--q-line);
+  box-shadow: none;
+}
+#quest-chest-view .q-chest-card:active,
+#quest-chest-view .qc-card-item:active {
+  transform: translateY(2px);
+  box-shadow: inset 0 0 0 1px var(--q-line);
+}
+#quest-chest-view .q-chest-card .q-art { border: 1px solid var(--q-line); }
+#quest-chest-view .q-chest-card .q-pr,
+#quest-chest-view .q-chest-card .q-rg,
+#quest-chest-view .qc-listing-price,
+#quest-team-view .q-hero-count {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+#quest-team-view > .q-team-hero {
+  background: #0755AD;
+  border: 1px solid #064789;
+  box-shadow: none;
+}
+#quest-team-view > .q-card { box-shadow: none; }
+#profile-home-root .sw-asset-card,
+#profile-home-root .sw-menu-group {
+  border: 1px solid var(--q-line);
+  box-shadow: none;
+}
+#profile-home-root .sw-row-icon { border: 1px solid var(--q-line); }
+#profile-home-root .sw-asset-main { letter-spacing: 0; }
+#profile-home-root .profile-history-assets summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--q-ink-2);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+#profile-home-root .profile-history-assets summary:focus-visible {
+  outline: 2px solid var(--q-blue);
+  outline-offset: 2px;
+}
+.q-team-invite-more summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--q-ink-2);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.q-team-invite-more summary:focus-visible { outline: 2px solid var(--q-blue); outline-offset: 2px; }
+.q-team-invite-more[open] .q-team-invite-actions { margin-bottom: 8px; }
+
+/* Rules, records and sheets follow the same quieter surface treatment. */
+body.quest-shell-active .user-guide .guide-hero {
+  background: #C90010;
+  border: 1px solid #A9000D;
+  box-shadow: none;
+}
+body.quest-shell-active .user-guide .guide-hero::before { content: none; }
+body.quest-shell-active .user-guide .guide-hero h1 { text-shadow: none; }
+body.quest-shell-active .user-guide :is(.guide-quickstart, .guide-panel, .guide-tile),
+body.quest-shell-active .col-gap:has(> #records-type-tabs) :is(.card, .sw-menu-group) {
+  border: 1px solid var(--q-line);
+  box-shadow: none;
+}
+body.quest-shell-active #records-activity-root .q-card {
+  border: 1px solid var(--q-line);
+  box-shadow: none;
+}
+body.quest-shell-active .user-guide .guide-tile-icon {
+  border: 1px solid var(--q-line);
+  box-shadow: none;
+}
+body.quest-shell-active .user-guide .guide-tile:active {
+  background: var(--q-surface-2);
+  box-shadow: none;
+}
+body.quest-shell-active .col-gap:has(> #records-type-tabs) .seg-tabs {
+  border: 1px solid var(--q-line);
+  box-shadow: none;
+}
+body.quest-shell-active #records-type-tabs .seg-tab {
+  min-height: 44px;
+  padding-inline: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+body.quest-shell-active .col-gap:has(> #records-type-tabs) .sw-record-row {
+  min-height: 56px;
+}
+body.quest-shell-active .col-gap:has(> #records-type-tabs) :is(.sw-menu-title, .sw-menu-sub, .sw-menu-amount) {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+body.quest-shell-active .modal-sheet--quest {
+  border-color: var(--q-line);
+  border-width: 1px;
+  box-shadow: 0 -6px 24px rgba(18, 19, 24, 0.2);
+}
+body.quest-shell-active .modal-sheet--quest .q-sheet-foot {
+  border-top: 1px solid var(--q-line);
+}
+body.quest-shell-active .modal-sheet--quest .q-sheet-body {
+  line-height: 1.5;
+}
+body.quest-shell-active .modal-sheet--quest :is(.q-foot-note, .qc-ledger-note, .qc-ledger-formula) {
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+body.quest-shell-active .modal-sheet--quest :is(.qc-ledger-jump-btn, .qc-ledger-copy-btn):hover {
+  border-color: var(--q-red-ink);
+  color: var(--q-red-ink);
+}
+@media (min-width: 480px) {
+  body.quest-shell-active .modal-sheet--quest {
+    border-bottom: 1px solid var(--q-line);
+    box-shadow: 0 16px 40px rgba(18, 19, 24, 0.24);
+  }
 }

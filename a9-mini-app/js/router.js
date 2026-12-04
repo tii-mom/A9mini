@@ -11,6 +11,8 @@ import { t, L } from './i18n.js';
 const CSS_GAME = './css/game.css?v=17.1-rc1';
 const CSS_WEALTHVERSE = './css/wealthverse.css?v=17.1-rc1';
 const CSS_ANIM = './css/animations.css?v=17.1-rc1';
+const CSS_QUEST = [CSS_ANIM];
+const CSS_MARKET = [CSS_GAME, CSS_ANIM];
 const CSS_FULL = [CSS_GAME, CSS_WEALTHVERSE, CSS_ANIM];
 
 /** 仅包含旧路由别名（规范路径本身绝不出现于此表，防止重定向自循环）。 */
@@ -45,24 +47,24 @@ export const ROUTE_ALIASES = Object.freeze({
 /** 规范路由表：12 个可见一级/二级路由 + 2 个详情/结果二级页（isDetail: true，不计入上限）。 */
 export const ROUTES = [
   // 4 主 Tab（业主定案：冲关 / 金库 / 市场 / 战队）
-  { path: '/round',             title: () => L('冲关', 'Quest'),                        shell: 'tab',   tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./quest/stage-view.js').then(m => m.renderStageView) },
-  { path: '/rewards',           title: () => L('金库', 'Vault'),                        shell: 'tab',   tab: 'rewards',   ticker: false, styles: CSS_FULL, load: () => import('./quest/vault-view.js').then(m => m.renderVaultView) },
-  { path: '/market',            title: () => L('市场', 'Market'),                      shell: 'tab',   tab: 'market',    ticker: false, styles: CSS_FULL, load: () => import('./quest/chest-view.js').then(m => m.renderInternalMarket) },
-  { path: '/market/history',    title: () => L('成交行情', 'Trade History'),            shell: 'stack', tab: 'market',    ticker: false, styles: CSS_FULL, isDetail: true, load: () => import('./quest/market-history-view.js').then(m => m.renderMarketHistory) },
-  { path: '/team',              title: () => L('战队', 'Squad'),                        shell: 'tab',   tab: 'team',      ticker: false, styles: CSS_FULL, load: () => import('./quest/team-view.js').then(m => m.renderTeamView) },
+  { path: '/round',             title: () => L('冲关', 'Quest'),                        shell: 'tab',   tab: 'round',     ticker: false, styles: CSS_QUEST,  load: () => import('./quest/stage-view.js').then(m => m.renderStageView) },
+  { path: '/rewards',           title: () => L('金库', 'Vault'),                        shell: 'tab',   tab: 'rewards',   ticker: false, styles: CSS_QUEST,  load: () => import('./quest/vault-view.js').then(m => m.renderVaultView) },
+  { path: '/market',            title: () => L('市场', 'Market'),                      shell: 'tab',   tab: 'market',    ticker: false, styles: CSS_MARKET, load: () => import('./quest/chest-view.js').then(m => m.renderInternalMarket) },
+  { path: '/market/history',    title: () => L('成交行情', 'Trade History'),            shell: 'stack', tab: 'market',    ticker: false, styles: CSS_QUEST,  isDetail: true, load: () => import('./quest/market-history-view.js').then(m => m.renderMarketHistory) },
+  { path: '/team',              title: () => L('战队', 'Squad'),                        shell: 'tab',   tab: 'team',      ticker: false, styles: CSS_QUEST,  load: () => import('./quest/team-view.js').then(m => m.renderTeamView) },
 
   // 可见二级规范路由（原「我的」全部功能由顶栏入口可达且 100% 兼容历史深链）
-  { path: '/profile',           title: () => L('我的', 'Me'),                           shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./pages/profile.js').then(m => m.renderProfileHome) },
-  { path: '/records',           title: () => L('记录', 'Records'),                      shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./pages/profile.js').then(m => m.renderRecordsPage) },
-  { path: '/rules',             title: () => L('规则与透明', 'Rules & Transparency'),    shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./pages/user-guide.js').then(m => m.renderUserGuide) },
-  { path: '/settings',          title: () => L('设置', 'Settings'),                     shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./pages/system.js').then(m => m.renderSettingsPage) },
-  { path: '/team/invite',       title: () => L('海报邀请', 'Invite Posters'),                        shell: 'stack', tab: 'team',      ticker: false, styles: CSS_FULL, load: () => import('./quest/team-view.js').then(m => m.renderTeamInviteView) },
-  { path: '/team/bind-tg',      title: () => t('rt_bind_tg'),                           shell: 'stack', tab: 'team',      ticker: false, styles: CSS_FULL, load: () => import('./pages/team.js').then(m => m.renderBindTgGroup) },
-  { path: '/challenge/confirm', title: () => t('rt_confirm'),                           shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, load: () => import('./pages/round_hub.js').then(m => m.renderParticipateConfirm) },
+  { path: '/profile',           title: () => L('我的', 'Me'),                           shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL,   load: () => import('./pages/profile.js').then(m => m.renderProfileHome) },
+  { path: '/records',           title: () => L('记录', 'Records'),                      shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL,   load: () => import('./pages/profile.js').then(m => m.renderRecordsPage) },
+  { path: '/rules',             title: () => L('规则与透明', 'Rules & Transparency'),    shell: 'stack', tab: 'round',     ticker: false, styles: CSS_QUEST,  load: () => import('./pages/user-guide.js').then(m => m.renderUserGuide) },
+  { path: '/settings',          title: () => L('设置', 'Settings'),                     shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL,   load: () => import('./pages/system.js').then(m => m.renderSettingsPage) },
+  { path: '/team/invite',       title: () => L('海报邀请', 'Invite Posters'),                        shell: 'stack', tab: 'team',      ticker: false, styles: CSS_QUEST,  load: () => import('./quest/team-view.js').then(m => m.renderTeamInviteView) },
+  { path: '/team/bind-tg',      title: () => t('rt_bind_tg'),                           shell: 'stack', tab: 'team',      ticker: false, styles: CSS_QUEST,  load: () => import('./pages/team.js').then(m => m.renderBindTgGroup) },
+  { path: '/challenge/confirm', title: () => t('rt_confirm'),                           shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL,   load: () => import('./pages/round_hub.js').then(m => m.renderParticipateConfirm) },
 
   // 详情 / 结果二级页（不计入可见一级/二级路由上限）
-  { path: '/proof',             title: () => L('冲关凭证', 'Quest Pass'),                shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, isDetail: true, load: () => import('./pages/profile.js').then(m => m.renderProofDetail) },
-  { path: '/challenge/success', title: () => t('rt_success'),                           shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL, isDetail: true, load: () => import('./pages/round_hub.js').then(m => m.renderParticipateSuccess) },
+  { path: '/proof',             title: () => L('冲关凭证', 'Quest Pass'),                shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL,   isDetail: true, load: () => import('./pages/profile.js').then(m => m.renderProofDetail) },
+  { path: '/challenge/success', title: () => t('rt_success'),                           shell: 'stack', tab: 'round',     ticker: false, styles: CSS_FULL,   isDetail: true, load: () => import('./pages/round_hub.js').then(m => m.renderParticipateSuccess) },
 ];
 
 export const VISIBLE_ROUTES = Object.freeze(ROUTES.filter(r => !r.isDetail));

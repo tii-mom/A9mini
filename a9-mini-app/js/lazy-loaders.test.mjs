@@ -211,17 +211,58 @@ test('css-loader.js: dedupes concurrent stylesheet loads, cleans up on error for
   __resetCssLoaderForTest();
 });
 
-test('router.js: legacy plaza uses Quest\'s deferred stylesheets', async () => {
+test('router.js: route styles load on demand without pulling legacy game/wealthverse CSS on Quest first paint', async () => {
   createMockBrowserEnv();
   const { ROUTES, matchRoute } = await import('./router.js');
   assert.equal(matchRoute('#/challenge').route.path, '/round');
   assert.equal(ROUTES.some((r) => r.path === '/challenge'), false);
 
+  const questOnlyPaths = new Set(['/round', '/rewards', '/market/history', '/team', '/rules', '/team/invite', '/team/bind-tg']);
+  const marketPaths = new Set(['/market']);
+  const fullStylePaths = new Set(['/profile', '/records', '/settings', '/challenge/confirm', '/proof', '/challenge/success']);
+
   for (const r of ROUTES) {
     const matched = matchRoute('#' + r.path);
     assert.ok(Array.isArray(matched.route.styles), `${r.path} should declare styles array`);
-    assert.ok(matched.route.styles.some((s) => s.includes('game.css')), `${r.path} must include game.css`);
-    assert.ok(matched.route.styles.some((s) => s.includes('wealthverse.css')), `${r.path} must include wealthverse.css`);
     assert.ok(matched.route.styles.some((s) => s.includes('animations.css')), `${r.path} must include animations.css`);
+    if (questOnlyPaths.has(r.path)) {
+      assert.equal(matched.route.styles.some((s) => s.includes('game.css')), false, `${r.path} should not eagerly load game.css`);
+      assert.equal(matched.route.styles.some((s) => s.includes('wealthverse.css')), false, `${r.path} should not eagerly load wealthverse.css`);
+    } else if (marketPaths.has(r.path)) {
+      assert.ok(matched.route.styles.some((s) => s.includes('game.css')), `${r.path} must include game.css for chest UI`);
+      assert.equal(matched.route.styles.some((s) => s.includes('wealthverse.css')), false, `${r.path} should not eagerly load wealthverse.css`);
+    } else if (fullStylePaths.has(r.path)) {
+      assert.ok(matched.route.styles.some((s) => s.includes('game.css')), `${r.path} must include game.css`);
+      assert.ok(matched.route.styles.some((s) => s.includes('wealthverse.css')), `${r.path} must include wealthverse.css`);
+    }
   }
+
+  for (const [deepLink, expectedPath] of [
+    ['#/internal/market', '/market'],
+    ['#/market?tab=cards', '/market'],
+    ['#/market?tab=fuse', '/market'],
+    ['#/claim', '/rewards'],
+    ['#/warmup', '/round'],
+    ['#/team/invite', '/team/invite'],
+    ['#/risk/audit', '/rules'],
+  ]) {
+    const m = matchRoute(deepLink);
+    assert.equal(m.route.path, expectedPath, `${deepLink} should map to ${expectedPath}`);
+    assert.ok(Array.isArray(m.route.styles) && m.route.styles.length > 0, `${deepLink} should retain route styles`);
+  }
+});
+
+test('stage-view.js: uses lightweight quest-card-slots.js without statically importing quest-cards-ui.js', async () => {
+  const { readFileSync } = await import('node:fs');
+  const stageSrc = readFileSync(new URL('./quest/stage-view.js', import.meta.url), 'utf8');
+  const slotsSrc = readFileSync(new URL('./quest/quest-card-slots.js', import.meta.url), 'utf8');
+  const cardsUiSrc = readFileSync(new URL('./quest/quest-cards-ui.js', import.meta.url), 'utf8');
+
+  assert.match(stageSrc, /from\s+['"]\.\/quest-card-slots\.js['"]/);
+  assert.doesNotMatch(stageSrc, /from\s+['"]\.\/quest-cards-ui\.js['"]/);
+  for (const forbidden of ['quest-cards-ui.js', 'trade-history.js', 'chest-theater.js', 'qrcode.js', 'poster.js', 'v15-tx.js']) {
+    const importRe = new RegExp(`(?:from|import\\s*\\()\\s*['"][^'"]*${forbidden.replace('.', '\\.')}['"]`);
+    assert.doesNotMatch(slotsSrc, importRe, `quest-card-slots.js must not import ${forbidden}`);
+  }
+  assert.match(cardsUiSrc, /from\s+['"]\.\/quest-card-slots\.js['"]/);
 });

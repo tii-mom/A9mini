@@ -1591,6 +1591,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           <button type="button" class="qc-subtab${activeSubTab === 'cards' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'cards' ? 'true' : 'false'}" aria-label="${L('交易', 'Trade')}" data-chest-tab="cards">${qIcon('store', 15)}<span>${L('交易', 'Trade')}</span></button>
           <button type="button" class="qc-subtab${activeSubTab === 'fuse' ? ' is-active' : ''}" role="tab" aria-selected="${activeSubTab === 'fuse' ? 'true' : 'false'}" aria-label="${L('合成', 'Fusion')}" data-chest-tab="fuse">${qIcon('bolt', 15)}<span>${L('合成', 'Fusion')}</span></button>
         </div>
+        ${renderSupplyLedgerEntry('qc-chest-supply', 'qc-chest-supply-open')}
         <div id="qc-chest-subtab-host"${activeSubTab === 'mall' ? ' style="display:none;"' : ''}></div>
         <div id="q-chest-mall-body"${activeSubTab !== 'mall' ? ' style="display:none;"' : ''}>
         <section class="q-mall-hero" id="q-mall-head-card">
@@ -1607,8 +1608,6 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           <span class="q-art">${chestArtSvg('gold', 78)}</span>
           ${freeBannerHtml}
         </section>
-
-        ${renderSupplyLedgerEntry('qc-chest-supply', 'qc-chest-supply-open')}
 
         ${fromStake ? (() => {
           const rid = finiteOrNull(store.state.round?.currentRound);

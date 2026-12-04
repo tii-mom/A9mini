@@ -1701,10 +1701,10 @@ test('stage history collapses completed rounds only and explains missing detail'
     ];
   });
   const root = makeRoot();
-  renderStageView(root, () => {});
+  renderStageView(root, () => {}, null, { history: '1' });
   const history = root.innerHTML.match(/<details class="q-card q-history".*?<\/details>/s)?.[0];
   assert.ok(history);
-  assert.doesNotMatch(history, /id="q-stage-history-card" open/);
+  assert.match(history, /id="q-stage-history-card" open/);
   assert.match(history, /累计通关 2 次/);
   assert.match(history, /第 4 关.*已中止.*第 3 关.*未达标 · 7 \/ 12.*第 2 关.*已通关.*第 1 关.*已通关 · 9 \/ 12/s);
   assert.doesNotMatch(history, /第 5 关|进行中|—\/12/);
@@ -1712,7 +1712,7 @@ test('stage history collapses completed rounds only and explains missing detail'
 
   store.update((s) => { s.round.rounds = [{ roundId: 5, state: 'OBSERVING' }]; });
   const partial = makeRoot();
-  renderStageView(partial, () => {});
+  renderStageView(partial, () => {}, null, { history: '1' });
   assert.match(partial.innerHTML, /历史结算明细暂未同步/);
   partial.isConnected = false;
   store.update((s) => { s.round.successCount = null; s.round.rounds = []; });
@@ -2334,7 +2334,7 @@ test('p2 fix: Demo Vault hero card, ticket claimable, and confirm sheet use unif
     tonConnect.confirmBeforeSign = async (spec) => { confirmSpec = spec; return false; };
 
     const heroIntEl = { textContent: '3,000' };
-    const heroDecEl = { textContent: '' };
+    const heroDecEl = { textContent: '.000000000' };
     const heroClaimBtn = {};
     const tkClaimEl = { textContent: '3,000 A9' };
     const tkLockEl = { textContent: '12,000 A9' };
@@ -2357,13 +2357,13 @@ test('p2 fix: Demo Vault hero card, ticket claimable, and confirm sheet use unif
       await new Promise((r) => setTimeout(r, 20));
 
       assert.match(rootFixed.innerHTML, /<b id="q-vault-int">3,000<\\/b>/);
-      assert.match(rootFixed.innerHTML, /<span id="q-vault-dec"><\\/span>/);
+      assert.match(rootFixed.innerHTML, /<span id="q-vault-dec">\\.000000000<\\/span>/);
       assert.match(rootFixed.innerHTML, /data-q-tk-claimable="A9-STAKE-R02-641205">3,000 A9<\\/b>/);
       assert.equal(scheduledTicks.length, 0, 'Fixed Day-0 Demo sample must not start a drifting hero ticker');
 
       // Wait 3 seconds and click Claim
       fakeNowMs += 3000;
-      assert.equal(heroIntEl.textContent + heroDecEl.textContent, '3,000');
+      assert.equal(heroIntEl.textContent + heroDecEl.textContent, '3,000.000000000');
       assert.equal(typeof heroClaimBtn.onclick, 'function');
       await heroClaimBtn.onclick();
       await new Promise((r) => setTimeout(r, 20));
@@ -3522,8 +3522,7 @@ test('P2-2, P1-5 & P2-4: hanging signing timeout/unlock, 10-to-1 gate copy, pend
   const marketHost = makeRoot();
   mountQuestCardMarketPanel(marketHost, {});
   await new Promise((r) => setTimeout(r, 40));
-  assert.match(marketHost.innerHTML, /链上发行，数量有限/);
-  assert.match(marketHost.innerHTML, /查看账本/);
+  assert.doesNotMatch(marketHost.innerHTML, /链上发行，数量有限|查看账本/);
   assert.doesNotMatch(marketHost.innerHTML, /可交易已发|新人绑定池|本轮 T4|360,880|账本待同步/);
   marketHost.isConnected = false;
 
@@ -3552,6 +3551,17 @@ test('P2-2, P1-5 & P2-4: hanging signing timeout/unlock, 10-to-1 gate copy, pend
   });
   assert.match(modalRoot.innerHTML, new RegExp('https://tonviewer\\.com/transaction/' + sampleHash));
   assert.match(modalRoot.innerHTML, /流通快照存证/);
+});
+
+test('demo supply uses the 500,000 tradable cap and keeps the bound pool separate', async () => {
+  const { demoQuestCardSupplyTransparency } = await import('./demo-data.js');
+  const data = demoQuestCardSupplyTransparency();
+  const tradable = data.pools.filter(pool => pool.tradable);
+  assert.deepEqual(tradable.map(pool => pool.maxSupply), [400000, 80000, 18000, 1800, 200]);
+  assert.equal(data.conservation.tradableMaxSupplyCards, 500000);
+  assert.equal(data.conservation.tradableRemainingCards, 500000 - data.conservation.tradableOriginalMintedCards);
+  assert.equal(data.pools.find(pool => pool.poolKey === 'T1_NEWBIE_BOUND').maxSupply, 1000000);
+  for (const pool of data.pools) assert.equal(pool.mintedCount + pool.remainingCount, pool.maxSupply);
 });
 
 test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps, per-tier conservation with fusion/round consumption, and chest-view layout separation', async () => {
@@ -3702,6 +3712,8 @@ test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps,
   assert.match(html, /<progress class="qc-ledger-progress" value="164" max="360880"/);
   assert.match(html, /剩余直发 = 直发张数上限 − 原始已发/);
   assert.match(html, /data-qc-ledger-tier="T5"[\s\S]*?0 \/ 80/);
+  assert.match(html, /data-qc-ledger-tier="T5"[\s\S]*?<progress class="qc-ledger-tier-progress" value="0" max="80"/);
+  assert.match(html, /<details class="qc-ledger-anchors-details">/);
   assert.match(html, /data-qc-ledger-tier="T1"[\s\S]*?class="qc-ledger-chevron"/);
   assert.match(html, /当前账本摘要（SHA-256）/);
   assert.match(html, /快照摘要（SHA-256）/);
@@ -3712,13 +3724,14 @@ test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps,
   openQuestCardSupplySheet({ data: { pools: [{ poolKey: 'T1_NEWBIE_BOUND', maxSupply: null }], conservation: { newbieBoundMaxSupplyCards: null }, anchors: [] } });
   const unknownLedger = modalRoot.innerHTML;
   assert.match(unknownLedger, /data-qc-ledger-tier="T1_NEWBIE_BOUND"[\s\S]*?— \/ —/);
+  assert.doesNotMatch(unknownLedger, /class="qc-ledger-tier-progress"/);
   assert.doesNotMatch(unknownLedger.match(/data-qc-ledger-tier="T1_NEWBIE_BOUND"[\s\S]*?<\/summary>/)?.[0] || '', /1,000,000/);
   openQuestCardSupplySheet({ error: new Error('offline'), isDemo: false });
   const failedLedger = modalRoot.innerHTML;
   assert.match(failedLedger, /id="qc-ledger-retry"/);
   assert.match(failedLedger, /class="qc-ledger-summary"[\s\S]*?<strong class="q-num">—<\/strong>/);
 
-  // Verify chest-view moves #qc-chest-supply outside #q-mall-head-card while preserving #/rules#audit
+  // The shared issuance entry sits outside the mall-only body and remains visible on every market tab.
   globalThis.fetch = async (url) => {
     if (String(url).includes('/api/cards/supply-transparency')) {
       return { ok: true, status: 200, async json() { return { ok: true, data: basePayload, ts: Date.now() }; } };
@@ -3728,9 +3741,9 @@ test('supply transparency card & ledger: all 7 states, 360,880 + 1,000,000 caps,
   const chestRoot = makeRoot();
   renderInternalMarket(chestRoot, () => {});
   await new Promise((r) => setTimeout(r, 35));
-  const heroEnd = chestRoot.innerHTML.indexOf('</section>', chestRoot.innerHTML.indexOf('id="q-mall-head-card"'));
   const supplyStart = chestRoot.innerHTML.indexOf('id="qc-chest-supply"');
-  assert.ok(heroEnd > 0 && supplyStart > heroEnd, '#qc-chest-supply must be placed outside and below #q-mall-head-card');
+  const mallBodyStart = chestRoot.innerHTML.indexOf('id="q-chest-mall-body"');
+  assert.ok(supplyStart > 0 && supplyStart < mallBodyStart, 'issuance entry must be outside the mall-only body');
   assert.match(chestRoot.innerHTML, /href="#\/rules#audit"/);
   assert.match(chestRoot.innerHTML, /链上发行，数量有限/);
   assert.match(chestRoot.innerHTML, /id="qc-chest-supply-open"[\s\S]*?查看账本/);

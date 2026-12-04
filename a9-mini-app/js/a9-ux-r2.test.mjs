@@ -106,7 +106,7 @@ test('r2-2 · 唯一新人横幅四态按真实资格显示，不依赖会话标
   assert.match(errHtml, /id="qc-newbie-retry"/);
   const claimedHtml = renderOnboardingBanner({ state: 'claimed' });
   assert.match(claimedHtml, /id="qc-claimed-goto-vault"/);
-  const ui = read('a9-mini-app/js/quest/quest-cards-ui.js');
+  const ui = read('a9-mini-app/js/quest/quest-card-slots.js');
   assert.match(ui, /mineData\.newbieClaimed === true \|\| hasNewbieCards\(\)/);
   assert.doesNotMatch(ui, /hasSeenOnboarding\(\)/);
 });
@@ -167,7 +167,7 @@ test('r2-5 · 四档合成共用布局，按合格材料计算，确认前展示
 });
 
 test('r2-6 · 锁仓按卡种加减、新人 T1 与可交易 T1 分行、两步核对与上下文复验', () => {
-  const ui = read('a9-mini-app/js/quest/quest-cards-ui.js');
+  const ui = read('a9-mini-app/js/quest/quest-card-slots.js');
   assert.ok(ui.includes('data-qc-step-plus=') && ui.includes('data-qc-step-minus='));
   assert.ok(ui.includes('id="qc-tier-steppers"'));
   assert.ok(ui.includes('groupQuestCardInventory(cards)') && ui.includes('stakeGroups(getPickable())'));

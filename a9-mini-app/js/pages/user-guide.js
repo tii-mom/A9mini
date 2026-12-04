@@ -15,12 +15,6 @@ import { resolveQuestCardFusionRecipes, QUEST_CARD_TIER_META } from '../quest/qu
 export function renderUserGuide(root, _navigate, _param = null, query = {}, anchor = '') {
   const hashAnchor = typeof window !== 'undefined' ? (String(window.location?.hash || '').split('#')[2] || '') : '';
   const activeAnchor = String(anchor || query?._anchor || query?.section || hashAnchor || '').toLowerCase();
-  const destinations = [
-    ['/round', 'navRound', 'is-red', L('冲关', 'Quest'), L('看进度和仓位', 'See slots and positions')],
-    ['/market', 'chest', 'is-amber', L('宝箱', 'Chest'), L('6 档 · 直发钱包', '6 tiers · wallet delivery')],
-    ['/rewards', 'trophy', 'is-blue', L('金库', 'Vault'), L('查看可领与解锁', 'Check claimable & unlocking')],
-    ['/team', 'team', 'is-green', L('战队', 'Squad'), L('邀请返佣与任务箱', 'Referrals & task chests')],
-  ];
   const outcomes = [
     ['pass', L('通关', 'Passed'), L('退 100% 本金', '100% principal back'), L('奖金 20% 秒提，80% 分 14 天逐秒解锁。', 'Claim 20% now. The other 80% unlocks every second for 14 days.')],
     ['miss', L('未通关', 'Missed'), L('退 95% / 90% 本金', '95% / 90% principal back'), L('头矿 6H 退 95%，普通时段退 90%。', '95% for First 6H, 90% for Standard.')],
@@ -86,15 +80,6 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
     </header>
     ${statusNoticeHtml}
 
-    <nav class="guide-destinations" aria-label="${L('常用入口', 'Quick links')}">
-      ${destinations.map(([route, glyph, tone, title, caption]) => `
-        <a class="guide-tile" href="#${route}">
-          <span class="guide-tile-icon ${tone}" aria-hidden="true">${icon(glyph, 20)}</span>
-          <strong>${escapeHtml(title)}</strong><small>${escapeHtml(caption)}</small>
-          <span class="guide-tile-arrow" aria-hidden="true">›</span>
-        </a>`).join('')}
-    </nav>
-
     <section class="card guide-panel">
       <h2>${L('结算结果', 'Settlement Outcomes')}</h2>
       <div class="guide-outcomes">
@@ -131,7 +116,7 @@ export function renderUserGuide(root, _navigate, _param = null, query = {}, anch
     <section class="card guide-panel">
       <h2>${L('战队与推广奖励', 'Squad & referral rewards')}</h2>
       <ul class="guide-list">
-        <li>${L('好友购箱或通关返冲关卡（按渠道、按卡档限量），发至金库，可交易卡可挂售。', 'Friends’ chest purchases or passes earn Quest Cards (capped per channel and tier), sent to Vault; tradable cards can be sold.')}</li>
+        <li>${L('邀请奖励按活动规则和限量发放，可在金库查看。', 'Invite rewards are subject to campaign rules and limits. View issued rewards in Vault.')}</li>
       </ul>
       <a class="btn btn-secondary btn-sm" href="#/team/invite">${L('查看邀请明细', 'View invite details')} ›</a>
     </section>

@@ -1852,11 +1852,11 @@ export function demoQuestCardTradeHistory({ tier, period = '7d', cursor = null, 
 export function demoQuestCardSupplyTransparency() {
   const limits = [
     ['T1_NEWBIE_BOUND', 'T1', false, 1000000, 120],
-    ['T1_TRADABLE', 'T1', true, 300000, 90],
-    ['T2_TRADABLE', 'T2', true, 50000, 18],
-    ['T3_TRADABLE', 'T3', true, 10000, 4],
-    ['T4_TRADABLE', 'T4', true, 800, 1],
-    ['T5_TRADABLE', 'T5', true, 80, 0],
+    ['T1_TRADABLE', 'T1', true, 400000, 90],
+    ['T2_TRADABLE', 'T2', true, 80000, 18],
+    ['T3_TRADABLE', 'T3', true, 18000, 4],
+    ['T4_TRADABLE', 'T4', true, 1800, 1],
+    ['T5_TRADABLE', 'T5', true, 200, 0],
   ];
   const pools = limits.map(([poolKey, tier, tradable, maxSupply, mintedCount]) => ({
     poolKey, tier, tradable, maxSupply, mintedCount, remainingCount: maxSupply - mintedCount,
@@ -1870,13 +1870,13 @@ export function demoQuestCardSupplyTransparency() {
     migrationRequired: false,
     batch: {
       batchId: 'batch_1', startRound: 1, endRound: 10,
-      tradableOriginalNominalCapA9: '340000000',
+      tradableOriginalNominalCapA9: '680000000',
       nextBatchRule: { consumptionThresholdBpsExclusive: 8000, beforeRound: 11, noticeHours: 48, multisigThreshold: 2, multisigOwners: 3 },
     },
     pools,
     otherBound: { originalMintedCount: 0, fusionMintedCount: 0, burnedByFusionCount: 0, consumedInRoundCount: 0, activeCirculatingCount: 0, byTier: { T1: 0, T2: 0, T3: 0, T4: 0, T5: 0 } },
     conservation: {
-      tradableOriginalNominalCapA9: '340000000',
+      tradableOriginalNominalCapA9: '680000000',
       tradableOriginalMintedNominalA9: '167000',
       tradableMaxSupplyCards: sumTradable('maxSupply'),
       tradableOriginalMintedCards: sumTradable('mintedCount'),
@@ -1885,7 +1885,7 @@ export function demoQuestCardSupplyTransparency() {
       tradableBurnedByFusionCards: 0,
       tradableConsumedInRoundCards: 0,
       tradableActiveCirculatingCards: sumTradable('activeCirculatingCount'),
-      tradableConsumptionRateBps: 3,
+      tradableConsumptionRateBps: 2,
       newbieBoundMaxSupplyCards: 1000000,
       newbieBoundMintedCards: 120,
       newbieBoundRemainingCards: 999880,
@@ -2006,7 +2006,14 @@ export function demoVaultActivity({ category = 'all', cursor = null } = {}) {
     id: `market:${order.orderId}`, time: order.createdAt, category: 'cards', type: 'market',
     detail: { tier: order.tier, status: order.status, role: order.role === 'buy' ? 'buyer' : 'seller', amountRaw: order.askA9Raw },
   }));
-  const items = [...chestRows, ...marketRows].filter(item => category === 'all' || item.category === category)
+  const now = Math.floor(Date.now() / 1000);
+  const otherRows = [
+    { id: 'demo:assist', time: now - 180, category: 'other', type: 'assist', detail: { chestId: 'demo_warmup_chest' } },
+    { id: 'demo:warmup', time: now - 120, category: 'other', type: 'warmup_reservation', detail: { roundId: 2, status: 'ACTIVE', rawInvites: 1, validInvites: 1, walletActive: 1 } },
+    { id: 'demo:invite', time: now - 90, category: 'other', type: 'warmup_invite', detail: { roundId: 2, status: 'ACTIVE', walletActive: 1 } },
+    { id: 'demo:reward', time: now - 60, category: 'other', type: 'warmup_reward', detail: { roundId: 2, status: 'PENDING', tier: 'T2' } },
+  ];
+  const items = [...chestRows, ...marketRows, ...otherRows].filter(item => category === 'all' || item.category === category)
     .sort((a, b) => b.time - a.time || b.id.localeCompare(a.id));
   const start = cursor ? Math.max(0, items.findIndex(item => item.id === cursor) + 1) : 0;
   const page = items.slice(start, start + 20);

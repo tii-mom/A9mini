@@ -820,7 +820,7 @@ test('访客、未验证、读取失败与成功的空仓位在市场和合成�
     assert.doesNotMatch(await page.locator('#qc-market-panel').innerText(), /暂无订单/);
     await page.evaluate(() => { window.fx.connected(); window.fx.open('fuse'); });
     assert.equal(await page.locator('[data-qc-wallet]').innerText(), '验证钱包');
-    await page.waitForFunction(() => window.fx.paths.includes('/api/cards/supply-transparency'));
+    assert.ok(!(await page.evaluate(() => window.fx.paths.includes('/api/cards/supply-transparency'))), 'the shared market shell owns the supply request');
     assert.deepEqual(await page.locator('[data-qc-target] small').allTextContents(), Array(4).fill('—/10'));
     assert.deepEqual(await page.evaluate(() => window.fx.paths.filter(path =>
       ['/api/cards/mine', '/api/cards/payment-intents', '/api/market/orders/mine'].includes(path))), []);

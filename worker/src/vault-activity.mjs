@@ -10,7 +10,7 @@ async function queryBranch(db, sql, binds, beforeTime, beforeId, fetchLimit) {
 
 // Private, read-only activity derived from persisted user-owned records.
 export async function readVaultActivity(db, { accountId, walletKey, category = 'all', cursor = null, limit = 20 }) {
-  const allowed = new Set(['all', 'chest', 'round', 'cards']);
+  const allowed = new Set(['all', 'chest', 'round', 'cards', 'other']);
   if (!allowed.has(category)) throw new TypeError('invalid category');
   const pageSize = Math.min(50, Math.max(1, Number.isInteger(Number(limit)) ? Number(limit) : 20));
   const fetchLimit = pageSize + 1;
@@ -43,11 +43,6 @@ export async function readVaultActivity(db, { accountId, walletKey, category = '
     branches.push([
       `SELECT 'chest:' || chest_id AS id, opened_at AS time, 'chest' AS category, 'open' AS type,
         json_object('tier', tier, 'source', source) AS detail FROM user_chests WHERE owner_user_id = ? AND opened_at IS NOT NULL`,
-      [accountId],
-    ]);
-    branches.push([
-      `SELECT 'assist:' || chest_id || ':' || helper_wallet_key AS id, created_at AS time, 'chest' AS category, 'assist' AS type,
-        json_object('chestId', chest_id) AS detail FROM chest_assists WHERE helper_user_id = ?`,
       [accountId],
     ]);
   }
@@ -88,6 +83,44 @@ export async function readVaultActivity(db, { accountId, walletKey, category = '
         WHERE p.user_id = ? AND p.wallet_key = ?`,
       [accountId, walletKey],
     ]);
+  }
+  if (category === 'all' || category === 'other') {
+    branches.push([
+      `SELECT 'assist:' || chest_id || ':' || helper_wallet_key AS id, created_at AS time, 'other' AS category, 'assist' AS type,
+        json_object('chestId', chest_id) AS detail FROM chest_assists WHERE helper_user_id = ?`,
+      [accountId],
+    ]);
+    // 预约表保存每轮当前状态；它不是资金流水，因此单独归入“其他记录”。
+    const warmupKeys = [...new Set([String(accountId || '').trim(), String(walletKey || '').trim(), ...addressAliases(walletKey)].filter(Boolean))];
+    const warmupMarks = warmupKeys.map(() => '?').join(',');
+    if (warmupKeys.length) {
+      branches.push([
+        `SELECT 'warmup:' || round_id || ':' || tg_user_id AS id, updated_at AS time, 'other' AS category, 'warmup_reservation' AS type,
+          json_object('roundId', round_id, 'status', status, 'walletActive', wallet_active,
+          'rawInvites', raw_invites, 'validInvites', valid_invites, 'intentTier', intent_tier) AS detail
+          FROM warmup_reservations WHERE tg_user_id IN (${warmupMarks}) OR wallet_key IN (${warmupMarks})`,
+        [...warmupKeys, ...warmupKeys],
+      ]);
+      branches.push([
+        `SELECT 'warmup-invite:' || round_id || ':' || tg_user_id AS id, updated_at AS time, 'other' AS category, 'warmup_invite' AS type,
+          json_object('roundId', round_id, 'status', status, 'walletActive', wallet_active) AS detail
+          FROM warmup_reservations WHERE referrer_tg_id IN (${warmupMarks}) AND status = 'ACTIVE'`,
+        warmupKeys,
+      ]);
+    }
+    // 0038 之前的候选库可能尚未有奖励表；缺表时仍返回预约记录，不让整个记录页失败。
+    const rewardTable = await db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type='table' AND name='warmup_reward_eligibilities'").first();
+    if (rewardTable?.hit && walletKey) {
+      branches.push([
+        `SELECT 'warmup-reward:' || h.eligibility_id AS id, h.updated_at AS time, 'other' AS category, 'warmup_reward' AS type,
+          json_object('roundId', h.round_id, 'status', h.status, 'tier', h.prize_tier,
+          'confirmAfter', h.confirm_after, 'cardId', c.card_id) AS detail
+          FROM warmup_reward_eligibilities h
+          LEFT JOIN quest_cards c ON c.source_kind = 'WARMUP_REWARD' AND c.source_ref = h.eligibility_id
+          WHERE h.inviter_key = ? AND h.status IN ('PENDING','CONFIRMED')`,
+        [walletKey],
+      ]);
+    }
   }
 
   const branchResults = await Promise.all(

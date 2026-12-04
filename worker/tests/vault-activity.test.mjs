@@ -84,3 +84,17 @@ test('activity route requires a wallet session and binds queries to that wallet'
   assert.equal(response.status, 200);
   assert.equal(response.body.data.items.some(row => row.id === 'event:other'), false);
 });
+
+test('other activity keeps warm-up reservations, valid invites, assists, and reward status separate from funds', async () => {
+  const db = await fixture();
+  await db.prepare(`INSERT INTO warmup_reservations(round_id,tg_user_id,wallet_key,wallet_active,raw_invites,valid_invites,status,created_at,updated_at)
+    VALUES(2,?, ?,1,2,1,'ACTIVE',120,120)`).bind(wallet, wallet).run();
+  await db.prepare(`INSERT INTO warmup_reservations(round_id,tg_user_id,wallet_key,wallet_active,referrer_tg_id,status,created_at,updated_at)
+    VALUES(2,?, ?,1,?,'ACTIVE',121,121)`).bind(other, other, wallet).run();
+  await db.prepare("INSERT INTO warmup_reward_campaigns(campaign_id,network,status,capacity) VALUES ('test','testnet','OPEN',10)").run();
+  await db.prepare(`INSERT INTO warmup_reward_eligibilities(eligibility_id,campaign_id,network,round_id,inviter_key,invitee_key,status,prize_tier,reservation_version,created_at,confirm_after,updated_at)
+    VALUES('wrh_test','test','testnet',2,? ,? ,'CONFIRMED','T2',0,122,123,123)`).bind(wallet, other).run();
+  const rows = await readVaultActivity(db, { accountId: wallet, walletKey: wallet, category: 'other', limit: 20 });
+  assert.deepEqual(rows.items.map(row => row.type).sort(), ['assist', 'warmup_invite', 'warmup_reservation', 'warmup_reward'].sort());
+  assert.equal(rows.items.find(row => row.type === 'warmup_reward').detail.tier, 'T2');
+});
