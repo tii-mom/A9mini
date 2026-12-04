@@ -83,6 +83,66 @@ test('credentialed reads deduplicate by wallet session and writes never merge', 
   setWalletSession(null);
 });
 
+test('embedded wallet proof uses an in-memory bearer for private reads and logout', async () => {
+  const { submitTonProof, logoutWalletSession } = await import('./data.js');
+  const calls = [];
+  const token = 'a'.repeat(64);
+  window.self = {};
+  window.top = {};
+  globalThis.fetch = async (url, options) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    calls.push({ url: String(url), headers: options.headers, body });
+    let data = {};
+    if (String(url).endsWith(ENDPOINTS.tonProofPayload)) data = { payload: 'challenge' };
+    if (String(url).endsWith(ENDPOINTS.tonProofVerify)) data = { walletKey: 'wallet-a', network: '-3', bearerToken: token };
+    if (String(url).endsWith(ENDPOINTS.me)) data = { walletKey: 'wallet-a', network: '-3' };
+    return { status: 200, json: async () => ({ ok: true, data }) };
+  };
+  try {
+    await requestTonProofPayload();
+    const attempt = calls[0].body.attempt;
+    assert.match(attempt, /^[a-f0-9]{64}$/);
+    assert.equal(calls[0].body.transport, 'bearer');
+    const session = await submitTonProof({ address: 'wallet-a', network: '-3', proof: { payload: 'challenge' } });
+    assert.equal(calls[1].body.attempt, attempt);
+    assert.equal(session.bearerToken, undefined);
+    setWalletSession(session);
+    await fetchMe();
+    assert.equal(calls[2].headers.authorization, `Bearer ${token}`);
+    await logoutWalletSession();
+    assert.equal(calls[3].headers.authorization, `Bearer ${token}`);
+    assert.equal(calls[3].body.transport, 'bearer');
+    await fetchMe();
+    assert.equal(calls[4].headers.authorization, undefined);
+  } finally {
+    setWalletSession(null);
+    delete window.self;
+    delete window.top;
+  }
+});
+
+test('a disconnected embedded wallet cannot restore a late proof response', async () => {
+  const { submitTonProof } = await import('./data.js');
+  window.self = {};
+  window.top = {};
+  let completeProof;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith(ENDPOINTS.tonProofPayload)) return reply();
+    return new Promise((resolve) => { completeProof = resolve; });
+  };
+  try {
+    await requestTonProofPayload();
+    const pending = submitTonProof({ address: 'wallet-a', network: '-3', proof: { payload: 'challenge' } });
+    setWalletSession(null);
+    completeProof({ status: 200, json: async () => ({ ok: true, data: { bearerToken: 'a'.repeat(64) } }) });
+    await assert.rejects(pending, { code: 'AUTH_REQUIRED' });
+  } finally {
+    setWalletSession(null);
+    delete window.self;
+    delete window.top;
+  }
+});
+
 test('timeout and server rejection release the real in-flight entry', async () => {
  let calls=0;
  globalThis.fetch=(_url,{signal})=>{calls++;return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}))};

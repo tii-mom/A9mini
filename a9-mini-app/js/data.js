@@ -230,6 +230,13 @@ const shortReadCache = new Map();
 
 let walletSession = null;
 let sessionEpoch = 0;
+let iframeBearer = null;
+let proofAttempt = null;
+let authRevision = 0;
+
+function isEmbedded() {
+  try { return window.self !== window.top; } catch { return true; }
+}
 
 export function getWalletSession() {
   return walletSession;
@@ -240,6 +247,10 @@ export function hasWalletSession() {
 }
 
 export function setWalletSession(session) {
+  if (!session) {
+    iframeBearer = null;
+    authRevision += 1;
+  }
   if (walletSession?.walletKey === session?.walletKey && walletSession?.network === session?.network) return;
   walletSession = session;
   sessionEpoch += 1;
@@ -293,6 +304,9 @@ async function request(path, { timeoutMs = config.timeoutMs, method = 'GET', bod
   const executeRequest = async () => {
     try {
       const init = { method, signal: controller.signal, credentials: 'include', headers: { ...(extraHeaders || {}) } };
+      if (iframeBearer && !Object.keys(init.headers).some((key) => key.toLowerCase() === 'authorization')) {
+        init.headers.authorization = `Bearer ${iframeBearer}`;
+      }
       if (fresh) init.cache = 'no-store';
       if (payload !== undefined) {
         init.headers['content-type'] = 'application/json';
@@ -972,16 +986,50 @@ export async function fetchMe({ fresh = false } = {}) {
 }
 
 export async function requestTonProofPayload() {
-  return request(ENDPOINTS.tonProofPayload, { method: 'POST', body: {} });
+  if (!isEmbedded()) return request(ENDPOINTS.tonProofPayload, { method: 'POST', body: {} });
+  const attempt = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  proofAttempt = attempt;
+  try {
+    return await request(ENDPOINTS.tonProofPayload, { method: 'POST', body: { transport: 'bearer', attempt } });
+  } catch (error) {
+    if (proofAttempt === attempt) proofAttempt = null;
+    throw error;
+  }
 }
 
 export async function submitTonProof({ address, network, publicKey, walletStateInit, proof }) {
-  return request(ENDPOINTS.tonProofVerify, { method: 'POST', body: { address, network, publicKey, walletStateInit, proof } });
+  const embedded = isEmbedded();
+  const attempt = proofAttempt;
+  const revision = authRevision;
+  if (embedded && !attempt) throw new ApiError('AUTH_REQUIRED', L('请重新连接钱包', 'Reconnect your wallet'));
+  try {
+    const result = await request(ENDPOINTS.tonProofVerify, {
+      method: 'POST', body: { address, network, publicKey, walletStateInit, proof, ...(embedded ? { transport: 'bearer', attempt } : {}) },
+    });
+    if (embedded) {
+      if (proofAttempt !== attempt || authRevision !== revision || !/^[a-f0-9]{64}$/.test(result?.bearerToken || '')) {
+        throw new ApiError('AUTH_REQUIRED', L('请重新连接钱包', 'Reconnect your wallet'));
+      }
+      iframeBearer = result.bearerToken;
+      const { bearerToken, ...session } = result;
+      return session;
+    }
+    return result;
+  } finally {
+    if (proofAttempt === attempt) proofAttempt = null;
+  }
 }
 
 export async function logoutWalletSession({ all = false } = {}) {
+  const token = iframeBearer;
+  proofAttempt = null;
   setWalletSession(null);
-  if (!config.isDemo) await request(all ? ENDPOINTS.logoutAll : ENDPOINTS.logout, { method: 'POST', body: {} });
+  iframeBearer = null;
+  if (!config.isDemo) await request(all ? ENDPOINTS.logoutAll : ENDPOINTS.logout, {
+    method: 'POST',
+    body: token ? { transport: 'bearer' } : {},
+    headers: token ? { authorization: `Bearer ${token}` } : null,
+  });
 }
 
 /** 读取旧活动账户及通用待激活奖励余额（保留历史履约）。 */
