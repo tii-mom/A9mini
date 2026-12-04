@@ -29,6 +29,12 @@ const CORE_TABLES = [
   'admin_audit_logs',
   'runner_leases',
   'api_idempotency_keys',
+  'admin_sessions',
+  'admin_auth_failures',
+  'cron_stage_leases',
+  'cron_stage_runs',
+  'hot_wallet_inventory_cursors',
+  'wallet_payment_intents',
 ];
 
 function collectLedgerCounts(db) {
@@ -64,7 +70,8 @@ export function runBackupDrill({ dbPath = null } = {}) {
     const migrationFiles = readdirSync(migrationsDir)
       .filter((name) => /^\d{4}_.+\.sql$/.test(name))
       .sort();
-    assert.ok(migrationFiles.length >= 29, `Expected >=29 migrations, got ${migrationFiles.length}`);
+    assert.ok(migrationFiles.length >= 42, `Expected >=42 migrations, got ${migrationFiles.length}`);
+    assert.equal(migrationFiles[migrationFiles.length - 1], '0042_inventory_cursor_payment_intents.sql');
 
     const migDb = new DatabaseSync(join(dir, 'migrated.sqlite'));
     const freshDb = new DatabaseSync(join(dir, 'fresh.sqlite'));
@@ -79,6 +86,15 @@ export function runBackupDrill({ dbPath = null } = {}) {
       const freshObjs = freshDb.prepare(q).all().map((r) => `${r.type}:${r.name}`);
       assert.deepEqual(migObjs, freshObjs, 'Migrated schema objects diverge from worker/schema.sql');
 
+      for (const [table, column] of [
+        ['auth_wallet_sessions', 'purpose'],
+        ['runner_leases', 'lease_epoch'],
+        ['admin_audit_logs', 'operator_id'],
+        ['admin_audit_logs', 'jti'],
+      ]) {
+        const cols = migDb.prepare(`PRAGMA table_info(${table})`).all().map((r) => r.name);
+        assert.ok(cols.includes(column), `${table}.${column} is missing in migration chain`);
+      }
       const integrity = migDb.prepare('PRAGMA integrity_check').all().map((r) => Object.values(r)[0]);
       assert.deepEqual(integrity, ['ok']);
       const counts = collectLedgerCounts(migDb);

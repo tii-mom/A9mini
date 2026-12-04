@@ -207,7 +207,7 @@ test('P2-10: concurrent webhook delivery waits on its lease; an abandoned lease 
   const first = request(5); await entered.promise;
   try { assert.equal((await request(5)).status, 503); assert.equal(calls, 1); } finally { resume.resolve(); }
   assert.equal((await first).status, 200);
-  await db.prepare('INSERT INTO runner_leases VALUES(?,?,?,?)').bind('telegram:webhook:6','dead-worker',NOW+120,NOW).run();
+  await db.prepare('INSERT INTO runner_leases(lease_key,owner_id,lease_until,updated_at,lease_epoch) VALUES(?,?,?,?,1)').bind('telegram:webhook:6','dead-worker',NOW+120,NOW).run();
   assert.equal((await request(6, NOW + 1)).status, 503);
   assert.equal((await request(6, NOW + 121)).status, 200);
 });

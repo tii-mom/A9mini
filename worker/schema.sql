@@ -1013,7 +1013,8 @@ CREATE TABLE IF NOT EXISTS auth_wallet_sessions (
   network TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
-  revoked_at INTEGER
+  revoked_at INTEGER,
+  purpose TEXT NOT NULL DEFAULT 'cookie'
 );
 CREATE INDEX IF NOT EXISTS idx_auth_wallet_session_expiry ON auth_wallet_sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_auth_wallet_session_revoked ON auth_wallet_sessions(revoked_at) WHERE revoked_at IS NOT NULL;
@@ -1051,7 +1052,9 @@ CREATE TABLE IF NOT EXISTS admin_audit_logs (
   client_ip TEXT,
   status_code INTEGER NOT NULL,
   detail_json TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  operator_id TEXT,
+  jti TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created_at ON admin_audit_logs(created_at DESC);
@@ -1062,7 +1065,8 @@ CREATE TABLE IF NOT EXISTS runner_leases (
   lease_key TEXT PRIMARY KEY NOT NULL,
   owner_id TEXT NOT NULL,
   lease_until INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  lease_epoch INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS telegram_webhook_updates (
@@ -1337,3 +1341,77 @@ CREATE INDEX IF NOT EXISTS idx_quest_card_paid_intents_output_kind
   ON quest_card_paid_intents(output_card_id, kind);
 CREATE INDEX IF NOT EXISTS idx_quest_card_events_actor_type_time
   ON quest_card_events(actor_user_id, event_type, created_at DESC);
+
+-- 0039: Telegram iframe 短时 Bearer 钱包会话（仅存哈希与用途）。
+CREATE INDEX IF NOT EXISTS idx_auth_wallet_sessions_purpose_expiry
+  ON auth_wallet_sessions(purpose, expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_wallet_sessions_wallet_network
+  ON auth_wallet_sessions(wallet_key, network, expires_at);
+
+-- 0040: 管理端短时会话、失败锁定与已验证操作人审计。
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  token_hash TEXT PRIMARY KEY NOT NULL,
+  operator_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  issued_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  jti TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_expiry ON admin_sessions(expires_at);
+CREATE TABLE IF NOT EXISTS admin_auth_failures (
+  bucket_key TEXT PRIMARY KEY NOT NULL,
+  failures INTEGER NOT NULL DEFAULT 0,
+  locked_until INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_operator
+  ON admin_audit_logs(operator_id, created_at DESC);
+
+-- 0041: 租约 fencing epoch 与 Cron 阶段协调。
+CREATE TABLE IF NOT EXISTS cron_stage_leases (
+  stage TEXT PRIMARY KEY NOT NULL,
+  owner_id TEXT NOT NULL,
+  lease_epoch INTEGER NOT NULL DEFAULT 0,
+  lease_until INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cron_stage_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  stage TEXT NOT NULL,
+  owner_id TEXT,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  duration_ms INTEGER,
+  status TEXT NOT NULL,
+  backlog INTEGER,
+  detail_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cron_stage_runs_stage_time
+  ON cron_stage_runs(stage, started_at DESC);
+
+-- 0042: 热钱包库存游标与服务端支付意图。
+CREATE TABLE IF NOT EXISTS hot_wallet_inventory_cursors (
+  scope TEXT PRIMARY KEY NOT NULL,
+  last_created_at INTEGER NOT NULL DEFAULT 0,
+  last_payout_id TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wallet_payment_intents (
+  intent_id TEXT PRIMARY KEY NOT NULL,
+  wallet_key TEXT NOT NULL,
+  network TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_address TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  payload_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  status TEXT NOT NULL DEFAULT 'PENDING'
+);
+CREATE INDEX IF NOT EXISTS idx_wallet_payment_intents_expiry
+  ON wallet_payment_intents(expires_at);
+CREATE INDEX IF NOT EXISTS idx_wallet_payment_intents_wallet
+  ON wallet_payment_intents(wallet_key, network, created_at DESC);

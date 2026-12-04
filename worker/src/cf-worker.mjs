@@ -23,6 +23,11 @@ import { TelegramBroadcaster, D1BroadcastLog, MemoryBroadcastLog } from './tg-br
 import { addressKey, parseTonAddress } from './ton-address.mjs';
 import { PILOT_ALLOWLIST_VAR, validatePilotAllowlistConfig } from './pilot-allowlist.mjs';
 import { AuditLog, clientIpFromHeaders } from './audit-log.mjs';
+import { acquireCronLease, releaseCronLease, runCronStage } from './cron-coordinator.mjs';
+import {
+  MAX_BODY_BYTES, RATE_LIMIT_GROUPS, checkSharedRateLimit,
+  classifyRateLimitRoute, resolveClientIp,
+} from './rate-limit.mjs';
 
 function timingSafeEqualStr(a, b) {
   const x = String(a || '');
@@ -506,12 +511,18 @@ const RATE_LIMIT_RULES = Object.freeze([
   { method: 'GET', prefix: '/c/img/', limit: 60, windowSec: 60 },
 ]);
 
-function extractClientIp(request) {
-  const cfIp = request?.headers?.get?.('cf-connecting-ip');
-  if (cfIp) return String(cfIp).trim();
-  const xff = request?.headers?.get?.('x-forwarded-for');
-  if (xff) return String(xff).split(',')[0].trim();
-  return 'unknown';
+function extractClientIp(request, env = {}) {
+  return resolveClientIp(request?.headers, env);
+}
+
+export async function checkEdgeRateLimitAsync(method, pathname, clientIp, nowSec, env = {}, request = null) {
+  const group = classifyRateLimitRoute(method, pathname);
+  const rule = RATE_LIMIT_GROUPS[group] || RATE_LIMIT_GROUPS.general;
+  const shared = await checkSharedRateLimit(env, {
+    key: `${group}:${clientIp}`, group, limit: rule.limit, windowSec: rule.windowSec, nowSec,
+  });
+  if (shared) return shared;
+  return checkEdgeRateLimit(method, pathname, clientIp, nowSec, env);
 }
 
 function fnv1aShard(input, shards) {
@@ -674,7 +685,7 @@ export default {
         // Ignore cache read failures and fall through to origin render
       }
     }
-    const rl = checkEdgeRateLimit(request.method, url.pathname, extractClientIp(request), nowSecPre, env);
+    const rl = await checkEdgeRateLimitAsync(request.method, url.pathname, extractClientIp(request, env), nowSecPre, env, request);
     if (!rl.allowed) {
       logEdgeReject('edge.rate_limited', 429, { code: 'RATE_LIMITED', retryAfter: rl.retryAfter, reason: rl.reason || null });
       return new Response(
@@ -689,8 +700,18 @@ export default {
     const query = Object.fromEntries(url.searchParams.entries());
     const headers = Object.fromEntries(request.headers.entries());
     let body = null;
-    if (request.method === 'POST' || request.method === 'PATCH') {
-      try { body = await request.json(); } catch { body = {}; }
+    if (['POST', 'PATCH', 'DELETE'].includes(request.method)) {
+      const declared = Number(request.headers.get('content-length') || 0);
+      if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+        return new Response(JSON.stringify({ ok: false, error: { code: 'PAYLOAD_TOO_LARGE', message: 'request body exceeds the size limit' }, ts: Date.now() }),
+          { status: 413, headers: corsHeaders(undefined, { 'cache-control': 'no-store' }, corsOrigin) });
+      }
+      const raw = await request.text();
+      if (raw.length > MAX_BODY_BYTES) {
+        return new Response(JSON.stringify({ ok: false, error: { code: 'PAYLOAD_TOO_LARGE', message: 'request body exceeds the size limit' }, ts: Date.now() }),
+          { status: 413, headers: corsHeaders(undefined, { 'cache-control': 'no-store' }, corsOrigin) });
+      }
+      try { body = raw ? JSON.parse(raw) : {}; } catch { body = {}; }
     }
 
     const tc = env.TONCENTER_API_BASE
@@ -940,19 +961,41 @@ export default {
       if (dbOk && hasD1) {
         try {
           const tableRows = await env.DB.prepare(`SELECT name FROM sqlite_master
-            WHERE type = 'table' AND name IN ('auth_wallet_sessions','quest_card_batch_caps','quest_card_supply_anchors','quest_card_supply_reservations','d1_migrations')`).all();
+            WHERE type = 'table' AND name IN ('auth_wallet_sessions','quest_card_batch_caps','quest_card_supply_anchors',
+              'quest_card_supply_reservations','admin_sessions','admin_auth_failures','runner_leases',
+              'cron_stage_leases','cron_stage_runs','hot_wallet_inventory_cursors','wallet_payment_intents','d1_migrations')`).all();
           const present = new Set((tableRows?.results || []).map((r) => String(r?.name || '')));
           if (!present.has('auth_wallet_sessions')) missingMigrations.push('MIGRATION_0026_MISSING');
           if (!present.has('quest_card_batch_caps') || !present.has('quest_card_supply_anchors')) {
             missingMigrations.push('MIGRATION_0031_MISSING');
           }
           if (!present.has('quest_card_supply_reservations')) missingMigrations.push('MIGRATION_0038_MISSING');
+          if (!present.has('admin_sessions') || !present.has('admin_auth_failures')) missingMigrations.push('MIGRATION_0040_MISSING');
+          if (!present.has('cron_stage_leases') || !present.has('cron_stage_runs')) missingMigrations.push('MIGRATION_0041_MISSING');
+          if (!present.has('hot_wallet_inventory_cursors') || !present.has('wallet_payment_intents')) missingMigrations.push('MIGRATION_0042_MISSING');
+          const requiredColumns = [
+            ['auth_wallet_sessions', 'purpose', '0039'],
+            ['runner_leases', 'lease_epoch', '0041'],
+            ['admin_audit_logs', 'operator_id', '0040'],
+          ];
+          for (const [table, column, version] of requiredColumns) {
+            const rows = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
+            if (!(rows?.results || []).some((r) => String(r?.name || '') === column)) {
+              missingMigrations.push(`MIGRATION_${version}_MISSING_COLUMN:${table}.${column}`);
+            }
+          }
           if (!present.has('d1_migrations')) {
             missingMigrations.push('MIGRATION_TRACKING_MISSING');
           } else {
             const m0032 = await env.DB.prepare(`SELECT 1 AS hit FROM d1_migrations
               WHERE name = '0032_reconcile_genesis_card_counts.sql' LIMIT 1`).first();
             if (!m0032) missingMigrations.push('MIGRATION_0032_MISSING');
+            const latest = await env.DB.prepare(`SELECT name FROM d1_migrations ORDER BY name DESC LIMIT 1`).first();
+            if (!latest?.name) missingMigrations.push('MIGRATION_TRACKING_EMPTY');
+            else if (String(latest.name) !== '0042_inventory_cursor_payment_intents.sql'
+              && env.A9_REQUIRE_LATEST_MIGRATION === '1') {
+              missingMigrations.push('MIGRATION_LATEST_MISMATCH');
+            }
           }
         } catch { dbOk = false; }
       }
@@ -1093,6 +1136,14 @@ export default {
 
   /** Cloudflare Cron 定时巡检：同步链上最新轮次写入 D1 缓存、自动结算预言池并幂等推送战队 TG 群战报。 */
   async scheduled(_controller, env = {}) {
+    const cronNow = Math.floor(Date.now() / 1000);
+    let globalLease = null;
+    if (env.DB) {
+      globalLease = await acquireCronLease(env.DB, 'cron:global', cronNow, 300);
+      if (!globalLease) return { skipped: true, reason: 'CRON_REENTRY' };
+    }
+    try {
+    await runCronStage({ db: env.DB, stage: 'cleanup', nowSec: cronNow, batchLimit: 500, run: async () => {
     if (env.DB) {
       const now = Math.floor(Date.now() / 1000);
       // 每分钟有界分批（LIMIT 500）按索引清理，彻底消除 OR 全表扫描与百万行删表锁竞争。
@@ -1114,15 +1165,21 @@ export default {
         }
       }
     }
+      return { backlog: 0 };
+    } });
     const candCheck = validateCandidateEnv(env);
     if (!candCheck.ok) {
       throw new Error(`Candidate scheduled job aborted: missing ${candCheck.missing.join(', ')}`);
     }
+    await runCronStage({ db: env.DB, stage: 'telegram_retry', nowSec: cronNow, batchLimit: 50, run: async () => {
     await buildBroadcaster(env, { hasD1: Boolean(env.DB), socialStore: null, identityStore: null })
       .retryPendingDeliveries({ nowSec: Math.floor(Date.now() / 1000) }).catch((error) => {
         console.error('[a9mini-worker] Telegram delivery retry failed:', error?.message || error);
       });
+      return { backlog: 0 };
+    } });
     const rewardNetwork = String(env.A9_NETWORK || '').trim().toLowerCase();
+    await runCronStage({ db: env.DB, stage: 'warmup_reward', nowSec: cronNow, batchLimit: 50, run: async () => {
     if (env.DB && ['mainnet', 'testnet'].includes(rewardNetwork)) {
       try {
         const result = await runWarmupRewardJobs({ db: env.DB, network: rewardNetwork,
@@ -1132,6 +1189,8 @@ export default {
         console.error('[a9-worker] warmup reward jobs failed:', error?.message || error);
       }
     }
+      return { backlog: 0 };
+    } });
     if (!env.TONCENTER_API_BASE || !env.A9_ROUND_CONTROLLER_ADDRESS) return;
     const tc = new TonCenterClient({
       apiBase: env.TONCENTER_API_BASE,
@@ -1140,6 +1199,7 @@ export default {
       testnet: String(env.A9_NETWORK || '').trim().toLowerCase() === 'testnet',
     });
     const hasD1 = Boolean(env.DB);
+    await runCronStage({ db: env.DB, stage: 'market_reconcile', nowSec: cronNow, batchLimit: 50, run: async () => {
     // New-order switches never disable reconciliation of existing obligations.
     if (hasD1 && env.A9_TEAM_WALLET_ADDRESS && env.A9_JETTON_MASTER_ADDRESS) {
       try {
@@ -1189,6 +1249,8 @@ export default {
         console.error('[a9mini-worker] stake reconciliation failed:', error?.message || error);
       }
     }
+      return { backlog: 0 };
+    } });
     const budgetLedger = hasD1 ? new D1PromoBudgetLedger({ db: env.DB }) : memBudgetLedger;
     const identityStore = hasD1 ? new D1IdentityStore({ db: env.DB }) : memIdentityStore;
     const socialStore = hasD1 ? new D1SocialStore({ db: env.DB }) : memSocialStore;
@@ -1210,6 +1272,7 @@ export default {
 
     const obsSec = Number(env.A9_OBS_SECONDS || 43200);
     const nowSec = Math.floor(Date.now() / 1000);
+    await runCronStage({ db: env.DB, stage: 'card_rebroadcast', nowSec: cronNow, batchLimit: 50, run: async () => {
     // 买家掉卡与购箱返佣发卡补跑：独立于行情同步和 A9_PRESALE_OPEN 开关（关单后仍可完成售后）
     if (hasD1) {
       try {
@@ -1223,7 +1286,10 @@ export default {
         console.error('[a9mini-v15-worker] retryPromoCardJobs error:', promoJobErr?.message || promoJobErr);
       }
     }
+      return { backlog: 0 };
+    } });
     let synced = [];
+    await runCronStage({ db: env.DB, stage: 'round_sync', nowSec: cronNow, batchLimit: 12, run: async () => {
     try {
       const ps = await tc.fetchProtocolState(env.A9_ROUND_CONTROLLER_ADDRESS);
       if (ps?.currentRoundId && ps.currentRoundId > 0) {
@@ -1273,22 +1339,8 @@ export default {
           rounds: synced,
         });
       }
-      if (hasD1) {
-        try {
-          await runAdminAlertSentinel({ db: env.DB, env, broadcaster, syncedRounds: synced, nowSec, obsSec });
-        } catch (alertErr) {
-          console.error('[a9mini-v15-worker] admin alert sentinel error:', alertErr?.message || alertErr);
-        }
-      }
     } catch (e) {
       console.error('[a9mini-v15-worker] scheduled sync error:', e?.message || e);
-      if (hasD1) {
-        try {
-          await runAdminAlertSentinel({ db: env.DB, env, broadcaster, syncedRounds: [], nowSec, obsSec });
-        } catch (alertErr) {
-          console.error('[a9mini-v15-worker] admin alert sentinel fallback error:', alertErr?.message || alertErr);
-        }
-      }
     } finally {
       try {
         if (typeof predictionEngine.reclaimExpiredVouchers === 'function') {
@@ -1297,6 +1349,22 @@ export default {
       } catch (reclaimErr) {
         console.error('[a9mini-v15-worker] expired voucher reclaim error:', reclaimErr?.message || reclaimErr);
       }
+    }
+      return { backlog: 0 };
+    } });
+    // 告警哨兵独立阶段：任何前置阶段失败/超时都不影响它运行（fallback 传空轮次快照）。
+    await runCronStage({ db: env.DB, stage: 'alert_sentinel', nowSec: cronNow, batchLimit: 50, run: async () => {
+      if (env.DB) {
+        try {
+          await runAdminAlertSentinel({ db: env.DB, env, broadcaster, syncedRounds: synced, nowSec, obsSec });
+        } catch (alertErr) {
+          console.error('[a9mini-v15-worker] admin alert sentinel error:', alertErr?.message || alertErr);
+        }
+      }
+      return { backlog: 0 };
+    } });
+    } finally {
+      if (globalLease) await releaseCronLease(env.DB, globalLease, Math.floor(Date.now() / 1000));
     }
   },
 };

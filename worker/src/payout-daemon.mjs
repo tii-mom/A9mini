@@ -133,6 +133,29 @@ export async function recordRunnerHeartbeat(db, { runnerId, role = 'payout_daemo
   }
 }
 
+/** 库存回执补扫的持久化 keyset 游标：daemon 重启后从上次位置继续，绝不因新单插入而永久饥饿。 */
+export async function getInventoryCursor(db, scope) {
+  try {
+    const row = await db.prepare('SELECT last_created_at,last_payout_id FROM hot_wallet_inventory_cursors WHERE scope = ?')
+      .bind(String(scope)).first();
+    return { createdAt: Number(row?.last_created_at || 0), payoutId: String(row?.last_payout_id || '') };
+  } catch (e) {
+    if (/no such table/i.test(String(e?.message || e))) return { createdAt: 0, payoutId: '' };
+    throw e;
+  }
+}
+
+export async function saveInventoryCursor(db, scope, { createdAt, payoutId }) {
+  const at = Number(createdAt) || 0;
+  const id = String(payoutId || '');
+  await db.prepare(`INSERT INTO hot_wallet_inventory_cursors(scope,last_created_at,last_payout_id,updated_at) VALUES(?,?,?,?)
+    ON CONFLICT(scope) DO UPDATE SET last_created_at=excluded.last_created_at,
+      last_payout_id=excluded.last_payout_id,updated_at=excluded.updated_at`)
+    .bind(String(scope), at, id, Math.floor(Date.now() / 1000)).run();
+}
+
+export const INVENTORY_SCAN_BATCH = 8;
+
 export function createPayoutDaemon({
   db,
   env = process.env,
@@ -289,56 +312,69 @@ export function createPayoutDaemon({
       const scope = [cfg.network, addressKey(cfg.jettonMasterAddress), addressKey(jettonWallet)];
       const head = BigInt(walletLt);
       const headStr = head.toString();
-      // 增量联合查询：仅提取尚未写入 debit_lt 缓存或 debit_lt 高于当前链上 walletLt 的已确认 A9 出账（每轮上限 200 条）
-      let pendingDebitRows = [];
+      // 持久化 keyset 游标：每轮只对 8 笔缺失回执发起链上查询；游标跨 daemon 重启保留，
+      // 新单插入不会把旧记录永久挤出窗口（彻底移除 ORDER BY updated_at DESC LIMIT 200）。
+      const cursorScope = `${cfg.network}:${addressKey(cfg.jettonMasterAddress)}:${addressKey(jettonWallet)}`;
+      let cursor = await getInventoryCursor(ledger, cursorScope);
+      let batch = [];
       try {
-        pendingDebitRows = (await ledger.prepare(
-          `SELECT p.payout_id, p.amount, p.tx_hash, d.debit_lt
+        batch = (await ledger.prepare(
+          `SELECT p.payout_id, p.amount, p.tx_hash, p.created_at
              FROM presale_payouts p
              LEFT JOIN hot_wallet_payout_debits d
                ON d.network = ? AND d.jetton_master = ? AND d.jetton_wallet = ? AND d.tx_hash = p.tx_hash
             WHERE p.kind = 'A9' AND p.status = 'CONFIRMED'
-              AND (
-                p.tx_hash IS NULL OR p.tx_hash = '' OR d.debit_lt IS NULL
-                OR LENGTH(d.debit_lt) > LENGTH(?)
-                OR (LENGTH(d.debit_lt) = LENGTH(?) AND d.debit_lt > ?)
-              )
-            ORDER BY p.updated_at DESC
-            LIMIT 200`,
-        ).bind(...scope, headStr, headStr, headStr).all())?.results || [];
+              AND (p.tx_hash IS NULL OR p.tx_hash = '' OR d.debit_lt IS NULL)
+              AND (p.created_at > ? OR (p.created_at = ? AND p.payout_id > ?))
+            ORDER BY p.created_at ASC, p.payout_id ASC LIMIT ?`,
+        ).bind(...scope, cursor.createdAt, cursor.createdAt, cursor.payoutId, INVENTORY_SCAN_BATCH).all())?.results || [];
       } catch (dbErr) {
         if (!/no such table/i.test(String(dbErr?.message || dbErr))) throw dbErr;
       }
-
-      const resolvedLtByTx = new Map();
-      const missing = pendingDebitRows.filter((row) => row.tx_hash && !row.debit_lt);
-      // 每轮限额 8 笔向链上补齐缺失回执，避免单笔卡住整批推进
-      const batchSize = 8;
-      const offset = (state.ticks * batchSize) % (missing.length || 1);
-      const toCheck = missing.slice(offset, offset + batchSize);
-      for (const { tx_hash: hash } of toCheck) {
-        let debitLt;
-        try {
-          debitLt = await tc.fetchHotWalletPayoutDebitLt(jettonWallet, owner, hash);
-        } catch (e) {
-          logger.error('[payout-daemon] debit receipt unavailable:', e?.message || String(e));
-          break;
+      for (const row of batch) {
+        const hash = row.tx_hash;
+        if (hash) {
+          let debitLt;
+          try {
+            debitLt = await tc.fetchHotWalletPayoutDebitLt(jettonWallet, owner, hash);
+          } catch (e) {
+            // 链上回执查询失败：fail-closed，保留游标、不推进、不返回 ok=true 的库存快照。
+            throw new Error(`HOT_WALLET_RECEIPT_QUERY_FAILED: ${e?.message || String(e)}`);
+          }
+          if (/^[1-9]\d{0,19}$/.test(typeof debitLt === 'string' ? debitLt : '')) {
+            await ledger.prepare(
+              `INSERT OR IGNORE INTO hot_wallet_payout_debits
+               (network, jetton_master, jetton_wallet, tx_hash, debit_lt) VALUES (?, ?, ?, ?, ?)`,
+            ).bind(...scope, hash, debitLt).run();
+          }
         }
-        if (!/^[1-9]\d{0,19}$/.test(typeof debitLt === 'string' ? debitLt : '')) continue;
-        await ledger.prepare(
-          `INSERT OR IGNORE INTO hot_wallet_payout_debits
-           (network, jetton_master, jetton_wallet, tx_hash, debit_lt) VALUES (?, ?, ?, ?, ?)`,
-        ).bind(...scope, hash, debitLt).run();
-        resolvedLtByTx.set(hash, BigInt(debitLt));
+        cursor = { createdAt: Number(row.created_at) || 0, payoutId: String(row.payout_id || '') };
+        await saveInventoryCursor(ledger, cursorScope, cursor);
+      }
+      if (!batch.length && (cursor.createdAt || cursor.payoutId)) {
+        // 一个完整周期已扫完且无新增缺失回执：回到起点继续守候，避免尾部记录永久饥饿。
+        await saveInventoryCursor(ledger, cursorScope, { createdAt: 0, payoutId: '' });
       }
 
-      const uncoveredRows = pendingDebitRows.filter((row) => {
-        if (!row.tx_hash) return true;
-        if (row.debit_lt) return BigInt(row.debit_lt) > head;
-        const resolved = resolvedLtByTx.get(row.tx_hash);
-        return resolved === undefined || resolved > head;
-      });
-      const uncovered = sumBigInt(uncoveredRows, 'amount');
+      // 未覆盖出账准备金用纯 DB 聚合（不发起任何链上请求）计算，保证库存快照不因分批而低估。
+      let uncovered = 0n;
+      try {
+        const agg = await ledger.prepare(
+          `SELECT p.amount, d.debit_lt
+             FROM presale_payouts p
+             LEFT JOIN hot_wallet_payout_debits d
+               ON d.network = ? AND d.jetton_master = ? AND d.jetton_wallet = ? AND d.tx_hash = p.tx_hash
+            WHERE p.kind = 'A9' AND p.status = 'CONFIRMED'`,
+        ).bind(...scope).all();
+        for (const row of agg?.results || []) {
+          const covered = String(row.debit_lt || '').length > 0 && BigInt(row.debit_lt) <= head;
+          if (covered) continue;
+          const value = String(row.amount || '0').trim();
+          if (/^\d+$/.test(value)) uncovered += BigInt(value);
+        }
+      } catch (dbErr) {
+        if (!/no such table/i.test(String(dbErr?.message || dbErr))) throw dbErr;
+      }
       return { a9Raw: BigInt(jw.a9BalanceRaw), jettonWallet, walletLt, uncovered };
     };
 

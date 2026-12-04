@@ -1722,7 +1722,7 @@ await test('admin anomaly API requires the admin token and resolves with an audi
   assert.equal(res.status, 200);
   assert.equal(res.body.data.refundNano, '6970000000');
   const [row] = await presale.listAnomalies(null);
-  assert.equal(row.resolvedBy, 'ops-alice');
+  assert.equal(row.resolvedBy, 'emergency-backdoor', 'body.operator 不得被信任；操作人只能来自已验证身份');
   assert.equal(row.faultParty, 'SYSTEM');
 });
 

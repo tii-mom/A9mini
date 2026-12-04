@@ -101,6 +101,10 @@ export const MIGRATIONS = [
   '../../migrations/0036_transparency_rollup_cache.sql',
   '../../migrations/0037_vault_activity_indexes.sql',
   '../../migrations/0038_warmup_reward_ledger.sql',
+  '../../migrations/0039_iframe_bearer_sessions.sql',
+  '../../migrations/0040_admin_session_audit.sql',
+  '../../migrations/0041_lease_fencing_cron.sql',
+  '../../migrations/0042_inventory_cursor_payment_intents.sql',
 ];
 export const WAVE1A_MIGRATIONS = MIGRATIONS.slice(0, 15);
 export const PRE_0017_MIGRATIONS = MIGRATIONS.slice(0, 16);

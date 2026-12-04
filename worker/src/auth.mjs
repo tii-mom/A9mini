@@ -1,4 +1,4 @@
-import { cookieValue, SESSION_COOKIE } from './wallet-sessions.mjs';
+import { bearerValue, cookieValue, SESSION_COOKIE } from './wallet-sessions.mjs';
 // A9 — server-side identity: Telegram WebApp initData verification, TON Connect ton_proof
 // wallet-ownership verification, and the Telegram <-> wallet binding store.
 // Uses Web Crypto only, so the same code runs in Cloudflare Workers and Node >= 20.
@@ -1158,9 +1158,17 @@ export function allowedProofDomains(env = {}) {
 /** Resolve private API access from the API origin's wallet session cookie. */
 export function createRequestAuth({ env = {}, headers = {}, walletSessions, nowSec }) {
   let session;
+  // iframe 无 Cookie：Bearer 是唯一钱包凭证；顶层浏览器仍只走 HttpOnly Cookie。
+  // 两类凭证绝不混用：Bearer 只能解析 purpose='bearer' 的短时会话，Cookie 只能解析常规会话。
+  const bearer = bearerValue(headers);
+  const cookie = cookieValue(headers, SESSION_COOKIE);
+  const transport = bearer ? 'bearer' : 'cookie';
+  const token = bearer || cookie;
   return {
+    transport,
+    hasBearer: Boolean(bearer),
     async wallet(claimedWallet = null) {
-      session ??= walletSessions.get(cookieValue(headers, SESSION_COOKIE), expectedChainId(env), nowSec);
+      session ??= walletSessions.get(token, expectedChainId(env), nowSec, { purpose: transport });
       const wallet = await session;
       if (!wallet) throw new AuthError('AUTH_REQUIRED', 'verify your wallet to continue');
       if (claimedWallet && addressKey(claimedWallet) !== wallet.walletKey) {

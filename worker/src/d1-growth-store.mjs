@@ -695,18 +695,8 @@ export class D1SocialStore {
     }
 
     const rawRef = String(referrerId || '').trim() || null;
-    // 记录本次请求之前是否已有邀请绑定：仅当本次新建归因时，预约事务失败才需要回收，历史绑定绝不触碰
-    let freshBindingSubjects = null;
-    if (rawRef && rawRef !== uid) {
-      const hadBinding = Boolean((await this.getReferrer(uid)) || (cleanWallet ? await this.getReferrer(cleanWallet) : null));
-      await this.bindReferral(uid, rawRef, nowSec, { aliases: cleanWallet ? [cleanWallet] : [] });
-      if (!hadBinding) {
-        freshBindingSubjects = [...new Set([
-          uid, cleanWallet, wKey, normalizeTonAddress(uid), cleanWallet ? normalizeTonAddress(cleanWallet) : null,
-          ...(cleanWallet ? addressAliases(cleanWallet) : []),
-        ].filter(Boolean))];
-      }
-    }
+    const subjectKeys = [...new Set([uid, cleanWallet, wKey, ...addressAliases(uid), ...(cleanWallet ? addressAliases(cleanWallet) : [])].filter(Boolean))];
+    const subjectMarks = subjectKeys.map(() => '?').join(', ');
     const storedRef = (await this.getReferrer(uid)) || (cleanWallet ? await this.getReferrer(cleanWallet) : null) || rawRef;
     const effectiveRef = storedRef && storedRef !== uid && (!wKey || addressKey(storedRef) !== wKey) ? storedRef : null;
 
@@ -728,7 +718,7 @@ export class D1SocialStore {
         .prepare(
           `INSERT INTO warmup_reservations
            (round_id, tg_user_id, wallet_address, wallet_key, wallet_active, referrer_tg_id, intent_tier, remind_enabled, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+           VALUES (?, ?, ?, ?, ?, (SELECT referrer_id FROM referrals WHERE subject_key IN (${subjectMarks}) ORDER BY bound_at ASC LIMIT 1), ?, ?, 'ACTIVE', ?, ?)
            ON CONFLICT(round_id, tg_user_id) DO UPDATE SET
              wallet_address = excluded.wallet_address,
              wallet_key = excluded.wallet_key,
@@ -739,8 +729,24 @@ export class D1SocialStore {
              status = 'ACTIVE',
              updated_at = excluded.updated_at`,
         )
-        .bind(rId, uid, nextWallet, nextWalletKey, nextWalletActive, nextRef, nextIntent, nextRemind, existing ? Number(existing.created_at) : nowSec, nowSec);
-      const statements = [reservationStatement];
+        .bind(rId, uid, nextWallet, nextWalletKey, nextWalletActive, ...subjectKeys, nextIntent, nextRemind, existing ? Number(existing.created_at) : nowSec, nowSec);
+      const statements = [];
+      if (rawRef && rawRef !== uid && (!wKey || addressKey(rawRef) !== wKey)) {
+        const canonicalRef = normalizeTonAddress(rawRef) || rawRef;
+        statements.push(this.db.prepare(`WITH RECURSIVE ancestors(id) AS (
+          VALUES (?) UNION SELECT r.referrer_id FROM referrals r JOIN ancestors a ON r.subject_key=a.id
+        ) INSERT OR IGNORE INTO referrals(subject_key,referrer_id,bound_at)
+          SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM ancestors WHERE id IN (${subjectMarks}))
+          AND NOT EXISTS (SELECT 1 FROM referrals WHERE subject_key IN (${subjectMarks}))`)
+          .bind(canonicalRef, normalizeTonAddress(uid) || uid, canonicalRef, nowSec, ...subjectKeys, ...subjectKeys));
+      }
+      statements.push(reservationStatement);
+      if (nextRef) {
+        statements.push(this.db.prepare(`INSERT INTO quest_card_events(event_id,event_type,detail_json,created_at)
+          VALUES (?,CASE WHEN EXISTS (SELECT 1 FROM warmup_reservations
+            WHERE round_id=? AND tg_user_id=? AND referrer_tg_id=?) THEN 'WARMUP_REFERRAL_VERIFIED' ELSE NULL END,'{}',?)`)
+          .bind(`qce_${randomHex(12)}`, rId, uid, nextRef, nowSec));
+      }
       if (rewardCampaign && nextRef && nextWalletKey && nextWalletActive && rId <= 10) {
         const inviter = await this._findActiveReservationRowByRef(rId, nextRef);
         if (inviter?.wallet_key && inviter.wallet_key !== nextWalletKey) {
@@ -753,19 +759,9 @@ export class D1SocialStore {
       }
       await this.db.batch(statements);
     } catch (e) {
-      // 预约与奖励暂留事务整体失败：同步回收本次请求新建的邀请归因，避免残留永久归因
-      if (freshBindingSubjects?.length) {
-        const refKeys = [...new Set([rawRef, normalizeTonAddress(rawRef)].filter(Boolean))];
-        const subjectMarks = freshBindingSubjects.map(() => '?').join(', ');
-        const refMarks = refKeys.map(() => '?').join(', ');
-        try {
-          await this.db
-            .prepare(`DELETE FROM referrals WHERE subject_key IN (${subjectMarks}) AND bound_at = ? AND referrer_id IN (${refMarks})`)
-            .bind(...freshBindingSubjects, nowSec, ...refKeys)
-            .run();
-        } catch (cleanupError) {
-          console.error('[d1-growth-store] referral rollback failed:', cleanupError?.message || cleanupError);
-        }
+      const currentRef = (await this.getReferrer(uid)) || (cleanWallet ? await this.getReferrer(cleanWallet) : null);
+      if (currentRef && nextRef && currentRef !== nextRef) {
+        throw new SocialError('REFERRAL_CHANGED', '邀请关系已更新，请重试预约');
       }
       if (/UNIQUE|constraint/i.test(String(e?.message || e))) {
         throw new SocialError('WALLET_ALREADY_RESERVED', '该 TON 钱包已在本轮完成预热预约');
@@ -776,12 +772,12 @@ export class D1SocialStore {
     // 权威 COUNT(*) 重算：同时更新本人（若为推荐人恢复 ACTIVE）及上级推荐人的有效计数，彻底杜绝并发双计与取消漂移
     await this._recomputeReferrerInvites(rId, uid, nowSec);
     let referrerUpdated = null;
-    if (nextRef) {
-      const updated = await this._recomputeReferrerInvites(rId, nextRef, nowSec);
+    const saved = await this.db.prepare('SELECT * FROM warmup_reservations WHERE round_id = ? AND tg_user_id = ? LIMIT 1').bind(rId, uid).first();
+    if (saved?.referrer_tg_id) {
+      const updated = await this._recomputeReferrerInvites(rId, saved.referrer_tg_id, nowSec);
       if (updated && updated.tgUserId !== uid) referrerUpdated = updated;
     }
 
-    const saved = await this.db.prepare('SELECT * FROM warmup_reservations WHERE round_id = ? AND tg_user_id = ? LIMIT 1').bind(rId, uid).first();
     return { reservation: this._formatReservationRow(saved), referrerUpdated, isNewSignup };
   }
 

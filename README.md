@@ -72,3 +72,8 @@ python3 -m unittest a9-mini-app/bot/test_a9_bot.py
 # 7. 本地启动 Mini App 前端开发服务
 (cd a9-mini-app && node dev-server.mjs)
 ```
+
+# 8. 只读迁移状态审计（不执行任何迁移）
+node ops/scripts/migration-audit.mjs --db /path/to/backup.sqlite
+# 远端只读检查（需 Cloudflare 凭据，仅 SELECT）
+node ops/scripts/migration-audit.mjs --remote

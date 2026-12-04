@@ -111,3 +111,12 @@ node --check worker/src/server.mjs && node ops/scripts/d1-backup-drill.mjs
 本地 Node 服务可用于调试读接口。持久账本、发卡原子性和迁移应以 Worker / D1 测试通过为准。
 
 应用每用户每轮仅可锁仓冲关一次，单次可选 1–3 张卡。未付款取消后可重新选择；成功参与后不可追加，提前解押后也不可重入。Worker 按用户和钱包共同检查，D1 事务防并发重复。此限制适用于应用入口；锁定的 v17 链上合约仍允许追加/重入，链上强制变更需另行授权审计。
+
+## 安全加固新增件（本地实现）
+- `src/wallet-sessions.mjs` / `src/auth.mjs`：iframe Bearer 短时会话（`transport: 'bearer'`，仅钱包 API）。
+- `src/admin-session.mjs`：短时管理员会话、IP 失败锁定、scope 校验。`A9_ADMIN_TOKEN` 仅紧急后门。
+- `src/delivery-lease.mjs` / `d1-presale-repo.mjs` / `presale-hotwallet.mjs`：lease_epoch fencing 与 payout 状态 CAS。
+- `src/payout-daemon.mjs`：库存回执 keyset 游标（每轮 8 笔，重启续扫，链上查询失败 fail-closed）。
+- `src/cron-coordinator.mjs`：全局/阶段租约、超时、执行记录；告警哨兵独立兜底。
+- `src/rate-limit.mjs`：可信 IP 边界、分组额度、共享限流适配层接口与 1 MiB 请求体上限。
+- 新增迁移 0039–0042；`schema.sql` 已同步，`ops/scripts/d1-backup-drill.mjs` 会校验最新迁移、必需表/列和全量 Schema 一致性。

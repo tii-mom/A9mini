@@ -676,7 +676,7 @@ export class D1PresaleRepo {
    * 原子领取出账任务。
    * 比较状态、尝试次数及不确定标记，防止同一秒内失败回写 RETRY 后旧快照再次领取。
    */
-  async claimPayout(id, fromStatuses, patch, { expectUpdatedAt = null, expectAttempts = null, expectAmbiguous = null } = {}) {
+  async claimPayout(id, fromStatuses, patch, { expectUpdatedAt = null, expectAttempts = null, expectAmbiguous = null, lease = null } = {}) {
     const set = buildSet(patch, PAYOUT_COLS);
     const expected = [
       ['updated_at', expectUpdatedAt],
@@ -684,9 +684,10 @@ export class D1PresaleRepo {
       ['ambiguous', expectAmbiguous === null ? null : Number(expectAmbiguous)],
     ].filter(([, value]) => value !== null && value !== undefined);
     const snapshotConditions = expected.map(([column]) => ` AND ${column} = ?`).join('');
+    const leaseGuard = this._payoutOptimisticGuard({ lease });
     const res = await this.db
-      .prepare(`UPDATE presale_payouts SET ${set.sql} WHERE payout_id = ? AND status IN (${fromStatuses.map(() => '?').join(', ')})${snapshotConditions}`)
-      .bind(...set.vals, id, ...fromStatuses, ...expected.map(([, value]) => value))
+      .prepare(`UPDATE presale_payouts SET ${set.sql} WHERE payout_id = ? AND status IN (${fromStatuses.map(() => '?').join(', ')})${snapshotConditions}${leaseGuard.sql}`)
+      .bind(...set.vals, id, ...fromStatuses, ...expected.map(([, value]) => value), ...leaseGuard.vals)
       .run();
     return changes(res) === 1;
   }
@@ -706,7 +707,7 @@ export class D1PresaleRepo {
     return changes(res) === 1;
   }
 
-  _payoutOptimisticGuard({ expectAttempts = null, expectQueryId = null } = {}, alias = '') {
+  _payoutOptimisticGuard({ expectAttempts = null, expectQueryId = null, lease = null } = {}, alias = '') {
     const prefix = alias ? `${alias}.` : '';
     const clauses = [];
     const vals = [];
@@ -717,6 +718,12 @@ export class D1PresaleRepo {
     if (expectQueryId !== null && expectQueryId !== undefined && expectQueryId !== '') {
       clauses.push(` AND ${prefix}query_id = ?`);
       vals.push(String(expectQueryId));
+    }
+    // 租约 fencing：epoch 在每次 acquire 单调递增；旧 daemon 丢失租约后其 epoch 不再匹配，
+    // 因而无法回写订单或 payout 状态（即使它的广播恰好在网络中延迟返回）。
+    if (lease?.key && lease?.owner && lease?.epoch !== null && lease?.epoch !== undefined) {
+      clauses.push(' AND EXISTS (SELECT 1 FROM runner_leases rl WHERE rl.lease_key = ? AND rl.owner_id = ? AND rl.lease_epoch = ?)');
+      vals.push(String(lease.key), String(lease.owner), Number(lease.epoch));
     }
     return { sql: clauses.join(''), vals };
   }
@@ -736,12 +743,13 @@ export class D1PresaleRepo {
     if (!key || !owner) throw new PresaleError('BAD_REQUEST', 'leaseKey and ownerId required');
     const res = await this.db
       .prepare(
-        `INSERT INTO runner_leases (lease_key, owner_id, lease_until, updated_at)
-         VALUES (?, ?, ?, ?)
+        `INSERT INTO runner_leases (lease_key, owner_id, lease_until, updated_at, lease_epoch)
+         VALUES (?, ?, ?, ?, 1)
          ON CONFLICT(lease_key) DO UPDATE SET
            owner_id = excluded.owner_id,
            lease_until = excluded.lease_until,
-           updated_at = excluded.updated_at
+           updated_at = excluded.updated_at,
+           lease_epoch = runner_leases.lease_epoch + 1
          WHERE runner_leases.lease_until < ? OR runner_leases.owner_id = excluded.owner_id`,
       )
       .bind(key, owner, until, nowSec, nowSec)
@@ -749,19 +757,32 @@ export class D1PresaleRepo {
     return changes(res) === 1;
   }
 
-  async renewRunnerLease(leaseKey, ownerId, ttlSec = 120, nowSec = Math.floor(Date.now() / 1000)) {
+  async getRunnerLease(leaseKey) {
+    const row = await this.db.prepare('SELECT lease_key,owner_id,lease_until,lease_epoch FROM runner_leases WHERE lease_key = ?')
+      .bind(String(leaseKey || '').trim()).first();
+    if (!row) return null;
+    return { key: row.lease_key, owner: row.owner_id, until: Number(row.lease_until), epoch: Number(row.lease_epoch) };
+  }
+
+  async renewRunnerLease(leaseKey, ownerId, ttlSec = 120, nowSec = Math.floor(Date.now() / 1000), expectedEpoch = null) {
     const until = Number(nowSec) + Math.max(10, Number(ttlSec || 120));
+    const epochGuard = expectedEpoch === null || expectedEpoch === undefined ? '' : ' AND lease_epoch = ?';
+    const args = [until, nowSec, String(leaseKey || '').trim(), String(ownerId || '').trim()];
+    if (epochGuard) args.push(Number(expectedEpoch));
     const res = await this.db
-      .prepare('UPDATE runner_leases SET lease_until = ?, updated_at = ? WHERE lease_key = ? AND owner_id = ?')
-      .bind(until, nowSec, String(leaseKey || '').trim(), String(ownerId || '').trim())
+      .prepare(`UPDATE runner_leases SET lease_until = ?, updated_at = ? WHERE lease_key = ? AND owner_id = ?${epochGuard}`)
+      .bind(...args)
       .run();
     return changes(res) === 1;
   }
 
-  async releaseRunnerLease(leaseKey, ownerId) {
+  async releaseRunnerLease(leaseKey, ownerId, expectedEpoch = null) {
+    const epochGuard = expectedEpoch === null || expectedEpoch === undefined ? '' : ' AND lease_epoch = ?';
+    const args = [String(leaseKey || '').trim(), String(ownerId || '').trim()];
+    if (epochGuard) args.push(Number(expectedEpoch));
     const res = await this.db
-      .prepare('DELETE FROM runner_leases WHERE lease_key = ? AND owner_id = ?')
-      .bind(String(leaseKey || '').trim(), String(ownerId || '').trim())
+      .prepare(`DELETE FROM runner_leases WHERE lease_key = ? AND owner_id = ?${epochGuard}`)
+      .bind(...args)
       .run();
     return changes(res) === 1;
   }

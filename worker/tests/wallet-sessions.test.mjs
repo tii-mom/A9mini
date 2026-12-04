@@ -175,7 +175,7 @@ test('credentialed CORS applies to preflight and errors and scheduled cleanup ne
   const bad = await worker.fetch(new Request('https://api.a9.lat/api/auth/logout',{method:'POST',headers:{origin:'https://untrusted.invalid'}}), {...env, DB:db});
   assert.equal(bad.status,403);
   assert.equal(bad.headers.get('access-control-allow-origin'),null);
-  await db.prepare("INSERT INTO auth_wallet_sessions VALUES('expired','a','a','-3',0,1,null)").run();
+  await db.prepare("INSERT INTO auth_wallet_sessions(token_hash,wallet_address,wallet_key,network,created_at,expires_at,revoked_at,purpose) VALUES('expired','a','a','-3',0,1,null,'cookie')").run();
   await worker.scheduled(null, {...env, DB:db});
   assert.equal(await db.prepare('SELECT * FROM auth_wallet_sessions').first(),null);
 });

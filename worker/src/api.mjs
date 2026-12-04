@@ -1,4 +1,4 @@
-import { WalletSessions, cookieValue, authCookie, allowedBrowserOrigin, ATTEMPT_COOKIE, SESSION_COOKIE, REFERRAL_COOKIE, LOGIN_TTL, SESSION_TTL } from './wallet-sessions.mjs';
+import { WalletSessions, bearerValue, cookieValue, authCookie, allowedBrowserOrigin, isValidAttemptToken, ATTEMPT_COOKIE, SESSION_COOKIE, REFERRAL_COOKIE, LOGIN_TTL, SESSION_TTL, BEARER_TTL } from './wallet-sessions.mjs';
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
 // A9 Protocol v15 — Unified API router (compatible with Cloudflare Worker & Node HTTP).
 // Uses `await` on all storage/engine calls to support both sync in-memory engines and async D1 stores.
@@ -46,6 +46,10 @@ import { addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { pilotDecision } from './pilot-allowlist.mjs';
 import { AuditLog, clientIpFromHeaders } from './audit-log.mjs';
 import { handleAdminRoutes } from './routes/admin-routes.mjs';
+import {
+  adminSessionFailureBucket, adminSessionTokenFromHeaders, checkAdminFailureLock,
+  clearAdminFailures, issueAdminSession, recordAdminFailure, revokeAdminSession, verifyAdminSession,
+} from './admin-session.mjs';
 import { handleChestPresaleRoutes } from './routes/chest-presale-routes.mjs';
 import { handleSocialPredictionRoutes } from './routes/social-prediction-routes.mjs';
 import { handleQuestCardsRoutes } from './routes/quest-cards-routes.mjs';
@@ -94,17 +98,36 @@ function safeDecodeParam(raw, label = 'path parameter') {
   }
 }
 
-function authorizeAdmin(headers = {}, env = {}, { allowReadOnly = false } = {}) {
+async function authorizeAdmin(headers = {}, env = {}, {
+  allowReadOnly = false, nowSec = Math.floor(Date.now() / 1000), db = null,
+} = {}) {
   const provided = extractAdminToken(headers);
+  const sessionToken = adminSessionTokenFromHeaders(headers);
   const writeToken = String(env.A9_ADMIN_TOKEN || '').trim();
   const readToken = String(env.A9_ADMIN_READ_TOKEN || '').trim();
+  const bucket = adminSessionFailureBucket(headers);
+  const lock = await checkAdminFailureLock(db, bucket, nowSec);
+  if (lock.locked) return { authorized: false, actorHint: null, code: 'ADMIN_LOCKED', retryAfter: lock.retryAfter };
+  // 受控紧急后门：仅静态 token，正常写操作应使用短时管理员会话。
   if (writeToken && timingSafeEqualStr(provided, writeToken)) {
-    return { authorized: true, actorHint: 'admin' };
+    await clearAdminFailures(db, bucket);
+    return { authorized: true, actorHint: 'admin', operatorId: 'emergency-backdoor', scope: 'admin:write', source: 'backdoor' };
   }
   if (allowReadOnly && readToken && timingSafeEqualStr(provided, readToken)) {
-    return { authorized: true, actorHint: 'admin_ro' };
+    await clearAdminFailures(db, bucket);
+    return { authorized: true, actorHint: 'admin_ro', operatorId: 'emergency-readonly', scope: 'admin:read', source: 'backdoor' };
   }
-  return { authorized: false, actorHint: null };
+  const session = await verifyAdminSession(db, sessionToken, {
+    nowSec, requiredScope: allowReadOnly ? 'admin:read' : 'admin:write',
+  });
+  if (session) {
+    await clearAdminFailures(db, bucket);
+    return {
+      authorized: true, actorHint: session.operatorId, operatorId: session.operatorId,
+      scope: session.scope, jti: session.jti, source: 'session',
+    };
+  }
+  return { authorized: false, actorHint: null, code: 'UNAUTHORIZED', retryAfter: 0 };
 }
 
 function sanitizePublicErrorMessage(code, rawMessage) {
@@ -476,7 +499,7 @@ export function createApiRouter({
   const runWithIdempotency = createIdempotencyRunner(dbHandle);
 
   const handleRequest = async function ({ method, pathname, query = {}, body = null, headers = {}, origin = '', nowSec = Math.floor(Date.now() / 1000) }) {
-    let webhookClaim = null, webhookCompleted = false;
+    let webhookClaim = null, webhookCompleted = false, adminIdentity = null;
     const auth = createRequestAuth({ env, headers, walletSessions, nowSec });
     async function walletAccount(claimedWallet = null) {
       const wallet = await auth.wallet(claimedWallet);
@@ -516,7 +539,7 @@ export function createApiRouter({
       runnerHeartbeatReader, candleWriter, publicKeyResolver, walletStateResolver,
       supplyAnchorVerifier, telegramGroupVerifier, broadcaster, auth, walletAccount, resolveReferrer,
       resolveUpcomingWarmupRoundId, buildWarmupInviteLink, ok, err, pilotAllows,
-      pilotDenied, safeDecodeParam, authorizeAdmin, sanitizePublicErrorMessage,
+      pilotDenied, safeDecodeParam, authorizeAdmin: (h, e, opts = {}) => authorizeAdmin(h, e, { nowSec, db: dbHandle, ...opts }), sanitizePublicErrorMessage,
       sanitizeTeamView, sanitizePublicChest, runWithIdempotency,
       checkRunnerHeartbeatGate, resolveRequestedChestSku, extractAdminToken,
       timingSafeEqualStr, extractHeader,
@@ -568,6 +591,50 @@ export function createApiRouter({
         return ok({ service: 'a9mini-v15-worker', status: 'ok', version: '17.3.0' });
       }
 
+      // Bearer 钱包会话绝不能访问管理接口（含只读管理路由与 401/5xx 失败路径）。
+      if (pathname.startsWith('/api/admin/')) {
+        const adminBearer = bearerValue(headers);
+        const adminNetwork = expectedChainId(env);
+        if (adminBearer && adminNetwork
+            && await walletSessions.get(adminBearer, adminNetwork, nowSec, { purpose: 'bearer' })) {
+          return err('ADMIN_BEARER_FORBIDDEN', 'wallet bearer tokens cannot access admin routes', 403);
+        }
+      }
+      // 用受控静态后门换取短时管理员会话；body.operator 绝不参与授权决定。
+      if (method === 'POST' && pathname === '/api/admin/sessions') {
+        const emergency = String(env.A9_ADMIN_TOKEN || '').trim();
+        if (!emergency || !timingSafeEqualStr(extractAdminToken(headers), emergency)) {
+          return err('UNAUTHORIZED', 'emergency admin token required to issue a session', 401);
+        }
+        const operatorId = String(body?.operatorId || '').trim();
+        if (!/^[A-Za-z0-9._-]{2,64}$/.test(operatorId)) return err('BAD_REQUEST', 'valid operatorId is required', 400);
+        if (!dbHandle) return err('ADMIN_SESSION_UNAVAILABLE', 'persistent ledger required', 503);
+        const scope = body?.scope === 'admin:read' ? 'admin:read' : 'admin:write';
+        const session = await issueAdminSession(dbHandle, { operatorId, scope, nowSec });
+        await auditLog.record({
+          action: 'admin.session.issue', path: pathname, method, statusCode: 200,
+          actorHint: 'emergency-backdoor', operatorId: 'emergency-backdoor',
+          clientIp: clientIpFromHeaders(headers), createdAt: nowSec,
+          detail: { target: 'admin_session', actorRole: scope },
+        });
+        return ok({ token: session.token, operatorId: session.operatorId, scope: session.scope,
+          iat: session.issuedAt, exp: session.expiresAt, jti: session.jti });
+      }
+      if (method === 'POST' && pathname === '/api/admin/sessions/revoke-self') {
+        const sessionToken = adminSessionTokenFromHeaders(headers);
+        if (!sessionToken) return err('UNAUTHORIZED', 'admin session token required', 401);
+        if (!dbHandle) return err('ADMIN_SESSION_UNAVAILABLE', 'persistent ledger required', 503);
+        const session = await verifyAdminSession(dbHandle, sessionToken, { nowSec });
+        if (!session) return err('UNAUTHORIZED', 'admin session invalid or expired', 401);
+        await revokeAdminSession(dbHandle, sessionToken, nowSec);
+        await auditLog.record({
+          action: 'admin.session.revoke', path: pathname, method, statusCode: 200,
+          actorHint: session.operatorId, operatorId: session.operatorId, jti: session.jti,
+          clientIp: clientIpFromHeaders(headers), createdAt: nowSec,
+          detail: { target: 'admin_session', sessionScope: session.scope },
+        });
+        return ok({ revoked: true });
+      }
       const adminHealthOrRoute = (method === 'GET' && pathname === '/api/admin/health') ? await handleAdminRoutes(routeCtx) : null;
       if (adminHealthOrRoute) return adminHealthOrRoute;
       if (method === 'GET' && pathname === '/api/config') {
@@ -649,13 +716,17 @@ export function createApiRouter({
       }
 
       if (method === 'GET' && pathname === '/api/auth/session') {
-        // 轻量会话探针：永远 200，只回答「当前 Cookie 是否还是一个有效会话」。
+        // 轻量会话探针：永远 200，只回答「当前 Cookie / Bearer 是否还是一个有效会话」。
         // 双端首屏用它避免用 401 判断登录态（浏览器会把它记成控制台错误）。
-        const probeToken = cookieValue(headers, SESSION_COOKIE);
+        const probeBearer = bearerValue(headers);
+        const probeTransport = probeBearer ? 'bearer' : 'cookie';
+        const probeToken = probeBearer || cookieValue(headers, SESSION_COOKIE);
         const probeNetwork = expectedChainId(env);
-        const probe = probeToken && probeNetwork ? await walletSessions.get(probeToken, probeNetwork, nowSec) : null;
+        const probe = probeToken && probeNetwork
+          ? await walletSessions.get(probeToken, probeNetwork, nowSec, { purpose: probeTransport })
+          : null;
         return ok(probe
-          ? { authenticated: true, walletKey: probe.walletKey, walletAddress: probe.walletAddress, network: probeNetwork }
+          ? { authenticated: true, walletKey: probe.walletKey, walletAddress: probe.walletAddress, network: probeNetwork, transport: probeTransport }
           : { authenticated: false });
       }
 
@@ -980,19 +1051,21 @@ export function createApiRouter({
         if (!browserOrigin) return err('ORIGIN_FORBIDDEN', 'request origin is not allowed', 403);
         const domain = new URL(browserOrigin).host;
         const network = expectedChainId(env);
-        const oldSession = cookieValue(headers, SESSION_COOKIE);
+        const iframe = body?.transport === 'bearer';
+        const bearer = bearerValue(headers);
+        const oldSession = iframe ? bearer : cookieValue(headers, SESSION_COOKIE);
         if (pathname === '/api/auth/logout') {
           const session = oldSession && network ? await walletSessions.get(oldSession, network, nowSec) : null;
           await walletSessions.revoke(oldSession, nowSec);
           await auditLog.record({
             action: 'auth.logout', path: pathname, method, statusCode: 200,
             actorHint: session?.walletKey || null, clientIp: clientIpFromHeaders(headers), createdAt: nowSec,
-            detail: { walletKey: session?.walletKey || null, network, sessionScope: 'current' },
+            detail: { walletKey: session?.walletKey || null, network, sessionScope: iframe ? 'bearer' : 'current' },
           });
-          return { ...ok({ revoked: true }), cookies: [authCookie(SESSION_COOKIE, '', 0), authCookie(ATTEMPT_COOKIE, '', 0), authCookie(REFERRAL_COOKIE, '', 0)] };
+          return { ...ok({ revoked: true, transport: iframe ? 'bearer' : 'cookie' }), cookies: iframe ? [] : [authCookie(SESSION_COOKIE, '', 0), authCookie(ATTEMPT_COOKIE, '', 0), authCookie(REFERRAL_COOKIE, '', 0)] };
         }
         if (pathname === '/api/auth/logout-all') {
-          const cleared = [authCookie(SESSION_COOKIE, '', 0), authCookie(ATTEMPT_COOKIE, '', 0), authCookie(REFERRAL_COOKIE, '', 0)];
+          const cleared = iframe ? [] : [authCookie(SESSION_COOKIE, '', 0), authCookie(ATTEMPT_COOKIE, '', 0), authCookie(REFERRAL_COOKIE, '', 0)];
           if (!network) return err('AUTH_NETWORK_NOT_CONFIGURED', 'wallet proof network is not configured', 503);
           const session = oldSession ? await walletSessions.get(oldSession, network, nowSec) : null;
           // 重复退出必须是可理解的成功态，而不是 401：客户端清理逻辑不该因此报错。
@@ -1007,10 +1080,17 @@ export function createApiRouter({
         }
         if (!network) return err('AUTH_NETWORK_NOT_CONFIGURED', 'wallet proof network is not configured', 503);
         if (!allowedProofDomains(env).includes(domain)) return err('ORIGIN_FORBIDDEN', 'wallet proof domain is not allowed', 403);
-        const attempt = cookieValue(headers, ATTEMPT_COOKIE);
+        // iframe 无 Cookie：一次性 attempt 令牌由前端内存生成并随 payload/verify 请求显式携带。
+        // 顶层浏览器继续只使用 __Host-a9_attempt HttpOnly Cookie，流程完全兼容。
+        const cookieAttempt = cookieValue(headers, ATTEMPT_COOKIE);
+        const bodyAttempt = isValidAttemptToken(body?.attempt) ? body.attempt : null;
+        const attempt = iframe ? bodyAttempt : (cookieAttempt || bodyAttempt);
+        if (iframe && !bodyAttempt) return err('ATTESTATION_REQUIRED', 'iframe attempt token is required', 400);
         if (pathname === '/api/auth/ton-proof/payload') {
           const { payload, browserToken, expiresAt } = await walletSessions.issue(attempt, domain, network, nowSec);
-          return { ...ok({ payload, expiresAt }), cookies: [authCookie(ATTEMPT_COOKIE, browserToken, LOGIN_TTL)] };
+          return iframe
+            ? ok({ payload, expiresAt, attemptToken: browserToken, transport: 'bearer' })
+            : { ...ok({ payload, expiresAt }), cookies: [authCookie(ATTEMPT_COOKIE, browserToken, LOGIN_TTL)] };
         }
         if (pathname === '/api/auth/ton-proof/verify') {
           const address = normalizeTonAddress(body?.address);
@@ -1026,9 +1106,12 @@ export function createApiRouter({
           });
           const wallet = { accountId: address, walletKey: address, walletAddress: address, network };
           const referralCode = await walletSessions.referralCode(wallet, network, nowSec);
-          const login = await walletSessions.login(challenge, body.address, nowSec, oldSession);
+          const login = await walletSessions.login(challenge, body.address, nowSec, iframe ? null : oldSession,
+            iframe ? { purpose: 'bearer', ttlSec: BEARER_TTL } : { purpose: 'cookie' });
           if (!login) return err('PROOF_INVALID', 'challenge has already been used', 400);
-          return { ...ok({ ...wallet, referralCode, keySource: verified.keySource }), cookies: [authCookie(SESSION_COOKIE, login.sessionToken, SESSION_TTL)] };
+          return iframe
+            ? ok({ ...wallet, referralCode, keySource: verified.keySource, bearerToken: login.sessionToken, expiresAt: login.expiresAt, transport: 'bearer' })
+            : { ...ok({ ...wallet, referralCode, keySource: verified.keySource }), cookies: [authCookie(SESSION_COOKIE, login.sessionToken, SESSION_TTL)] };
         }
       }
 
@@ -1349,6 +1432,12 @@ export function createApiRouter({
     const result = await handleRequest(request);
     const { pathname, method, headers = {}, nowSec = Math.floor(Date.now() / 1000) } = request;
     const adminRequest = pathname.startsWith('/api/admin/');
+    const adminIdentity = adminRequest
+      ? await authorizeAdmin(headers, env, { nowSec, db: dbHandle, allowReadOnly: method === 'GET' })
+      : null;
+    if (adminRequest && result.status === 401 && adminIdentity?.code !== 'ADMIN_LOCKED') {
+      await recordAdminFailure(dbHandle, adminSessionFailureBucket(headers), nowSec);
+    }
     const anchorAtomicAudited = (
       pathname === '/api/admin/cards/supply-anchors'
       && method === 'POST'
@@ -1357,13 +1446,14 @@ export function createApiRouter({
     );
     // 所有 /api/admin/*（含 GET 只读运维查询与 401/5xx 失败访问）全部落盘审计日志
     if (adminRequest && pathname !== '/api/admin/sessions/revoke' && !anchorAtomicAudited) {
-      const adm = authorizeAdmin(headers, env, { allowReadOnly: method === 'GET' });
       await auditLog.record({
         action: method === 'GET' ? 'admin.read' : 'admin.request',
         path: pathname,
         method,
         statusCode: result.status,
-        actorHint: result.status === 401 ? null : adm.actorHint,
+        actorHint: result.status === 401 ? null : adminIdentity?.actorHint,
+        operatorId: result.status === 401 ? null : adminIdentity?.operatorId,
+        jti: result.status === 401 ? null : adminIdentity?.jti,
         clientIp: clientIpFromHeaders(headers),
         createdAt: nowSec,
         detail: { code: result.body?.error?.code || null },

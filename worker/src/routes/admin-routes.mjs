@@ -5,7 +5,7 @@ import { multisigAddress } from '../card-supply-anchor.mjs';
 // A9 Protocol v17.3 — /api/admin/* 管理与运维只读/写端路由模块。
 import { validateAdminPredictionPoolOverride } from '../prediction-config.mjs';
 import { expectedChainId } from '../auth.mjs';
-import { clientIpFromHeaders } from '../audit-log.mjs';
+import { clientIpFromHeaders, createVerifiedAuditStatement } from '../audit-log.mjs';
 import { addressKey, normalizeTonAddress } from '../ton-address.mjs';
 
 export async function handleAdminRoutes(ctx) {
@@ -20,7 +20,7 @@ export async function handleAdminRoutes(ctx) {
   if (!pathname.startsWith('/api/admin/')) return null;
 
   if (method === 'POST' && pathname === '/api/admin/warmup/initialize') {
-    const admin = authorizeAdmin(headers, env);
+    const admin = await authorizeAdmin(headers, env);
     if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', 401);
     const network = String(env.A9_NETWORK || '').trim().toLowerCase();
     const currentRound = stateStore?.getProtocolState?.();
@@ -33,7 +33,7 @@ export async function handleAdminRoutes(ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/admin/warmup/status') {
-    const admin = authorizeAdmin(headers, env);
+    const admin = await authorizeAdmin(headers, env);
     if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', 401);
     const network = String(env.A9_NETWORK || '').trim().toLowerCase();
     if (!questCardEngine?.db || !['mainnet', 'testnet'].includes(network)) {
@@ -49,7 +49,7 @@ export async function handleAdminRoutes(ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/admin/cards/cap-revision') {
-    const admin = authorizeAdmin(headers, env);
+    const admin = await authorizeAdmin(headers, env);
     if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', 401);
     const network = String(env.A9_NETWORK || '').trim().toLowerCase();
     if (!questCardEngine?.db || !['mainnet', 'testnet'].includes(network)) return err('REWARDS_UNAVAILABLE', '发行存证暂不可用', 503);
@@ -59,7 +59,7 @@ export async function handleAdminRoutes(ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/admin/cards/supply-anchors') {
-    const admin = authorizeAdmin(headers, env);
+    const admin = await authorizeAdmin(headers, env);
     if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', 401);
     if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine unavailable', 503);
     const strictEnv = env.A9_ENVIRONMENT === 'production'
@@ -80,7 +80,7 @@ export async function handleAdminRoutes(ctx) {
 
   const partialMarket = method === 'POST' && pathname.match(/^\/api\/admin\/market\/listings\/([^/]+)\/resolve-partial$/);
   if (partialMarket) {
-    const admin = authorizeAdmin(headers, env);
+    const admin = await authorizeAdmin(headers, env);
     if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', 401);
     if (!questCardEngine?.resolvePartialMarketPayment) return err('QUEST_CARDS_DISABLED', 'market resolution unavailable', 503);
     return ok(await questCardEngine.resolvePartialMarketPayment({
@@ -91,7 +91,7 @@ export async function handleAdminRoutes(ctx) {
   }
 
   if (method === 'GET' && pathname === '/api/admin/health') {
-    const adm = authorizeAdmin(headers, env, { allowReadOnly: true });
+    const adm = await authorizeAdmin(headers, env, { allowReadOnly: true });
     if (!adm.authorized) {
       return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
     }
@@ -112,17 +112,17 @@ export async function handleAdminRoutes(ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/admin/sessions/revoke') {
-    // 管理端吊销某钱包的全部会话。沿用既有 admin token 鉴权；普通用户会话无法调用。
-    const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
-    const providedToken = extractAdminToken(headers);
+    // 管理端吊销某钱包的全部会话。操作人只来自已验证的管理会话/紧急后门，绝不信 body.operator。
+    const admin = await authorizeAdmin(headers, env);
     const adminClientIp = clientIpFromHeaders(headers);
     const auditAdmin = (statusCode, detail) => auditLog.record({
       action: 'admin.sessions.revoke', path: pathname, method, statusCode,
-      actorHint: 'admin', clientIp: adminClientIp, createdAt: nowSec, detail,
+      actorHint: admin.operatorId || 'admin', operatorId: admin.operatorId, jti: admin.jti,
+      clientIp: adminClientIp, createdAt: nowSec, detail,
     });
-    if (!timingSafeEqualStr(providedToken, expectedToken)) {
-      await auditAdmin(401, { code: 'UNAUTHORIZED', reason: 'admin token rejected' });
-      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
+    if (!admin.authorized) {
+      await auditAdmin(admin.code === 'ADMIN_LOCKED' ? 429 : 401, { code: admin.code || 'UNAUTHORIZED', reason: 'admin authentication rejected' });
+      return err('UNAUTHORIZED', 'invalid or missing admin token', admin.code === 'ADMIN_LOCKED' ? 429 : 401);
     }
     const targetWallet = normalizeTonAddress(body?.walletAddress || body?.walletKey || null);
     if (!targetWallet) {
@@ -142,17 +142,28 @@ export async function handleAdminRoutes(ctx) {
         return err('NETWORK_MISMATCH', 'requested network does not match this deployment', 409);
       }
     }
+    const auditEntry = {
+      action: 'admin.sessions.revoke', path: pathname, method, statusCode: 200,
+      actorHint: admin.operatorId, operatorId: admin.operatorId, jti: admin.jti,
+      clientIp: adminClientIp, createdAt: nowSec,
+      detail: { walletKey: targetWallet, network: adminNetwork, target: 'wallet' },
+    };
+    const db = walletSessions?.db || questCardEngine?.db || null;
+    if (db) {
+      const revokeStmt = db.prepare('UPDATE auth_wallet_sessions SET revoked_at = ? WHERE wallet_key = ? AND network = ? AND revoked_at IS NULL AND expires_at > ?')
+        .bind(nowSec, targetWallet, adminNetwork, nowSec);
+      const out = await db.batch([revokeStmt, createVerifiedAuditStatement(db, auditEntry)]);
+      const revoked = Number(out?.[0]?.meta?.changes ?? 0);
+      return ok({ walletKey: targetWallet, network: adminNetwork, revoked, audit: 'recorded' });
+    }
     const revoked = await walletSessions.revokeAll(targetWallet, adminNetwork, nowSec);
     const audit = await auditAdmin(200, { walletKey: targetWallet, network: adminNetwork, revokedCount: revoked, target: 'wallet' });
     return ok({ walletKey: targetWallet, network: adminNetwork, revoked, audit: audit.ok ? 'recorded' : audit.code });
   }
 
   if (method === 'POST' && pathname === '/api/admin/v17/stake-referral/settle') {
-    const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
-    const providedToken = extractAdminToken(headers);
-    if (!timingSafeEqualStr(providedToken, expectedToken)) {
-      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
-    }
+    const admin = await authorizeAdmin(headers, env);
+    if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin token', admin.code === 'ADMIN_LOCKED' ? 429 : 401);
     // Mainnet / production must not credit admin-supplied reward amounts before the
     // chain-finality/allocation verifier is implemented and independently accepted.
     // No URL/config toggle can bypass this temporary fail-closed guard.
@@ -208,11 +219,8 @@ export async function handleAdminRoutes(ctx) {
   }
 
   if (method === 'POST' && pathname === '/api/admin/v17/airdrop/draw') {
-    const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
-    const providedToken = extractAdminToken(headers);
-    if (!timingSafeEqualStr(providedToken, expectedToken)) {
-      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
-    }
+    const admin = await authorizeAdmin(headers, env);
+    if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin token', admin.code === 'ADMIN_LOCKED' ? 429 : 401);
     const drawNet = String(env.A9_NETWORK || '').trim().toLowerCase();
     const drawEnv = String(env.A9_ENVIRONMENT || '').trim().toLowerCase();
     if (drawNet === 'mainnet' || drawEnv === 'production') {
@@ -241,7 +249,7 @@ export async function handleAdminRoutes(ctx) {
 
   // Admin: anomalous inbound transfers (no valid order / wrong sender / amount mismatch ...)
   if (pathname === '/api/admin/presale/anomalies' || pathname.startsWith('/api/admin/presale/anomalies/')) {
-    const adm = authorizeAdmin(headers, env, { allowReadOnly: method === 'GET' });
+    const adm = await authorizeAdmin(headers, env, { allowReadOnly: method === 'GET' });
     if (!adm.authorized) {
       return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
     }
@@ -253,7 +261,7 @@ export async function handleAdminRoutes(ctx) {
     const m = method === 'POST' && pathname.match(/^\/api\/admin\/presale\/anomalies\/([^/]+)\/resolve$/);
     if (m) {
       return ok(await presaleEngine.resolveAnomaly(safeDecodeParam(m[1], 'anomalyId'), {
-        decision: body?.decision, faultParty: body?.faultParty, operator: body?.operator, note: body?.note,
+        decision: body?.decision, faultParty: body?.faultParty, operator: adm.operatorId, note: body?.note,
       }, nowSec));
     }
     return err('NOT_FOUND', 'route not found', 404);
@@ -261,11 +269,8 @@ export async function handleAdminRoutes(ctx) {
 
   // Admin endpoint for ops/Cron to settle a prediction round explicitly
   if (method === 'POST' && pathname === '/api/admin/prediction/settle') {
-    const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
-    const providedToken = extractAdminToken(headers);
-    if (!timingSafeEqualStr(providedToken, expectedToken)) {
-      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
-    }
+    const admin = await authorizeAdmin(headers, env);
+    if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin token', admin.code === 'ADMIN_LOCKED' ? 429 : 401);
     if (!predictionEngine) return err('PREDICTION_DISABLED', 'prediction engine not configured', 503);
     const roundId = Number(body?.roundId);
     const actualQualified = Number(body?.actualQualified);
@@ -306,7 +311,7 @@ export async function handleAdminRoutes(ctx) {
 
   // Admin: Pre-Round Warm-Up funnel summary & round schedule config
   if (pathname === '/api/admin/warmup/summary' || pathname === '/api/admin/warmup/round') {
-    const adm = authorizeAdmin(headers, env, { allowReadOnly: method === 'GET' });
+    const adm = await authorizeAdmin(headers, env, { allowReadOnly: method === 'GET' });
     if (!adm.authorized) {
       return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
     }
@@ -354,11 +359,8 @@ export async function handleAdminRoutes(ctx) {
   // Admin: Idempotent 1H TWAP candle upsert into round_candles (used by Keeper/Oracle pipeline)
   const adminCandlesMatch = method === 'POST' && pathname.match(/^\/api\/admin\/rounds\/(\d+)\/candles$/);
   if (adminCandlesMatch) {
-    const expectedToken = String(env.A9_ADMIN_TOKEN || '').trim();
-    const providedToken = extractAdminToken(headers);
-    if (!timingSafeEqualStr(providedToken, expectedToken)) {
-      return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
-    }
+    const admin = await authorizeAdmin(headers, env);
+    if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin token', admin.code === 'ADMIN_LOCKED' ? 429 : 401);
     if (typeof candleWriter !== 'function') {
       return err('CANDLE_WRITER_UNAVAILABLE', 'round candle writer not configured', 503);
     }

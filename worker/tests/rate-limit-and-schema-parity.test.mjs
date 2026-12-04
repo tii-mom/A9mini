@@ -151,7 +151,7 @@ await test('migration ledger has no numbering gap and matches schema.sql table s
     const res = await db.prepare('PRAGMA table_info(admin_audit_logs)').all();
     return res.results.map((r) => r.name);
   };
-  const expected = ['id', 'action', 'path', 'method', 'actor_hint', 'client_ip', 'status_code', 'detail_json', 'created_at'];
+  const expected = ['id', 'action', 'path', 'method', 'actor_hint', 'client_ip', 'status_code', 'detail_json', 'created_at', 'operator_id', 'jti'];
   assert.deepEqual(await cols(fromMigrations), expected);
   assert.deepEqual(await cols(fromSchema), expected);
   // 迁移可重复执行

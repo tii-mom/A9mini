@@ -52,11 +52,23 @@ export function clientIpFromHeaders(headers = {}) {
 // Financial resolutions include this statement in the same D1 transaction as the state change.
 // A missing audit table must roll the entire resolution back.
 export function createAuditStatement(db, entry) {
+  // 兼容未应用 0040 的老库：常规审计仍使用 0027 的 8 列形式。
   return db.prepare(`INSERT INTO ${AUDIT_TABLE}(action,path,method,actor_hint,client_ip,status_code,detail_json,created_at)
     VALUES(?,?,?,?,?,?,?,?)`).bind(
     String(entry.action).slice(0, 64), String(entry.path).slice(0, 200), String(entry.method).slice(0, 10),
     String(entry.actorHint || 'admin').slice(0, 80), entry.clientIp || null, entry.statusCode,
     JSON.stringify(sanitizeAuditDetail(entry.detail)), entry.createdAt,
+  );
+}
+
+/** 管理写操作原子审计：含已验证 operatorId/jti；缺列时直接抛错，与业务写一起回滚（迁移 0040 必需）。 */
+export function createVerifiedAuditStatement(db, entry) {
+  return db.prepare(`INSERT INTO ${AUDIT_TABLE}(action,path,method,actor_hint,client_ip,status_code,detail_json,created_at,operator_id,jti)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(
+    String(entry.action).slice(0, 64), String(entry.path).slice(0, 200), String(entry.method).slice(0, 10),
+    String(entry.actorHint || 'admin').slice(0, 80), entry.clientIp || null, entry.statusCode,
+    JSON.stringify(sanitizeAuditDetail(entry.detail)), entry.createdAt,
+    String(entry.operatorId || '').slice(0, 80) || null, String(entry.jti || '').slice(0, 64) || null,
   );
 }
 
@@ -85,21 +97,21 @@ export class AuditLog {
     const detail = sanitizeAuditDetail(entry.detail);
     const createdAt = Number.isInteger(entry.createdAt) ? entry.createdAt : this.now();
     const detailJson = detail ? JSON.stringify(detail) : null;
+    const operatorId = entry.operatorId ? String(entry.operatorId).slice(0, 80) : null;
+    const jti = entry.jti ? String(entry.jti).slice(0, 64) : null;
 
     if (!this.db) {
       this.seq += 1;
       this.rows.push({
-        id: this.seq, action, path, method, actorHint, clientIp, statusCode, detailJson, createdAt,
+        id: this.seq, action, path, method, actorHint, operatorId, jti, clientIp, statusCode, detailJson, createdAt,
         detail: detail || null,
       });
       if (this.rows.length > 500) this.rows.shift();
       return { ok: true };
     }
     try {
-      await this.db.prepare(
-        `INSERT INTO ${AUDIT_TABLE}(action,path,method,actor_hint,client_ip,status_code,detail_json,created_at)
-         VALUES(?,?,?,?,?,?,?,?)`,
-      ).bind(action, path, method, actorHint, clientIp, statusCode, detailJson, createdAt).run();
+      const entry = { action, path, method, actorHint, operatorId, jti, clientIp, statusCode, detail, createdAt };
+      await (operatorId ? createVerifiedAuditStatement(this.db, entry) : createAuditStatement(this.db, entry)).run();
       return { ok: true };
     } catch (e) {
       const message = String(e?.message || e);

@@ -3,6 +3,8 @@ import { addressKey, normalizeTonAddress } from './ton-address.mjs';
 const encoder = new TextEncoder();
 export const LOGIN_TTL = 900;
 export const SESSION_TTL = 7 * 86400;
+/** Telegram Web iframe 内 SameSite=Lax Cookie 不可用：短时 Bearer 仅存活 15 分钟且只存内存。 */
+export const BEARER_TTL = 900;
 export const ATTEMPT_COOKIE = '__Host-a9_attempt';
 export const SESSION_COOKIE = '__Host-a9_session';
 export const REFERRAL_COOKIE = '__Host-a9_referral';
@@ -28,6 +30,18 @@ export function cookieValue(headers, name) {
 }
 export function authCookie(name, value, maxAge) {
   return `${name}=${value}; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
+}
+/** 从 Authorization: Bearer 中提取钱包会话令牌；不匹配 64 位小写十六进制的返回值一律拒绝。 */
+export function bearerValue(headers) {
+  const raw = headers?.get?.('authorization') ?? headers?.authorization ?? headers?.Authorization ?? '';
+  if (typeof raw !== 'string') return null;
+  const match = /^Bearer\s+([^\s]+)$/i.exec(raw.trim());
+  const value = match?.[1] || '';
+  return tokenPattern.test(value) ? value : null;
+}
+/** iframe 无法写 __Host-a9_attempt Cookie 时，由前端内存生成一次性尝试令牌。 */
+export function isValidAttemptToken(value) {
+  return tokenPattern.test(String(value || ''));
 }
 export function allowedBrowserOrigin(value, env = {}) {
   if (!value) return null;
@@ -73,39 +87,43 @@ export class WalletSessions {
     return row;
   }
 
-  async login(challenge, address, now, oldToken) {
+  async login(challenge, address, now, oldToken, { purpose = 'cookie', ttlSec = SESSION_TTL } = {}) {
     const sessionToken = token();
     const tokenHash = await digest(sessionToken);
     const walletKey = addressKey(address);
     const walletAddress = normalizeTonAddress(address);
-    const row = { wallet_key: walletKey, wallet_address: walletAddress, network: challenge.network, expires_at: now + SESSION_TTL, revoked_at: null };
+    const safePurpose = purpose === 'bearer' ? 'bearer' : 'cookie';
+    const safeTtl = safePurpose === 'bearer' ? Math.min(BEARER_TTL, Math.max(60, Number(ttlSec) || BEARER_TTL)) : SESSION_TTL;
+    const row = { wallet_key: walletKey, wallet_address: walletAddress, network: challenge.network, expires_at: now + safeTtl, revoked_at: null, purpose: safePurpose };
     if (this.db) {
       const commands = [
         this.db.prepare('UPDATE auth_wallet_proof_payloads SET used_at=?, session_hash=? WHERE payload=? AND used_at IS NULL AND expires_at > ?')
           .bind(now, tokenHash, challenge.payload, now),
-        this.db.prepare('INSERT INTO auth_wallet_sessions(token_hash,wallet_address,wallet_key,network,created_at,expires_at) SELECT ?,?,?,?,?,? FROM auth_wallet_proof_payloads WHERE payload=? AND session_hash=?')
-          .bind(tokenHash, walletAddress, walletKey, row.network, now, row.expires_at, challenge.payload, tokenHash),
+        this.db.prepare('INSERT INTO auth_wallet_sessions(token_hash,wallet_address,wallet_key,network,created_at,expires_at,purpose) SELECT ?,?,?,?,?,?,? FROM auth_wallet_proof_payloads WHERE payload=? AND session_hash=?')
+          .bind(tokenHash, walletAddress, walletKey, row.network, now, row.expires_at, safePurpose, challenge.payload, tokenHash),
       ];
-      if (oldToken) commands.push(this.db.prepare('UPDATE auth_wallet_sessions SET revoked_at=? WHERE token_hash=? AND EXISTS (SELECT 1 FROM auth_wallet_sessions WHERE token_hash=?)')
+      if (oldToken && safePurpose === 'cookie') commands.push(this.db.prepare('UPDATE auth_wallet_sessions SET revoked_at=? WHERE token_hash=? AND EXISTS (SELECT 1 FROM auth_wallet_sessions WHERE token_hash=?)')
         .bind(now, await digest(oldToken), tokenHash));
       if (changes((await this.db.batch(commands))[1]) !== 1) return null;
     } else {
       if (challenge.used_at !== null || challenge.expires_at <= now) return null;
       challenge.used_at = now;
       this.sessions.set(tokenHash, row);
-      await this.revoke(oldToken, now);
+      if (safePurpose === 'cookie') await this.revoke(oldToken, now);
     }
-    return { sessionToken, walletKey, walletAddress };
+    return { sessionToken, walletKey, walletAddress, purpose: safePurpose, expiresAt: row.expires_at };
   }
 
-  async get(value, network, now) {
+  async get(value, network, now, { purpose = null } = {}) {
     if (!value) return null;
     const hash = await digest(value);
     const row = this.db
       ? await this.db.prepare('SELECT * FROM auth_wallet_sessions WHERE token_hash = ? AND network = ? AND expires_at > ? AND revoked_at IS NULL').bind(hash, network, now).first()
       : this.sessions.get(hash);
     if (!row || row.network !== network || row.expires_at <= now || row.revoked_at !== null) return null;
-    return { accountId: row.wallet_key, walletKey: row.wallet_key, walletAddress: row.wallet_address, network };
+    const rowPurpose = row.purpose === 'bearer' ? 'bearer' : 'cookie';
+    if (purpose && rowPurpose !== purpose) return null;
+    return { accountId: row.wallet_key, walletKey: row.wallet_key, walletAddress: row.wallet_address, network, purpose: rowPurpose };
   }
 
   async revoke(value, now) {

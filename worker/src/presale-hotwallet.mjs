@@ -1199,10 +1199,11 @@ export class PresaleEngine {
     };
   }
 
-  async _markConfirmed(p, txHash, nowSec, logger = null) {
+  async _markConfirmed(p, txHash, nowSec, logger = null, lease = null) {
     const lock = {};
     if (p.attempts !== undefined && p.attempts !== null) lock.expectAttempts = Number(p.attempts);
     if (p.queryId !== undefined && p.queryId !== null) lock.expectQueryId = p.queryId;
+    if (lease) lock.lease = lease;
     if (p.kind === 'A9') {
       const order = await this.repo.getOrder(p.orderId);
       // 已完成且 txHash 未变化（含测试重放无 attempts/queryId 的回调桩）时幂等返回，不误报乐观锁冲突
@@ -1308,10 +1309,11 @@ export class PresaleEngine {
     if (!ok) throw new PresaleError('PAYOUT_CONFLICT', `退款 ${p.payoutId} 乐观锁冲突，停止重复推进`, 409);
   }
 
-  async _needsReview(p, reason, nowSec) {
+  async _needsReview(p, reason, nowSec, lease = null) {
     const ok = await this.repo.markPayoutNeedsReview(p.payoutId, p.kind, p.orderId, p.inboundTxHash, reason, nowSec, {
       expectAttempts: Number(p.attempts || 0),
       expectQueryId: p.queryId,
+      lease,
     });
     if (!ok) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突，无法转人工复核`, 409);
   }
@@ -1328,10 +1330,19 @@ export class PresaleEngine {
     const leaseKey = `presale_payout:${addressKey(this.hotWalletAddress)}`;
     const leaseOwner = String(leaseOwnerId || `${this.instanceId}_${randomHex(8)}`).trim();
     let leaseHeld = false;
+    let lease = null;
     let leaseTableAvailable = typeof this.repo.acquireRunnerLease === 'function';
     if (leaseTableAvailable) {
       try {
         leaseHeld = await this.repo.acquireRunnerLease(leaseKey, leaseOwner, leaseTtlSec, nowSec);
+        if (leaseHeld && typeof this.repo.getRunnerLease === 'function') {
+          const current = await this.repo.getRunnerLease(leaseKey);
+          if (!current || current.owner !== leaseOwner || current.until <= nowSec) {
+            leaseHeld = false;
+          } else {
+            lease = { key: leaseKey, owner: leaseOwner, epoch: current.epoch };
+          }
+        }
       } catch (e) {
         if (/no such table:\s*(?:main\.)?runner_leases\b/i.test(String(e?.message || e))) {
           if (this.requireRunnerLease) {
@@ -1353,7 +1364,7 @@ export class PresaleEngine {
           if (leaseTableAvailable && leaseHeld && typeof this.repo.renewRunnerLease === 'function') {
             let renewed = false;
             try {
-              renewed = Boolean(await this.repo.renewRunnerLease(leaseKey, leaseOwner, leaseTtlSec, liveNowSec()));
+              renewed = Boolean(await this.repo.renewRunnerLease(leaseKey, leaseOwner, leaseTtlSec, liveNowSec(), lease?.epoch ?? null));
             } catch (leaseErr) {
               s.errors.push({ code: 'LEASE_RENEW_FAILED', message: leaseErr?.message || String(leaseErr) });
               s.skipped = true;
@@ -1365,7 +1376,7 @@ export class PresaleEngine {
             }
           }
           const curSec = liveNowSec();
-          const lockOpts = () => ({ expectAttempts: Number(p.attempts || 0), expectQueryId: p.queryId });
+          const lockOpts = () => ({ expectAttempts: Number(p.attempts || 0), expectQueryId: p.queryId, lease });
           const age = curSec - Number(p.updatedAt || 0);
           if (p.status === PAYOUT_STATUS.RETRY && !p.ambiguous && age < payoutRetryDelaySec(p.attempts)) {
             s.waiting += 1;
@@ -1378,13 +1389,13 @@ export class PresaleEngine {
           }
           if ((p.status === PAYOUT_STATUS.BROADCASTING && age >= STALE_BROADCAST_SEC) || (p.status === PAYOUT_STATUS.RETRY && p.ambiguous)) {
             if (typeof verifier !== 'function') {
-              await this._needsReview(p, 'uncertain broadcast and no chain verifier configured', curSec);
+              await this._needsReview(p, 'uncertain broadcast and no chain verifier configured', curSec, lease);
               s.review += 1;
               continue;
             }
             const v = await verifier(p);
             if (v?.state === 'CONFIRMED') {
-              await this._markConfirmed(p, v.txHash || p.txHash, curSec, logger);
+              await this._markConfirmed(p, v.txHash || p.txHash, curSec, logger, lease);
               s.confirmed += 1;
               continue;
             }
@@ -1397,7 +1408,7 @@ export class PresaleEngine {
                 if (!sentOk) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突`, 409);
                 s.waiting += 1;
               } else if (age > UNCONFIRMED_REVIEW_SEC) {
-                await this._needsReview(p, 'uncertain broadcast requires reconciliation; absence from index is not proof of non-delivery', curSec);
+                await this._needsReview(p, 'uncertain broadcast requires reconciliation; absence from index is not proof of non-delivery', curSec, lease);
                 s.review += 1;
               } else {
                 s.waiting += 1;
@@ -1425,7 +1436,7 @@ export class PresaleEngine {
             if (typeof verifier === 'function') {
               const prior = await verifier(p, { preflight: true, nowSec: curSec });
               if (prior?.reason === 'LEGACY_QUERY_ID_REQUIRES_RECONCILIATION') {
-                await this._needsReview(p, prior.reason, curSec);
+                await this._needsReview(p, prior.reason, curSec, lease);
                 s.review += 1;
                 continue;
               }
@@ -1435,7 +1446,7 @@ export class PresaleEngine {
                 continue;
               }
               if (prior?.state === 'CONFIRMED' && prior.txHash) {
-                await this._markConfirmed(p, prior.txHash, liveNowSec(), logger);
+                await this._markConfirmed(p, prior.txHash, liveNowSec(), logger, lease);
                 s.confirmed += 1;
                 continue;
               }
@@ -1454,7 +1465,7 @@ export class PresaleEngine {
             }
             const baseAttempts = Math.max(Number(p.attempts || 0), observedFailedAttempt);
             if (baseAttempts >= MAX_PAYOUT_ATTEMPTS) {
-              await this._needsReview(p, 'max payout attempts reached', curSec);
+              await this._needsReview(p, 'max payout attempts reached', curSec, lease);
               s.review += 1;
               continue;
             }
@@ -1475,12 +1486,14 @@ export class PresaleEngine {
               status: PAYOUT_STATUS.BROADCASTING,
               attempts: nextAttempt,
               updatedAt: curSec,
-              ...((nextAttempt > 1 || queryChanged) ? { queryId: nextQueryId, txHash: null } : {}),
+              queryId: nextQueryId,
+              ...((nextAttempt > 1 || queryChanged) ? { txHash: null } : {}),
             };
             const claimed = await this.repo.claimPayout(p.payoutId, [p.status], claimPatch, {
               expectUpdatedAt: p.updatedAt,
               expectAttempts: Number(p.attempts || 0),
               expectAmbiguous: Boolean(p.ambiguous),
+              lease,
             });
             if (!claimed) continue;
             p.attempts = nextAttempt;
@@ -1505,7 +1518,8 @@ export class PresaleEngine {
             } catch (e) {
               if (e?.code === 'PAYOUT_CONFLICT') throw e;
               const msg = String(e?.message || e).slice(0, 300);
-              const deterministic = e?.deterministic === true
+              const timedOut = /timeout|timed?\s*out|ETIMEDOUT|deadline|aborted/i.test(msg);
+              const deterministic = !timedOut && e?.deterministic === true
                 || /insufficient hot wallet|insufficient.*inventory|insufficient.*balance|insufficient.*gas|not deployed yet|wallet address mismatch|ops_confirm|missing positive|missing a9_|exceeds single-cell|enoent/i.test(msg);
               const failSec = liveNowSec();
               const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: e?.notSent !== true && !deterministic, lastError: msg }, failSec, lockOpts());
@@ -1521,7 +1535,7 @@ export class PresaleEngine {
             if (justBroadcast && typeof verifier === 'function') {
               const v = await verifier(p);
               if (v?.state === 'CONFIRMED') {
-                await this._markConfirmed(p, v.txHash || p.txHash, liveNowSec(), logger);
+                await this._markConfirmed(p, v.txHash || p.txHash, liveNowSec(), logger, lease);
                 s.confirmed += 1;
               } else {
                 s.waiting += 1;
@@ -1538,14 +1552,14 @@ export class PresaleEngine {
             }
             const v = await verifier(p);
             if (v?.state === 'CONFIRMED') {
-              await this._markConfirmed(p, v.txHash || p.txHash, liveNowSec(), logger);
+              await this._markConfirmed(p, v.txHash || p.txHash, liveNowSec(), logger, lease);
               s.confirmed += 1;
             } else if (v?.state === 'FAILED') {
               const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: false, lastError: 'on-chain transfer failed' }, liveNowSec(), lockOpts());
               if (!retryOk) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突`, 409);
               s.retry += 1;
             } else if (curSec - Number(p.updatedAt || 0) > UNCONFIRMED_REVIEW_SEC) {
-              await this._needsReview(p, 'sent but unconfirmed for too long', liveNowSec());
+              await this._needsReview(p, 'sent but unconfirmed for too long', liveNowSec(), lease);
               s.review += 1;
             } else {
               s.waiting += 1;
@@ -1557,7 +1571,7 @@ export class PresaleEngine {
       }
     } finally {
       if (leaseTableAvailable && leaseHeld && typeof this.repo.releaseRunnerLease === 'function') {
-        await this.repo.releaseRunnerLease(leaseKey, leaseOwner).catch(() => {});
+        await this.repo.releaseRunnerLease(leaseKey, leaseOwner, lease?.epoch ?? null).catch(() => {});
       }
     }
     return s;
@@ -1692,10 +1706,14 @@ export class MemoryPresaleRepo {
     return true;
   }
 
-  _payoutMatchesLock(p, { expectAttempts = null, expectQueryId = null } = {}) {
+  _payoutMatchesLock(p, { expectAttempts = null, expectQueryId = null, lease = null } = {}) {
     if (!p) return false;
     if (expectAttempts !== null && expectAttempts !== undefined && Number(p.attempts || 0) !== Number(expectAttempts)) return false;
     if (expectQueryId !== null && expectQueryId !== undefined && expectQueryId !== '' && String(p.queryId || '') !== String(expectQueryId)) return false;
+    if (lease?.key && lease?.owner && lease?.epoch !== null && lease?.epoch !== undefined) {
+      const cur = this.leases.get(String(lease.key));
+      if (!cur || cur.ownerId !== String(lease.owner) || Number(cur.epoch || 0) !== Number(lease.epoch)) return false;
+    }
     return true;
   }
 
@@ -1705,23 +1723,30 @@ export class MemoryPresaleRepo {
     const until = Number(nowSec) + Math.max(10, Number(ttlSec || 120));
     const cur = this.leases.get(key);
     if (cur && cur.leaseUntil >= nowSec && cur.ownerId !== owner) return false;
-    this.leases.set(key, { ownerId: owner, leaseUntil: until, updatedAt: nowSec });
+    this.leases.set(key, { ownerId: owner, leaseUntil: until, updatedAt: nowSec, epoch: Number(cur?.epoch || 0) + 1 });
     return true;
   }
 
-  async renewRunnerLease(leaseKey, ownerId, ttlSec = 120, nowSec = Math.floor(Date.now() / 1000)) {
+  async getRunnerLease(leaseKey) {
+    const cur = this.leases.get(String(leaseKey || '').trim());
+    return cur ? { key: String(leaseKey).trim(), owner: cur.ownerId, until: cur.leaseUntil, epoch: Number(cur.epoch || 0) } : null;
+  }
+
+  async renewRunnerLease(leaseKey, ownerId, ttlSec = 120, nowSec = Math.floor(Date.now() / 1000), expectedEpoch = null) {
     const key = String(leaseKey || '').trim();
     const cur = this.leases.get(key);
     if (!cur || cur.ownerId !== String(ownerId || '').trim()) return false;
+    if (expectedEpoch !== null && expectedEpoch !== undefined && Number(cur.epoch || 0) !== Number(expectedEpoch)) return false;
     cur.leaseUntil = Number(nowSec) + Math.max(10, Number(ttlSec || 120));
     cur.updatedAt = nowSec;
     return true;
   }
 
-  async releaseRunnerLease(leaseKey, ownerId) {
+  async releaseRunnerLease(leaseKey, ownerId, expectedEpoch = null) {
     const key = String(leaseKey || '').trim();
     const cur = this.leases.get(key);
     if (!cur || cur.ownerId !== String(ownerId || '').trim()) return false;
+    if (expectedEpoch !== null && expectedEpoch !== undefined && Number(cur.epoch || 0) !== Number(expectedEpoch)) return false;
     return this.leases.delete(key);
   }
 

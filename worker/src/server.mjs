@@ -2,6 +2,7 @@
 // A9 Protocol v17.3 — Zero-dependency local Node HTTP API server (default 127.0.0.1:8799).
 // Automatically switches to live TonCenter sync when TONCENTER_API_BASE + A9_ROUND_CONTROLLER_ADDRESS are set.
 import { allowedBrowserOrigin } from './wallet-sessions.mjs';
+import { MAX_BODY_BYTES } from './rate-limit.mjs';
 import { createServer } from 'node:http';
 import { createApiRouter } from './api.mjs';
 import { PromoHotWalletEngine } from './promo-hotwallet.mjs';
@@ -235,8 +236,25 @@ const server = createServer(async (req, res) => {
   }
   let body = null;
   if (['POST', 'PATCH', 'DELETE'].includes(req.method)) {
+    const declared = Number(req.headers['content-length'] || 0);
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+      res.writeHead(413, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ ok: false, error: { code: 'PAYLOAD_TOO_LARGE', message: 'request body exceeds the size limit' } }));
+      return;
+    }
     const chunks = [];
-    for await (const ch of req) chunks.push(ch);
+    let size = 0;
+    let tooLarge = false;
+    for await (const ch of req) {
+      size += ch.length;
+      if (size > MAX_BODY_BYTES) { tooLarge = true; break; }
+      chunks.push(ch);
+    }
+    if (tooLarge) {
+      res.writeHead(413, { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ ok: false, error: { code: 'PAYLOAD_TOO_LARGE', message: 'request body exceeds the size limit' } }));
+      return;
+    }
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { body = {}; }
   }
   const query = Object.fromEntries(url.searchParams.entries());

@@ -237,3 +237,11 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
 - 手工构建候选 Pages 发布目录时，确保 `a9-mini-app/functions/api/[[path]].js` 以相同相对路径包含在发布根目录中，以同源转发 `/api/*` 到候选 Worker。生成器的 `apiOrigin` 输入及构建产物 `js/runtime-config.js` 的 `apiBase` 均使用 `https://a9-v17-testnet-candidate.pages.dev`，并保留测试网、`lockMode`、测试 Bot 和经批准的候选资金开关配置。`ops/scripts/lib/candidate-pages-config.mjs` 只提供纯函数，不会自行构建或部署发布包。
 - Worker 的 `A9_PUBLIC_ORIGIN`、`A9_ALLOWED_ORIGINS`、`A9_TON_PROOF_DOMAINS` 与实际 Pages 域对应；`A9_PILOT_ALLOWLIST_WALLETS` 使用已核验测试钱包。不得以放开公开模式替代灰度名单。
 - 使用浏览器核验同源挑战、`__Host-a9_session`、邀请码、钱包回跳以及四种海报扫码落地；确认 Cookies、`Origin` 和认证请求头通过代理，认证响应不被缓存。真机测试中只使用测试网资产。
+
+## 安全加固迁移（0039–0042）上线前置条件
+- 本轮加固仅完成本地代码、测试与 Schema 演练；**未执行远端迁移、未广播链上交易、未开启任何生产资金开关**。
+- 生产 D1 必须按序应用 0039→0040→0041→0042，且先备份并跑 `node ops/scripts/d1-backup-drill.mjs`；应用前用 `node ops/scripts/migration-audit.mjs --remote`（只读）确认当前最新记录为 0038。
+- 应用后再次只读审计，确认 `latestMigration = 0042_inventory_cursor_payment_intents.sql`、必需表/列齐全；`A9_REQUIRE_LATEST_MIGRATION=1` 时 `/api/health` 才会把最新迁移不匹配判为未就绪。
+- 管理员短时会话需通过 `POST /api/admin/sessions`（紧急 token 换取）签发；上线后应限制紧急 token 使用范围并保留审计。
+- 共享限流：生产若要求 `A9_REQUIRE_SHARED_RATE_LIMIT=1`，必须先注入 `A9_RATE_LIMIT_ADAPTER`（Durable Object / Cloudflare Rate Limiting 适配层），否则 readiness 失败。
+- 生产开关保持：`A9_PRESALE_OPEN=0`、`A9_CHEST_OPEN_ENABLED=0`、`A9_CARD_MARKET_ENABLED=0`、`A9_CARD_FUSE_ENABLED=0`、`A9_CARD_OFFICIAL_CAP_ENABLED=0`、`A9_CARD_STAKE_ENABLED=0`、`A9_BROADCAST_ENABLED=0`、`A9_REQUIRE_RUNNER_HEARTBEAT=1`。

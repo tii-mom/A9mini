@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSqliteD1, FRESH_SCHEMA, makeV4R2Wallet, proveWalletSession, TEST_APP_ORIGIN } from './helpers/test-env.mjs';
+import { createSqliteD1, createMiniflareD1, MIGRATIONS, FRESH_SCHEMA, makeV4R2Wallet, proveWalletSession, TEST_APP_ORIGIN } from './helpers/test-env.mjs';
 import { handleSocialPredictionRoutes } from '../src/routes/social-prediction-routes.mjs';
 import { D1WarmupRewardHolds } from '../src/d1-warmup-reward-holds.mjs';
 import { D1QuestCardEngine } from '../src/d1-quest-card-store.mjs';
@@ -172,4 +172,30 @@ test('previously bound invitee without referrerId in body gets 503 when wallet s
   assert.equal(res.status, 503);
   assert.equal(res.body.error.code, 'WARMUP_WALLET_UNAVAILABLE');
   assert.equal(await social.getWarmupReservation(2, bob), null);
+});
+
+test('D1 concurrent invitations leave one consistent referral and reservation', async (t) => {
+  const fixture = await createMiniflareD1(MIGRATIONS);
+  if (!fixture) return t.skip('Miniflare is not installed');
+  try {
+    const social = new D1SocialStore({ db: fixture.db });
+    const a = `0:${'41'.repeat(32)}`, b = `0:${'42'.repeat(32)}`, invited = `0:${'43'.repeat(32)}`;
+    const db = fixture.db;
+    await db.prepare("INSERT INTO warmup_reward_campaigns VALUES (?,'testnet','OPEN',2)").bind(WARMUP_REWARD_CAMPAIGN.id).run();
+    await db.prepare("INSERT INTO warmup_reward_inventory VALUES (?,'T1',2,0)").bind(WARMUP_REWARD_CAMPAIGN.id).run();
+    await db.batch(buildSupplyReserveStatements(db, { ownerType: 'WARMUP_POOL', ownerRef: WARMUP_REWARD_CAMPAIGN.id,
+      requirements: { T1: 2 }, roundId: 2, nowSec: 1 }));
+    for (const wallet of [a, b]) await social.reserveWarmup({ roundId: 2, tgUserId: wallet, walletAddress: wallet, walletActive: true }, 90);
+    const results = await Promise.allSettled([a, b].map(referrerId => social.reserveWarmup({
+      roundId: 2, tgUserId: invited, walletAddress: invited, walletActive: true, referrerId,
+      rewardCampaign: { campaignId: WARMUP_REWARD_CAMPAIGN.id, network: 'testnet' },
+    }, 100)));
+    assert.ok(results.some(result => result.status === 'fulfilled'));
+    const ref = await social.getReferrer(invited);
+    const reservation = await fixture.db.prepare('SELECT referrer_tg_id FROM warmup_reservations WHERE round_id=2 AND tg_user_id=?').bind(invited).first();
+    assert.ok([a, b].includes(ref));
+    assert.equal(reservation.referrer_tg_id, ref);
+    const holds = await db.prepare("SELECT inviter_key FROM warmup_reward_eligibilities WHERE invitee_key=? AND status='PENDING'").bind(invited).all();
+    assert.deepEqual(holds.results.map(row => row.inviter_key), [ref]);
+  } finally { await fixture.dispose(); }
 });

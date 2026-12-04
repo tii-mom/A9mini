@@ -73,3 +73,12 @@
   - `(cd v17 && PATH="$HOME/.acton/bin:$PATH" acton test && shasum -a 256 -c ci/artifacts.sha256)`
   - `node --check worker/src/server.mjs && node ops/scripts/d1-backup-drill.mjs`
 - 区分「原有失败」与「迁移引入失败」，不得把演示环境结果写成链上实测。
+
+## 安全加固基线（0039–0042，本地已实现，远端未迁移）
+- 新增迁移 `0039_iframe_bearer_sessions.sql`（短时 Bearer 会话用途列）、`0040_admin_session_audit.sql`（管理会话/失败锁定/审计操作人）、`0041_lease_fencing_cron.sql`（租约 epoch + Cron 阶段租约）、`0042_inventory_cursor_payment_intents.sql`（库存 keyset 游标 + 服务端支付意图）。0001–0038 保持原样，远端 D1 迁移需单独书面授权。
+- Telegram iframe：无 Cookie 时走短时 Bearer（15 分钟，仅内存持有，D1 只存哈希）；Bearer 仅普通钱包 API，禁止 `/api/admin/*`；顶层浏览器 Cookie 流程保持兼容。
+- 热钱包：租约 epoch 单调递增；renew/release/payout 状态写入必须匹配 key+owner+epoch；广播前先落 BROADCASTING 与确定性 query_id；广播超时只查链不重发；库存回执按持久化 keyset 游标每轮 8 笔补扫，链上回执查询失败即 fail-closed。
+- 管理端：`A9_ADMIN_TOKEN` 仅为紧急后门；正常写操作用短时管理员会话（operatorId/scope/iat/exp/jti），`body.operator` 永不参与授权；审计与业务写原子提交，审计失败回滚业务。
+- Cron：全局租约 + 各阶段独立租约；阶段超时/失败不阻塞告警哨兵；阶段运行记录含耗时、状态与积压。
+- 限流：生产只信 `cf-connecting-ip`，`x-forwarded-for` 仅在 `A9_ALLOW_X_FORWARDED_FOR=1` 的非生产模式生效；POST/PATCH/DELETE 请求体上限 1 MiB；本地内存桶为测试 fallback，生产可通过 `A9_RATE_LIMIT_ADAPTER` 接入共享限流。
+- 只读审计：`node ops/scripts/migration-audit.mjs --db <backup.sqlite>` 或 `--remote`，只查询绝不迁移；`d1-backup-drill.mjs` 同时校验迁移最新记录、必需表、必需列与 Schema 全量一致性。

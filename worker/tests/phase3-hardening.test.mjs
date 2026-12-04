@@ -274,7 +274,7 @@ test('Phase3-5: 0036 transparency covering index and trigger-versioned cache sta
   assert.equal(Number(stAfterRefresh.cached_seq), Number(stAfterRefresh.ledger_seq));
 
   // 3) 兼容未应用 0036 的 0035 旧库：平滑回退实时查询不报错
-  const dbPre0036 = createSqliteD1([...MIGRATIONS.slice(0, 35), MIGRATIONS.at(-1)]);
+  const dbPre0036 = createSqliteD1([...MIGRATIONS.slice(0, 35), MIGRATIONS.find((m) => m.includes('0038_warmup_reward_ledger.sql'))]);
   const oldEngine = new D1QuestCardEngine({ db: dbPre0036, teamWalletAddress: TEAM });
   await oldEngine.mintCard({ userId: w1, walletAddress: w1, tier: 'T2', sourceKind: 'CHEST', tradable: true }, NOW);
   const fallback = await readTransparency(oldEngine, 1);
