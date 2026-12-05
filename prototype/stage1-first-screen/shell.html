@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="{{LANG}}" data-theme="{{THEME}}"{{ENTRY_ATTR}}>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F4F5F8" />
+  <meta name="robots" content="noindex,nofollow" />
+  <title>{{TITLE}}</title>
+  <link rel="icon" href="data:," />
+  <style>{{CRITICAL_CSS}}</style>
+  <script src="/js/runtime-config.js"></script>
+  <script src="/prototype/shell.js" defer></script>
+</head>
+<body class="quest-shell-active"{{BODY_ATTRS}}>
+  <section id="in-app-browser-guide" class="in-app-browser-guide" role="dialog" aria-modal="true" hidden></section>
+  <div id="tma-shell" class="tma-shell">
+    <div class="liquid-ambient" aria-hidden="true"></div>
+
+    <header id="app-header" class="app-header" data-static-shell="1">
+      <div class="header-left">
+        <a class="quest-brand" href="#/round">
+          <img class="quest-brand-mark" src="/assets/brand/apple-touch-icon.png" width="32" height="32" alt="" />
+          <span class="quest-brand-copy"><b>A9</b><small>{{STAGE_SHORT}}</small></span>
+        </a>
+      </div>
+      <div class="header-right">
+        <button class="wallet-pill" id="btn-wallet-pill" type="button" data-proto-wallet="1">{{WALLET_LABEL}}</button>
+      </div>
+    </header>
+    <div id="ticker-bar" class="ticker-bar hidden"></div>
+    <section class="realm-banner" id="realm-banner" hidden></section>
+
+    <main id="app-main" class="app-main" role="main">
+      {{HERO}}
+    </main>
+
+    <nav id="app-tabbar" class="app-tabbar" aria-label="主导航" data-static-shell="1" data-proto-tabbar="1">
+      <a class="tab-item active" data-tab-key="round" data-proto-tab="1" href="#/round" aria-current="page"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">{{TAB_ROUND}}</span></a>
+      <a class="tab-item" data-tab-key="rewards" data-proto-tab="1" href="#/rewards"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">{{TAB_VAULT}}</span></a>
+      <a class="tab-item" data-tab-key="market" data-proto-tab="1" href="#/market"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">{{TAB_MARKET}}</span></a>
+      <a class="tab-item" data-tab-key="team" data-proto-tab="1" href="#/team"><span class="tab-ico" aria-hidden="true"></span><span class="tab-lbl">{{TAB_SQUAD}}</span></a>
+    </nav>
+
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+    <div id="modal-root" class="modal-root hidden"></div>
+    <div id="sim-drawer" class="sim-drawer hidden"></div>
+  </div>
+  <noscript>此原型需要 JavaScript 才能完成首屏到完整应用的切换。</noscript>
+</body>
+</html>
