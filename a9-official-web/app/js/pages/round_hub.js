@@ -7,7 +7,6 @@ import {
   formatRoundA9,
   PROTOCOL_SPECS,
   fetchUserPortfolio,
-  fetchRoundAirdropDraws,
   rawToA9,
   serverNowMs,
 } from '../data.js';
@@ -20,7 +19,7 @@ import { icon } from '../icons.js';
 import { L } from '../i18n.js';
 import { tonConnect } from '../tonconnect.js';
 import { deriveRoundUiState } from '../round-state.js';
-import { openXShareSheet, buildTmaDeepLink, getShareRef } from '../share.js';
+import { buildTmaDeepLink, getShareRef } from '../share.js';
 import {
   renderParticipation,
   renderLowBalanceChestCtaHtml,
@@ -410,57 +409,6 @@ export function renderChallengeHome(root, navigate, _param, query = {}) {
   };
 
   paintQuest();
-}
-
-async function syncAirdropDrawsCard(root, state, paint) {
-  const mount = root.querySelector('#a9-airdrop-draws-mount');
-  if (!mount) return;
-  state.loading = true;
-  state.error = null;
-  paint();
-  try {
-    const data = await fetchRoundAirdropDraws({ limit: 5 });
-    if (!mount.isConnected) return;
-    state.loading = false;
-    state.error = null;
-    state.items = Array.isArray(data?.items) ? data.items : [];
-    state.bucketRemainingRaw = data?.bucketRemainingRaw ?? null;
-    paint();
-  } catch (e) {
-    if (!mount.isConnected) return;
-    state.loading = false;
-    state.error = e?.message || L('每轮空投公示暂不可读取', 'Airdrop draws unavailable');
-    paint();
-  }
-}
-
-function bindXShareTriggers(root) {
-  const { round, certificates } = store.state;
-  root.querySelectorAll('[data-x-share]').forEach(btn => {
-    btn.onclick = () => {
-      const shareType = btn.dataset.xShare;
-      if (shareType === 'proof') {
-        const cert = certificates[0] || {};
-        openXShareSheet({
-          type: 'proof',
-          id: cert.id || `R${round.currentRound || 1}`,
-          context: {
-            roundId: cert.round || round.currentRound,
-            stakeTon: cert.stakeTon || round.myStakeTon || 0,
-            multiplier: cert.multiplier || round.myEarlyTier || 1,
-            qualified: round.qualifiedCandles,
-            required: round.minQualifiedCandles
-          }
-        });
-        return;
-      }
-      openXShareSheet({
-        type: shareType,
-        id: round.currentRound || 1,
-        context: { roundId: round.currentRound, qualified: round.qualifiedCandles, required: round.minQualifiedCandles }
-      });
-    };
-  });
 }
 
 /** 三态交易弹层：等待签名 → 确认中 → 最终结果；允许关闭并回「我的」继续查看。 */

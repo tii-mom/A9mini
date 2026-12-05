@@ -156,8 +156,6 @@
 .city-hub-emblem {
   width: 56px;
   height: 56px;
-  object-fit: contain;
-  flex-shrink: 0;
   filter: var(--paper-cut-shadow);
 }
 

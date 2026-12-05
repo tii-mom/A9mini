@@ -301,7 +301,6 @@ body.quest-shell-active {
   background: var(--q-surface);
   border-radius: var(--q-r-lg);
   padding: 15px 16px;
-  border: 2px solid var(--q-stroke);
   box-shadow: var(--q-shadow);
 }
 
@@ -1665,7 +1664,6 @@ body.quest-shell-active {
   padding: 12px;
   border-radius: var(--q-r-lg);
   background: var(--q-surface);
-  border: 2px solid var(--q-stroke);
   box-shadow: var(--q-shadow);
   text-align: left;
   color: var(--q-ink);
@@ -1796,7 +1794,6 @@ body.quest-shell-active {
 }
 
 .q-team-rung-header { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: 8px; }
-.q-rung.ready { background: var(--q-yellow-soft); }
 .q-rung b { font-size: 14px; font-weight: 900; color: var(--q-ink); }
 .q-rung .q-rw { display: block; font-size: 13px; font-weight: 900; color: var(--q-yellow-ink); overflow-wrap: anywhere; }
 .q-team-rung-note { margin: 0; }
@@ -2144,7 +2141,6 @@ body.quest-shell-active {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  background: var(--q-surface-2);
   border: 1.5px solid var(--q-stroke);
   border-radius: 999px;
   padding: 3px 9px;
@@ -2498,8 +2494,6 @@ button.q-race-point { cursor: pointer; }
 
 /* 冲价 12 面旗升级为 6×2 游戏关卡棋盘 + 第 8 格金色通关门槛 */
 #q-race-card .q-flags {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 7px;
   margin-top: 4px;
 }
 #q-race-card .q-flag {
@@ -3967,7 +3961,7 @@ html[data-kb-open="true"] .app-tabbar {
   border: 1px solid var(--q-line, rgba(18, 19, 24, 0.1));
 }
 .qc-listing-main { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; }
-.qc-listing-price { font-size: 15px; font-weight: 900; }
+.qc-listing-price { font-size: 15px; }
 .qc-forge-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; }
 .qc-forge-lock {
   margin-top: 12px;
@@ -4525,7 +4519,6 @@ html[data-kb-open="true"] .app-tabbar {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 10px;
-  flex-wrap: wrap;
 }
 .qc-shelf-title {
   font-size: 14px;
@@ -4537,7 +4530,6 @@ html[data-kb-open="true"] .app-tabbar {
   display: flex;
   align-items: center;
   gap: 4px;
-  margin-left: auto;
 }
 .qc-icon-btn {
   position: relative;
