@@ -4,13 +4,19 @@ import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 
 const appDir = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
 const origin = 'https://a9-handoff-fixture.invalid';
 
 test('first-screen action remains available until the round module can accept it', async () => {
-  const playwright = require(process.env.A9_PLAYWRIGHT_MODULE || 'playwright');
+  let playwright;
+  try {
+    playwright = require('playwright');
+  } catch {
+    playwright = require(process.env.A9_PLAYWRIGHT_MODULE || join(homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));
+  }
   const browser = await playwright.chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
