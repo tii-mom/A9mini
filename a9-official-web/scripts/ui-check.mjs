@@ -506,8 +506,8 @@ try {
     const page = await context.newPage();
     await ready(page, '#/rewards');
     await check('vault recent activity opens full records with filters', async () => {
-      await page.locator('#q-vault-activity a[href="#/records?type=activity"]').click();
-      await page.waitForURL('**/#/records?type=activity');
+      await page.locator('#q-vault-activity a[href="#/records?type=other"]').click();
+      await page.waitForURL('**/#/records?type=other');
       await page.locator('#records-activity-root [data-activity-filter="cards"]').click();
       assert.equal(await page.locator('#records-activity-root [data-activity-filter="cards"]').getAttribute('aria-pressed'), 'true');
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));

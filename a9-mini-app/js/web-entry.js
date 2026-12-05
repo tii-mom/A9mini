@@ -62,6 +62,8 @@ if (document.documentElement.dataset.surface === 'browser') {
     window.addEventListener('a9:app-ready', attachMobileLinks, { once: true });
     setTimeout(attachMobileLinks, 3000);
   }
+} else if (documentLinks) {
+  document.getElementById('app-main')?.after(documentLinks);
 }
 
 const userAgent = navigator.userAgent || '';
