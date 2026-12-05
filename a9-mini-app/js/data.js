@@ -382,6 +382,14 @@ function pickFocusRound(rounds) {
 let lastGoodSnapshot = null;
 let currentView = null;
 let snapshotSeq = 0;
+let primeConsumed = false;
+
+/** 首屏 prime 只启动一次真实数据契约；这里消费同一份结果，避免重复 config/rounds。 */
+function takePrimeSnapshot() {
+  if (primeConsumed || typeof window === 'undefined' || !window.__A9_PRIME_SNAPSHOT__) return null;
+  primeConsumed = true;
+  return window.__A9_PRIME_SNAPSHOT__;
+}
 
 /** 读取内存中的最近一次成功快照（绝不使用 sessionStorage/localStorage 持久化）。 */
 export function getLastGoodSnapshot() {
@@ -392,6 +400,11 @@ export function getLastGoodSnapshot() {
 export async function loadSnapshot({ onPartial, fresh = false } = {}) {
   const reqSeq = ++snapshotSeq;
   if (config.isDemo) {
+    const prime = await takePrimeSnapshot();
+    if (prime?.kind === 'demo' && prime.snapshot) {
+      if (reqSeq === snapshotSeq) lastGoodSnapshot = prime.snapshot;
+      return prime.snapshot;
+    }
     const demo = await loadDemoModule();
     const fixture = demo.demoFixture('early');
     if (reqSeq === snapshotSeq) lastGoodSnapshot = fixture;
@@ -399,10 +412,17 @@ export async function loadSnapshot({ onPartial, fresh = false } = {}) {
   }
 
   try {
-    const [protocolConfig, rounds] = await Promise.all([
-      request(ENDPOINTS.config, { fresh }),
-      request(ENDPOINTS.rounds, { fresh })
-    ]);
+    const prime = await takePrimeSnapshot();
+    let protocolConfig, rounds;
+    if (prime?.kind === 'live' && prime.config && Array.isArray(prime.rounds)) {
+      protocolConfig = prime.config;
+      rounds = prime.rounds;
+    } else {
+      [protocolConfig, rounds] = await Promise.all([
+        request(ENDPOINTS.config, { fresh }),
+        request(ENDPOINTS.rounds, { fresh })
+      ]);
+    }
     if (!protocolConfig || !Array.isArray(rounds)) {
       throw new ApiError('BAD_RESPONSE', sanitizeUserErrorMessage('BAD_RESPONSE'));
     }
