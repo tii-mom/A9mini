@@ -111,11 +111,14 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
   let loadSeq = 0;
   const state = {
     chestsData: null,
+    chestsLoading: true,
+    chestsError: false,
     promo: null,
     stakeRefs: null,
     airdrops: [],
     airdropError: false,
     loading: isLive,
+    teamLoading: isLive,
     openingFreeId: null,
     team: null,
     teamError: false,
@@ -128,6 +131,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     inlineJoinError: '',
     selectedTierIdx: null,
     lastWallet: store.state.user.connected ? store.state.user.address : null,
+    lastSession: getWalletSession(),
   };
 
   const verifiedWallet = () => {
@@ -242,8 +246,21 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     }
   };
 
-  const paint = () => {
+  const paint = ({ preserveFocus = false } = {}) => {
     if (seq !== teamViewSeq || !root.isConnected) return;
+    const focused = preserveFocus && root.contains?.(document.activeElement) ? document.activeElement : null;
+    const scrollPosition = preserveFocus ? { left: window.scrollX || 0, top: window.scrollY || 0 } : null;
+    const focusId = focused?.id || null;
+    const focusAttribute = focused && ['data-q-tier-tab', 'data-q-open-free', 'data-q-assist-poster']
+      .find(attribute => focused.hasAttribute?.(attribute));
+    const focusValue = focusAttribute ? focused.getAttribute(focusAttribute) : null;
+    const focusDetails = focused?.tagName === 'SUMMARY' ? focused.parentElement : null;
+    const selection = focused && typeof focused.selectionStart === 'number'
+      ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+    const inviteMoreOpen = root.querySelector('.q-team-invite-more')?.open;
+    const legacyOpen = root.querySelector('.q-team-legacy')?.open;
+    const openSeeds = new Set(Array.from(root.querySelectorAll('[data-q-airdrop-seed][open]'))
+      .map(element => element.getAttribute('data-q-airdrop-seed')));
     const t = (isLive ? state.team : store.state.team) || {};
     const rawRole = String(t.role || (t.teamId || t.id ? 'member' : 'none')).toLowerCase();
     const role = rawRole === 'captain' ? 'captain' : rawRole === 'member' ? 'member' : 'none';
@@ -257,7 +274,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     const rawTeamName = role !== 'none' ? (t.name || activeTeamId) : '';
     const teamName = rawTeamName
       ? (!isLive && rawTeamName === 'A9 冒险战队' ? L('A9 冒险战队', 'A9 Squad') : rawTeamName)
-      : (state.loading
+      : (state.teamLoading
           ? L('战队同步中…', 'Syncing squad…')
           : state.teamError
             ? L('战队读取失败', 'Squad unavailable')
@@ -300,7 +317,12 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     const configuredKeys = new Set(freeTiersCfg.map(tierKey));
     const chestsByTier = new Map(freeChests.map((ch) => [tierKey(ch), ch]));
     const displayTiers = [
-      ...freeTiersCfg.map((spec) => ({ ...spec, ...chestsByTier.get(tierKey(spec)) })),
+      ...freeTiersCfg.map((spec) => ({
+        ...spec,
+        ...(isLive ? { status: 'UNKNOWN', chestId: null, id: null, canOpen: false,
+          currentAssists: null, currentVolumeNano: null, currentVolumeGram: null, currentTgMembers: null } : {}),
+        ...chestsByTier.get(tierKey(spec)),
+      })),
       ...freeChests.filter((ch) => !configuredKeys.has(tierKey(ch))),
     ];
 
@@ -351,7 +373,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
               <button class="q-btn q-btn-red q-btn-block" id="q-copy-code" type="button">${qIcon('copy', 15)} ${L('复制邀请码', 'Copy invite code')}</button>
             ` : `
             <button class="q-btn q-btn-red q-btn-block" id="q-share-invite" type="button">${qIcon('share', 16)} ${L('分享邀请', 'Share invite')}</button>
-            <details class="q-team-invite-more">
+            <details class="q-team-invite-more" ${inviteMoreOpen ? 'open' : ''}>
               <summary>${L('更多邀请方式', 'More invite options')}</summary>
               <div class="q-btn-row q-team-invite-actions q-invite-controls">
               <button class="q-btn q-btn-ghost q-btn-sm q-grow" id="q-copy-invite" type="button">${qIcon('copy', 15)} ${L('复制链接', 'Copy link')}</button>
@@ -373,7 +395,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <a class="q-chip q-chip-green" href="#/rewards" style="text-decoration:none;">${L('查看金库', 'View in Vault')} ›</a>
           </div>
           <div class="q-grid2">
-            <details class="q-stat q-team-legacy">
+            <details class="q-stat q-team-legacy" ${legacyOpen ? 'open' : ''}>
               <summary>${L('以往返佣', 'Past referral rewards')}</summary>
               <b class="q-num">${escapeHtml(promoDisplay)}</b>
             </details>
@@ -430,9 +452,11 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
             <h3>${qIcon('chest', 18)} ${L('战队任务宝箱', 'Squad task chests')}</h3>
             ${openEnabled ? '' : `<span class="q-chip">${L('暂未开放', 'Closed')}</span>`}
           </div>
-          ${displayTiers.length === 0 ? `
-            <div class="q-small q-muted">${state.loading ? L('任务同步中…', 'Syncing tasks…') : L('在 Telegram 小程序内查看任务。', 'Open the Telegram Mini App to view tasks.')}</div>
-          ` : (() => {
+          ${state.chestsLoading ? `<div class="q-small q-muted" role="status">${L('任务同步中…', 'Syncing tasks…')}</div>`
+            : state.chestsError ? `<div class="q-small q-muted" role="status">${L('任务宝箱读取失败，请重试。', 'Could not load task chests. Please retry.')} <button class="q-btn q-btn-ghost q-btn-sm" id="q-team-chests-retry" type="button">${L('重试', 'Retry')}</button></div>` : ''}
+          ${displayTiers.length === 0 && !state.chestsLoading && !state.chestsError ? `
+            <div class="q-small q-muted">${L('在 Telegram 小程序内查看任务。', 'Open the Telegram Mini App to view tasks.')}</div>
+          ` : displayTiers.length === 0 ? '' : (() => {
             const defaultIdx = Math.max(0, displayTiers.findIndex((ch) => {
               const st = String(ch.status || 'LOCKED').toUpperCase();
               return st === 'READY' || ch.canOpen === true;
@@ -445,10 +469,11 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
               : fallbackIdx;
             const ch = displayTiers[activeIdx] || displayTiers[0];
             const tier = String(ch.tier || 'bronze').toLowerCase();
-            const status = String(ch.status || 'LOCKED').toUpperCase();
+            const chestStateKnown = !isLive || (!state.chestsLoading && !state.chestsError && Boolean(state.chestsData));
+            const status = chestStateKnown ? String(ch.status || 'LOCKED').toUpperCase() : 'UNKNOWN';
             const isDone = status === 'OPENED' || status === 'CLAIMED';
             const chestId = ch.chestId || ch.id || '';
-            const isReady = Boolean(chestId && (status === 'READY' || ch.canOpen === true));
+            const isReady = Boolean(chestStateKnown && chestId && (status === 'READY' || ch.canOpen === true));
             const rewardText = formatQuestCardReward(ch.rewardCards) || L('冲关卡奖励待同步', 'Card reward awaiting sync');
             const curA = finiteOrNull(ch.currentAssists);
             const reqA = finiteOrNull(ch.requiredAssists);
@@ -468,7 +493,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
                   ${displayTiers.map((item, idx) => {
                     const st = String(item.status || 'LOCKED').toUpperCase();
                     const done = st === 'OPENED' || st === 'CLAIMED';
-                    const ready = Boolean((item.chestId || item.id) && (st === 'READY' || item.canOpen === true));
+                    const ready = Boolean(chestStateKnown && (item.chestId || item.id) && (st === 'READY' || item.canOpen === true));
                     return `<button type="button" role="tab" class="q-tier-pill${idx === activeIdx ? ' is-active' : ''}${ready ? ' is-ready' : done ? ' is-done' : ''}" data-q-tier-tab="${idx}" aria-selected="${idx === activeIdx ? 'true' : 'false'}">Lv.${idx + 1}</button>`;
                   }).join('')}
                 </div>
@@ -484,8 +509,8 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
                     ${isDone
                       ? `<span class="q-chip q-chip-green">${L('已领', 'Claimed')}</span>`
                       : isReady
-                        ? `<button type="button" class="q-btn q-btn-red q-btn-sm" data-q-open-free="${escapeHtml(chestId)}" ${openEnabled ? '' : 'disabled'}>${L('开启', 'Open')}</button>`
-                        : `<span class="q-chip">${chestId && status !== 'LOCKED' ? L('进行中', 'In progress') : L('未解锁', 'Locked')}</span>`}
+                        ? `<button type="button" class="q-btn q-btn-red q-btn-sm" data-q-open-free="${escapeHtml(chestId)}" ${openEnabled && !state.openingFreeId ? '' : 'disabled'}>${L('开启', 'Open')}</button>`
+                        : `<span class="q-chip">${status === 'UNKNOWN' ? L('待同步', 'Pending sync') : chestId && status !== 'LOCKED' ? L('进行中', 'In progress') : L('未解锁', 'Locked')}</span>`}
                   </div>
                   ${requirements ? `<div class="q-team-requirements">${requirements}</div>` : reqA === 0 ? `<p class="q-team-rung-note q-small q-muted">${L('免助力', 'No assists required')}</p>` : ''}
                   ${chestId && !isDone && remainingAssists !== null && remainingAssists > 0 ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm q-btn-block" data-q-assist-poster="${escapeHtml(chestId)}" data-q-assist-remaining="${remainingAssists}" data-q-assist-progress="${reqA > 0 ? Math.max(0, Math.min(100, (curA / reqA) * 100)) : ''}">${L('生成好友助力海报', 'Create Friend Assist Poster')}</button>` : ''}
@@ -512,7 +537,7 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
                   <span class="q-chip q-chip-blue">${L(`第 ${fmtIntOrDash(d.roundId)} 关`, `Stage ${fmtIntOrDash(d.roundId)}`)}</span>
                   <span class="q-amt q-num">${escapeHtml(formatPromoReward(d, d.prizeRaw))}</span>
                   <span class="q-who q-num">${escapeHtml(d.winnerWallet || '—')}</span>
-                  ${d.seedHash ? `<details class="q-details"><summary>${L('SHA-256 种子', 'SHA-256 seed')}</summary><code>${escapeHtml(d.seedHash)}</code></details>` : ''}
+                  ${d.seedHash ? `<details class="q-details" data-q-airdrop-seed="${escapeHtml(d.seedHash)}" ${openSeeds.has(String(d.seedHash)) ? 'open' : ''}><summary>${L('SHA-256 种子', 'SHA-256 seed')}</summary><code>${escapeHtml(d.seedHash)}</code></details>` : ''}
                 </div>
               `;
               }).join('')}
@@ -641,6 +666,8 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
       paint();
       void loadAll();
     };
+    const chestRetry = root.querySelector('#q-team-chests-retry');
+    if (chestRetry) chestRetry.onclick = () => void loadAll();
     const walletBtn = root.querySelector('#q-invite-wallet');
     if (walletBtn) walletBtn.onclick = () => tonConnect.openConnectModal();
     const codeBtn = root.querySelector('#q-copy-code');
@@ -744,49 +771,99 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
         }
       };
     });
+    if (focused) {
+      let replacement = focused.isConnected ? focused : focusId
+        ? Array.from(root.querySelectorAll('[id]')).find(element => element.id === focusId)
+        : focusAttribute ? Array.from(root.querySelectorAll(`[${focusAttribute}]`)).find(element => element.getAttribute(focusAttribute) === focusValue)
+          : null;
+      if (!replacement && focusDetails) {
+        const selector = focusDetails.id ? `#${focusDetails.id}`
+          : focusDetails.classList?.contains('q-team-invite-more') ? '.q-team-invite-more'
+            : focusDetails.classList?.contains('q-team-legacy') ? '.q-team-legacy' : null;
+        replacement = selector ? root.querySelector(`${selector} > summary`) : null;
+        if (!replacement && focusDetails.hasAttribute?.('data-q-airdrop-seed')) {
+          const seed = focusDetails.getAttribute('data-q-airdrop-seed');
+          replacement = Array.from(root.querySelectorAll('[data-q-airdrop-seed]'))
+            .find(element => element.getAttribute('data-q-airdrop-seed') === seed)?.querySelector('summary');
+        }
+      }
+      replacement?.focus?.({ preventScroll: true });
+      if (selection && typeof replacement?.setSelectionRange === 'function') {
+        try { replacement.setSelectionRange(...selection); } catch (_) {}
+      }
+    }
+    if (scrollPosition && (window.scrollX !== scrollPosition.left || window.scrollY !== scrollPosition.top)) {
+      window.scrollTo?.({ ...scrollPosition, behavior: 'instant' });
+    }
   };
 
   const loadAll = async () => {
     const reqLoadSeq = ++loadSeq;
     const addr = store.state.user.connected ? store.state.user.address : null;
-    if (addr !== state.lastWallet) {
+    const currentSession = getWalletSession();
+    if (addr !== state.lastWallet || currentSession !== state.lastSession) {
       state.lastWallet = addr;
+      state.lastSession = currentSession;
       state.selectedTierIdx = null;
       state.joiningInvite = false;
       state.inlineJoining = false;
+      state.team = null;
+      state.promo = null;
+      state.stakeRefs = null;
+      state.chestsData = null;
     }
-    const currentSession = getWalletSession();
     const readOwnTeam = isLive && verifiedWallet();
+    const canReadPrivate = !isLive || readOwnTeam;
     const needsCode = readOwnTeam && !/^[A-Z0-9]{6}$/i.test(getShareRef());
-    const [chRes, prRes, srRes, adRes, teamRes, meRes] = await Promise.allSettled([
-      fetchMyChests(),
-      readOwnTeam ? fetchPromoBalance(addr) : Promise.resolve(null),
-      fetchMyStakeReferrals(30),
-      fetchRoundAirdropDraws({ limit: 8 }),
-      readOwnTeam ? fetchWalletTeam(addr) : Promise.resolve(null),
-      needsCode ? fetchMe({ fresh: true }) : Promise.resolve(null),
+    state.loading = isLive;
+    state.teamLoading = isLive;
+    state.teamError = false;
+    state.chestsLoading = true;
+    state.chestsError = false;
+    state.chestsData = null;
+    state.promo = null;
+    state.stakeRefs = null;
+    paint({ preserveFocus: true });
+    const isCurrent = () => seq === teamViewSeq && reqLoadSeq === loadSeq && root.isConnected
+      && (!isLive || (addr === (store.state.user.connected ? store.state.user.address : null)
+        && currentSession === getWalletSession() && verifiedWallet() === readOwnTeam));
+    const update = (promise, apply) => Promise.resolve(promise).then(
+      value => { if (isCurrent()) { apply(value, null); paint({ preserveFocus: true }); } },
+      error => { if (isCurrent()) { apply(null, error); paint({ preserveFocus: true }); } },
+    );
+    const team = Promise.allSettled([readOwnTeam ? fetchWalletTeam(addr) : null]).then(([teamRes]) => {
+      if (!isCurrent()) return;
+      state.team = teamRes.status === 'fulfilled' ? teamRes.value : null;
+      state.teamError = teamRes.status === 'rejected';
+      state.teamLoading = false;
+      paint({ preserveFocus: true });
+    });
+    const identity = Promise.all([team, Promise.allSettled([needsCode ? fetchMe({ fresh: true }) : null])]).then(([, [meRes]]) => {
+      if (!isCurrent()) return;
+      const me = meRes.status === 'fulfilled' ? meRes.value : null;
+      if (needsCode && me && me.walletKey === currentSession.walletKey
+        && String(me.network) === String(currentSession.network) && /^[A-Z0-9]{6}$/i.test(me.referralCode)) {
+        store.update(s => { s.user.referralCode = me.referralCode.toUpperCase(); });
+      }
+      if (!isCurrent()) return;
+      state.loading = false;
+      paint({ preserveFocus: true });
+    });
+    await Promise.all([
+      identity,
+      update(canReadPrivate ? fetchMyChests() : null, (value, error) => {
+        state.chestsData = error ? null : value;
+        state.chestsError = Boolean(error);
+        state.chestsLoading = false;
+      }),
+      update(readOwnTeam ? fetchPromoBalance(addr) : null, value => { state.promo = value; }),
+      update(canReadPrivate ? fetchMyStakeReferrals(30) : null, value => { state.stakeRefs = value; }),
+      update(fetchRoundAirdropDraws({ limit: 8 }), (value, error) => {
+        state.airdropError = Boolean(error);
+        state.airdrops = Array.isArray(value?.items) ? value.items : (Array.isArray(value) ? value : []);
+      }),
     ]);
-    if (seq !== teamViewSeq || reqLoadSeq !== loadSeq || !root.isConnected) return;
-    if (isLive && addr !== (store.state.user.connected ? store.state.user.address : null)) return;
-    if (isLive && currentSession !== getWalletSession()) return;
-    const me = meRes.status === 'fulfilled' ? meRes.value : null;
-    if (needsCode && me && me.walletKey === currentSession.walletKey
-      && String(me.network) === String(currentSession.network) && /^[A-Z0-9]{6}$/i.test(me.referralCode)) {
-      store.update(s => { s.user.referralCode = me.referralCode.toUpperCase(); });
-    }
-    state.team = teamRes.status === 'fulfilled' ? teamRes.value : null;
-    state.teamError = teamRes.status === 'rejected';
-    if (chRes.status === 'fulfilled' && chRes.value) state.chestsData = chRes.value;
-    if (prRes.status === 'fulfilled' && prRes.value) state.promo = prRes.value;
-    if (srRes.status === 'fulfilled' && srRes.value) state.stakeRefs = srRes.value;
-    state.airdropError = adRes.status === 'rejected';
-    if (adRes.status === 'fulfilled' && adRes.value) {
-      state.airdrops = Array.isArray(adRes.value?.items) ? adRes.value.items : (Array.isArray(adRes.value) ? adRes.value : []);
-    }
-    state.loading = false;
-    paint();
   };
 
-  paint();
   void loadAll();
 }
