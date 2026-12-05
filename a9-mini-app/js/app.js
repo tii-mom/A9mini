@@ -801,9 +801,13 @@ export async function renderCurrentRoute({ restoreScroll = false } = {}) {
     return;
   }
   // Keep the first-screen control mounted while its real route is loading.
-  if (route.path === '/round' && mainEl.querySelector('#a9-prime') && !getCachedRouteHandler(route)) {
+  if (route.path === '/round' && mainEl.querySelector('#a9-prime')) {
     try {
       await loadRouteHandler(route);
+      let pointerFinished;
+      while (seq === routeRenderSeq && (pointerFinished = window.__A9_PRIME_WAIT_FOR_POINTER__?.())) {
+        await pointerFinished;
+      }
     } catch (error) {
       if (seq === routeRenderSeq) renderDataError(error);
       return;

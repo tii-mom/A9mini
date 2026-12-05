@@ -48,9 +48,14 @@ test('first-screen action remains available until the round module can accept it
     const prime = page.locator('#a9-prime-cta');
     await prime.waitFor({ state: 'visible' });
     await page.waitForFunction(() => !document.querySelector('#a9-prime-cta')?.disabled);
-    await prime.click();
-    assert.equal(await page.evaluate(() => window.__A9_PRIME_CTA__), true);
+    const box = await prime.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
     releaseStage();
+    await page.waitForTimeout(300);
+    assert.equal(await prime.count(), 1, 'the pressed button stays mounted until pointerup');
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => window.__A9_PRIME_CTA__), true);
     await page.locator('[data-card-preset="100"]:enabled').waitFor({ state: 'visible', timeout: 10000 });
     assert.deepEqual(errors, []);
   } finally {
