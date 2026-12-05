@@ -37,6 +37,10 @@
   // data.js consumes this promise once; no duplicate config/rounds request.
   const pending = primeData();
   window.__A9_PRIME_SNAPSHOT__ = pending;
+  // Start the full application only after the first-screen snapshot settles.
+  // The application consumes this same promise, so this changes scheduling
+  // without adding a second data request.
+  pending.then(() => import('./app.js'), () => import('./app.js')).catch(() => {});
 
   if (!shell) return;
 
