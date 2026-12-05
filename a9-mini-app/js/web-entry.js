@@ -26,7 +26,6 @@ if (document.documentElement.dataset.entry === 'official') {
   };
   paintLinks();
   store.subscribe(paintLinks);
-  document.getElementById('app-main')?.after(documentLinks);
 }
 
 if (document.documentElement.dataset.surface === 'browser') {
@@ -41,17 +40,27 @@ if (document.documentElement.dataset.surface === 'browser') {
     navColumn.id = 'web-nav-column';
     main.before(navColumn);
     const desktop = window.matchMedia('(min-width: 960px)');
+    const attachMobileLinks = () => {
+      if (!documentLinks || desktop.matches || documentLinks.isConnected) return;
+      main.after(documentLinks);
+    };
     const placeNavigation = () => {
       if (desktop.matches) {
         navColumn.append(tabbar);
         if (documentLinks) navColumn.append(documentLinks);
       } else {
         mobileAnchor.after(tabbar);
-        if (documentLinks) main.after(documentLinks);
+        // The footer links sit after a container that grows from skeleton to
+        // real content. Inserting them before that growth moves a visible
+        // 130 px block out of the viewport and creates a 0.12 CLS entry.
+        // Attach after the app has rendered its final first-screen height.
+        if (window.__A9_APP_READY_TS) attachMobileLinks();
       }
     };
     placeNavigation();
     desktop.addEventListener('change', placeNavigation);
+    window.addEventListener('a9:app-ready', attachMobileLinks, { once: true });
+    setTimeout(attachMobileLinks, 3000);
   }
 }
 
