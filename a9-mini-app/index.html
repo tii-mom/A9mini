@@ -55,6 +55,13 @@
     #a9-prime .p-cta{width:100%;min-height:50px;margin-top:12px;border:2.5px solid var(--p-line);border-radius:14px;background:var(--p-red);color:#fff;font:inherit;font-size:16px;font-weight:900;box-shadow:0 4px 0 var(--p-line)}
     #a9-prime .p-note{font-size:11px;color:var(--p-muted);line-height:1.5;margin:9px 2px 0}
     #a9-prime .p-error{border:2.5px solid var(--p-line);border-radius:18px;background:var(--p-card);padding:22px 16px;text-align:center}
+    #a9-prime .p-stage{box-sizing:border-box;min-height:188px;padding:20px;background:var(--p-red);border-radius:22px;color:#fff}
+    #a9-prime .p-stage .p-label{color:#fff}
+    #a9-prime .p-stage .p-mode{border-color:#fff}
+    #a9-prime .p-action{box-sizing:border-box;margin-top:14px;padding:18px 16px;background:var(--p-card);border:1px solid color-mix(in srgb,var(--p-line) 14%,transparent);border-radius:20px;color:var(--p-ink)}
+    #a9-prime .p-action-title{font-size:16px;font-weight:800}
+    #a9-prime .p-action-status{min-height:64px;margin:12px 0 0;font-size:12px;line-height:1.5;color:var(--p-muted)}
+    #a9-prime[data-first-screen-mode="live"] .p-action-status{min-height:15px}
     @media(max-width:350px){#a9-prime .p-timer{font-size:40px}#a9-prime .p-grid{grid-template-columns:1fr}#a9-prime .p-round{font-size:22px}}
     @media(prefers-reduced-motion:reduce){#a9-prime *{transition:none!important;animation:none!important}}
   </style>
@@ -86,6 +93,7 @@
     <main id="app-main" class="app-main" role="main">
       <div class="q-view nt-static-first-paint">
         <section id="a9-prime" class="p-hero" aria-label="当前轮次首屏">
+          <div class="p-stage">
           <div class="p-top">
             <span class="p-round" data-prime-round>第 -- 关</span>
             <span class="p-pill" data-prime-phase>同步中…</span>
@@ -93,11 +101,16 @@
           </div>
           <div class="p-timer" data-prime-countdown>--:--:--</div>
           <div class="p-label" data-prime-timer-label>正在读取轮次…</div>
+          </div>
+          <div class="p-action">
+            <div class="p-action-title" data-prime-action-title>我的参赛</div>
+            <p class="p-action-status" data-prime-action-status>正在同步参赛信息…</p>
+            <button class="p-cta" id="a9-prime-cta" type="button" disabled>正在同步轮次…</button>
+          </div>
           <div class="p-grid">
             <div><small data-prime-pool-label>奖池预算</small><b data-prime-pool>—</b></div>
             <div><small>目标价 · 基准</small><b data-prime-target>—</b></div>
           </div>
-          <button class="p-cta" id="a9-prime-cta" type="button" disabled>正在同步轮次…</button>
           <p class="p-note" data-prime-note>24H 锁仓 A9 → 12H 冲价 ≥ 8/12 段 → 达标分奖，未达标自动止损退本。</p>
         </section>
         <section class="q-card">
