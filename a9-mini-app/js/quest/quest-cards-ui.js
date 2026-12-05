@@ -786,7 +786,8 @@ async function retryOnchainPending(task, { onPending } = {}) {
 /** 绑定卡片封面图片加载失败降级（无内联 onerror，完全满足严格 CSP）。 */
 function splitQuestCardA9(raw, feeBps = 400) {
   const gross = BigInt(raw || 0);
-  const bps = Math.max(0, Math.min(10000, Number(feeBps) || 400));
+  const parsedBps = feeBps === null || feeBps === '' ? 400 : Number(feeBps);
+  const bps = Math.max(0, Math.min(10000, Number.isFinite(parsedBps) ? parsedBps : 400));
   const team = (gross * BigInt(bps)) / 10000n;
   return {
     seller: (gross - team).toString(),
@@ -796,6 +797,21 @@ function splitQuestCardA9(raw, feeBps = 400) {
     feePct: (bps / 100).toFixed(bps % 100 === 0 ? 0 : 1),
     sellerPct: ((10000 - bps) / 100).toFixed(bps % 100 === 0 ? 0 : 1),
   };
+}
+
+function assertMarketLockAmounts(result) {
+  const price = result?.listing?.askA9Raw;
+  const seller = result?.dualTransferPlan?.sellerTransfer?.a9AmountRaw;
+  const fee = result?.dualTransferPlan?.teamFeeTransfer?.a9AmountRaw;
+  const integer = value => typeof value === 'string' && /^\d+$/.test(value);
+  if (!integer(price) || !integer(seller) || !integer(fee)
+      || BigInt(price) <= 0n || BigInt(seller) <= 0n
+      || BigInt(seller) + BigInt(fee) !== BigInt(price)) {
+    throw Object.assign(new Error(L(
+      '锁单信息异常，无法继续支付。锁单可能需要等待超时释放，请在订单中查看后重试。',
+      'Invalid lock details; payment cannot continue. The lock may take time to expire. Check Orders before retrying.',
+    )), { code: 'INVALID_MARKET_LOCK' });
+  }
 }
 
 /** 3:4 竖版实体通行卡封面；图片缺失时通过 JS 监听降级为同档色卡（零内联事件）。 */
@@ -1873,6 +1889,9 @@ export function mountQuestCardMarketPanel(container, {
   const classifyListingConflict = (err) => {
     const code = String(err?.code || '').toUpperCase();
     const msg = String(err?.message || '');
+    if (code === 'INVALID_MARKET_LOCK') {
+      return { fatal: true, title: L('锁单信息异常', 'Invalid lock details'), message: msg };
+    }
     if (code === 'LISTING_LOCKED' || /锁单|锁定|locked/i.test(msg)) {
       return {
         fatal: true,
@@ -1921,6 +1940,9 @@ export function mountQuestCardMarketPanel(container, {
           walletAddress: walletAddress(),
           roundId: roundId(),
         });
+      }
+      if (!config.isDemo) assertMarketLockAmounts(res);
+      if (!reuseLock) {
         // 若锁单回包价格与用户所见不一致，保留同一有效锁单与上下文，先让用户看到新价并决定是否同意
         const serverAskRaw = res?.listing?.askA9Raw ? String(res.listing.askA9Raw) : expectedAskRaw;
         if (expectedAskRaw && serverAskRaw && serverAskRaw !== expectedAskRaw) {
@@ -1952,7 +1974,7 @@ export function mountQuestCardMarketPanel(container, {
         const plan = res?.dualTransferPlan;
         const seller = plan?.sellerTransfer;
         const fee = plan?.teamFeeTransfer;
-        const actualFeeBps = res?.listing?.feeBps || listing.feeBps || 400;
+        const actualFeeBps = res?.listing?.feeBps ?? listing.feeBps ?? 400;
         const lockedSplit = splitQuestCardA9(serverAskRaw || listing.askA9Raw, actualFeeBps);
         if (!seller?.to || !seller?.a9AmountRaw || !fee?.to || !fee?.a9AmountRaw || !plan?.memo) {
           throw new Error(L('锁单回包缺少双消息支付方案，请重新锁单', 'Lock response is missing the dual-transfer plan'));

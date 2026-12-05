@@ -2366,9 +2366,9 @@ export class D1QuestCardEngine {
                  order_memo = ?, fee_bps = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?,
                  applied_voucher_id = ?, locked_round_id = ?, locked_at = ?, payment_submitted = 0, reconcile_status = NULL,
                  lock_until = ?, updated_at = ?
-             WHERE listing_id = ? AND status = 'OPEN'`,
+             WHERE listing_id = ? AND status = 'OPEN' AND ask_a9_raw = ?`,
           )
-          .bind(uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, appliedVoucherId, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id),
+          .bind(uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, appliedVoucherId, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id, row.ask_a9_raw),
       );
     } else {
       stmts.push(
@@ -2379,9 +2379,9 @@ export class D1QuestCardEngine {
                  order_memo = ?, fee_bps = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?,
                  applied_voucher_id = NULL, locked_round_id = ?, locked_at = ?, payment_submitted = 0, reconcile_status = NULL,
                  lock_until = ?, updated_at = ?
-             WHERE listing_id = ? AND status = 'OPEN'`,
+             WHERE listing_id = ? AND status = 'OPEN' AND ask_a9_raw = ?`,
           )
-          .bind(uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id),
+          .bind(uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id, row.ask_a9_raw),
       );
     }
     stmts.push(
@@ -2399,7 +2399,13 @@ export class D1QuestCardEngine {
       if (operationId && /UNIQUE constraint failed: quest_card_events.event_id/i.test(String(e?.cause || e))) {
         throw new QuestCardError('ALREADY_PROCESSED', '该请求已执行，请刷新订单记录', 409);
       }
-      if (isNotNullAbortError(e)) throw new QuestCardError('LISTING_UNAVAILABLE', '该挂单已被其他买家抢先锁定或折扣券状态已变更', 409);
+      if (isNotNullAbortError(e)) {
+        const current = await this.db.prepare('SELECT status, ask_a9_raw FROM quest_card_listings WHERE listing_id = ?').bind(row.listing_id).first();
+        if (current?.status === 'OPEN' && String(current.ask_a9_raw) !== String(row.ask_a9_raw)) {
+          throw new QuestCardError('PRICE_CHANGED', '挂单价格已变化，请刷新后重新确认', 409);
+        }
+        throw new QuestCardError('LISTING_UNAVAILABLE', '该挂单已被其他买家抢先锁定或折扣券状态已变更', 409);
+      }
       throw e;
     }
 

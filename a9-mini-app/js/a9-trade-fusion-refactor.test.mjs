@@ -784,6 +784,86 @@ test('Live 阻塞回归 P1-2 · 买卡改价（45 A9 → 48 A9）拒付不发交
   });
 });
 
+test('Live 买卡拒绝不完整或金额不一致的锁单，并精确校验大整数', async (t) => {
+  await withControlledLiveBrowser(t, async () => {
+    window.__A9_CONFIG__ = { mode: 'live', network: 'testnet', apiBase: location.origin, liveFundsEnabled: true };
+    const { store } = await import('/js/store.js');
+    const { setWalletSession } = await import('/js/data.js');
+    const { tonConnect } = await import('/js/tonconnect.js');
+    const { mountQuestCardMarketPanel } = await import('/js/quest/quest-cards-ui.js');
+    const wallet = '0:' + '1'.repeat(64);
+    const teamWallet = '0:' + '3'.repeat(64);
+    const ask = '10000000000000000000000000001';
+    const fx = window.fx = { mode: '', lock: 0, portfolio: 0, review: 0, prepare: 0, wallet: 0, confirm: 0, paid: null };
+    setWalletSession({ walletKey: wallet, walletAddress: wallet, network: '-3' });
+    store.update(s => {
+      s.user.connected = true;
+      s.user.address = wallet;
+      Object.assign(s.round, { currentRound: 9, protocolConfig: { questCards: { enabled: true, marketEnabled: true, teamWalletAddress: teamWallet } } });
+    });
+    tonConnect.confirmBeforeSign = async spec => { fx.review += 1; fx.lastReview = spec; return fx.mode !== 'zero-fee'; };
+    tonConnect.sendDualA9MarketTransfer = async args => {
+      fx.wallet += 1;
+      fx.paid = (BigInt(args.sellerA9Raw) + BigInt(args.teamFeeA9Raw)).toString();
+      return { txHash: null, boc: 'ok' };
+    };
+    window.fetch = async input => {
+      const path = new URL(input, location.href).pathname;
+      const ok = data => Response.json({ ok: true, data, ts: Date.now() });
+      if (path.startsWith('/api/user/')) { fx.portfolio += 1; return ok({ jettonWallet: '0:' + '2'.repeat(64) }); }
+      if (path === '/api/market/listings') return ok({ items: [{ listingId: 'large', tier: 'T2', status: 'OPEN', askA9Raw: ask, feeBps: 400 }], floorByTier: {}, tradeHistory: [], teamWalletAddress: teamWallet });
+      if (path === '/api/market/listings/large/lock') {
+        fx.lock += 1;
+        const result = {
+          listing: { listingId: 'large', tier: 'T2', status: 'LOCKED', askA9Raw: ask, feeBps: 400 },
+          dualTransferPlan: { memo: 'large-order', sellerTransfer: { to: '0:' + '4'.repeat(64), a9AmountRaw: '9600000000000000000000000000' }, teamFeeTransfer: { to: teamWallet, a9AmountRaw: '400000000000000000000000001' } },
+        };
+        if (fx.mode === 'missing-price') delete result.listing.askA9Raw;
+        if (fx.mode === 'missing-seller') delete result.dualTransferPlan.sellerTransfer.a9AmountRaw;
+        if (fx.mode === 'missing-fee') delete result.dualTransferPlan.teamFeeTransfer.a9AmountRaw;
+        if (fx.mode === 'mismatch') result.dualTransferPlan.teamFeeTransfer.a9AmountRaw = '400000000000000000000000000';
+        if (fx.mode === 'unsafe-number') result.listing.askA9Raw = Number(ask);
+        if (fx.mode === 'negative') result.dualTransferPlan.sellerTransfer.a9AmountRaw = '-1';
+        if (fx.mode === 'decimal') result.dualTransferPlan.teamFeeTransfer.a9AmountRaw = '0.5';
+        if (fx.mode === 'zero-fee') {
+          result.listing.feeBps = 0;
+          result.dualTransferPlan.sellerTransfer.a9AmountRaw = ask;
+          result.dualTransferPlan.teamFeeTransfer.a9AmountRaw = '0';
+        }
+        return ok(result);
+      }
+      if (path === '/api/market/listings/large/payment-prepare') { fx.prepare += 1; return ok({ expiresAt: Math.floor(Date.now() / 1000) + 120 }); }
+      if (path === '/api/market/listings/large/confirm') { fx.confirm += 1; return ok({ listing: { listingId: 'large', status: 'FILLED' } }); }
+      return ok({ items: [] });
+    };
+    fx.open = mode => { fx.mode = mode; mountQuestCardMarketPanel(document.querySelector('#app')); };
+  }, async page => {
+    for (const mode of ['missing-price', 'missing-seller', 'missing-fee', 'mismatch', 'unsafe-number', 'negative', 'decimal']) {
+      await page.evaluate(value => window.fx.open(value), mode);
+      await page.locator('[data-qc-detail="large"]').click();
+      await page.locator('#qc-buy-now').click();
+      await page.locator('#qc-detail-conflict').waitFor();
+      assert.match(await page.locator('#qc-detail-conflict').innerText(), /锁单信息异常.*锁单.*超时/s);
+      assert.equal(await page.locator('#qc-buy-now').isDisabled(), true);
+      assert.deepEqual(await page.evaluate(() => ({ portfolio: window.fx.portfolio, review: window.fx.review, prepare: window.fx.prepare, wallet: window.fx.wallet, confirm: window.fx.confirm })),
+        { portfolio: 0, review: 0, prepare: 0, wallet: 0, confirm: 0 });
+    }
+    await page.evaluate(() => window.fx.open('zero-fee'));
+    await page.locator('[data-qc-detail="large"]').click();
+    await page.locator('#qc-buy-now').click();
+    await page.waitForFunction(() => window.fx.review === 1);
+    assert.match(await page.evaluate(() => window.fx.lastReview.principalText), /100%/);
+    assert.match(await page.evaluate(() => window.fx.lastReview.gasText), /0%/);
+    assert.deepEqual(await page.evaluate(() => ({ prepare: window.fx.prepare, wallet: window.fx.wallet })), { prepare: 0, wallet: 0 });
+    await page.evaluate(() => window.fx.open('valid'));
+    await page.locator('[data-qc-detail="large"]').click();
+    await page.locator('#qc-buy-now').click();
+    await page.waitForFunction(() => window.fx.confirm === 1);
+    assert.deepEqual(await page.evaluate(() => ({ lock: window.fx.lock, review: window.fx.review, prepare: window.fx.prepare, wallet: window.fx.wallet, paid: window.fx.paid })),
+      { lock: 9, review: 2, prepare: 1, wallet: 1, paid: '10000000000000000000000000001' });
+  });
+});
+
 test('访客、未验证、读取失败与成功的空仓位在市场和合成使用各自的提示', async (t) => {
   await withControlledLiveBrowser(t, async (fusionRecipes) => {
     window.__A9_CONFIG__ = { mode: 'live', network: 'testnet', apiBase: location.origin };
