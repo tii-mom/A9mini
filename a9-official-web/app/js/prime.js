@@ -30,6 +30,7 @@
   window.__A9_PRIME_SNAPSHOT__ = pending;
 
   if (!shell) return;
+  shell.dataset.firstScreenMode = isDemo ? 'demo' : 'live';
 
   const el = name => shell.querySelector(`[data-prime-${name}]`);
   const pad = n => String(Math.max(0, Math.floor(n))).padStart(2, '0');
@@ -128,6 +129,10 @@
       }
     };
     el('round').textContent = L(`第 ${pad(roundId)} 关`, `Stage ${pad(roundId)}`);
+    const actionTitle = el('action-title');
+    const actionStatus = el('action-status');
+    if (actionTitle) actionTitle.textContent = L('我的参赛', 'My participation');
+    if (actionStatus) actionStatus.textContent = L('正在同步参赛信息…', 'Loading participation…');
     el('mode').textContent = isDemo ? L('演示', 'Demo') : (cfg.network === 'testnet' ? L('测试网 · 只读', 'Testnet · Read-only') : L('只读', 'Read-only'));
     paintPhase();
     el('pool').textContent = data.formatRoundA9(round.rewardBudgetRaw);
