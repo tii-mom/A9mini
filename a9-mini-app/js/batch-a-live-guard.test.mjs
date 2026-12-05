@@ -134,7 +134,7 @@ globalThis.window = {
   __A9_CONFIG__: opts.injectedConfig || {},
   TON_CONNECT_UI: opts.sdkAvailable !== false ? { TonConnectUI: FakeTonConnectUI } : undefined,
   Telegram: opts.startParam
-    ? { WebApp: { initData: 'user=%7B%22id%22%3A123%7D', initDataUnsafe: { start_param: opts.startParam, user: { id: 123 } } } }
+    ? { WebApp: { initData: 'user=%7B%22id%22%3A123%7D', platform: opts.tgPlatform, initDataUnsafe: { start_param: opts.startParam, user: { id: 123 } } } }
     : undefined,
   matchMedia: () => ({ matches: false }),
   open: () => {},
@@ -2126,6 +2126,26 @@ test('wallet transactions return to a supported originating route on Telegram', 
     assert.equal(parsed.route, route);
     assert.equal(parsed.isAttribution, false);
   }
+});
+
+test('iOS Telegram uses its native Mini App link for wallet connection and signing', () => {
+  const out = runScenario({
+    href: `${CANDIDATE_PAGE}#/market?tab=fuse`,
+    injectedConfig: { ...CANDIDATE_LIVE_CFG, botHandle: 'A9_TestnetBot', liveFundsEnabled: true, allowedLiveActions: ['stake'] },
+    startParam: 'tonconnect', tgPlatform: 'ios', sdkAvailable: true,
+  }, `
+    const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+    tonConnect.init();
+    const connectOptions = tonConnect.ui.opts.actionsConfiguration;
+    tonConnect.assertWalletReadyForLiveTx = async () => true;
+    let transactionOptions;
+    tonConnect.ui.sendTransaction = async (tx, options) => { transactionOptions = options; return { boc: 'signed' }; };
+    await tonConnect._sendWalletTransaction({ messages: [] }, 'stake');
+    console.log(JSON.stringify({ connectOptions, transactionOptions }));
+  `);
+  const url = 'tg://resolve?domain=A9_TestnetBot&startapp=tonconnect_market_fuse';
+  assert.deepEqual(out.connectOptions, { returnStrategy: url, twaReturnUrl: url });
+  assert.deepEqual(out.transactionOptions, out.connectOptions);
 });
 
 test('wallet return entry resolves current server network and fails closed on testnet', () => {
