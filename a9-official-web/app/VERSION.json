@@ -1,5 +1,5 @@
 {
-  "sourceRevision": "a3a9d39b077a3a2502900ae79a969df4ba79dc67",
+  "sourceRevision": "9543e11005760521ecb7944ee6c1fea4beb84205",
   "sourceHashes": {
     "js/app.js": "d726f5991138f05d7c266e85e5de4b05c9265da9a8c5f44cce0b7232620ad680",
     "js/audio-engine.js": "75d3ee52e4de023ad8141dbfd17dd817ebbb12eafe145400805d12a1701918dc",
@@ -54,7 +54,7 @@
     "js/v15-tx.js": "2dbc30e8a261c3426076b8e39fbaea63e20b2647cd7c621ab04446519f6cda08",
     "js/vendor/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
     "js/vendor/tonconnect-ui.min.js": "c654bbd67ba165c2e6c64f157147463e4a071b251bb73e9c12ece9f65935f6da",
-    "js/web-entry.js": "5525f674de1766e8ac2b64d85815815f4b055d7d3573db8e280b20c2bdcb48b5",
+    "js/web-entry.js": "b41b51eb442714155fa542b84901cc0cd0411ff9ac1bf83355ad58a8ca7935dd",
     "css/animations.css": "1bf1da479916ee79a9ed93e123185a9e65a897c2eccc0bbd13f32d700a00b848",
     "css/components.css": "b097ee0c175738e20953451b4de9b96952848fc4d41092776d95094407afebd8",
     "css/game.css": "a0307e14ac73aa210fe232eabe189ea918aa6ab2c15ba70ec3381494bcc0c0ca",
@@ -179,7 +179,7 @@
     "app/js/v15-tx.js": "2dbc30e8a261c3426076b8e39fbaea63e20b2647cd7c621ab04446519f6cda08",
     "app/js/vendor/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
     "app/js/vendor/tonconnect-ui.min.js": "c654bbd67ba165c2e6c64f157147463e4a071b251bb73e9c12ece9f65935f6da",
-    "app/js/web-entry.js": "5525f674de1766e8ac2b64d85815815f4b055d7d3573db8e280b20c2bdcb48b5",
+    "app/js/web-entry.js": "b41b51eb442714155fa542b84901cc0cd0411ff9ac1bf83355ad58a8ca7935dd",
     "app/css/animations.css": "1bf1da479916ee79a9ed93e123185a9e65a897c2eccc0bbd13f32d700a00b848",
     "app/css/components.css": "b097ee0c175738e20953451b4de9b96952848fc4d41092776d95094407afebd8",
     "app/css/game.css": "a0307e14ac73aa210fe232eabe189ea918aa6ab2c15ba70ec3381494bcc0c0ca",
