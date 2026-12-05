@@ -113,6 +113,66 @@ test('quest-ui: stage-view covers all 9 canonical stages, blocks premature 通�
   assert.equal(st.text, '已达 8/12 门槛 · 等待链上结算');
 });
 
+test('vault renders independent data as it arrives and ignores late results after a wallet switch', async () => {
+  setupBrowserStubs('live', false);
+  const { store } = await import('./store.js');
+  const { setWalletSession } = await import('./data.js');
+  const { renderVaultView } = await import('./quest/vault-view.js');
+  const previousFetch = globalThis.fetch;
+  const previousUser = { ...store.state.user };
+  const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+  const response = data => ({ status: 200, json: async () => ({ ok: true, data, ts: Date.now() }) });
+  const portfolio = response({ ticketsAvailable: true, tickets: [], claimableRaw: '0', lockedRaw: '0', ticketRange: { fromRound: 1, toRound: 1, currentRoundId: 1 } });
+  const rewards = response({ items: [{ roundId: 42, tier: 'T2', status: 'CONFIRMED', cardId: 'test-card' }] });
+  const slowRewards = deferred();
+  const slowPortfolio = deferred();
+  try {
+    store.state.user.connected = true;
+    store.state.user.walletVerified = true;
+    store.state.user.address = 'wallet-progressive-a';
+    setWalletSession({ walletKey: 'wallet-progressive-a', network: '-3' });
+    globalThis.fetch = (url) => {
+      const path = String(url);
+      if (path.includes('/api/user/')) return Promise.resolve(portfolio);
+      if (path.includes('/api/warmup/rewards')) return slowRewards.promise;
+      return Promise.resolve(response({ claimableRaw: '0', items: [] }));
+    };
+    const first = makeRoot();
+    renderVaultView(first, () => {});
+    await waitFor(() => first.innerHTML.includes('q-tickets-empty-checked'));
+    assert.match(first.innerHTML, /q-tickets-empty-checked/);
+    assert.match(first.innerHTML, /正在读取…/);
+    slowRewards.resolve(rewards);
+    await waitFor(() => first.innerHTML.includes('第 42 关预热'));
+    assert.match(first.innerHTML, /第 42 关预热/);
+    first.isConnected = false;
+
+    store.state.user.address = 'wallet-progressive-b';
+    setWalletSession({ walletKey: 'wallet-progressive-b', network: '-3' });
+    globalThis.fetch = (url) => String(url).includes('/api/user/')
+      ? slowPortfolio.promise
+      : Promise.resolve(String(url).includes('/api/warmup/rewards') ? rewards : response({ claimableRaw: '0', items: [] }));
+    const second = makeRoot();
+    renderVaultView(second, () => {});
+    await waitFor(() => second.innerHTML.includes('第 42 关预热'));
+    assert.match(second.innerHTML, /第 42 关预热/);
+    assert.match(second.innerHTML, /读取票据中…/);
+    const beforeSwitch = second.innerHTML;
+    second.isConnected = false;
+    store.state.user.address = 'wallet-progressive-c';
+    setWalletSession({ walletKey: 'wallet-progressive-c', network: '-3' });
+    slowPortfolio.resolve(portfolio);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(second.innerHTML, beforeSwitch, 'old wallet responses must not repaint a departed view');
+  } finally {
+    slowRewards.resolve(rewards);
+    slowPortfolio.resolve(portfolio);
+    setWalletSession(null);
+    Object.assign(store.state.user, previousUser);
+    globalThis.fetch = previousFetch;
+  }
+});
+
 test('quest-ui: vault-view clarifies dual instant-cashout denominators and enforces single-ticket signing', async () => {
   setupBrowserStubs('live', false);
   const { renderVaultView } = await import('./quest/vault-view.js');

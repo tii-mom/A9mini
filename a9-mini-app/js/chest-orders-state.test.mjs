@@ -220,6 +220,52 @@ test('C1: Pure validators distinguish valid empty array, valid orders, bad paylo
   assert.equal(trustedCompleted.displayLabel, '已到账');
 });
 
+test('chest auxiliary data does not wait for orders and does not cross wallet switches', async () => {
+  const { makeInteractiveRoot } = setupDomEnv({ mode: 'live' });
+  const { store } = await import('./store.js');
+  const { setWalletSession } = await import('./data.js');
+  const { renderInternalMarket } = await import('./quest/chest-view.js');
+  const { CHEST_MALL_CATALOG, PAID_CHEST_CRIT_TIERS } = await import('../../worker/src/chest-engine.mjs');
+  const oldChest = deferred();
+  const slowOrders = deferred();
+  let chestCalls = 0;
+  const reply = data => ({ ok: true, status: 200, async json() { return { ok: true, data, ts: Date.now() }; } });
+  store.state.user.connected = true;
+  store.state.user.address = 'EQ_AUX_A';
+  store.state.round.chestMall = { openEnabled: false, skus: Object.values(CHEST_MALL_CATALOG), critTiers: PAID_CHEST_CRIT_TIERS };
+  setWalletSession({ walletKey: 'EQ_AUX_A', network: '-3' });
+  globalThis.fetch = async url => {
+    if (String(url).includes('/api/presale/orders/')) return slowOrders.promise;
+    if (String(url).includes('/api/chests/me')) {
+      chestCalls++;
+      return chestCalls === 1 ? oldChest.promise : reply({ freeChests: [{ status: 'READY', labelZh: '新钱包宝箱' }] });
+    }
+    if (String(url).includes('/api/chests/crit-feed')) return reply({ items: [{ actor: 'PUBLIC_FEED', boostA9Raw: '1000000000' }] });
+    return reply({ items: [] });
+  };
+  const root = makeInteractiveRoot();
+  try {
+    renderInternalMarket(root, () => {});
+    await waitFor(() => chestCalls === 1);
+    setWalletSession({ walletKey: 'EQ_AUX_B', network: '-3' });
+    store.update(s => { s.user.address = 'EQ_AUX_B'; });
+    await waitFor(() => root.innerHTML.includes('新钱包宝箱'));
+    assert.match(ordersCardHtml(root), /data-orders-state="loading"/);
+    oldChest.resolve(reply({ freeChests: [{ status: 'READY', labelZh: '旧钱包宝箱' }] }));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.doesNotMatch(root.innerHTML, /旧钱包宝箱/);
+    assert.match(root.innerHTML, /新钱包宝箱/);
+    setWalletSession(null);
+    store.update(s => { s.user.connected = false; s.user.address = null; });
+    assert.doesNotMatch(root.innerHTML, /新钱包宝箱/, 'disconnect immediately removes the prior wallet chest');
+  } finally {
+    root.isConnected = false;
+    slowOrders.resolve(reply([]));
+    oldChest.resolve(reply({ freeChests: [] }));
+    setWalletSession(null);
+  }
+});
+
 test('C1: Live Chest View renders all 5 distinct order states (disconnected, loading, error[auth/failed/bad_payload], empty, ready) independently from catalog', async () => {
   const { makeInteractiveRoot } = setupDomEnv({ mode: 'live', liveFundsEnabled: false, lang: 'zh-CN' });
   const { store } = await import('./store.js');

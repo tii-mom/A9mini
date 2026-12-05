@@ -265,9 +265,11 @@ function requireWalletSession() {
 }
 
 function invalidateShortReadCache(pathFragment) {
-  if (!pathFragment || shortReadCache.size === 0) return;
-  for (const key of shortReadCache.keys()) {
-    if (key.includes(pathFragment)) shortReadCache.delete(key);
+  if (!pathFragment) return;
+  for (const cache of [shortReadCache, inflightRequests]) {
+    for (const key of cache.keys()) {
+      if (key.includes(pathFragment)) cache.delete(key);
+    }
   }
 }
 
@@ -352,7 +354,8 @@ async function request(path, { timeoutMs = config.timeoutMs, method = 'GET', bod
   if (isReadOnly && requestKey) {
     inflightRequests.set(requestKey, promise);
     promise.then((data) => {
-      if (inflightRequests.get(requestKey) === promise) inflightRequests.delete(requestKey);
+      if (inflightRequests.get(requestKey) !== promise) return;
+      inflightRequests.delete(requestKey);
       if (cacheTtlMs > 0 && epoch === sessionEpoch) {
         if (shortReadCache.size >= SHORT_READ_CACHE_MAX) {
           const oldestKey = shortReadCache.keys().next().value;
@@ -362,7 +365,7 @@ async function request(path, { timeoutMs = config.timeoutMs, method = 'GET', bod
       }
     }, () => {
       // 失败或完成后清理，允许重试
-      inflightRequests.delete(requestKey);
+      if (inflightRequests.get(requestKey) === promise) inflightRequests.delete(requestKey);
     });
   }
 
@@ -973,7 +976,11 @@ export async function fetchPromoBalance(walletAddress, { fresh = false } = {}) {
   if (!walletAddress) return null;
   const path = ENDPOINTS.promoBalance(walletAddress);
   if (fresh) invalidateShortReadCache(path);
-  return request(path, { fresh, cacheTtlMs: fresh ? 0 : SHORT_READ_CACHE_TTL_MS });
+  try {
+    return await request(path, { fresh, cacheTtlMs: fresh ? 0 : SHORT_READ_CACHE_TTL_MS });
+  } finally {
+    if (fresh) invalidateShortReadCache(path);
+  }
 }
 
 /** 查询单笔历史推广领奖单状态。 */
@@ -1298,11 +1305,16 @@ export async function submitStartAppAttribution({ startParam, ref = null, referr
 
 /** 读取用户统一持仓与额度（A9 JettonWallet / 质押凭证 / 推广 / 商城 / 战队），支持可选历史轮次分页与 8 秒内存短缓存。 */
 export async function fetchUserPortfolio(walletAddress, { fromRound = null, toRound = null, fresh = false } = {}) {
-  if (fresh && walletAddress) invalidateShortReadCache(`/api/user/${encodeURIComponent(walletAddress)}`);
-  return request(ENDPOINTS.userProfile(walletAddress, { fromRound, toRound, fresh }), {
-    fresh,
-    cacheTtlMs: fresh ? 0 : SHORT_READ_CACHE_TTL_MS,
-  });
+  const cachePath = walletAddress ? `/api/user/${encodeURIComponent(walletAddress)}` : null;
+  if (fresh) invalidateShortReadCache(cachePath);
+  try {
+    return await request(ENDPOINTS.userProfile(walletAddress, { fromRound, toRound, fresh }), {
+      fresh,
+      cacheTtlMs: fresh ? 0 : SHORT_READ_CACHE_TTL_MS,
+    });
+  } finally {
+    if (fresh) invalidateShortReadCache(cachePath);
+  }
 }
 
 /**

@@ -299,3 +299,70 @@ test('session changes notify the shell and reject an old private response', asyn
   assert.deepEqual(events, ['a9:wallet-session-changed', 'a9:wallet-session-changed']);
   delete window.dispatchEvent;
 });
+
+test('fresh reads invalidate older and overlapping cached reads without reviving stale data', async () => {
+  for (const [name, read, field] of [
+    ['portfolio', fetchUserPortfolio, 'a9BalanceRaw'],
+    ['promo', fetchPromoBalance, 'claimableRaw'],
+  ]) {
+    setWalletSession({ walletKey: `race-${name}`, network: '-3' });
+    const pending = [];
+    globalThis.fetch = () => new Promise(resolve => pending.push(resolve));
+    const result = value => ({ status: 200, json: async () => ({ ok: true, data: { [field]: value } }) });
+    const old = read(`wallet-${name}`);
+    const fresh = read(`wallet-${name}`, { fresh: true });
+    const overlap = read(`wallet-${name}`);
+    assert.equal(pending.length, 3, `${name}: refresh must not reuse the old in-flight request`);
+    pending[2](result('overlap'));
+    assert.equal((await overlap)[field], 'overlap');
+    pending[1](result('fresh'));
+    assert.equal((await fresh)[field], 'fresh');
+    pending[0](result('old'));
+    assert.equal((await old)[field], 'old');
+    const next = read(`wallet-${name}`);
+    assert.equal(pending.length, 4, `${name}: neither stale request may populate the cache`);
+    pending[3](result('current'));
+    assert.equal((await next)[field], 'current');
+    assert.equal((await read(`wallet-${name}`))[field], 'current');
+    assert.equal(pending.length, 4);
+  }
+  setWalletSession(null);
+});
+
+test('a rejected superseded request cannot remove a newer in-flight request', async () => {
+  setWalletSession({ walletKey: 'race-rejection', network: '-3' });
+  const pending = [];
+  globalThis.fetch = () => new Promise(resolve => pending.push(resolve));
+  const result = value => ({ status: 200, json: async () => ({ ok: true, data: { a9BalanceRaw: value } }) });
+  const old = fetchUserPortfolio('wallet-rejection');
+  const fresh = fetchUserPortfolio('wallet-rejection', { fresh: true });
+  pending[1](result('fresh'));
+  await fresh;
+  const current = fetchUserPortfolio('wallet-rejection');
+  pending[0]({ status: 503, json: async () => ({ ok: false, error: { code: 'UNAVAILABLE' } }) });
+  await assert.rejects(old, { code: 'UNAVAILABLE' });
+  const same = fetchUserPortfolio('wallet-rejection');
+  assert.equal(pending.length, 3);
+  pending[2](result('current'));
+  assert.equal((await current).a9BalanceRaw, 'current');
+  assert.equal((await same).a9BalanceRaw, 'current');
+  setWalletSession(null);
+});
+
+test('failed fresh read clears overlapping cached portfolio ranges', async () => {
+  setWalletSession({ walletKey: 'race-fresh-failure', network: '-3' });
+  const pending = [];
+  globalThis.fetch = () => new Promise(resolve => pending.push(resolve));
+  const result = value => ({ status: 200, json: async () => ({ ok: true, data: { a9BalanceRaw: value } }) });
+  const fresh = fetchUserPortfolio('wallet-ranges', { fresh: true });
+  const overlap = fetchUserPortfolio('wallet-ranges', { fromRound: 1, toRound: 2 });
+  pending[1](result('old-range'));
+  await overlap;
+  pending[0]({ status: 503, json: async () => ({ ok: false, error: { code: 'UNAVAILABLE' } }) });
+  await assert.rejects(fresh, { code: 'UNAVAILABLE' });
+  const retry = fetchUserPortfolio('wallet-ranges', { fromRound: 1, toRound: 2 });
+  assert.equal(pending.length, 3, 'failed refresh must not leave overlapping stale data cached');
+  pending[2](result('current-range'));
+  assert.equal((await retry).a9BalanceRaw, 'current-range');
+  setWalletSession(null);
+});
