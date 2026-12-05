@@ -1,7 +1,7 @@
 {
-  "sourceRevision": "9d2b1f58702df62e3bad8547c2ddbb62c2f3c286",
+  "sourceRevision": "a7a8c411240f380c8406e7a08fef3ccc667b3b83",
   "sourceHashes": {
-    "js/app.js": "6909e88e8ff1472adde608996d2941b627cd42c704ddfd662190cd20adb42ad9",
+    "js/app.js": "59c0b26e08511fcd166d4c605df700ddccaeadab6e0d5162cdd9e4c782b2afa7",
     "js/audio-engine.js": "75d3ee52e4de023ad8141dbfd17dd817ebbb12eafe145400805d12a1701918dc",
     "js/audio.js": "3bd5fd966b747b4e9535336c438590accf78563a0d0b99bf8539c4a5a2ea3b6f",
     "js/chest-art.js": "ccc05d41f42ff8a5c733769522b6575321f85a0a9d4396cc21083880df11c64c",
@@ -28,7 +28,7 @@
     "js/pages/wealthverse.js": "f3caf6325633b77aa02fa9d48caac330ed90a64a0e6debb35fe58d14d2ecc8e1",
     "js/paper-art.js": "d1900957bcac1ee783afccb0c2274c59db9494f716bd0a080b2ada25a519e3f8",
     "js/poster.js": "995fefcd39f47824e1d9e164462ca4124d17868162760e06a8dad59ddb86a78c",
-    "js/prime.js": "b1009e54722f7172efeb6d9423b8d11cf9e58cd74dfc8c12b8d8b55c47ac578e",
+    "js/prime.js": "9695affa40aea938f35ca922902826d7db3899070bc5e0d6f079e28c9e296e06",
     "js/quest/chest-view.js": "c0602bd16cf7317c8b2111173d48e248f91f61208532075fd816be31d924f5d1",
     "js/quest/home-guidance.js": "c1d94e2eb0f45e46e2627515c9e8d8dff4b4cd3d44b2b394a0823e76972a011c",
     "js/quest/market-history-view.js": "fef2067b75627428630faf1430141d201b563b43956a3f2a71982a76daa58f04",
@@ -126,7 +126,7 @@
     "privacy.html": "610c38fe9631ea0c568b2c3d16e314b5ff072d4e5dd4f3f102ecce773f1df037"
   },
   "outputHashes": {
-    "app/js/app.js": "6909e88e8ff1472adde608996d2941b627cd42c704ddfd662190cd20adb42ad9",
+    "app/js/app.js": "59c0b26e08511fcd166d4c605df700ddccaeadab6e0d5162cdd9e4c782b2afa7",
     "app/js/audio-engine.js": "75d3ee52e4de023ad8141dbfd17dd817ebbb12eafe145400805d12a1701918dc",
     "app/js/audio.js": "3bd5fd966b747b4e9535336c438590accf78563a0d0b99bf8539c4a5a2ea3b6f",
     "app/js/chest-art.js": "ccc05d41f42ff8a5c733769522b6575321f85a0a9d4396cc21083880df11c64c",
@@ -153,7 +153,7 @@
     "app/js/pages/wealthverse.js": "f3caf6325633b77aa02fa9d48caac330ed90a64a0e6debb35fe58d14d2ecc8e1",
     "app/js/paper-art.js": "d1900957bcac1ee783afccb0c2274c59db9494f716bd0a080b2ada25a519e3f8",
     "app/js/poster.js": "995fefcd39f47824e1d9e164462ca4124d17868162760e06a8dad59ddb86a78c",
-    "app/js/prime.js": "b1009e54722f7172efeb6d9423b8d11cf9e58cd74dfc8c12b8d8b55c47ac578e",
+    "app/js/prime.js": "9695affa40aea938f35ca922902826d7db3899070bc5e0d6f079e28c9e296e06",
     "app/js/quest/chest-view.js": "c0602bd16cf7317c8b2111173d48e248f91f61208532075fd816be31d924f5d1",
     "app/js/quest/home-guidance.js": "c1d94e2eb0f45e46e2627515c9e8d8dff4b4cd3d44b2b394a0823e76972a011c",
     "app/js/quest/market-history-view.js": "fef2067b75627428630faf1430141d201b563b43956a3f2a71982a76daa58f04",

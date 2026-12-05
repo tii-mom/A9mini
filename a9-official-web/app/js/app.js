@@ -55,9 +55,18 @@ const navStack = [];
 
 let signingStaleTimer = null;
 
+// A tap on the read-only wallet entry can start downloading the wallet UI
+// while the round view finishes mounting. The real wallet sheet owns login.
+function prepareWalletForPrimeTap() {
+  if (!config.isDemo && !store.state.user.connected) void tonConnect.ensureSdk();
+}
+if (window.__A9_PRIME_CTA__) prepareWalletForPrimeTap();
+else window.addEventListener('a9:wallet-intent', prepareWalletForPrimeTap, { once: true });
+
 // The production first-screen shell can queue a CTA click before hydration.
 // Run it once against the real control; never create a second CTA handler.
 window.addEventListener('a9:app-ready', () => {
+  window.removeEventListener('a9:wallet-intent', prepareWalletForPrimeTap);
   if (!window.__A9_PRIME_CTA__) return;
   window.__A9_PRIME_CTA__ = false;
   requestAnimationFrame(() => {
