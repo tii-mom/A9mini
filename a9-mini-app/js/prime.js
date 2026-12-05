@@ -112,6 +112,7 @@
     if (!roundId) throw new Error('MISSING_FIELD');
 
     const L = language.L;
+    const cta = document.getElementById('a9-prime-cta');
     const paintPhase = () => {
       if (!shell.isConnected) { cleanup(); return; }
       const state = roundState.deriveRoundUiState({ detail: { ...round, protocolConfig: result.config || d?.config }, serverNowMs: data.serverNowMs() });
@@ -119,6 +120,12 @@
       el('phase').textContent = state.badgeLabel;
       el('countdown').textContent = remaining === null ? state.countdownLabel : clock(remaining / 1000);
       el('timer-label').textContent = state.earlyCountdownMs !== null ? L('距头矿结束', 'First 6H ends in') : state.title;
+      cta.disabled = state.stage !== 'stake';
+      if (!window.__A9_PRIME_CTA__) {
+        cta.textContent = cta.disabled
+          ? L('当前阶段暂不可参与', 'Entry unavailable at this stage')
+          : isDemo ? L('一键插卡锁仓冲关', 'Select cards to enter') : L('一键连接钱包开始', 'Connect wallet');
+      }
     };
     el('round').textContent = L(`第 ${pad(roundId)} 关`, `Stage ${pad(roundId)}`);
     el('mode').textContent = isDemo ? L('演示', 'Demo') : (cfg.network === 'testnet' ? L('测试网 · 只读', 'Testnet · Read-only') : L('只读', 'Read-only'));
@@ -130,9 +137,6 @@
     el('note').textContent = isDemo
       ? L('演示数据。完整应用将在首屏后接管。', 'Demo data. The app is loading.')
       : L('只读验收模式：仅连接钱包与查询，不执行资金动作。', 'Read-only mode: wallet connection and queries only.');
-    const cta = document.getElementById('a9-prime-cta');
-    cta.textContent = isDemo ? L('一键插卡锁仓冲关', 'Select cards to enter') : L('一键连接钱包开始', 'Connect wallet');
-    cta.disabled = false;
     shell.setAttribute('aria-busy', 'false');
     window.__A9_PRIME_FIELDS_AT__ = performance.now();
     // Warm the four canonical route handlers in parallel with app boot. The

@@ -10,14 +10,18 @@ const appDir = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(import.meta.url);
 const origin = 'https://a9-handoff-fixture.invalid';
 
-test('first-screen action remains available until the round module can accept it', async () => {
+function loadPlaywright() {
   let playwright;
   try {
     playwright = require('playwright');
   } catch {
     playwright = require(process.env.A9_PLAYWRIGHT_MODULE || join(homedir(), '.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright'));
   }
-  const browser = await playwright.chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
+  return playwright;
+}
+
+test('first-screen action remains available until the round module can accept it', async () => {
+  const browser = await loadPlaywright().chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
   const errors = [];
@@ -60,6 +64,41 @@ test('first-screen action remains available until the round module can accept it
     assert.deepEqual(errors, []);
   } finally {
     releaseStage();
+    await context.close();
+    await browser.close();
+  }
+});
+
+test('first-screen entry is disabled outside the locking phase', async () => {
+  const browser = await loadPlaywright().chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  let state = 'STAKING_OPEN';
+  try {
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin || url.pathname === '/js/app.js') return route.abort();
+      if (url.pathname === '/api/config') return route.fulfill({ json: { ok: true, data: { earlyWindowSeconds: 21600 }, ts: Date.now() } });
+      if (url.pathname === '/api/rounds') return route.fulfill({ json: { ok: true, data: [{
+        roundId: 3, state, stakeCloseAt: Date.now() + 3600000, rewardBudgetRaw: '1000000000', targetPriceUsdE8: '597400',
+      }], ts: Date.now() } });
+      const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+      try {
+        const body = await readFile(join(appDir, name));
+        const type = name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html';
+        await route.fulfill({ contentType: type, body });
+      } catch {
+        await route.abort();
+      }
+    });
+    await page.goto(`${origin}/?mode=live`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('#a9-prime')?.getAttribute('aria-busy') === 'false');
+    assert.equal(await page.locator('#a9-prime-cta').isEnabled(), true);
+    state = 'STAKING_CLOSED';
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('#a9-prime')?.getAttribute('aria-busy') === 'false');
+    assert.equal(await page.locator('#a9-prime-cta').isDisabled(), true);
+  } finally {
     await context.close();
     await browser.close();
   }
