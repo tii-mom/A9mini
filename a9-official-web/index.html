@@ -30,11 +30,32 @@
   <link rel="modulepreload" href="./app/js/tma.js" />
   <link rel="modulepreload" href="./app/js/data.js" />
   <link rel="modulepreload" href="./app/js/quest/stage-view.js" />
-  <!-- 双端统一设计变量 + 底层弹窗兼容样式 + Quest 视图层样式 -->
-  <link rel="stylesheet" href="./app/css/tokens.css?v=17.1-rc3" />
-  <link rel="stylesheet" href="./app/css/components.css?v=17.1-rc3" />
-  <link rel="stylesheet" href="./app/css/quest.css?v=17.1-rc3" />
-  <link rel="stylesheet" href="./app/css/stage-position.css" />
+  <!-- 首屏只阻塞极小内联样式；完整样式由 prime.js 在水合前并行提升 -->
+  <link rel="preload" as="style" href="./app/css/tokens.css?v=17.1-rc3" data-a9-css />
+  <link rel="preload" as="style" href="./app/css/components.css?v=17.1-rc3" data-a9-css />
+  <link rel="preload" as="style" href="./app/css/quest.css?v=17.1-rc3" data-a9-css />
+  <link rel="preload" as="style" href="./app/css/stage-position.css" data-a9-css />
+  <style id="a9-prime-css">
+    :root,[data-theme="light"]{--p-bg:#F4F5F8;--p-card:#fff;--p-ink:#1A1D26;--p-muted:#5B6273;--p-red:#E60012;--p-line:#1A1D26}
+    [data-theme="dark"]{--p-bg:#121318;--p-card:#1A1C24;--p-ink:#F4F5F8;--p-muted:#A8AFBF;--p-red:#FF3B3B;--p-line:#05060A}
+    #a9-prime{padding:6px 0 12px}
+    #a9-prime .p-hero{border:2.5px solid var(--p-line);border-radius:22px;background:var(--p-card);box-shadow:0 4px 0 var(--p-line);padding:14px;overflow:hidden}
+    #a9-prime .p-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    #a9-prime .p-round{font-size:25px;font-weight:900}
+    #a9-prime .p-pill,#a9-prime .p-mode{font-size:11px;font-weight:800;border:1.5px solid var(--p-line);border-radius:999px;padding:4px 9px}
+    #a9-prime .p-mode{margin-left:auto;background:var(--p-red);color:#fff}
+    #a9-prime .p-timer{font-size:48px;line-height:1.05;font-weight:900;font-variant-numeric:tabular-nums;margin-top:8px}
+    #a9-prime .p-label{font-size:11px;color:var(--p-muted);font-weight:700;margin-top:3px}
+    #a9-prime .p-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+    #a9-prime .p-grid>div{border:1.5px solid color-mix(in srgb,var(--p-line) 20%,transparent);border-radius:12px;padding:8px 10px;background:var(--p-bg);min-width:0}
+    #a9-prime .p-grid small{display:block;font-size:11px;color:var(--p-muted);font-weight:700}
+    #a9-prime .p-grid b{display:block;font-size:15px;margin-top:2px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+    #a9-prime .p-cta{width:100%;min-height:50px;margin-top:12px;border:2.5px solid var(--p-line);border-radius:14px;background:var(--p-red);color:#fff;font:inherit;font-size:16px;font-weight:900;box-shadow:0 4px 0 var(--p-line)}
+    #a9-prime .p-note{font-size:11px;color:var(--p-muted);line-height:1.5;margin:9px 2px 0}
+    #a9-prime .p-error{border:2.5px solid var(--p-line);border-radius:18px;background:var(--p-card);padding:22px 16px;text-align:center}
+    @media(max-width:350px){#a9-prime .p-timer{font-size:40px}#a9-prime .p-grid{grid-template-columns:1fr}#a9-prime .p-round{font-size:22px}}
+    @media(prefers-reduced-motion:reduce){#a9-prime *{transition:none!important;animation:none!important}}
+  </style>
 </head>
 <body class="quest-shell-active">
   <section id="in-app-browser-guide" class="in-app-browser-guide" role="dialog" aria-modal="true" aria-labelledby="in-app-browser-title" hidden>
@@ -62,14 +83,20 @@
     <section class="realm-banner" id="realm-banner" hidden></section>
     <main id="app-main" class="app-main" role="main">
       <div class="q-view nt-static-first-paint">
-        <section class="q-hero nt-boot-skeleton" aria-busy="true" aria-label="Loading current stage">
-          <div class="q-hero-top">
-            <span class="q-cart-tag">STAGE --</span>
-            <span class="q-phase-pill">同步中…</span>
+        <section id="a9-prime" class="p-hero" aria-label="当前轮次首屏">
+          <div class="p-top">
+            <span class="p-round" data-prime-round>第 -- 关</span>
+            <span class="p-pill" data-prime-phase>同步中…</span>
+            <span class="p-mode" data-prime-mode>同步中</span>
           </div>
-          <div class="q-hero-label">正在读取轮次…</div>
-          <div class="q-hero-count q-num">加载中…</div>
-          <div class="q-hero-sub">24H 锁仓 A9 → 12H 冲价 ≥ 8/12 段 → 达标分奖，未达标自动止损退本。</div>
+          <div class="p-timer" data-prime-countdown>--:--:--</div>
+          <div class="p-label" data-prime-timer-label>正在读取轮次…</div>
+          <div class="p-grid">
+            <div><small data-prime-pool-label>奖池预算</small><b data-prime-pool>—</b></div>
+            <div><small>目标价 · 基准</small><b data-prime-target>—</b></div>
+          </div>
+          <button class="p-cta" id="a9-prime-cta" type="button" disabled>正在同步轮次…</button>
+          <p class="p-note" data-prime-note>24H 锁仓 A9 → 12H 冲价 ≥ 8/12 段 → 达标分奖，未达标自动止损退本。</p>
         </section>
         <section class="q-card">
           <div class="q-card-h">
@@ -103,6 +130,7 @@
   </div>
 
   <script src="./js/runtime-config.js"></script>
+  <script src="./app/js/prime.js" defer></script>
   <script type="module" async src="./app/js/web-entry.js"></script>
   <script type="module" src="./app/js/app.js"></script>
 </body>
