@@ -370,7 +370,7 @@ async function request(path, { timeoutMs = config.timeoutMs, method = 'GET', bod
 }
 
 /** 焦点轮：进行中最高轮 → 最近已开启轮 → 第一轮（与 BAM buildRoundDetail/focusRound 一致）。 */
-function pickFocusRound(rounds) {
+export function pickFocusRound(rounds) {
   const list = Array.isArray(rounds) ? rounds : [];
   const opened = list.filter(r => r.state !== 'UNOPENED');
   const active = opened.filter(r => ['STAKING_OPEN', 'STAKING_CLOSED', 'OBSERVING', 'ORACLE_PAUSED', 'SETTLING_SUCCESS', 'SETTLING_FAILURE'].includes(r.state));

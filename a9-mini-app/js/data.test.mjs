@@ -6,9 +6,15 @@ globalThis.localStorage=storage();globalThis.sessionStorage=storage();
 globalThis.window={location:new URL('http://localhost/?mode=live&timeout=200'),__A9_CONFIG__:{network:'testnet'},matchMedia:()=>({matches:false})};
 globalThis.document={documentElement:{dataset:{}},querySelector:()=>null,getElementById:()=>null,addEventListener(){}};
 import { readFileSync } from 'node:fs';
-const {ENDPOINTS,fetchMe,fetchUserPortfolio,fetchPromoBalance,setWalletSession,requestTonProofPayload,formatEstimatedA9,formatRoundA9,mapRoundView}=await import('./data.js');
+const {ENDPOINTS,fetchMe,fetchUserPortfolio,fetchPromoBalance,setWalletSession,requestTonProofPayload,formatEstimatedA9,formatRoundA9,mapRoundView,pickFocusRound}=await import('./data.js');
 const {fmtRawGramOrDash,fmtUsdOrDash}=await import('./quest/quest-ui.js');
 const reply=()=>({status:200,json:async()=>({ok:true,data:{valid:true}})});
+
+test('first-screen focus chooses the latest active round and handles an empty list', () => {
+  const rounds = [{ roundId: 1, state: 'SUCCEEDED' }, { roundId: 2, state: 'STAKING_OPEN' }, { roundId: 3, state: 'OBSERVING' }];
+  assert.equal(pickFocusRound(rounds), rounds[2]);
+  assert.equal(pickFocusRound([]), null);
+});
 
 test('first-screen live reads use the configured API and the normal timeout and clock handling', async () => {
   const { loadPrimeLiveSnapshot, serverNowMs } = await import('./data.js');
