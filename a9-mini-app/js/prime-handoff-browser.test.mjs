@@ -78,8 +78,8 @@ test('first-screen action remains available until the round module can accept it
 test('first-screen action stays under the same tap point after handoff', async () => {
   const browser = await loadPlaywright().chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
   try {
-    for (const width of [320, 390]) for (const language of ['zh-CN', 'en-US']) for (const theme of ['light', 'dark']) {
-      const context = await browser.newContext({ viewport: { width, height: 844 }, locale: language, isMobile: true, hasTouch: true });
+    for (const [width, height] of [[320, 568], [320, 844], [390, 844], [1280, 800]]) for (const language of ['zh-CN', 'en-US']) for (const theme of ['light', 'dark']) {
+      const context = await browser.newContext({ viewport: { width, height }, locale: language, isMobile: width < 500, hasTouch: width < 500 });
       await context.addInitScript(({ language, theme }) => {
         localStorage.setItem('a9_ui_prefs_v1', JSON.stringify({ settings: { language, themeMode: theme } }));
       }, { language, theme });
@@ -109,7 +109,7 @@ test('first-screen action stays under the same tap point after handoff', async (
         releaseStage();
         await page.waitForFunction(() => window.__A9_APP_READY_TS, null, { timeout: 10000 });
         const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('button')?.id, point);
-        assert.equal(hit, 'q-open-stake', `${width} ${language} ${theme}: handoff changed the tap target`);
+        assert.equal(hit, 'q-open-stake', `${width}x${height} ${language} ${theme}: handoff changed the tap target`);
         assert.deepEqual(errors, []);
       } finally {
         releaseStage();
