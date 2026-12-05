@@ -391,6 +391,15 @@ function takePrimeSnapshot() {
   return window.__A9_PRIME_SNAPSHOT__;
 }
 
+/** Start the public first-screen reads using the same API and timeout rules as the app. */
+export async function loadPrimeLiveSnapshot() {
+  const [config, rounds] = await Promise.all([
+    request(ENDPOINTS.config, { fresh: true }),
+    request(ENDPOINTS.rounds, { fresh: true }),
+  ]);
+  return { kind: 'live', config, rounds };
+}
+
 /** 读取内存中的最近一次成功快照（绝不使用 sessionStorage/localStorage 持久化）。 */
 export function getLastGoodSnapshot() {
   return lastGoodSnapshot;

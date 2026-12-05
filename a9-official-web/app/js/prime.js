@@ -18,20 +18,11 @@
     link.rel = 'stylesheet';
   }
 
-  async function readJson(path) {
-    const res = await fetch(path, { credentials: 'include', cache: 'no-store' });
-    let body;
-    try { body = await res.json(); } catch { throw new Error('BAD_RESPONSE'); }
-    if (!body || !body.ok) throw new Error(body?.error?.code || 'API_ERROR');
-    return body.data;
-  }
-
   function primeData() {
     if (isDemo) {
       return import('./demo-data.js').then(m => ({ kind: 'demo', snapshot: m.demoFixture('early') }));
     }
-    return Promise.all([readJson('/api/config'), readJson('/api/rounds')])
-      .then(([config, rounds]) => ({ kind: 'live', config, rounds }));
+    return import('./data.js').then(m => m.loadPrimeLiveSnapshot());
   }
 
   // data.js consumes this promise once; no duplicate config/rounds request.
