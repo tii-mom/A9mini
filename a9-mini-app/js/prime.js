@@ -121,6 +121,7 @@
     }).catch(() => {});
     ctaHandler = () => {
       window.__A9_PRIME_CTA__ = true;
+      if (!isDemo) window.dispatchEvent(new Event('a9:wallet-intent'));
       cta.textContent = '正在打开…';
     };
     cta.addEventListener('click', ctaHandler, { once: true });
