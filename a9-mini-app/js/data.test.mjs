@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 const storage=()=>({getItem:()=>null,setItem(){},removeItem(){}});
 globalThis.localStorage=storage();globalThis.sessionStorage=storage();
 globalThis.window={location:new URL('http://localhost/?mode=live&timeout=200'),__A9_CONFIG__:{network:'testnet'},matchMedia:()=>({matches:false})};
@@ -8,6 +9,50 @@ import { readFileSync } from 'node:fs';
 const {ENDPOINTS,fetchMe,fetchUserPortfolio,fetchPromoBalance,setWalletSession,requestTonProofPayload,formatEstimatedA9,formatRoundA9,mapRoundView}=await import('./data.js');
 const {fmtRawGramOrDash,fmtUsdOrDash}=await import('./quest/quest-ui.js');
 const reply=()=>({status:200,json:async()=>({ok:true,data:{valid:true}})});
+
+test('first-screen live reads use the configured API and the normal timeout and clock handling', async () => {
+  const { loadPrimeLiveSnapshot, serverNowMs } = await import('./data.js');
+  const { config, apiUrl } = await import('./config.js');
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options });
+    const data = url === apiUrl(ENDPOINTS.rounds) ? [] : { network: 'testnet' };
+    return { status: 200, json: async () => ({ ok: true, data, ts: Date.now() + 60000 }) };
+  };
+  try {
+    const result = await loadPrimeLiveSnapshot();
+    assert.deepEqual(result, { kind: 'live', config: { network: 'testnet' }, rounds: [] });
+    assert.deepEqual(calls.map(call => call.url).sort(), [apiUrl(ENDPOINTS.config), apiUrl(ENDPOINTS.rounds)].sort());
+    assert.ok(calls.every(call => call.options.credentials === 'include' && call.options.cache === 'no-store' && call.options.signal));
+    assert.ok(config.timeoutMs > 0);
+    assert.ok(serverNowMs() - Date.now() > 59000);
+  } finally {
+    globalThis.fetch = previousFetch;
+    // Restore the clock for the remaining tests.
+    globalThis.fetch = async () => ({ status: 200, json: async () => ({ ok: true, data: {}, ts: Date.now() }) });
+    await loadPrimeLiveSnapshot();
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test('first-screen live reads honor the trusted API base and reject an untrusted override', () => {
+  const script = `
+    globalThis.window = { location: new URL('https://app.example/?api=https://evil.example'),
+      __A9_CONFIG__: { mode: 'live', apiBase: 'https://api.example' } };
+    const calls = [];
+    globalThis.fetch = async (url) => {
+      calls.push(url);
+      return { status: 200, json: async () => ({ ok: true, data: url.endsWith('/rounds') ? [] : {} }) };
+    };
+    const data = await import('./data.js');
+    await data.loadPrimeLiveSnapshot();
+    console.log(JSON.stringify(calls));
+  `;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: new URL('.', import.meta.url), encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout), ['https://api.example/api/config', 'https://api.example/api/rounds']);
+});
 
 test('small prices and raw GRAM keep their full precision while absent values stay blank', () => {
   assert.equal(fmtUsdOrDash(null), '—');

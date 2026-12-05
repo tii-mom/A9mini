@@ -15,8 +15,7 @@ test('phase2: prime shell uses real data contract and has no storage or inline h
   const prime = read('js/prime.js');
   assert.match(prime, /__A9_PRIME_SNAPSHOT__/);
   assert.match(prime, /demo-data\.js/);
-  assert.match(prime, /\/api\/config/);
-  assert.match(prime, /\/api\/rounds/);
+  assert.match(prime, /loadPrimeLiveSnapshot/);
   assert.ok(!/localStorage\s*\.|sessionStorage\s*\./.test(prime), 'prime must not write storage');
   assert.ok(!/onclick\s*=/.test(prime), 'prime must not create inline handlers');
   assert.ok(!/tonconnect|sendTransaction|signTransaction/i.test(prime), 'prime must not load wallet SDK or sign');
