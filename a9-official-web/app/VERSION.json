@@ -1,5 +1,5 @@
 {
-  "sourceRevision": "1929fbcadec4c2f0d1a05af350209ef6e450fc96",
+  "sourceRevision": "bff4fc8af0705ea3a84b89dea891f66c80106dd9",
   "sourceHashes": {
     "js/app.js": "d726f5991138f05d7c266e85e5de4b05c9265da9a8c5f44cce0b7232620ad680",
     "js/audio-engine.js": "75d3ee52e4de023ad8141dbfd17dd817ebbb12eafe145400805d12a1701918dc",
@@ -35,7 +35,7 @@
     "js/quest/onboarding.js": "559c9df26c38ad9a92093824519d5f071d61b0dd6d0fb7368a92025f6ee4aa0b",
     "js/quest/price-chart.js": "619d4d43a03c8602856593ef7e58dd6386717c279490d32c6eb1f5309679b0d5",
     "js/quest/quest-card-slots.js": "a60f5d667c168aafa88d70a4383047cfb2a95840927d2a39a0c9aab3e4fbd332",
-    "js/quest/quest-cards-ui.js": "a9342e15ba8bd143a0af571e24007fee56f0c1f7508d5a74ac480e9c921fd8b9",
+    "js/quest/quest-cards-ui.js": "a1329ec2236d083da409916fa88b861bd3d4222fe748c72e8a95ca8bfaeee064",
     "js/quest/quest-ui.js": "b8bb4a787a0d2894f2d2780783c653c4c4f6e3833a94dd412e6471c3ede3cbec",
     "js/quest/stage-view.js": "ccff5c3d6f7c5fe07d4868d6228382dbca7c31f2f9f7cf9b9350d73cbce86fb1",
     "js/quest/team-view.js": "e3a8fbc80f8dea68bfe5353fb0e1163ebcca9042de07d8dcf5e88d8df8638c11",
@@ -160,7 +160,7 @@
     "app/js/quest/onboarding.js": "559c9df26c38ad9a92093824519d5f071d61b0dd6d0fb7368a92025f6ee4aa0b",
     "app/js/quest/price-chart.js": "619d4d43a03c8602856593ef7e58dd6386717c279490d32c6eb1f5309679b0d5",
     "app/js/quest/quest-card-slots.js": "a60f5d667c168aafa88d70a4383047cfb2a95840927d2a39a0c9aab3e4fbd332",
-    "app/js/quest/quest-cards-ui.js": "a9342e15ba8bd143a0af571e24007fee56f0c1f7508d5a74ac480e9c921fd8b9",
+    "app/js/quest/quest-cards-ui.js": "a1329ec2236d083da409916fa88b861bd3d4222fe748c72e8a95ca8bfaeee064",
     "app/js/quest/quest-ui.js": "b8bb4a787a0d2894f2d2780783c653c4c4f6e3833a94dd412e6471c3ede3cbec",
     "app/js/quest/stage-view.js": "ccff5c3d6f7c5fe07d4868d6228382dbca7c31f2f9f7cf9b9350d73cbce86fb1",
     "app/js/quest/team-view.js": "e3a8fbc80f8dea68bfe5353fb0e1163ebcca9042de07d8dcf5e88d8df8638c11",
