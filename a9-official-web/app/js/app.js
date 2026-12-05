@@ -55,6 +55,17 @@ const navStack = [];
 
 let signingStaleTimer = null;
 
+// The production first-screen shell can queue a CTA click before hydration.
+// Run it once against the real control; never create a second CTA handler.
+window.addEventListener('a9:app-ready', () => {
+  if (!window.__A9_PRIME_CTA__) return;
+  window.__A9_PRIME_CTA__ = false;
+  requestAnimationFrame(() => {
+    const real = document.querySelector('#q-open-stake, #q-stage-connect');
+    if (real && !real.disabled) real.click();
+  });
+}, { once: true });
+
 function syncPendingTxBanner() {
   if (signingStaleTimer) {
     clearTimeout(signingStaleTimer);
