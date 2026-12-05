@@ -30,6 +30,12 @@ for (const [name, expected] of Object.entries(manifest.outputHashes)) {
 }
 const html = await readFile(path.join(root, 'index.html'), 'utf8');
 if (!html.includes('./app/js/app.js') || !html.includes('data-entry="official"')) throw new Error('Official root must run the shared application');
+const configTag = '<script src="./js/runtime-config.js"></script>';
+const primeTag = '<script src="./app/js/prime.js" defer fetchpriority="high"></script>';
+const appTag = '<script type="module" src="./app/js/app.js"></script>';
+if (html.split(configTag).length !== 2 || html.split(primeTag).length !== 2 || html.indexOf(configTag) > html.indexOf(primeTag) || html.indexOf(primeTag) > html.indexOf(appTag) || !html.includes(appTag)) {
+  throw new Error('Official bootstrap scripts must appear once in config, prime, app order');
+}
 for (const ref of html.matchAll(/(?:src|href)="(\.\/[^"?#]+)(?:[?#][^"]*)?"/g)) {
   await readFile(path.join(root, ref[1]));
 }

@@ -21,6 +21,8 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="canonical" href="https://a9.lat/" />
   <title>A9</title>
+  <script src="./js/runtime-config.js"></script>
+  <script src="./app/js/prime.js" defer fetchpriority="high"></script>
   <script src="./app/js/theme-init.js"></script>
   <!-- 首屏关键 ES 模块并行预加载（拍平模块瀑布流） -->
   <link rel="modulepreload" href="./app/js/app.js" />
@@ -29,11 +31,11 @@
   <link rel="modulepreload" href="./app/js/router.js" />
   <link rel="modulepreload" href="./app/js/tma.js" />
   <link rel="modulepreload" href="./app/js/data.js" />
-  <link rel="modulepreload" href="./app/js/quest/stage-view.js" />
+  <link rel="modulepreload" href="./app/js/quest/stage-view.js" fetchpriority="low" />
   <!-- 首屏只阻塞极小内联样式；完整样式由 prime.js 在水合前并行提升 -->
   <link rel="preload" as="style" href="./app/css/tokens.css?v=17.1-rc3" data-a9-css />
   <link rel="preload" as="style" href="./app/css/components.css?v=17.1-rc3" data-a9-css />
-  <link rel="preload" as="style" href="./app/css/quest.css?v=17.1-rc3" data-a9-css />
+  <link rel="preload" as="style" href="./app/css/quest.css?v=17.1-rc3" data-a9-css fetchpriority="low" />
   <link rel="preload" as="style" href="./app/css/stage-position.css" data-a9-css />
   <style id="a9-prime-css">
     :root,[data-theme="light"]{--p-bg:#F4F5F8;--p-card:#fff;--p-ink:#1A1D26;--p-muted:#5B6273;--p-red:#E60012;--p-line:#1A1D26}
@@ -131,9 +133,6 @@
     <div id="modal-root" class="modal-root hidden"></div>
     <div id="sim-drawer" class="sim-drawer hidden"></div>
   </div>
-
-  <script src="./js/runtime-config.js"></script>
-  <script src="./app/js/prime.js" defer></script>
   <script type="module" async src="./app/js/web-entry.js"></script>
   <script type="module" src="./app/js/app.js"></script>
 </body>

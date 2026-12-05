@@ -53,7 +53,11 @@ const entry = html
   .replaceAll('./js/', './app/js/')
   .replaceAll('./css/', './app/css/')
   .replace('https://app.a9.lat/assets/brand/social-card.png', 'https://a9.lat/assets/brand/social-card.png')
-  .replace(/<script src="\.\/app\/js\/runtime-config\.js[^\"]*"><\/script>/, '<script src="./js/runtime-config.js"></script>')
+  .replace(/\s*<script src="\.\/app\/js\/runtime-config\.js[^\"]*"><\/script>/, '')
+  .replace(/\s*<script src="\.\/app\/js\/prime\.js" defer><\/script>/, '')
+  .replace('<script src="./app/js/theme-init.js"></script>', '<script src="./js/runtime-config.js"></script>\n  <script src="./app/js/prime.js" defer fetchpriority="high"></script>\n  <script src="./app/js/theme-init.js"></script>')
+  .replace('<link rel="modulepreload" href="./app/js/quest/stage-view.js" />', '<link rel="modulepreload" href="./app/js/quest/stage-view.js" fetchpriority="low" />')
+  .replace(/(<link rel="preload" as="style" href="\.\/app\/css\/quest\.css[^\"]*" data-a9-css) \/>/, '$1 fetchpriority="low" />')
   .replace('<title>A9</title>', '<link rel="canonical" href="https://a9.lat/" />\n  <title>A9</title>');
 files.set('index.html', Buffer.from(entry));
 for (const name of ['terms.html', 'privacy.html']) {
