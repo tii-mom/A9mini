@@ -275,26 +275,6 @@ function bindHandbookStampEvents(root, navigate) {
 }
 
 /** 弹出 v17.0 合约防 Rug 链上验真卡（展示实时奖池余量、admin_address = addr_none、7天 AbortRound 逃生舱、code_hash 与 Tonviewer 查验） */
-function demoProgressionInitSnapshot(uid, roundId) {
-  return {
-    exp: 160,
-    level: 1,
-    expPerLevel: 200,
-    currentLevelExp: 160,
-    nextLevelExp: 200,
-    progressPct: 80,
-    checkinStreak: 2,
-    totalStamps: 5,
-    dailyDoneCount: 1,
-    dailyTotalCount: 4,
-    allDailyStampsDone: false,
-    dailyFullBonusClaimed: false,
-    todayClaims: ['daily_observe'],
-    achievementsClaimed: ['ach_first_stamp'],
-    unlockableAchievements: []
-  };
-}
-
 // 历史 #/gallery 与 #/gallery/:id 由 ROUTE_ALIASES 导向 #/profile。
 
 /**

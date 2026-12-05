@@ -31,18 +31,6 @@ import { pendingTxManager } from '../tx-ux.js';
 
 let rewardsPageSeq = 0;
 
-function formatExactGramFromNano(nanoVal) {
-  try {
-    const bi = BigInt(String(nanoVal ?? ''));
-    if (bi <= 0n) return null;
-    const whole = bi / 1000000000n;
-    const frac = (bi % 1000000000n).toString().padStart(9, '0').replace(/0+$/, '');
-    return frac ? `${whole.toString()}.${frac}` : whole.toString();
-  } catch (_) {
-    return null;
-  }
-}
-
 function safeRawBigInt(val) {
   return typeof val === 'string' && /^\d+$/.test(val.trim()) ? BigInt(val.trim()) : null;
 }

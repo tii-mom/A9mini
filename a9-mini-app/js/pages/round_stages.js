@@ -25,11 +25,6 @@ function toFiniteNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-function priceOrDash(v) {
-  const n = toFiniteNum(v);
-  return (n === null || n <= 0) ? '—' : `$${n.toFixed(4)}`;
-}
-
 /**
  * 统一计算本轮实时价格、目标价、差幅与水位标尺位置（严格隔离 Demo/Live，绝不把 null 当 0）
  */
