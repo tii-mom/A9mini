@@ -797,8 +797,18 @@ export async function renderCurrentRoute({ restoreScroll = false } = {}) {
 
   if (!dataReady && !ROUTES_ALLOW_WITHOUT_SNAPSHOT.has(route.path)) {
     if (lastLoadError) renderDataError(lastLoadError);
-    else renderLoading();
+    else if (route.path !== '/round' || !mainEl.querySelector('#a9-prime')) renderLoading();
     return;
+  }
+  // Keep the first-screen control mounted while its real route is loading.
+  if (route.path === '/round' && mainEl.querySelector('#a9-prime') && !getCachedRouteHandler(route)) {
+    try {
+      await loadRouteHandler(route);
+    } catch (error) {
+      if (seq === routeRenderSeq) renderDataError(error);
+      return;
+    }
+    if (seq !== routeRenderSeq) return;
   }
   const prevPath = lastRenderedPath;
   const focused = document.activeElement;
