@@ -1,5 +1,5 @@
 {
-  "sourceRevision": "9543e11005760521ecb7944ee6c1fea4beb84205",
+  "sourceRevision": "1929fbcadec4c2f0d1a05af350209ef6e450fc96",
   "sourceHashes": {
     "js/app.js": "d726f5991138f05d7c266e85e5de4b05c9265da9a8c5f44cce0b7232620ad680",
     "js/audio-engine.js": "75d3ee52e4de023ad8141dbfd17dd817ebbb12eafe145400805d12a1701918dc",
@@ -38,7 +38,7 @@
     "js/quest/quest-cards-ui.js": "a9342e15ba8bd143a0af571e24007fee56f0c1f7508d5a74ac480e9c921fd8b9",
     "js/quest/quest-ui.js": "b8bb4a787a0d2894f2d2780783c653c4c4f6e3833a94dd412e6471c3ede3cbec",
     "js/quest/stage-view.js": "ccff5c3d6f7c5fe07d4868d6228382dbca7c31f2f9f7cf9b9350d73cbce86fb1",
-    "js/quest/team-view.js": "19c06369c7e761dbf2afd9f2b34548fa5072024cb2e23408877fa4c9332623c0",
+    "js/quest/team-view.js": "e3a8fbc80f8dea68bfe5353fb0e1163ebcca9042de07d8dcf5e88d8df8638c11",
     "js/quest/trade-history.js": "7c7024a76144e45bc56a355d72d2aa11c49f0cb0e57ebe939a83f94ef133fc94",
     "js/quest/vault-activity.js": "41d0affe94ddb4b0972108033979e90dc8e8aa24c0e8ba1872227b39a771a1b6",
     "js/quest/vault-view.js": "edd347ddc48239af0cf2958e5d7fccc16396e027c5001e6134b811c8e828e775",
@@ -163,7 +163,7 @@
     "app/js/quest/quest-cards-ui.js": "a9342e15ba8bd143a0af571e24007fee56f0c1f7508d5a74ac480e9c921fd8b9",
     "app/js/quest/quest-ui.js": "b8bb4a787a0d2894f2d2780783c653c4c4f6e3833a94dd412e6471c3ede3cbec",
     "app/js/quest/stage-view.js": "ccff5c3d6f7c5fe07d4868d6228382dbca7c31f2f9f7cf9b9350d73cbce86fb1",
-    "app/js/quest/team-view.js": "19c06369c7e761dbf2afd9f2b34548fa5072024cb2e23408877fa4c9332623c0",
+    "app/js/quest/team-view.js": "e3a8fbc80f8dea68bfe5353fb0e1163ebcca9042de07d8dcf5e88d8df8638c11",
     "app/js/quest/trade-history.js": "7c7024a76144e45bc56a355d72d2aa11c49f0cb0e57ebe939a83f94ef133fc94",
     "app/js/quest/vault-activity.js": "41d0affe94ddb4b0972108033979e90dc8e8aa24c0e8ba1872227b39a771a1b6",
     "app/js/quest/vault-view.js": "edd347ddc48239af0cf2958e5d7fccc16396e027c5001e6134b811c8e828e775",
