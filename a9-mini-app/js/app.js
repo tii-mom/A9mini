@@ -1008,6 +1008,7 @@ async function syncData({ forceRender = false } = {}) {
     return;
   }
   const mySyncSeq = ++syncSeq;
+  let renderedPartial = false;
   activeSyncCount += 1;
   try {
     const snapshot = await loadSnapshot({
@@ -1017,11 +1018,12 @@ async function syncData({ forceRender = false } = {}) {
         // Keep a rendered snapshot during refresh. Applying the interim response
         // would replace the page twice and reset its layout while detail loads.
         if (dataReady) return;
+        renderedPartial = true;
         applySnapshotToStore(partialSnapshot, { forceRender: !dataReady || forceRender });
       }
     });
     if (mySyncSeq !== syncSeq) return;
-    applySnapshotToStore(snapshot, { forceRender });
+    applySnapshotToStore(snapshot, { forceRender: forceRender && !renderedPartial });
   } catch (error) {
     if (mySyncSeq !== syncSeq) return;
     if (!dataReady) {
