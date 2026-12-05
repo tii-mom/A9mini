@@ -2157,7 +2157,7 @@ test('wallet return entry resolves current server network and fails closed on te
 
 test('C-return-3: SDK loader keeps SRI + crossorigin and funds gates are untouched', () => {
   const src = readFileSync(join(JS_DIR, 'tonconnect.js'), 'utf8');
-  assert.match(src, /script\.integrity = 'sha384-ej0rYqvkb978ljOWDi1iAt5spb5B7sRdf1g8Hii30vS72XLjxoCPCmx5seE7s05g'/);
+  assert.match(src, /script\.integrity = 'sha384-t1fXfpX2Od9hW55yotKcvU0ZFSsF7ceK3c2L\+9pgxtyyk0Sz1\/5h830HnlJ\+CIFh'/);
   assert.match(src, /script\.crossOrigin = 'anonymous'/);
   assert.match(src, /script\.src = new URL\('\.\/vendor\/tonconnect-ui\.min\.js', import\.meta\.url\)\.href/);
   // 回跳入口必须带 startapp=tonconnect，才会打开 Main Mini App 而不是 Bot 聊天页
