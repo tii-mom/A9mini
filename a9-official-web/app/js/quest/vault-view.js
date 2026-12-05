@@ -25,6 +25,7 @@ import {
   rawToA9,
   formatRoundA9,
   formatEstimatedA9,
+  getWalletSession,
   fetchUserPortfolio,
   fetchPromoBalance,
   fetchPromoClaim,
@@ -436,6 +437,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     promoNeedsVerification: false,
     warmupRewards: [],
     warmupRewardsError: null,
+    warmupRewardsLoading: false,
     warmupRewardsBusy: null,
     busyTicket: null,
     legacyClaimId: initialClaimId,
@@ -808,8 +810,20 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     });
   };
 
-  const paint = () => {
+  const paint = ({ preserveCards = false } = {}) => {
     if (seq !== vaultViewSeq || !root.isConnected) return;
+    const previousCardsHost = preserveCards ? root.querySelector('#q-vault-quest-cards-card') : null;
+    const focused = preserveCards && root.contains?.(document.activeElement) ? document.activeElement : null;
+    const focusId = focused?.id || null;
+    const focusAttribute = focused && [
+      'data-q-tk-filter', 'data-q-curve-preset', 'data-q-select-curve', 'data-q-open-curve',
+      'data-q-tk-claim', 'data-q-tk-instant', 'data-warmup-claim',
+    ].find(attribute => focused.hasAttribute?.(attribute));
+    const focusValue = focusAttribute ? focused.getAttribute(focusAttribute) : null;
+    const summaryDetailsId = focused?.tagName === 'SUMMARY' ? focused.parentElement?.id : null;
+    const selection = focused && typeof focused.selectionStart === 'number'
+      ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+    const curveDetailsOpen = preserveCards ? root.querySelector('#q-instant-curve-card details')?.open : undefined;
     if (tickerTimer) {
       clearInterval(tickerTimer);
       tickerTimer = null;
@@ -1057,7 +1071,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
           <div class="q-card-h"><h3>${qIcon('gift', 18)} ${L('预热奖励', 'Warm-up rewards')}</h3><a class="q-chip" href="#/round?stage=warmup">${L('下关预热', 'Warm-up')} ›</a></div>
           ${!d.hasWallet ? `<p class="q-small q-muted">${L('连接钱包后查看奖励', 'Connect a wallet to view rewards')}</p>`
             : isLive && !store.state.user.walletVerified ? `<p class="q-small q-muted">${L('验证钱包后查看奖励', 'Verify your wallet to view rewards')}</p>`
-            : state.loading ? `<p class="q-small q-muted">${L('正在读取…', 'Loading…')}</p>`
+            : state.warmupRewardsLoading ? `<p class="q-small q-muted">${L('正在读取…', 'Loading…')}</p>`
             : state.warmupRewardsError ? `<div class="q-row"><span class="q-small q-muted">${L('奖励读取失败', 'Rewards unavailable')}</span><button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-warmup-rewards-retry">${L('重试', 'Retry')}</button></div>`
             : state.warmupRewards.length ? state.warmupRewards.map(item => `<div class="q-kv"><span>${L(`第 ${Number(item.roundId)} 关预热`, `Stage ${Number(item.roundId)} warm-up`)}</span><span>${item.status === 'PENDING' ? L('确认中', 'Confirming') : item.cardId ? `${escapeHtml(item.tier || '—')} · ${L('已到账', 'Delivered')}` : `${escapeHtml(item.tier || '—')} · <button type="button" class="q-btn q-btn-ghost q-btn-sm" data-warmup-claim="${escapeHtml(item.eligibilityId)}" ${state.warmupRewardsBusy ? 'disabled' : ''}>${L('领取', 'Claim')}</button>`}</span></div>`).join('')
             : `<p class="q-small q-muted">${L('暂无预热奖励', 'No warm-up rewards yet')}</p>`}
@@ -1218,7 +1232,11 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     }
 
     const vaultCardsHost = root.querySelector('#q-vault-quest-cards-card');
-    if (vaultCardsHost) mountVaultQuestCardsSection(vaultCardsHost, { navigate: _navigate });
+    if (vaultCardsHost && previousCardsHost && typeof vaultCardsHost.replaceWith === 'function') {
+      vaultCardsHost.replaceWith(previousCardsHost);
+    } else if (vaultCardsHost) {
+      mountVaultQuestCardsSection(vaultCardsHost, { navigate: _navigate });
+    }
     activity.paint();
 
     const connBtn = root.querySelector('#q-vault-connect');
@@ -1335,6 +1353,21 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
       };
     });
 
+    if (typeof curveDetailsOpen === 'boolean') {
+      const details = root.querySelector('#q-instant-curve-card details');
+      if (details) details.open = curveDetailsOpen;
+    }
+    if (focused) {
+      const replacement = focused.isConnected ? focused
+        : focusId ? Array.from(root.querySelectorAll('[id]')).find(element => element.id === focusId)
+          : focusAttribute ? Array.from(root.querySelectorAll(`[${focusAttribute}]`)).find(element => element.getAttribute(focusAttribute) === focusValue)
+            : summaryDetailsId ? root.querySelector(`#${summaryDetailsId} > summary`) : null;
+      replacement?.focus?.({ preventScroll: true });
+      if (selection && typeof replacement?.setSelectionRange === 'function') {
+        try { replacement.setSelectionRange(...selection); } catch (_) {}
+      }
+    }
+
   };
 
   const lookupLegacyClaim = async (claimId) => {
@@ -1418,6 +1451,7 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
   const loadAll = async ({ fresh = false } = {}) => {
     const reqLoadSeq = ++loadSeq;
     const addr = store.state.user.connected ? store.state.user.address : null;
+    const session = getWalletSession();
     void activity.load({ reset: true, refreshChain: true });
     if (addr !== state.lastWallet) {
       state.lastWallet = addr;
@@ -1445,51 +1479,61 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
     state.promoError = null;
     state.promoNeedsVerification = false;
     state.warmupRewardsError = null;
+    state.warmupRewardsLoading = isLive && Boolean(addr) && store.state.user.walletVerified;
     paint();
 
     if (!isLive && !peekDemoModule()) {
       try { await loadDemoModule(); } catch (_) {}
     }
-    const [pfRes, prRes, warmupRes] = await Promise.allSettled([
+    const isCurrent = () => seq === vaultViewSeq && reqLoadSeq === loadSeq && root.isConnected
+      && addr === (store.state.user.connected ? store.state.user.address : null)
+      && session === getWalletSession();
+    const portfolioPromise = Promise.allSettled([
       isLive && addr ? fetchUserPortfolio(addr, { fresh }) : null,
+    ]).then(([pfRes]) => {
+      if (!isCurrent()) return;
+      state.fetchedAtMs = serverNowMs();
+      if (pfRes.status === 'fulfilled') {
+        state.portfolio = pfRes.value;
+        if (isLive && addr && pfRes.value?.ticketsAvailable !== true) {
+          state.portfolioError = L('链上票据数据暂不可用，请重试', 'On-chain ticket data unavailable');
+        } else if (isLive && addr && pfRes.value?.ticketsAvailable === true) {
+          const tr = pfRes.value.ticketRange;
+          if (tr && Number.isInteger(tr.fromRound) && tr.fromRound >= 1 && Number.isInteger(tr.toRound) && tr.toRound >= tr.fromRound) {
+            state.scannedFromRound = tr.fromRound;
+            state.scannedToRound = tr.toRound;
+            state.currentRoundId = Number.isInteger(tr.currentRoundId) && tr.currentRoundId >= 1 ? tr.currentRoundId : tr.toRound;
+          }
+        }
+      } else {
+        state.portfolioError = L('票据读取失败，请重试', 'Failed to load tickets. Please retry.');
+      }
+      state.loading = false;
+      paint({ preserveCards: true });
+    });
+    const secondaryPromise = Promise.allSettled([
       isLive && addr ? fetchPromoBalance(addr, { fresh }) : null,
       isLive && addr && store.state.user.walletVerified ? fetchWarmupRewards() : { items: [] },
-    ]);
-    if (seq !== vaultViewSeq || reqLoadSeq !== loadSeq || !root.isConnected || addr !== (store.state.user.connected ? store.state.user.address : null)) return;
-
-    state.fetchedAtMs = serverNowMs();
-    if (pfRes.status === 'fulfilled') {
-      state.portfolio = pfRes.value;
-      if (isLive && addr && pfRes.value?.ticketsAvailable !== true) {
-        state.portfolioError = L('链上票据数据暂不可用，请重试', 'On-chain ticket data unavailable');
-      } else if (isLive && addr && pfRes.value?.ticketsAvailable === true) {
-        const tr = pfRes.value.ticketRange;
-        if (tr && Number.isInteger(tr.fromRound) && tr.fromRound >= 1 && Number.isInteger(tr.toRound) && tr.toRound >= tr.fromRound) {
-          state.scannedFromRound = tr.fromRound;
-          state.scannedToRound = tr.toRound;
-          state.currentRoundId = Number.isInteger(tr.currentRoundId) && tr.currentRoundId >= 1 ? tr.currentRoundId : tr.toRound;
-        }
-      }
-    } else {
-      state.portfolioError = L('票据读取失败，请重试', 'Failed to load tickets. Please retry.');
-    }
-    if (prRes.status === 'fulfilled') state.promo = prRes.value;
-    else if (prRes.reason?.code === 'WALLET_NOT_VERIFIED') {
-      state.promoNeedsVerification = true;
-      state.promoError = L('请在钱包面板验证钱包归属，再查看推广余额', 'Verify ownership in the wallet panel to view your promo balance');
-    } else state.promoError = L('推广余额读取失败，请重试', 'Failed to load promo balance. Please retry.');
-    if (warmupRes.status === 'fulfilled') state.warmupRewards = warmupRes.value?.items || [];
-    else { state.warmupRewards = []; state.warmupRewardsError = true; }
-
-    state.loading = false;
-    paint();
+    ]).then(([prRes, warmupRes]) => {
+      if (!isCurrent()) return;
+      if (prRes.status === 'fulfilled') state.promo = prRes.value;
+      else if (prRes.reason?.code === 'WALLET_NOT_VERIFIED') {
+        state.promoNeedsVerification = true;
+        state.promoError = L('请在钱包面板验证钱包归属，再查看推广余额', 'Verify ownership in the wallet panel to view your promo balance');
+      } else state.promoError = L('推广余额读取失败，请重试', 'Failed to load promo balance. Please retry.');
+      if (warmupRes.status === 'fulfilled') state.warmupRewards = warmupRes.value?.items || [];
+      else { state.warmupRewards = []; state.warmupRewardsError = true; }
+      state.warmupRewardsLoading = false;
+      paint({ preserveCards: true });
+    });
+    await Promise.all([portfolioPromise, secondaryPromise]);
+    if (!isCurrent()) return;
     if (showLegacyPanel && !legacyPanelPositioned) {
       legacyPanelPositioned = true;
       root.querySelector('#q-promo-vault-card')?.scrollIntoView?.({ block: 'start' });
     }
   };
 
-  paint();
   void loadAll();
   if (initialClaimId) void lookupLegacyClaim(initialClaimId);
 }

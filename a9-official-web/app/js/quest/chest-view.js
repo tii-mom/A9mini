@@ -25,6 +25,7 @@ import {
   rawToA9,
   formatRoundA9,
   formatQuestCardReward,
+  getWalletSession,
   requestChestPurchaseIntent,
   fetchPresaleOrders,
   cancelPresaleOrder,
@@ -601,6 +602,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
   const initialWallet = getWalletSnapshot();
   const activePendingPresale = pendingTxManager.getActive();
   let auxSeq = 0;
+  let observedSession = getWalletSession();
   let autoSkuOpened = false;
   let ordersReqSeq = 0;
   let latestAppliedOrdersSeq = 0;
@@ -725,6 +727,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     state.ordersStale = false;
     state.ordersError = null;
     state.ordersRefreshing = false;
+    state.myChests = null;
     state.waitingOrders = [];
     state.waitingOrder = null;
     state.waitingOrderId = null;
@@ -1914,19 +1917,28 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     unsubStore = store.subscribe(() => {
       if (cleanupIfInactive()) return;
       const nextSnap = getWalletSnapshot();
-      if (nextSnap.key !== activeWalletKey) {
+      const nextSession = getWalletSession();
+      if (nextSnap.key !== activeWalletKey || nextSession !== observedSession) {
+        observedSession = nextSession;
+        auxSeq += 1;
         resetOrdersForWallet(nextSnap);
         paint();
         if (nextSnap.connected) {
-          void syncOrdersForWallet(nextSnap.address, { fresh: true, reason: 'wallet_switch' });
+          void loadAux({ freshOrders: true });
         }
       }
     });
   }
 
-  const loadAux = async () => {
+  const loadAux = async ({ freshOrders = false } = {}) => {
     const reqAuxSeq = ++auxSeq;
+    const requestedWallet = getWalletSnapshot();
+    const requestedSession = getWalletSession();
     void supply.load();
+    const auxiliary = Promise.allSettled([
+      fetchChestCritFeed(8),
+      fetchMyChests(),
+    ]);
     await resolveCatalog();
     if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
     paint();
@@ -1938,19 +1950,17 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     }
 
     const snap = getWalletSnapshot();
-    const tasks = [
-      fetchChestCritFeed(8),
-      fetchMyChests(),
-    ];
-    const ordersTask = (isLive && snap.connected)
-      ? syncOrdersForWallet(snap.address, { fresh: false, reason: 'load' })
-      : Promise.resolve({ ok: true, orders: [] });
+    if (isLive && snap.connected) {
+      void syncOrdersForWallet(snap.address, { fresh: freshOrders, reason: freshOrders ? 'wallet_switch' : 'load' });
+    }
 
-    const [feedRes, chestsRes] = await Promise.allSettled(tasks);
-    await ordersTask;
+    const [feedRes, chestsRes] = await auxiliary;
     if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
     if (feedRes.status === 'fulfilled' && Array.isArray(feedRes.value)) state.feed = feedRes.value;
-    if (chestsRes.status === 'fulfilled' && chestsRes.value) state.myChests = chestsRes.value;
+    if (chestsRes.status === 'fulfilled' && chestsRes.value
+        && (!isLive || (requestedSession === getWalletSession() && requestedWallet.key === getWalletSnapshot().key && requestedWallet.connected === getWalletSnapshot().connected))) {
+      state.myChests = chestsRes.value;
+    }
     paint();
   };
 
