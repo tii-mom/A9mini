@@ -34,11 +34,6 @@
   const el = name => shell.querySelector(`[data-prime-${name}]`);
   const pad = n => String(Math.max(0, Math.floor(n))).padStart(2, '0');
   const clock = s => `${pad(s / 3600)}:${pad((s % 3600) / 60)}:${pad(s % 60)}`;
-  const fmtA9 = raw => {
-    try { return (BigInt(raw) / 1000000000n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
-    catch { return '—'; }
-  };
-  const usd = e8 => Number.isFinite(Number(e8)) ? '$' + (Number(e8) / 1e8).toFixed(6) : '—';
 
   let timer = null;
   let ctaHandler = null;
@@ -71,33 +66,36 @@
     shell.append(title, note, retry);
   }
 
-  pending.then(result => {
+  Promise.all([pending, import('./data.js'), import('./round-state.js'), import('./i18n.js'), import('./quest/quest-ui.js')]).then(([result, data, roundState, language, questUi]) => {
     if (done) return;
     const d = result.kind === 'demo' ? result.snapshot : null;
     const detail = d?.detail || null;
     const rounds = result.kind === 'live' ? result.rounds : (d?.rounds || []);
-    const round = detail || rounds.find(r => r && (r.state === 'STAKING_OPEN' || r.roundId)) || null;
+    const round = detail || data.pickFocusRound(rounds);
     if (!round) throw new Error('NO_ROUND');
     const roundId = Number(round.roundId || 0);
-    if (!roundId || !round.rewardBudgetRaw || !round.targetPriceUsdE8) throw new Error('MISSING_FIELD');
+    if (!roundId) throw new Error('MISSING_FIELD');
 
-    let seconds = Number(round.earlySecondsRemaining ?? round.secondsRemaining ?? 0);
-    if (!Number.isFinite(seconds) || seconds <= 0) {
-      const close = Number(round.earlyCloseAt || round.stakeCloseAt || 0);
-      seconds = close > 0 ? Math.max(0, Math.floor((close - Date.now()) / 1000)) : 0;
-    }
-    el('round').textContent = `第 ${pad(roundId)} 关`;
-    el('phase').textContent = round.inFirst6h ? '头矿 6 小时' : (round.state === 'OBSERVING' ? '冲价 12 小时' : '锁仓中');
-    el('mode').textContent = isDemo ? '演示' : (cfg.network === 'testnet' ? '测试网 · 只读' : '只读');
-    el('countdown').textContent = clock(seconds);
-    el('timer-label').textContent = '距头矿结束';
-    el('pool').textContent = `${fmtA9(round.rewardBudgetRaw)} A9`;
-    el('target').textContent = usd(round.targetPriceUsdE8);
+    const L = language.L;
+    const paintPhase = () => {
+      const state = roundState.deriveRoundUiState({ detail: { ...round, protocolConfig: result.config || d?.config }, serverNowMs: data.serverNowMs() });
+      const remaining = state.earlyCountdownMs ?? state.countdownMs;
+      el('phase').textContent = state.badgeLabel;
+      el('countdown').textContent = remaining === null ? state.countdownLabel : clock(remaining / 1000);
+      el('timer-label').textContent = state.earlyCountdownMs !== null ? L('距头矿结束', 'First 6H ends in') : state.title;
+    };
+    el('round').textContent = L(`第 ${pad(roundId)} 关`, `Stage ${pad(roundId)}`);
+    el('mode').textContent = isDemo ? L('演示', 'Demo') : (cfg.network === 'testnet' ? L('测试网 · 只读', 'Testnet · Read-only') : L('只读', 'Read-only'));
+    paintPhase();
+    el('pool').textContent = data.formatRoundA9(round.rewardBudgetRaw);
+    const targetRaw = round.targetPriceUsdE8;
+    el('target').textContent = round.targetLocked === false || targetRaw === null || targetRaw === undefined || targetRaw === ''
+      ? '—' : questUi.fmtUsdOrDash(Number(targetRaw) / 1e8);
     el('note').textContent = isDemo
-      ? '演示数据。完整应用将在首屏后接管。'
-      : '只读验收模式：仅连接钱包与查询，不执行资金动作。';
+      ? L('演示数据。完整应用将在首屏后接管。', 'Demo data. The app is loading.')
+      : L('只读验收模式：仅连接钱包与查询，不执行资金动作。', 'Read-only mode: wallet connection and queries only.');
     const cta = document.getElementById('a9-prime-cta');
-    cta.textContent = isDemo ? '一键插卡锁仓冲关' : '一键连接钱包开始';
+    cta.textContent = isDemo ? L('一键插卡锁仓冲关', 'Select cards to enter') : L('一键连接钱包开始', 'Connect wallet');
     cta.disabled = false;
     shell.setAttribute('aria-busy', 'false');
     window.__A9_PRIME_FIELDS_AT__ = performance.now();
@@ -113,13 +111,9 @@
     ctaHandler = () => {
       window.__A9_PRIME_CTA__ = true;
       if (!isDemo) window.dispatchEvent(new Event('a9:wallet-intent'));
-      cta.textContent = '正在打开…';
+      cta.textContent = L('正在打开…', 'Opening…');
     };
     cta.addEventListener('click', ctaHandler, { once: true });
-    timer = setInterval(() => {
-      if (seconds > 0) seconds -= 1;
-      el('countdown').textContent = clock(seconds);
-      if (seconds <= 0) clearInterval(timer);
-    }, 1000);
+    timer = setInterval(paintPhase, 1000);
   }).catch(e => { if (!done) showError(e); });
 })();
