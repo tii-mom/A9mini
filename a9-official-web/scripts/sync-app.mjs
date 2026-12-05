@@ -12,6 +12,25 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const files = new Map();
 const sourceHashes = {};
 
+function git(args, cwd, options = {}) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', ...options }).trim();
+}
+
+/**
+ * sourceRevision 代表「小程序源码最后一次提交」，不是官网导出提交，也不是当前工作树。
+ * 理由：VERSION.json 在提交前生成，写入导出提交 SHA 会形成自引用；工作树 SHA 不可解析。
+ * 导出必须在小程序源码干净时生成，校验时再用该提交的 git blob 重算每个 sourceHash。
+ */
+const repoRoot = git(['rev-parse', '--show-toplevel'], source);
+const sourcePrefix = path.relative(repoRoot, source).split(path.sep).join('/');
+const sourceRevision = git(['log', '-1', '--format=%H', '--', '.'], source);
+if (!/^[0-9a-f]{40}$/.test(sourceRevision)) throw new Error('Cannot resolve source revision for a9-mini-app');
+
+function gitBlob(rev, name) {
+  const spec = `${rev}:${sourcePrefix ? `${sourcePrefix}/` : ''}${name}`;
+  return execFileSync('git', ['show', spec], { cwd: repoRoot, maxBuffer: 64 * 1024 * 1024 });
+}
+
 async function collect(relative) {
   const entries = await readdir(path.join(source, relative), { withFileTypes: true });
   entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -43,18 +62,53 @@ for (const name of ['terms.html', 'privacy.html']) {
   files.set(name, bytes);
 }
 const manifest = {
-  sourceRevision: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: source, encoding: 'utf8' }).trim(),
+  sourceRevision,
   sourceHashes,
   outputHashes: Object.fromEntries([...files].map(([name, bytes]) => [name, digest(bytes)])),
 };
 const versionPath = path.join(site, 'app/VERSION.json');
+
 if (check) {
   const saved = JSON.parse(await readFile(versionPath, 'utf8'));
-  if (JSON.stringify(saved.sourceHashes) !== JSON.stringify(sourceHashes)) throw new Error('Shared app source changed. Run sync-app.mjs.');
+  if (!/^[0-9a-f]{40}$/.test(saved.sourceRevision || '')) {
+    throw new Error('VERSION.sourceRevision must be a full 40-character commit SHA');
+  }
+  try {
+    git(['cat-file', '-e', `${saved.sourceRevision}^{commit}`], repoRoot);
+  } catch {
+    throw new Error(`VERSION.sourceRevision is not a resolvable commit: ${saved.sourceRevision}`);
+  }
+  try {
+    git(['merge-base', '--is-ancestor', saved.sourceRevision, 'HEAD'], repoRoot);
+  } catch {
+    throw new Error(`VERSION.sourceRevision is not an ancestor of HEAD: ${saved.sourceRevision}`);
+  }
+  const latestSourceCommit = git(['log', '-1', '--format=%H', '--', '.'], source);
+  if (latestSourceCommit !== saved.sourceRevision) {
+    throw new Error(`VERSION.sourceRevision is stale: expected latest source commit ${latestSourceCommit}, got ${saved.sourceRevision}`);
+  }
+  for (const [name, expected] of Object.entries(saved.sourceHashes)) {
+    let blob;
+    try {
+      blob = gitBlob(saved.sourceRevision, name);
+    } catch {
+      throw new Error(`VERSION.sourceRevision ${saved.sourceRevision} does not contain ${name}`);
+    }
+    if (digest(blob) !== expected) {
+      throw new Error(`Source hash mismatch at ${saved.sourceRevision}: ${name}`);
+    }
+  }
+  if (JSON.stringify(saved.sourceHashes) !== JSON.stringify(sourceHashes)) {
+    throw new Error('Shared app source changed. Run sync-app.mjs.');
+  }
   for (const [name, bytes] of files) {
     if (digest(await readFile(path.join(site, name))) !== digest(bytes)) throw new Error(`Shared app export differs: ${name}`);
   }
 } else {
+  const dirty = git(['status', '--porcelain=v1', '--', '.'], source);
+  if (dirty) {
+    throw new Error('a9-mini-app has uncommitted changes; commit the source before generating the official export');
+  }
   // Only the generated runtime directory is replaced. Official documents stay independently editable.
   await rm(path.join(site, 'app'), { recursive: true, force: true });
   for (const [name, bytes] of files) {
@@ -63,4 +117,4 @@ if (check) {
   }
   await writeFile(versionPath, JSON.stringify(manifest, null, 2) + '\n');
 }
-console.log(`[sync-app] ${check ? 'verified' : 'exported'} ${files.size} shared application files`);
+console.log(`[sync-app] ${check ? 'verified' : 'exported'} ${files.size} shared application files at ${sourceRevision}`);

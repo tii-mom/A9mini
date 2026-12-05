@@ -1,4 +1,5 @@
 import { readFile, readdir } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -6,6 +7,24 @@ import path from 'node:path';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(await readFile(path.join(root, 'app/VERSION.json'), 'utf8'));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+if (!/^[0-9a-f]{40}$/.test(manifest.sourceRevision || '')) {
+  throw new Error('VERSION.sourceRevision must be a full 40-character commit SHA');
+}
+const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8' }).trim();
+try {
+  execFileSync('git', ['cat-file', '-e', `${manifest.sourceRevision}^{commit}`], { cwd: repoRoot, stdio: 'ignore' });
+} catch {
+  throw new Error(`VERSION.sourceRevision is not a resolvable commit: ${manifest.sourceRevision}`);
+}
+try {
+  execFileSync('git', ['merge-base', '--is-ancestor', manifest.sourceRevision, 'HEAD'], { cwd: repoRoot, stdio: 'ignore' });
+} catch {
+  throw new Error(`VERSION.sourceRevision is not an ancestor of HEAD: ${manifest.sourceRevision}`);
+}
+const latestSourceCommit = execFileSync('git', ['log', '-1', '--format=%H', '--', 'a9-mini-app'], { cwd: repoRoot, encoding: 'utf8' }).trim();
+if (latestSourceCommit !== manifest.sourceRevision) {
+  throw new Error(`VERSION.sourceRevision is stale: expected ${latestSourceCommit}, got ${manifest.sourceRevision}`);
+}
 for (const [name, expected] of Object.entries(manifest.outputHashes)) {
   if (hash(await readFile(path.join(root, name))) !== expected) throw new Error(`Shared export modified: ${name}`);
 }
