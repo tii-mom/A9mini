@@ -21,6 +21,8 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="canonical" href="https://a9.lat/" />
   <title>A9</title>
+  <script src="./js/runtime-config.js"></script>
+  <script src="./app/js/prime.js" defer fetchpriority="high"></script>
   <script src="./app/js/theme-init.js"></script>
   <!-- 首屏关键 ES 模块并行预加载（拍平模块瀑布流） -->
   <link rel="modulepreload" href="./app/js/app.js" />
@@ -132,8 +134,6 @@
     <div id="sim-drawer" class="sim-drawer hidden"></div>
   </div>
 
-  <script src="./js/runtime-config.js"></script>
-  <script src="./app/js/prime.js" defer></script>
   <script type="module" async src="./app/js/web-entry.js"></script>
   <script type="module" src="./app/js/app.js"></script>
 </body>
