@@ -37,8 +37,8 @@ test('phase2: app hands one queued CTA to the real control after hydration', () 
 test('phase2: index loads prime before app and promotes full CSS without blocking first paint', () => {
   const html = read('index.html');
   const primeTag = html.indexOf('<script src="./js/prime.js"');
-  assert.ok(primeTag > 0, 'prime script must be present');
-  assert.match(read('js/prime.js'), /import\('\.\/app\.js'\)/, 'app module must start after the snapshot settles');
+  const appTag = html.indexOf('<script type="module" src="./js/app.js"');
+  assert.ok(primeTag > 0 && appTag > 0 && primeTag < appTag, 'prime script must run before app module');
   assert.match(html, /data-a9-css/);
   assert.match(html, /id="a9-prime"/);
   assert.match(html, /data-prime-round/);

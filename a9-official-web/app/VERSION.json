@@ -1,5 +1,5 @@
 {
-  "sourceRevision": "4d50af6cf98d0fb1f5bbe429e7da9ee91d23d067",
+  "sourceRevision": "7af3aed55e5679b6c7504aed0fdd3a7ef74741de",
   "sourceHashes": {
     "js/app.js": "ec22fb0d963b02d624a8d482fc12b294159df173c180cc620788675c2e3da0b3",
     "js/audio-engine.js": "75d3ee52e4de023ad8141dbfd17dd817ebbb12eafe145400805d12a1701918dc",
@@ -28,7 +28,7 @@
     "js/pages/wealthverse.js": "f3caf6325633b77aa02fa9d48caac330ed90a64a0e6debb35fe58d14d2ecc8e1",
     "js/paper-art.js": "d1900957bcac1ee783afccb0c2274c59db9494f716bd0a080b2ada25a519e3f8",
     "js/poster.js": "995fefcd39f47824e1d9e164462ca4124d17868162760e06a8dad59ddb86a78c",
-    "js/prime.js": "5b9f30a768f966121b458c12d9cad08f530ced3727ba6ee671ca22b17ff21154",
+    "js/prime.js": "b1009e54722f7172efeb6d9423b8d11cf9e58cd74dfc8c12b8d8b55c47ac578e",
     "js/quest/chest-view.js": "c0602bd16cf7317c8b2111173d48e248f91f61208532075fd816be31d924f5d1",
     "js/quest/home-guidance.js": "c1d94e2eb0f45e46e2627515c9e8d8dff4b4cd3d44b2b394a0823e76972a011c",
     "js/quest/market-history-view.js": "fef2067b75627428630faf1430141d201b563b43956a3f2a71982a76daa58f04",
@@ -121,7 +121,7 @@
     "assets/wallet-icons/okx-ton.png": "045721d4a3c2401263a7c99249b9714e4128a52d3263f3700e08f4c15292e980",
     "assets/wallet-icons/okx-wallet.png": "bee979d44519b9a9ee607c7709b65f65173df1800f2f314b49e7c84acabc25fe",
     "assets/wallet-icons/tokenpocket.png": "6fe934eec0f6b82dc7d5529fb7291492bd20b0e47489762755eff9f0c13216b3",
-    "index.html": "5b19835392e116dd6ad22705104cde18469d4b1329d8a1194925b6d56cf07db5",
+    "index.html": "7272a9f84b95029739b9762290809d16b9e94a8e78d8067513800f3b496eafd3",
     "terms.html": "a0f5b6a2edc5648751530ad9680d03130c103036ef21cb9c6ca1928db216dfef",
     "privacy.html": "610c38fe9631ea0c568b2c3d16e314b5ff072d4e5dd4f3f102ecce773f1df037"
   },
@@ -153,7 +153,7 @@
     "app/js/pages/wealthverse.js": "f3caf6325633b77aa02fa9d48caac330ed90a64a0e6debb35fe58d14d2ecc8e1",
     "app/js/paper-art.js": "d1900957bcac1ee783afccb0c2274c59db9494f716bd0a080b2ada25a519e3f8",
     "app/js/poster.js": "995fefcd39f47824e1d9e164462ca4124d17868162760e06a8dad59ddb86a78c",
-    "app/js/prime.js": "5b9f30a768f966121b458c12d9cad08f530ced3727ba6ee671ca22b17ff21154",
+    "app/js/prime.js": "b1009e54722f7172efeb6d9423b8d11cf9e58cd74dfc8c12b8d8b55c47ac578e",
     "app/js/quest/chest-view.js": "c0602bd16cf7317c8b2111173d48e248f91f61208532075fd816be31d924f5d1",
     "app/js/quest/home-guidance.js": "c1d94e2eb0f45e46e2627515c9e8d8dff4b4cd3d44b2b394a0823e76972a011c",
     "app/js/quest/market-history-view.js": "fef2067b75627428630faf1430141d201b563b43956a3f2a71982a76daa58f04",
@@ -246,7 +246,7 @@
     "assets/wallet-icons/okx-ton.png": "045721d4a3c2401263a7c99249b9714e4128a52d3263f3700e08f4c15292e980",
     "assets/wallet-icons/okx-wallet.png": "bee979d44519b9a9ee607c7709b65f65173df1800f2f314b49e7c84acabc25fe",
     "assets/wallet-icons/tokenpocket.png": "6fe934eec0f6b82dc7d5529fb7291492bd20b0e47489762755eff9f0c13216b3",
-    "index.html": "e8e74e257f39e8f9088a6f3fcc36027a1ab2061dd1567e059afd53bcf2d645c9",
+    "index.html": "acfcf44d0423caac5075c4d92bef3c76eaf1110265da9c1041d2131fbe7368ec",
     "terms.html": "a0f5b6a2edc5648751530ad9680d03130c103036ef21cb9c6ca1928db216dfef",
     "privacy.html": "610c38fe9631ea0c568b2c3d16e314b5ff072d4e5dd4f3f102ecce773f1df037"
   }
