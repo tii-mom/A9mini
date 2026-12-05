@@ -1,5 +1,5 @@
 {
-  "sourceRevision": "2a2caeadc32464fc232303571294b8ca6f521da2",
+  "sourceRevision": "11bb85f9cdeacf1ff0e55f7a03a349f350227891",
   "sourceHashes": {
     "js/app.js": "d726f5991138f05d7c266e85e5de4b05c9265da9a8c5f44cce0b7232620ad680",
     "js/audio-engine.js": "75d3ee52e4de023ad8141dbfd17dd817ebbb12eafe145400805d12a1701918dc",
@@ -121,7 +121,7 @@
     "assets/wallet-icons/okx-ton.png": "045721d4a3c2401263a7c99249b9714e4128a52d3263f3700e08f4c15292e980",
     "assets/wallet-icons/okx-wallet.png": "bee979d44519b9a9ee607c7709b65f65173df1800f2f314b49e7c84acabc25fe",
     "assets/wallet-icons/tokenpocket.png": "6fe934eec0f6b82dc7d5529fb7291492bd20b0e47489762755eff9f0c13216b3",
-    "index.html": "5aba6962355fb2e2c07fe282f19a06b85427893244508c93614d094dab697aab",
+    "index.html": "f00831dd76d62ddcecb47c300164f37363fa61628642b92a6bbe1ce55dcc137a",
     "terms.html": "a0f5b6a2edc5648751530ad9680d03130c103036ef21cb9c6ca1928db216dfef",
     "privacy.html": "610c38fe9631ea0c568b2c3d16e314b5ff072d4e5dd4f3f102ecce773f1df037"
   },
@@ -246,7 +246,7 @@
     "assets/wallet-icons/okx-ton.png": "045721d4a3c2401263a7c99249b9714e4128a52d3263f3700e08f4c15292e980",
     "assets/wallet-icons/okx-wallet.png": "bee979d44519b9a9ee607c7709b65f65173df1800f2f314b49e7c84acabc25fe",
     "assets/wallet-icons/tokenpocket.png": "6fe934eec0f6b82dc7d5529fb7291492bd20b0e47489762755eff9f0c13216b3",
-    "index.html": "ba5d14b2764a42f35105cbc0c7d9062564fd921b0728460f7ec11f7677d7cdf3",
+    "index.html": "78a35274a8907bb3a98de5abf00e3f822786b513ee993ef84f6c45251acc4a6d",
     "terms.html": "a0f5b6a2edc5648751530ad9680d03130c103036ef21cb9c6ca1928db216dfef",
     "privacy.html": "610c38fe9631ea0c568b2c3d16e314b5ff072d4e5dd4f3f102ecce773f1df037"
   }

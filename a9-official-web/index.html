@@ -65,6 +65,8 @@
     #a9-prime .p-action-title{font-size:16px;font-weight:800}
     #a9-prime .p-action-status{min-height:64px;margin:12px 0 0;font-size:12px;line-height:1.5;color:var(--p-muted)}
     #a9-prime[data-first-screen-mode="live"] .p-action-status{min-height:15px}
+    @media(max-width:639px) and (max-height:700px){#a9-prime .p-stage{min-height:153px;padding:12px}#a9-prime .p-stage .p-timer{font-size:32px}#a9-prime .p-stage .p-round{font-size:20px}#a9-prime .p-action{margin-top:8px;padding:12px}#a9-prime .p-action-status{min-height:44px;margin-top:2px}#a9-prime .p-cta{margin-top:2px}}
+    @media(min-width:1024px){html[data-surface="browser"] #a9-prime{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);column-gap:20px;align-items:start}html[data-surface="browser"] #a9-prime .p-stage{grid-column:1/-1;min-height:150px}html[data-surface="browser"] #a9-prime .p-action{grid-column:2;grid-row:2}html[data-surface="browser"] #a9-prime .p-grid{grid-column:1;grid-row:2}html[data-surface="browser"] #a9-prime .p-note{grid-column:1;grid-row:3}}
     @media(max-width:350px){#a9-prime .p-timer{font-size:40px}#a9-prime .p-grid{grid-template-columns:1fr}#a9-prime .p-round{font-size:22px}}
     @media(prefers-reduced-motion:reduce){#a9-prime *{transition:none!important;animation:none!important}}
   </style>
