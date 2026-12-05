@@ -38,6 +38,7 @@
 
   let timer = null;
   let ctaHandler = null;
+  let resizeHandler = null;
   let done = false;
   let pointerId = null;
   let pointerFinished = null;
@@ -68,6 +69,7 @@
     if (done) return;
     done = true;
     if (timer) clearInterval(timer);
+    if (resizeHandler) window.removeEventListener('resize', resizeHandler);
     if (ctaHandler) document.getElementById('a9-prime-cta')?.removeEventListener('click', ctaHandler);
     primeCta?.removeEventListener('pointerdown', beginPointer);
     window.removeEventListener('pointerup', endPointer);
@@ -121,10 +123,13 @@
       el('phase').textContent = state.badgeLabel;
       el('countdown').textContent = remaining === null ? state.countdownLabel : clock(remaining / 1000);
       el('timer-label').textContent = state.earlyCountdownMs !== null ? L('距头矿结束', 'First 6H ends in') : state.title;
-      cta.disabled = state.stage !== 'stake';
+      const waitingForLayout = window.innerWidth >= 960 && window.innerWidth <= 1023
+        && document.documentElement.dataset.surface !== 'telegram';
+      cta.disabled = state.stage !== 'stake' || waitingForLayout;
       if (!window.__A9_PRIME_CTA__) {
-        cta.textContent = cta.disabled
+        cta.textContent = state.stage !== 'stake'
           ? L('当前阶段暂不可参与', 'Entry unavailable at this stage')
+          : waitingForLayout ? L('正在准备…', 'Preparing…')
           : isDemo ? L('一键插卡锁仓冲关', 'Select cards to enter') : L('一键连接钱包开始', 'Connect wallet');
       }
     };
@@ -135,6 +140,8 @@
     if (actionStatus) actionStatus.textContent = L('正在同步参赛信息…', 'Loading participation…');
     el('mode').textContent = isDemo ? L('演示', 'Demo') : (cfg.network === 'testnet' ? L('测试网 · 只读', 'Testnet · Read-only') : L('只读', 'Read-only'));
     paintPhase();
+    resizeHandler = paintPhase;
+    window.addEventListener('resize', resizeHandler);
     el('pool').textContent = data.formatRoundA9(round.rewardBudgetRaw);
     const targetRaw = round.targetPriceUsdE8;
     el('target').textContent = round.targetLocked === false || targetRaw === null || targetRaw === undefined || targetRaw === ''

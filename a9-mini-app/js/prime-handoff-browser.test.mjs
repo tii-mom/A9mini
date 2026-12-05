@@ -119,6 +119,95 @@ test('first-screen action stays under the same tap point after handoff', async (
   } finally { await browser.close(); }
 });
 
+test('narrow desktop waits for the actual action and responds to viewport changes', async () => {
+  const browser = await loadPlaywright().chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
+  try {
+    for (const mode of ['demo', 'live']) {
+      const context = await browser.newContext({ viewport: { width: 960, height: 800 }, locale: 'zh-CN' });
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      let releaseStage;
+      const gate = new Promise(resolve => { releaseStage = resolve; });
+      try {
+        await page.route('**/*', async route => {
+          const url = new URL(route.request().url());
+          if (url.origin !== origin) return route.abort();
+          if (url.pathname === '/js/quest/stage-view.js') await gate;
+          const now = Date.now();
+          const round = { roundId: 3, state: 'STAKING_OPEN', stakeOpenAt: now - 3600000,
+            stakeCloseAt: now + 3600000, rewardBudgetRaw: '700000000000000000', targetPriceUsdE8: '597400' };
+          if (url.pathname === '/api/config') return route.fulfill({ json: { ok: true, data: { earlyWindowSeconds: 21600, network: 'testnet' }, ts: now } });
+          if (url.pathname === '/api/rounds') return route.fulfill({ json: { ok: true, data: [round], ts: now } });
+          if (url.pathname === '/api/rounds/3') return route.fulfill({ json: { ok: true, data: round, ts: now } });
+          if (url.pathname === '/api/warmup/current') return route.fulfill({ json: { ok: true, data: {}, ts: now } });
+          const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+          try {
+            const body = await readFile(join(appDir, name));
+            const type = name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html';
+            await route.fulfill({ contentType: type, body });
+          } catch { await route.abort(); }
+        });
+        await page.goto(`${origin}/?mode=${mode}`, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => document.querySelector('#a9-prime')?.getAttribute('aria-busy') === 'false', null, { timeout: 10000 });
+        const prime = page.locator('#a9-prime-cta');
+        assert.equal(await prime.isDisabled(), true, `${mode}: narrow desktop should wait`);
+        assert.match(await prime.innerText(), /正在准备|Preparing/);
+        await page.setViewportSize({ width: 1024, height: 800 });
+        await page.waitForFunction(() => !document.querySelector('#a9-prime-cta')?.disabled);
+        await page.setViewportSize({ width: 1023, height: 800 });
+        await page.waitForFunction(() => document.querySelector('#a9-prime-cta')?.disabled);
+        await page.setViewportSize({ width: 959, height: 800 });
+        await page.waitForFunction(() => !document.querySelector('#a9-prime-cta')?.disabled);
+        await page.setViewportSize({ width: 960, height: 800 });
+        await page.waitForFunction(() => document.querySelector('#a9-prime-cta')?.disabled);
+        releaseStage();
+        await page.waitForFunction(() => window.__A9_APP_READY_TS, null, { timeout: 10000 });
+        const real = page.locator(mode === 'demo' ? '#q-open-stake' : '#q-stage-connect');
+        assert.equal(await real.isEnabled(), true, `${mode}: real action should be available after handoff`);
+        assert.deepEqual(errors, []);
+      } finally {
+        releaseStage();
+        await context.close();
+      }
+    }
+  } finally { await browser.close(); }
+});
+
+test('narrow desktop shows a retry when the round page fails to load', async () => {
+  const browser = await loadPlaywright().chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
+  const context = await browser.newContext({ viewport: { width: 960, height: 800 }, locale: 'zh-CN' });
+  const page = await context.newPage();
+  let releaseStage;
+  const gate = new Promise(resolve => { releaseStage = resolve; });
+  try {
+    await page.route('**/*', async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === '/js/quest/stage-view.js') {
+        await gate;
+        return route.abort('failed');
+      }
+      const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+      try {
+        const body = await readFile(join(appDir, name));
+        const type = name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html';
+        await route.fulfill({ contentType: type, body });
+      } catch { await route.abort(); }
+    });
+    await page.goto(`${origin}/?mode=demo`, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.querySelector('#a9-prime')?.getAttribute('aria-busy') === 'false', null, { timeout: 10000 });
+    assert.equal(await page.locator('#a9-prime-cta').isDisabled(), true);
+    releaseStage();
+    await page.locator('#data-retry').waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(await page.locator('#data-retry').isEnabled(), true);
+  } finally {
+    releaseStage();
+    await context.close();
+    await browser.close();
+  }
+});
+
 test('first-screen script accepts cached shells without the new labels', async () => {
   const browser = await loadPlaywright().chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
