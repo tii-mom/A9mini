@@ -110,6 +110,15 @@
     cta.disabled = false;
     shell.setAttribute('aria-busy', 'false');
     window.__A9_PRIME_FIELDS_AT__ = performance.now();
+    // Warm the four canonical route handlers in parallel with app boot. The
+    // router module is shared with app.js, so this is a cache warm, not a
+    // second route system or a duplicate data fetch.
+    Promise.resolve().then(() => import('./router.js')).then(({ matchRoute, loadRouteHandler }) => {
+      for (const routePath of ['/round', '/rewards', '/market', '/team']) {
+        const route = matchRoute(routePath).route;
+        if (route && route.path) loadRouteHandler(route).catch(() => {});
+      }
+    }).catch(() => {});
     ctaHandler = () => {
       window.__A9_PRIME_CTA__ = true;
       cta.textContent = '正在打开…';
