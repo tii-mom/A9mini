@@ -27,6 +27,7 @@ export const FUSION_MEMO_REGEX = /^fuse:T[1-4]:\d+$/;
 export const MARKET_DEFAULT_FEE_BPS = 400; // 4% -> teamWallet
 export const MARKET_DISCOUNT_FEE_BPS = 200; // 2% with 3-slot discount voucher
 export const MARKET_LOCK_TTL_SEC = 180; // 3-min backend lock
+export const MARKET_MAX_BUYER_LOCKS = 2;
 export const MARKET_FRONTEND_COUNTDOWN_SEC = 120; // 2-min frontend countdown (60s chain buffer)
 export const STAKE_INTENT_TTL_SEC = 900; // 15-min stake intent TTL before auto-release
 export const MIN_LISTING_PRICE_RAW = 1n * A9_RAW; // >= 1 A9
@@ -1718,6 +1719,11 @@ export class QuestCardEngine {
     const bKey = addressKey(buyerWalletAddress);
     if (listing.sellerUserId === uid || listing.sellerWalletKey === bKey) {
       throw new QuestCardError('SELF_TRADE_FORBIDDEN', '严禁自买自卖', 400);
+    }
+    const activeLocks = [...this.listings.values()].filter(item => item.status === 'LOCKED'
+      && (item.buyerUserId === uid || item.buyerWalletKey === bKey)).length;
+    if (activeLocks >= MARKET_MAX_BUYER_LOCKS) {
+      throw new QuestCardError('BUYER_LOCK_LIMIT', '待处理订单过多，请先完成或等待原订单处理', 409);
     }
 
     let feeBps = MARKET_DEFAULT_FEE_BPS;

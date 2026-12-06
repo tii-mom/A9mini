@@ -21,6 +21,7 @@ import {
   MARKET_DEFAULT_FEE_BPS,
   MARKET_DISCOUNT_FEE_BPS,
   MARKET_LOCK_TTL_SEC,
+  MARKET_MAX_BUYER_LOCKS,
   MARKET_FRONTEND_COUNTDOWN_SEC,
   STAKE_INTENT_TTL_SEC,
   MIN_LISTING_PRICE_RAW,
@@ -2382,9 +2383,11 @@ export class D1QuestCardEngine {
                  order_memo = ?, fee_bps = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?,
                  applied_voucher_id = ?, locked_round_id = ?, locked_at = ?, payment_submitted = 0, reconcile_status = NULL,
                  lock_until = ?, updated_at = ?
-             WHERE listing_id = ? AND status = 'OPEN' AND ask_a9_raw = ?`,
+             WHERE listing_id = ? AND status = 'OPEN' AND ask_a9_raw = ?
+               AND (SELECT COUNT(*) FROM quest_card_listings WHERE status = 'LOCKED'
+                    AND (buyer_user_id = ? OR buyer_wallet_key = ?)) < ?`,
           )
-          .bind(uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, appliedVoucherId, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id, row.ask_a9_raw),
+          .bind(uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, appliedVoucherId, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id, row.ask_a9_raw, uid, bKey, MARKET_MAX_BUYER_LOCKS),
       );
     } else {
       stmts.push(
@@ -2395,9 +2398,11 @@ export class D1QuestCardEngine {
                  order_memo = ?, fee_bps = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?,
                  applied_voucher_id = NULL, locked_round_id = ?, locked_at = ?, payment_submitted = 0, reconcile_status = NULL,
                  lock_until = ?, updated_at = ?
-             WHERE listing_id = ? AND status = 'OPEN' AND ask_a9_raw = ?`,
+             WHERE listing_id = ? AND status = 'OPEN' AND ask_a9_raw = ?
+               AND (SELECT COUNT(*) FROM quest_card_listings WHERE status = 'LOCKED'
+                    AND (buyer_user_id = ? OR buyer_wallet_key = ?)) < ?`,
           )
-          .bind(uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id, row.ask_a9_raw),
+          .bind(uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id, row.ask_a9_raw, uid, bKey, MARKET_MAX_BUYER_LOCKS),
       );
     }
     stmts.push(
@@ -2419,6 +2424,13 @@ export class D1QuestCardEngine {
         const current = await this.db.prepare('SELECT status, ask_a9_raw FROM quest_card_listings WHERE listing_id = ?').bind(row.listing_id).first();
         if (current?.status === 'OPEN' && String(current.ask_a9_raw) !== String(row.ask_a9_raw)) {
           throw new QuestCardError('PRICE_CHANGED', '挂单价格已变化，请刷新后重新确认', 409);
+        }
+        if (current?.status === 'OPEN') {
+          const locks = await this.db.prepare("SELECT COUNT(*) AS count FROM quest_card_listings WHERE status = 'LOCKED' AND (buyer_user_id = ? OR buyer_wallet_key = ?)")
+            .bind(uid, bKey).first();
+          if (Number(locks?.count || 0) >= MARKET_MAX_BUYER_LOCKS) {
+            throw new QuestCardError('BUYER_LOCK_LIMIT', '待处理订单过多，请先完成或等待原订单处理', 409);
+          }
         }
         throw new QuestCardError('LISTING_UNAVAILABLE', '该挂单已被其他买家抢先锁定或折扣券状态已变更', 409);
       }
