@@ -2796,6 +2796,7 @@ export function mountVaultQuestCardsSection(container, { navigate = null } = {})
   let loadError = null;
   let selectedTier = null;
   let expandedAll = false;
+  let inventoryOpen = false;
   const expandedVaultGroups = new Set();
 
   const paint = () => {
@@ -2851,6 +2852,8 @@ export function mountVaultQuestCardsSection(container, { navigate = null } = {})
             <button type="button" class="qc-sum-pill ${!selectedTier ? 'is-active' : ''}" data-qc-vault-tier="">${L('全部', 'All')} <b>${owned.length}</b></button>
             ${QUEST_CARD_TIERS_LIST.map((t) => `<button type="button" class="qc-sum-pill ${QUEST_CARD_TIER_META[t].cls}${selectedTier === t ? ' is-active' : ''}" data-qc-vault-tier="${t}">${t} <b>${summary[t]?.owned || 0}</b></button>`).join('')}
           </div>
+          <details class="qc-vault-inventory" ${inventoryOpen ? 'open' : ''}>
+            <summary class="q-small">${L('卡片明细与操作', 'Card details and actions')}</summary>
           <div class="qc-vault-list">
             ${inventory.length === 0 ? `<p class="q-small q-muted" role="status">${selectedTier ? L(`暂无 ${selectedTier} 冲关卡`, `No ${selectedTier} Quest Cards`) : L('暂无可用冲关卡', 'No available Quest Cards')}</p>` : ''}
             ${visibleOwned.map((g) => {
@@ -2884,10 +2887,15 @@ export function mountVaultQuestCardsSection(container, { navigate = null } = {})
             </div>
           ` : ''}
           ${sellBlock.blocked ? `<div class="q-small q-muted" id="qc-vault-sell-reason" style="margin-top:8px;">${escapeHtml(sellBlock.reason)}</div>` : ''}
+          </details>
           ${listed.length > 0 ? `<div class="q-small q-muted" style="margin-top:8px;">${L(`当前有 ${listed.length} 张正在冲关卡交易寄售中`, `${listed.length} Quest Card(s) listed on Quest Card Trade`)} · <a href="#/market?tab=cards">${L('查看挂单 ›', 'View listings ›')}</a></div>` : ''}
         `}
     `;
 
+    const disclosure = container.querySelector('.qc-vault-inventory');
+    if (disclosure) disclosure.ontoggle = () => {
+      if (disclosure.isConnected) inventoryOpen = disclosure.open;
+    };
     bindCardImageFallbacks(container);
 
     const retryBtn = container.querySelector('#qc-vault-retry');
@@ -2927,6 +2935,7 @@ export function mountVaultQuestCardsSection(container, { navigate = null } = {})
     container.querySelectorAll('[data-qc-vault-tier]').forEach((b) => {
       b.onclick = () => {
         selectedTier = b.dataset.qcVaultTier || null;
+        inventoryOpen = true;
         expandedAll = false;
         paint();
       };

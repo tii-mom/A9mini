@@ -5947,3 +5947,10 @@ body.quest-shell-active .modal-sheet--quest :is(.qc-ledger-jump-btn, .qc-ledger-
     box-shadow: 0 16px 40px rgba(18, 19, 24, 0.24);
   }
 }
+
+.qc-vault-inventory > summary {
+  cursor: pointer;
+  padding: 12px 0;
+  font-weight: 700;
+  border-top: 1px solid var(--border);
+}
