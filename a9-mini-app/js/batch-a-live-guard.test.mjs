@@ -2128,25 +2128,27 @@ test('wallet transactions return to a supported originating route on Telegram', 
   }
 });
 
-test('iOS Telegram uses its native Mini App link for wallet connection and signing', () => {
-  const out = runScenario({
-    href: `${CANDIDATE_PAGE}#/market?tab=fuse`,
-    injectedConfig: { ...CANDIDATE_LIVE_CFG, botHandle: 'A9_TestnetBot', liveFundsEnabled: true, allowedLiveActions: ['stake'] },
-    startParam: 'tonconnect', tgPlatform: 'ios', sdkAvailable: true,
-  }, `
-    const { tonConnect } = await import(JS_URL + '/tonconnect.js');
-    tonConnect.init();
-    const connectOptions = tonConnect.ui.opts.actionsConfiguration;
-    tonConnect.assertWalletReadyForLiveTx = async () => true;
-    let transactionOptions;
-    tonConnect.ui.sendTransaction = async (tx, options) => { transactionOptions = options; return { boc: 'signed' }; };
-    await tonConnect._sendWalletTransaction({ messages: [] }, 'stake');
-    console.log(JSON.stringify({ connectOptions, transactionOptions }));
-  `);
-  const url = 'tg://resolve?domain=A9_TestnetBot&startapp=tonconnect_market_fuse';
-  assert.deepEqual(out.connectOptions, { returnStrategy: url, twaReturnUrl: url });
-  assert.deepEqual(out.transactionOptions, out.connectOptions);
-});
+for (const tgPlatform of ['ios', 'macos', 'tdesktop']) {
+  test(`Telegram ${tgPlatform} uses its native Mini App link for wallet connection and signing`, () => {
+    const out = runScenario({
+      href: `${CANDIDATE_PAGE}#/market?tab=fuse`,
+      injectedConfig: { ...CANDIDATE_LIVE_CFG, botHandle: 'A9_TestnetBot', liveFundsEnabled: true, allowedLiveActions: ['stake'] },
+      startParam: 'tonconnect', tgPlatform, sdkAvailable: true,
+    }, `
+      const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+      tonConnect.init();
+      const connectOptions = tonConnect.ui.opts.actionsConfiguration;
+      tonConnect.assertWalletReadyForLiveTx = async () => true;
+      let transactionOptions;
+      tonConnect.ui.sendTransaction = async (tx, options) => { transactionOptions = options; return { boc: 'signed' }; };
+      await tonConnect._sendWalletTransaction({ messages: [] }, 'stake');
+      console.log(JSON.stringify({ connectOptions, transactionOptions }));
+    `);
+    const url = 'tg://resolve?domain=A9_TestnetBot&startapp=tonconnect_market_fuse';
+    assert.deepEqual(out.connectOptions, { returnStrategy: url, twaReturnUrl: url });
+    assert.deepEqual(out.transactionOptions, out.connectOptions);
+  });
+}
 
 test('wallet return entry resolves current server network and fails closed on testnet', () => {
   const out = runScenario({

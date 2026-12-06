@@ -116,12 +116,12 @@ export function resolveReturnEntry() {
   const handle = resolveReturnBotHandle();
   if (!handle) return null;
   const startParam = walletReturnStartParam(window.location.hash);
-  // Tonkeeper on iOS opens HTTPS return links in an in-app browser; use
-  // Telegram's native Mini App link to request a direct app switch instead.
+  // External wallets may send HTTPS callbacks to the default browser.
   const platform = String(window.Telegram?.WebApp?.platform || '').toLowerCase();
   const userAgent = String(globalThis.navigator?.userAgent || '');
   const isIOS = platform === 'ios' || /iPhone|iPad|iPod/i.test(userAgent);
-  const url = isIOS
+  const nativeTelegram = isIOS || platform === 'macos' || platform === 'tdesktop';
+  const url = nativeTelegram
     ? `tg://resolve?domain=${handle}&startapp=${startParam}`
     : `https://t.me/${handle}?startapp=${startParam}`;
   return { handle, url, actions: { returnStrategy: url, twaReturnUrl: url } };
