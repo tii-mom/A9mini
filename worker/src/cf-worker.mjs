@@ -58,7 +58,7 @@ function corsHeaders(contentType = 'application/json; charset=utf-8', extra = {}
     'strict-transport-security': 'max-age=31536000',
     ...(origin ? { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true' } : {}),
     'access-control-allow-methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'access-control-allow-headers': 'content-type, authorization, x-a9-admin-token, x-telegram-init-data, x-idempotency-key',
+    'access-control-allow-headers': 'content-type, authorization, x-a9-admin-token, x-a9-admin-session, x-telegram-init-data, x-idempotency-key',
     vary: 'Origin',
     ...extra,
   };

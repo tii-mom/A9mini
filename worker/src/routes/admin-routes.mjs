@@ -86,7 +86,8 @@ export async function handleAdminRoutes(ctx) {
     return ok(await questCardEngine.resolvePartialMarketPayment({
       listingId: safeDecodeParam(partialMarket[1], 'listingId'), decision: body?.decision,
       paymentTxHashes: body?.paymentTxHashes, refunds: body?.refunds, agreementRef: body?.agreementRef,
-      audit: { actorHint: admin.actorHint, clientIp: clientIpFromHeaders(headers), path: pathname },
+      audit: { actorHint: admin.actorHint, operatorId: admin.operatorId, jti: admin.jti, scope: admin.scope,
+        clientIp: clientIpFromHeaders(headers), path: pathname },
     }, nowSec));
   }
 

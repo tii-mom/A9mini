@@ -2,7 +2,7 @@
 // evidence and commits ledger state; it never signs, transfers, or recovers anyone's funds.
 import { QuestCardError } from './quest-card-engine.mjs';
 import { addressKey } from './ton-address.mjs';
-import { createAuditStatement } from './audit-log.mjs';
+import { createVerifiedAuditStatement } from './audit-log.mjs';
 import { TonCenterClient } from './toncenter.mjs';
 
 const reject = (code, message, status = 409) => { throw new QuestCardError(code, message, status); };
@@ -22,7 +22,7 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
   const { db } = engine;
   if (!engine.requireOnchainVerification || !engine.onchainTransferVerifier)
     reject('ONCHAIN_VERIFIER_UNAVAILABLE', '管理处置必须配置严格链上核验', 503);
-  if (args.audit?.actorHint !== 'admin') reject('FORBIDDEN', '管理写权限必需', 403);
+  if (args.audit?.scope !== 'admin:write' || !args.audit?.operatorId) reject('FORBIDDEN', '管理写权限必需', 403);
   const decision = args.decision;
   if (!['COMPLETE', 'PREPARE_REFUND', 'REFUND'].includes(decision)) reject('BAD_REQUEST', '未知的市场处置动作', 400);
   const agreementRef = String(args.agreementRef || '').trim();
@@ -55,8 +55,9 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
     { destination: row.seller_wallet_address, minAmountRaw: row.seller_net_a9_raw, memo: row.order_memo },
     { destination: teamWallet, minAmountRaw: row.team_fee_a9_raw, memo: row.order_memo },
   ];
-  const auditStmt = (eventId) => createAuditStatement(db, {
-    action: 'admin.market.resolve_partial', path: args.audit.path, method: 'POST', actorHint: 'admin',
+  const auditStmt = (eventId) => createVerifiedAuditStatement(db, {
+    action: 'admin.market.resolve_partial', path: args.audit.path, method: 'POST', actorHint: args.audit.actorHint,
+    operatorId: args.audit.operatorId, jti: args.audit.jti,
     clientIp: args.audit.clientIp, statusCode: 200, createdAt: nowSec,
     detail: { listingId: row.listing_id, decision, agreementRef, resolutionEventId: eventId },
   });

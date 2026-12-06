@@ -657,7 +657,7 @@ export function createApiRouter({
         const sessionToken = adminSessionTokenFromHeaders(headers);
         if (!sessionToken) return err('UNAUTHORIZED', 'admin session token required', 401);
         if (!dbHandle) return err('ADMIN_SESSION_UNAVAILABLE', 'persistent ledger required', 503);
-        const session = await verifyAdminSession(dbHandle, sessionToken, { nowSec });
+        const session = await verifyAdminSession(dbHandle, sessionToken, { nowSec, requiredScope: 'admin:read' });
         if (!session) return err('UNAUTHORIZED', 'admin session invalid or expired', 401);
         await revokeAdminSession(dbHandle, sessionToken, nowSec);
         await auditLog.record({

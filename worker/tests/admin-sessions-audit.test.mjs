@@ -110,6 +110,14 @@ test('scope、过期、撤销与锁定均拒绝；伪造 body.operator 无效', 
   assert.equal(locked.status, 429, '签发失败次数达到阈值后短时锁定');
 });
 
+test('read-only administrator can revoke their own session', async () => {
+  const { db, request } = fixture();
+  const session = await issue(request, { tgUserId: 111000002 });
+  const result = await request('POST', '/api/admin/sessions/revoke-self', { headers: adminHeaders(session.token) });
+  assert.equal(result.status, 200);
+  assert.equal(await verifyAdminSession(db, session.token, { nowSec: now, requiredScope: 'admin:read' }), null);
+});
+
 test('管理写操作与审计原子提交：审计表缺失时会话吊销回滚', async () => {
   const { db, request } = fixture();
   const wallet = await makeV5R1Wallet();

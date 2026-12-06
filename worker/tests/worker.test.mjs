@@ -1346,6 +1346,7 @@ await test('W1-6: cf-worker production fail-closed/CORS x-idempotency-key & TonC
   );
   assert.equal(optProd.status, 204);
   assert.ok(optProd.headers.get('access-control-allow-headers').includes('x-idempotency-key'));
+  assert.ok(optProd.headers.get('access-control-allow-headers').includes('x-a9-admin-session'));
   assert.equal(optProd.headers.get('access-control-allow-origin'), null);
 
   // 2) Production without DB binding fails closed with 503 PRODUCTION_CONFIG_INCOMPLETE

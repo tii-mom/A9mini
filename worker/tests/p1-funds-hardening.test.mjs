@@ -7,6 +7,7 @@ import { PresalePayoutRunner } from '../src/presale-runner.mjs';
 import { createPayoutDaemon } from '../src/payout-daemon.mjs';
 import { TonCenterClient } from '../src/toncenter.mjs';
 import { createApiRouter } from '../src/api.mjs';
+import { issueAdminSession } from '../src/admin-session.mjs';
 import worker from '../src/cf-worker.mjs';
 import { runPayoutRestoreDrill } from '../../ops/scripts/d1-backup-drill.mjs';
 import { createSqliteD1, FRESH_SCHEMA } from './helpers/test-env.mjs';
@@ -143,8 +144,23 @@ async function marketFixture() {
     headers: { 'x-a9-admin-token': token }, nowSec: NOW + 1000, body: { agreementRef: 'case-fixture-1', ...body } });
   const partial = async () => { records.push(transfer(1, BUYER, SELLER, '96000000000', memo));
     await assert.rejects(confirm(), { code: 'PARTIAL_PAYMENT_DETECTED' }); };
-  return { db, records, offsets, engine, makeEngine, card, listing, memo, confirm, resolve, partial };
+  return { db, records, offsets, engine, makeEngine, card, listing, memo, confirm, resolve, partial, router };
 }
+
+test('market resolution accepts verified write sessions and records the actual operator', async () => {
+  const f = await marketFixture();
+  await f.partial();
+  f.records.push(transfer(2, BUYER, TEAM, '4000000000', f.memo));
+  const read = await issueAdminSession(f.db, { operatorId: 'reader', scope: 'admin:read', nowSec: NOW + 500 });
+  const write = await issueAdminSession(f.db, { operatorId: 'operator-one', scope: 'admin:write', nowSec: NOW + 500 });
+  const call = token => f.router({ method: 'POST', pathname: `/api/admin/market/listings/${f.listing.listingId}/resolve-partial`,
+    headers: { 'x-a9-admin-session': token }, nowSec: NOW + 1000,
+    body: { decision: 'COMPLETE', paymentTxHashes: [hex(1), hex(2)], agreementRef: 'case-fixture-1', operatorId: 'forged' } });
+  assert.equal((await call(read.token)).status, 401);
+  assert.equal((await call(write.token)).status, 200);
+  const audit = await f.db.prepare("SELECT actor_hint, operator_id, jti FROM admin_audit_logs WHERE action='admin.market.resolve_partial'").first();
+  assert.deepEqual(audit, { actor_hint: 'operator-one', operator_id: 'operator-one', jti: write.jti });
+});
 
 test('P1-4: payment 151 resumes after Worker restart and retains the first matched payment', async () => {
   const f = await marketFixture();
