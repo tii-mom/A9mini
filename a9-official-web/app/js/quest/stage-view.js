@@ -1480,7 +1480,7 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
             paint();
             return;
           }
-          const walletResult = await tonConnect.sendV17TicketEarlyExit(origTicketAddr, BigInt(Date.now()), { roundId });
+          const walletResult = await tonConnect.sendV17TicketEarlyExit(origTicketAddr, BigInt(Date.now()), { roundId: origRoundId });
           A9Haptic.success();
           const tx = pendingTxManager.start({ txId: walletResult?.pendingTxId,
             kind: 'early_exit',
