@@ -444,7 +444,12 @@ export async function loadSnapshot({ onPartial, fresh = false } = {}) {
   }
 
   try {
-    const prime = await takePrimeSnapshot();
+    let prime;
+    try {
+      prime = await takePrimeSnapshot();
+    } catch (error) {
+      if (error?.code !== 'SESSION_CHANGED') throw error;
+    }
     let protocolConfig, rounds;
     if (prime?.kind === 'live' && prime.config && Array.isArray(prime.rounds)) {
       protocolConfig = prime.config;

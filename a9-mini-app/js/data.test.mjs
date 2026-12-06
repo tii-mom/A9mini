@@ -60,6 +60,27 @@ test('first-screen live reads honor the trusted API base and reject an untrusted
   assert.deepEqual(JSON.parse(child.stdout), ['https://api.example/api/config', 'https://api.example/api/rounds']);
 });
 
+test('a wallet session change during prime retries public data', () => {
+  const script = `
+    globalThis.window = { location: new URL('http://localhost/?mode=live'), __A9_CONFIG__: { network: 'testnet' },
+      __A9_PRIME_SNAPSHOT__: Promise.reject(Object.assign(new Error('wallet changed'), { code: 'SESSION_CHANGED' })) };
+    const calls = [];
+    globalThis.fetch = async url => {
+      calls.push(url);
+      return { status: 200, json: async () => ({ ok: true, data: url.endsWith('/rounds') ? [] : {} }) };
+    };
+    const { loadSnapshot } = await import('./data.js');
+    const result = await loadSnapshot();
+    console.log(JSON.stringify({ rounds: result.rounds, stale: result.stale, calls }));
+  `;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: new URL('.', import.meta.url), encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  const result = JSON.parse(child.stdout);
+  assert.deepEqual(result.rounds, []);
+  assert.equal(result.stale, false);
+  assert.deepEqual(result.calls.sort(), ['/api/config', '/api/rounds']);
+});
+
 test('small prices and raw GRAM keep their full precision while absent values stay blank', () => {
   assert.equal(fmtUsdOrDash(null), '—');
   assert.equal(fmtUsdOrDash(0), '—');
