@@ -91,13 +91,14 @@
     shell.setAttribute('role', 'alert');
     shell.replaceChildren();
     const title = document.createElement('strong');
-    title.textContent = isDemo ? '演示数据暂不可用' : '实时数据暂不可用';
+    const english = document.documentElement.lang.toLowerCase().startsWith('en');
+    title.textContent = isDemo ? (english ? 'Demo data unavailable' : '演示数据暂不可用') : (english ? 'Live data unavailable' : '实时数据暂不可用');
     const note = document.createElement('p');
-    note.textContent = isDemo ? '未能读取演示夹具，不显示替代余额。' : '未能读取轮次配置，不显示替代余额或模拟数据。';
+    note.textContent = isDemo ? (english ? 'Demo data could not be loaded.' : '未能读取演示数据。') : (english ? 'Round data could not be loaded.' : '未能读取轮次配置。');
     const retry = document.createElement('button');
     retry.className = 'p-cta';
     retry.type = 'button';
-    retry.textContent = '重试';
+    retry.textContent = english ? 'Retry' : '重试';
     retry.addEventListener('click', () => location.reload(), { once: true });
     shell.append(title, note, retry);
     cleanup();
@@ -110,6 +111,14 @@
     const detail = d?.detail || null;
     const rounds = result.kind === 'live' ? result.rounds : (d?.rounds || []);
     const round = detail || data.pickFocusRound(rounds);
+    if (!round && result.kind === 'live' && Array.isArray(rounds) && rounds.length === 0) {
+      shell.classList.remove('p-hero');
+      shell.setAttribute('role', 'status');
+      shell.setAttribute('aria-busy', 'false');
+      shell.textContent = language.L('首关待开启', 'First stage coming soon');
+      cleanup();
+      return;
+    }
     if (!round) throw new Error('NO_ROUND');
     const roundId = Number(round.roundId || 0);
     if (!roundId) throw new Error('MISSING_FIELD');
@@ -138,7 +147,10 @@
     const actionStatus = el('action-status');
     if (actionTitle) actionTitle.textContent = L('我的参赛', 'My participation');
     if (actionStatus) actionStatus.textContent = L('正在同步参赛信息…', 'Loading participation…');
-    el('mode').textContent = isDemo ? L('演示', 'Demo') : (cfg.network === 'testnet' ? L('测试网 · 只读', 'Testnet · Read-only') : L('只读', 'Read-only'));
+    const fundsEnabled = cfg.liveFundsEnabled === true;
+    el('mode').textContent = isDemo ? L('演示', 'Demo') : (cfg.network === 'testnet'
+      ? (fundsEnabled ? L('测试网', 'Testnet') : L('测试网 · 只读', 'Testnet · Read-only'))
+      : (fundsEnabled ? L('实盘', 'Live') : L('只读', 'Read-only')));
     paintPhase();
     resizeHandler = paintPhase;
     window.addEventListener('resize', resizeHandler);
@@ -148,6 +160,7 @@
       ? '—' : data.fmtUsdOrDash(Number(targetRaw) / 1e8);
     el('note').textContent = isDemo
       ? L('演示数据。完整应用将在首屏后接管。', 'Demo data. The app is loading.')
+      : fundsEnabled ? L('数据以实时状态为准。', 'Live data is shown as available.')
       : L('只读验收模式：仅连接钱包与查询，不执行资金动作。', 'Read-only mode: wallet connection and queries only.');
     shell.setAttribute('aria-busy', 'false');
     window.__A9_PRIME_FIELDS_AT__ = performance.now();

@@ -545,7 +545,7 @@ function renderTabBar(route) {
 
 /** 允许在首屏轮次快照尚未就绪或失败时直接打开的静态 / 独立接口路由。 */
 const ROUTES_ALLOW_WITHOUT_SNAPSHOT = new Set([
-  '/round', '/team', '/rewards',
+  '/round', '/team', '/team/bind-tg', '/rewards',
   '/market', '/market/history',
   '/internal/market',
   '/warmup',
@@ -1645,12 +1645,13 @@ window.addEventListener('a9:wallet-session-changed', () => {
 tonConnect.restoreOnStartup(renderCurrentRoute, () => {
   const session = getWalletSession();
   warmVerifiedPortfolio();
-  if (config.isDemo || !session || (!inviteCode && !startParsed?.ref) || submittedInvites.has(session.walletKey)) return;
+  const referrerId = startParsed?.ref || store.state.referral.referrerId || null;
+  if (config.isDemo || !session || (!inviteCode && !referrerId) || submittedInvites.has(session.walletKey)) return;
   submittedInvites.add(session.walletKey);
   submitStartAppAttribution({
     ref: inviteCode,
     startParam: startParsed?.isAttribution || startParsed?.ref ? startParsed.raw : null,
-    referrerId: startParsed?.ref || null,
+    referrerId,
   }).then((result) => {
     if (result?.referrerId && getWalletSession()?.walletKey === session.walletKey) store.setReferrerId(result.referrerId);
   }).catch(() => submittedInvites.delete(session.walletKey));
@@ -1760,11 +1761,7 @@ window.addEventListener('unhandledrejection', () => handleRuntimeError());
 
 function renderOnHistoryChange(event) {
   // A deep-link handler may consume its query with replaceState during popstate.
-  // The following hashchange still reports the original navigation destination.
-  if (event?.type === 'hashchange' && event.newURL === renderedLocation) {
-    renderedLocation = window.location.href;
-    return;
-  }
+  // Compare against the current URL: a queued hashchange may describe an older destination.
   if (renderedLocation === window.location.href) return;
   renderCurrentRoute({ restoreScroll: event?.type === 'popstate' });
 }

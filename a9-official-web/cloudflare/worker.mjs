@@ -1,7 +1,7 @@
 // A9 官网边缘 Worker：静态资源 + 安全响应头。
 //
 // CSP 只放行实际需要的主机：
-// - 脚本：本域（TonConnect UI SDK 已内置到 js/vendor，SRI 校验，不走 CDN）；
+// - 脚本：本域和 Telegram SDK（TonConnect UI SDK 已内置并校验 SRI）；
 // - 接口：本域与 https://api.a9.lat（统一 API 入口，Cookie 由该主机签发）；
 // - 桥接：TonConnect 钱包列表里实际出现的 bridge 主机（见 BRIDGE_HOSTS，更新钱包列表时同步）；
 // - 图片：本域 + data: + https:（钱包图标、代币图标由各钱包仓库托管）。
@@ -31,20 +31,18 @@ const connectSrc = [
 const documentPolicy = [
   "default-src 'self'",
   "base-uri 'self'",
-  "script-src 'self'",
+  "script-src 'self' https://telegram.org",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: https:",
+  "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
   `connect-src ${connectSrc}`,
   "object-src 'none'",
-  "frame-ancestors 'none'",
+  "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org https://t.me",
   "form-action 'self'",
   'upgrade-insecure-requests',
 ].join('; ');
 
-// 首页与页面外壳不需要把 iframe 嵌到别处；Telegram 内打开时由小程序承载，不在此列。
-
-function withSecurityHeaders(response, statusOverride = null) {
+function withSecurityHeaders(response, pathname, statusOverride = null) {
   const headers = new Headers(response.headers);
   headers.set('Content-Security-Policy', documentPolicy);
   headers.set('X-Content-Type-Options', 'nosniff');
@@ -52,6 +50,18 @@ function withSecurityHeaders(response, statusOverride = null) {
   // 只声明当前主机；includeSubDomains 需要逐个子域确认强制 HTTPS 后再开启。
   headers.set('Strict-Transport-Security', 'max-age=31536000');
   headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  if (response.ok && statusOverride === null) {
+    if (pathname === '/a9.json' || pathname === '/tonconnect-manifest.json') {
+      headers.set('Access-Control-Allow-Origin', '*');
+      headers.set('Content-Type', 'application/json; charset=utf-8');
+      headers.set('Cache-Control', 'public, max-age=300');
+    } else if (pathname.startsWith('/assets/token/')) {
+      headers.set('Access-Control-Allow-Origin', '*');
+      headers.set('Cache-Control', 'public, max-age=86400');
+    } else if (pathname === '/' || pathname.endsWith('.html') || pathname.endsWith('/runtime-config.js')) {
+      headers.set('Cache-Control', 'no-cache, must-revalidate');
+    }
+  }
   return new Response(response.body, { status: statusOverride ?? response.status, headers });
 }
 
@@ -67,7 +77,7 @@ export default {
     if (readOnly && (page || asset)) {
       const response = await env.ASSETS.fetch(request);
       if (response.status !== 404) {
-        return withSecurityHeaders(response);
+        return withSecurityHeaders(response, pathname);
       }
     }
 
@@ -78,7 +88,7 @@ export default {
       const notFoundUrl = new URL('/404.html', url.origin);
       const notFoundRes = await env.ASSETS.fetch(new Request(notFoundUrl, request));
       if (notFoundRes.ok) {
-        return withSecurityHeaders(notFoundRes, 404);
+        return withSecurityHeaders(notFoundRes, '/404.html', 404);
       }
     }
     return new Response('Not found', { status: 404 });

@@ -676,7 +676,10 @@ try {
     await check('shared card inventory matches actual backend', async () => {
       const api = await (await context.request.get(base + '/api/cards/mine')).json();
       assert.equal(api.data.cards[0].tier, 'T2');
-      assert.match(await page.locator('#app-main').innerText(), /1,000/);
+      await page.locator('#q-vault-quest-cards-card .qc-vault-inventory > summary').click();
+      const face = page.locator('#q-vault-quest-cards-card .qc-group-row .qc-cart-face').first();
+      await face.waitFor({ state: 'visible' });
+      assert.match(await face.innerText(), /1,000/);
     });
     await ready(page, '#/market?tab=trade&sub=sell'); await verified(page);
     await check('legacy official trade deep link opens Sell', async () => {
@@ -691,7 +694,8 @@ try {
     await ready(page, '#/team/bind-tg'); await verified(page);
     await context.route('**/api/team/bind-tg', route => route.fulfill({ status: 409, json: { ok: false, error: { code: 'TEST_REJECTED', message: 'fixture rejection' } } }));
     await check('failed squad form retains both fields', async () => {
-      await page.locator('[name="teamId"]').fill('TM-WEB');
+      try { await page.locator('[name="teamId"]').fill('TM-WEB'); }
+      catch (error) { throw new Error(`${error}\nURL: ${page.url()}\nPage: ${(await page.locator('#app-main').innerText()).slice(0, 1000)}`); }
       await page.locator('[name="tgGroupHandle"]').fill('@web_test');
       await page.locator('#btn-live-submit-tg').click();
       await page.waitForLoadState('networkidle');
@@ -709,6 +713,22 @@ try {
     await context.close();
   }
   {
+    const context = await contextFor({ session: true });
+    const page = await context.newPage();
+    await ready(page); await verified(page);
+    await check('a queued old history event cannot hide a newer route', async () => {
+      await page.locator('#quest-stage-view').waitFor({ state: 'visible' });
+      await page.evaluate(() => {
+        const previous = location.href;
+        history.replaceState(null, '', '#/team/bind-tg');
+        window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: previous, newURL: previous }));
+      });
+      await page.locator('#live-tg-bind-form [name="teamId"]').waitFor({ state: 'visible' });
+      assert.match(page.url(), /#\/team\/bind-tg$/);
+    });
+    await context.close();
+  }
+  {
     const context = await contextFor({ session: true }); const page = await context.newPage();
     await ready(page); await verified(page);
     await check('wallet menu logs out all real fixture sessions', async () => {
@@ -719,6 +739,23 @@ try {
       assert.equal(probe.data.authenticated, false);
       const state = await page.evaluate(async () => (await import('/app/js/store.js')).store.state);
       assert.equal(state.user.walletVerified, false);
+    });
+    await context.close();
+  }
+  {
+    const context = await contextFor({ session: true });
+    await context.addInitScript(() => sessionStorage.setItem('a9_referrer_id_v1', 'ABC234'));
+    const page = await context.newPage();
+    await context.route('**/api/referral/attribution', async route => {
+      await route.fulfill({ json: { ok: true, data: { referrerId: null }, ts: Date.now() } });
+    });
+    await check('wallet return submits session referral after verification', async () => {
+      const request = page.waitForRequest('**/api/referral/attribution');
+      await page.goto(base + '/?startapp=tonconnect_round', { waitUntil: 'networkidle' });
+      await verified(page);
+      const attribution = (await request).postDataJSON();
+      assert.equal(attribution.referrerId, 'ABC234');
+      assert.equal(attribution.startapp, null);
     });
     await context.close();
   }
