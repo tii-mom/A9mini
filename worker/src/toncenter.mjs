@@ -642,7 +642,8 @@ export class TonCenterClient {
   async verifyMarketNoPayment({ senderAddress, minUtime, expiresAt }) {
     const pending = { state: 'PENDING' };
     if (!senderAddress || !Number.isSafeInteger(minUtime) || minUtime <= 0
-        || !Number.isSafeInteger(expiresAt) || expiresAt <= minUtime) return pending;
+        || !Number.isSafeInteger(expiresAt) || expiresAt <= minUtime
+        || expiresAt > Number.MAX_SAFE_INTEGER - 60) return pending;
     const account = addressKey(senderAddress);
     const state = await this._request(`/getAddressInformation?${new URLSearchParams({ address: senderAddress })}`);
     const head = state?.result?.last_transaction_id;
@@ -656,7 +657,7 @@ export class TonCenterClient {
     const coveredThrough = Number(header?.result?.gen_utime);
     if (header?.ok !== true
         || TonCenterClient.normalizeTxHashHex(header.result?.id?.root_hash) !== blockHash
-        || !Number.isSafeInteger(coveredThrough) || coveredThrough <= expiresAt) return pending;
+        || !Number.isSafeInteger(coveredThrough) || coveredThrough <= expiresAt + 60) return pending;
     // 全新空钱包尚无任何链上交易，当已确认区块时间超过到期时间即可证明窗口内无付款
     if (String(head.lt) === '0') {
       return { state: 'FINAL_NO_PAYMENT', coveredThrough };

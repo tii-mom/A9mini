@@ -487,7 +487,7 @@ await test('Market no-payment proof requires a fresh block and contiguous finali
   const headHash = 'cd'.repeat(32);
   const previousHash = 'ef'.repeat(32);
   const client = new TonCenterClient({ apiBase: 'https://fixture.invalid' });
-  let coveredThrough = 1201;
+  let coveredThrough = 1261;
   client._request = async (path) => path.startsWith('/getBlockHeader')
     ? { ok: true, result: { id: { root_hash: blockHash }, gen_utime: coveredThrough } }
     : { ok: true, result: { last_transaction_id: { lt: '20', hash: headHash }, block_id: { workchain: 0, shard: '-9223372036854775808', seqno: 4, root_hash: blockHash } } };
@@ -497,9 +497,9 @@ await test('Market no-payment proof requires a fresh block and contiguous finali
   client._requestV3 = async () => ({ transactions });
   const verify = () => client.verifyMarketNoPayment({ senderAddress: W_BUYER1, minUtime: 1000, expiresAt: 1200 });
   assert.deepEqual(await verify(), { state: 'FINAL_NO_PAYMENT', coveredThrough });
-  coveredThrough = 1200;
+  coveredThrough = 1260;
   assert.equal((await verify()).state, 'PENDING');
-  coveredThrough = 1201;
+  coveredThrough = 1261;
   transactions = [oldest];
   assert.equal((await verify()).state, 'PENDING');
   transactions = [{ ...latest, out_msgs: [{}] }, oldest];
