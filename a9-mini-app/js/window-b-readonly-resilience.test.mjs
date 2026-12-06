@@ -348,6 +348,8 @@ test('B1 & B2: Full live read-only lifecycle — config 503, rounds 503, timeout
     requestChestPurchaseIntent,
     openChestById,
     openAllChests,
+    setWalletSession,
+    fetchUserPortfolio,
   } = await import(`${JS_URL}/data.js`);
   const app = await import(`${JS_URL}/app.js`);
 
@@ -515,6 +517,30 @@ test('B1 & B2: Full live read-only lifecycle — config 503, rounds 503, timeout
   assert.ok(closedMsg.includes('宝箱商城'), `unexpected closed msg: ${closedMsg}`);
   const rateMsg = sanitizeUserErrorMessage({ code: 'RATE_LIMITED', message: 'too many requests', status: 429 });
   assert.ok(rateMsg.includes('频繁'), `unexpected rate msg: ${rateMsg}`);
+
+  const idle = [];
+  const portfolioReads = [];
+  window.requestIdleCallback = (callback) => { idle.push(callback); };
+  window.__A9_APP_READY_TS = 1;
+  globalThis.fetch = async (target) => {
+    portfolioReads.push(String(target));
+    return { status: 200, async json() { return { ok: true, data: { ticketsAvailable: true, tickets: [] }, ts: Date.now() }; } };
+  };
+  const firstSession = { walletKey: 'wallet-A', network: '-239' };
+  setWalletSession(firstSession);
+  Object.assign(store.state.user, { connected: true, address: 'wallet-A', walletChain: '-239', walletVerified: true });
+  window.dispatchEvent(new Event('a9:app-ready'));
+  assert.equal(idle.length, 1);
+  setWalletSession({ walletKey: 'wallet-B', network: '-239' });
+  Object.assign(store.state.user, { connected: true, address: 'wallet-B', walletChain: '-239', walletVerified: true });
+  idle.shift()();
+  assert.equal(portfolioReads.filter((url) => url.includes('/api/user/wallet-A')).length, 0, 'a switched wallet must cancel the scheduled prefetch');
+
+  window.dispatchEvent(new Event('a9:app-ready'));
+  idle.shift()();
+  const portfolio = await fetchUserPortfolio('wallet-B');
+  assert.equal(portfolio.ticketsAvailable, true);
+  assert.equal(portfolioReads.filter((url) => url.includes('/api/user/wallet-B')).length, 1, 'the Vault must reuse the in-flight prefetch');
 });
 
 test('B3: index.html static shell exposes rules entry, 4 tabs, conditional SDK, and router preserves all historical deep links', async () => {

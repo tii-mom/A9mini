@@ -8,7 +8,7 @@ import { peekDemoModule } from './demo-loader.js';
 
 import { store } from './store.js';
 import { config } from './config.js';
-import { loadSnapshot, mapRoundView, sanitizeUserErrorMessage, submitStartAppAttribution, fetchChestById, assistChestById, fetchChestCritFeed, rawToA9, getWalletSession, serverNowMs } from './data.js';
+import { loadSnapshot, mapRoundView, sanitizeUserErrorMessage, submitStartAppAttribution, fetchChestById, assistChestById, fetchChestCritFeed, fetchUserPortfolio, rawToA9, getWalletSession, serverNowMs } from './data.js';
 import { A9TMA, A9Haptic, isReducedMotion, isTelegramEnvironment } from './tma.js';
 import { A9Audio, bindKineticSurfaces, cleanupKineticSurfaces } from './audio.js';
 import { matchRoute, resolveRouteAlias, getCachedRouteHandler, loadRouteHandler } from './router.js';
@@ -16,7 +16,7 @@ import { areStylesheetsLoaded, ensureStylesheets } from './css-loader.js';
 import { escapeHtml, formatNum, formatTimer, showToast, cleanupActiveInteractions, peekHeavyComponents, loadHeavyComponents, syncSlidingSegTabs, openModal, closeModal, openChoiceSheet, openActionSheet } from './components.js';
 import { icon } from './icons.js';
 import { t, L, LANGUAGES, initAutoLanguage, syncDocumentLang } from './i18n.js';
-import { tonConnect } from './tonconnect.js';
+import { canonicalWalletKey, tonConnect } from './tonconnect.js';
 import { shouldDeferRouteRender, pendingTxManager, renderPendingTxBannerHtml, SIGNING_STALE_MS } from './tx-ux.js';
 import { deriveRoundUiState } from './round-state.js';
 import { buildTickerMessages } from './quest/home-guidance.js';
@@ -55,6 +55,21 @@ const navStack = [];
 
 let signingStaleTimer = null;
 
+function warmVerifiedPortfolio() {
+  const session = getWalletSession();
+  const address = store.state.user.address;
+  if (config.isDemo || !window.__A9_APP_READY_TS || !session || !address || !store.state.user.connected
+      || !store.state.user.walletVerified || session.walletKey !== canonicalWalletKey(address)
+      || String(session.network) !== String(store.state.user.walletChain)) return;
+  const warm = () => {
+    if (getWalletSession() !== session || store.state.user.address !== address || !store.state.user.connected
+        || !store.state.user.walletVerified || String(store.state.user.walletChain) !== String(session.network)) return;
+    void fetchUserPortfolio(address).catch(() => {});
+  };
+  if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(warm, { timeout: 2500 });
+  else setTimeout(warm, 1200);
+}
+
 // A tap on the read-only wallet entry can start downloading the wallet UI
 // while the round view finishes mounting. The real wallet sheet owns login.
 function prepareWalletForPrimeTap() {
@@ -66,6 +81,7 @@ else window.addEventListener('a9:wallet-intent', prepareWalletForPrimeTap, { onc
 // The production first-screen shell can queue a CTA click before hydration.
 // Run it once against the real control; never create a second CTA handler.
 window.addEventListener('a9:app-ready', () => {
+  warmVerifiedPortfolio();
   window.removeEventListener('a9:wallet-intent', prepareWalletForPrimeTap);
   if (!window.__A9_PRIME_CTA__) return;
   window.__A9_PRIME_CTA__ = false;
@@ -1628,6 +1644,7 @@ window.addEventListener('a9:wallet-session-changed', () => {
 });
 tonConnect.restoreOnStartup(renderCurrentRoute, () => {
   const session = getWalletSession();
+  warmVerifiedPortfolio();
   if (config.isDemo || !session || (!inviteCode && !startParsed?.ref) || submittedInvites.has(session.walletKey)) return;
   submittedInvites.add(session.walletKey);
   submitStartAppAttribution({
