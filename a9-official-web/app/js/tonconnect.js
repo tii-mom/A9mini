@@ -31,10 +31,49 @@ const proofFlowEnabled = () => !config.isDemo;
 /** 真实模式且生产配置已显式开启实盘资金总闸。 */
 const liveFundsReady = () => !config.isDemo && config.liveFundsEnabled === true;
 
+const bridgeConnectionKey = 'ton-connect-storage_bridge-connection';
+
+function securePairingStorage(key) {
+  const tg = window.Telegram?.WebApp;
+  if (key !== bridgeConnectionKey || !tg?.initData || !tg.isVersionAtLeast?.('9.0')) return null;
+  return tg.SecureStorage;
+}
+
+function pairingOperation(storage, method, ...args) {
+  const key = `a9_pairing_${config.network}_${window.location.host}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Wallet pairing storage unavailable')), 3000);
+    storage[method](key, ...args, (error, value) => {
+      clearTimeout(timer);
+      if (error) reject(new Error('Wallet pairing storage unavailable'));
+      else resolve(value);
+    });
+  });
+}
+
 const bridgeStorage = {
-  async getItem(key) { return sessionStorage.getItem(key); },
-  async setItem(key, value) { sessionStorage.setItem(key, value); },
-  async removeItem(key) { sessionStorage.removeItem(key); },
+  async getItem(key) {
+    const local = sessionStorage.getItem(key);
+    const secure = securePairingStorage(key);
+    if (!secure) return local;
+    if (local) {
+      await pairingOperation(secure, 'setItem', local);
+      sessionStorage.removeItem(key);
+      return local;
+    }
+    return pairingOperation(secure, 'getItem');
+  },
+  async setItem(key, value) {
+    const secure = securePairingStorage(key);
+    if (!secure) return sessionStorage.setItem(key, value);
+    await pairingOperation(secure, 'setItem', value);
+    sessionStorage.removeItem(key);
+  },
+  async removeItem(key) {
+    sessionStorage.removeItem(key);
+    const secure = securePairingStorage(key);
+    if (secure) await pairingOperation(secure, 'removeItem');
+  },
 };
 
 const presalePayment = Symbol('presale');
@@ -124,7 +163,10 @@ export function resolveReturnEntry() {
   const url = nativeTelegram
     ? `tg://resolve?domain=${handle}&startapp=${startParam}`
     : `https://t.me/${handle}?startapp=${startParam}`;
-  return { handle, url, actions: { returnStrategy: url, twaReturnUrl: url } };
+  // A desktop wallet should return to the existing Mini App window. Opening
+  // the bot's resolve URL again can bring its chat to the foreground.
+  const returnStrategy = ['macos', 'tdesktop'].includes(platform) ? 'back' : url;
+  return { handle, url, actions: { returnStrategy, twaReturnUrl: url } };
 }
 
 /** 钱包 App 回跳时 Telegram 透传的 start_param：保留旧有裸 tonconnect，兼容 tonconnect-… / tonconnect_… / tc_ret。 */
@@ -260,7 +302,7 @@ class A9TonConnect {
         this.sdkLoad ||= new Promise((resolve, reject) => {
           const script = document.createElement('script');
           script.src = new URL('./vendor/tonconnect-ui.min.js', import.meta.url).href;
-          script.integrity = 'sha384-ojG8/fDRryI3f+RISsZLRIBv0WdKY/+Cmaq55VerBjcgdWvnaQRlNXtugngvQl+E';
+          script.integrity = 'sha384-RZsjAXtAnW2wlBy0+dVYlG6sKXYqiKFuLL2PKV+pjQ/9bdtaxeQz6dSX0+Vo9+rL';
           script.crossOrigin = 'anonymous';
           script.onload = resolve;
           script.onerror = () => { script.remove(); reject(new Error(L('钱包组件加载失败，请检查网络后重试', 'Failed to load wallet component; check network and retry'))); };
@@ -289,6 +331,17 @@ class A9TonConnect {
       /[?&#](?:tgWebAppStartParam=)?(?:tonconnect|tc|tc_ret|ret|tonConnectReturn)(?:[-_=]|&|$)/i.test(window.location.href)
     ) {
       void this.ensureSdk();
+    } else if (isTelegramEnvironment()) {
+      const restorePairing = async () => {
+        if (!securePairingStorage(bridgeConnectionKey)) return;
+        try {
+          if (await bridgeStorage.getItem(bridgeConnectionKey)) await this.ensureSdk();
+        } catch {
+          this.lastError = L('无法读取钱包配对，请重新连接', 'Cannot restore the wallet pairing. Please reconnect.');
+        }
+      };
+      if (window.Telegram?.WebApp) void restorePairing();
+      else window.addEventListener?.('a9:telegram-ready', restorePairing, { once: true });
     }
   }
 
