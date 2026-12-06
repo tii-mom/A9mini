@@ -260,7 +260,7 @@ class A9TonConnect {
         this.sdkLoad ||= new Promise((resolve, reject) => {
           const script = document.createElement('script');
           script.src = new URL('./vendor/tonconnect-ui.min.js', import.meta.url).href;
-          script.integrity = 'sha384-dHc4kOQyY78Tv0lYWz2rxd7RpPMa+NHg1rYForgr2tGE6/MW8TXc8VfNAtPzzfms';
+          script.integrity = 'sha384-ojG8/fDRryI3f+RISsZLRIBv0WdKY/+Cmaq55VerBjcgdWvnaQRlNXtugngvQl+E';
           script.crossOrigin = 'anonymous';
           script.onload = resolve;
           script.onerror = () => { script.remove(); reject(new Error(L('钱包组件加载失败，请检查网络后重试', 'Failed to load wallet component; check network and retry'))); };
