@@ -577,19 +577,35 @@ export class D1QuestCardEngine {
         "SELECT card_id FROM quest_cards WHERE source_kind = 'CHEST' AND source_ref = ? LIMIT 1",
       ).bind(oid).first();
       if (legacyCard) {
-        throw new QuestCardError('CHEST_RECONCILIATION_REQUIRED', '历史订单已有发卡记录，请核对原始掉落后补发', 409);
+        planRes = await this.db
+          .prepare('SELECT * FROM quest_card_chest_drop_plans WHERE order_id = ? ORDER BY slot_index ASC')
+          .bind(oid)
+          .all();
+        planRows = planRes?.results || [];
+        if (!planRows.length) {
+          throw new QuestCardError('CHEST_RECONCILIATION_REQUIRED', '历史订单已有发卡记录，请核对原始掉落后补发', 409);
+        }
       }
-      const slots = buildChestDropPlanSlots({ skuId, inFirst6h, roundId, randomFn, orderId: oid });
-      const insertStmts = slots.map((s) =>
-        this.db
-          .prepare(
-            `INSERT OR IGNORE INTO quest_card_chest_drop_plans (
-               order_id, slot_index, user_id, wallet_key, sku_id, tier, is_bonus, round_id, enforce_supply_cap, status, card_id, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PLANNED', NULL, ?, ?)`,
+    }
+    if (!planRows.length) {
+      const slots = buildChestDropPlanSlots({ skuId, inFirst6h, roundId, randomFn });
+      try {
+        await this.db.prepare(`
+          INSERT INTO quest_card_chest_drop_plans (
+            order_id, slot_index, user_id, wallet_key, sku_id, tier, is_bonus,
+            round_id, enforce_supply_cap, status, card_id, created_at, updated_at
           )
-          .bind(oid, s.slotIndex, uid, wKey, String(skuId), s.tier, s.isBonus ? 1 : 0, s.roundId, s.enforceSupplyCap ? 1 : 0, nowSec, nowSec),
-      );
-      if (insertStmts.length) await this.db.batch(insertStmts);
+          SELECT ?, json_extract(value, '$.slotIndex'), ?, ?, ?, json_extract(value, '$.tier'),
+                 json_extract(value, '$.isBonus'), json_extract(value, '$.roundId'),
+                 json_extract(value, '$.enforceSupplyCap'), 'PLANNED', NULL, ?, ?
+          FROM json_each(?)
+          WHERE NOT EXISTS (SELECT 1 FROM quest_card_chest_drop_plans WHERE order_id = ?)
+        `).bind(oid, uid, wKey, String(skuId), nowSec, nowSec, JSON.stringify(slots), oid).run();
+      } catch (error) {
+        if (!isUniqueConstraintError(error)) throw error;
+        const existing = await this.db.prepare('SELECT 1 FROM quest_card_chest_drop_plans WHERE order_id = ? LIMIT 1').bind(oid).first();
+        if (!existing) throw error;
+      }
       planRes = await this.db
         .prepare('SELECT * FROM quest_card_chest_drop_plans WHERE order_id = ? ORDER BY slot_index ASC')
         .bind(oid)

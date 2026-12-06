@@ -99,10 +99,22 @@ test('免费箱并发 openChest（D1 + Memory）仅放行 1 次，且发卡异�
   assert.equal(memRace.filter((r) => r.status === 'rejected').length, 1);
 });
 
-test('buildChestDropPlanSlots 相同 orderId + skuId 确定性一致，且 retryPaidChestCardJobs 支持租约、波次 2 无轮次兜底与 20 次死信', async () => {
-  const s1 = buildChestDropPlanSlots({ skuId: 'chest_legendary', inFirst6h: true, roundId: 1, orderId: 'ord_det_001' });
-  const s2 = buildChestDropPlanSlots({ skuId: 'chest_legendary', inFirst6h: true, roundId: 1, orderId: 'ord_det_001' });
-  assert.deepEqual(s1, s2);
+test('chest rolls use fresh secure randomness even for the same order', (t) => {
+  const values = [0xffffffff, 0, 9999];
+  let calls = 0;
+  t.mock.method(globalThis.crypto, 'getRandomValues', (buffer) => {
+    buffer[0] = values[calls++];
+    return buffer;
+  });
+  const args = { skuId: 'chest_legendary', inFirst6h: true, roundId: 1, orderId: 'ord_det_001' };
+  const first = buildChestDropPlanSlots(args);
+  const second = buildChestDropPlanSlots(args);
+  assert.equal(calls, 3, 'discard a sample outside the unbiased range');
+  assert.equal(first.filter((slot) => slot.isBonus).length, 1);
+  assert.equal(second.filter((slot) => slot.isBonus).length, 0);
+});
+
+test('retryPaidChestCardJobs 支持租约、波次 2 无轮次兜底与 20 次死信', async () => {
 
   const db = createSqliteD1(MIGRATIONS);
   await db.prepare(

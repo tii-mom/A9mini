@@ -343,24 +343,12 @@ export function secureRandomBps(randomFn = null) {
     return Math.floor(Math.max(0, Math.min(0.999999, r)) * 10000);
   }
   const buf = new Uint32Array(1);
-  globalThis.crypto.getRandomValues(buf);
-  return Math.floor((buf[0] / 0x100000000) * 10000);
+  const limit = Math.floor(0x100000000 / 10000) * 10000;
+  do { globalThis.crypto.getRandomValues(buf); } while (buf[0] >= limit);
+  return buf[0] % 10000;
 }
 
-export function deterministicChestRollBps(orderId, skuId, dropIndex) {
-  const text = `${String(orderId || '')}:${String(skuId || '')}:${Number(dropIndex || 0)}`;
-  let h1 = 0x811c9dc5;
-  let h2 = 0x9e3779b9;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
-  }
-  const mixed = Math.imul(h1 ^ (h2 >>> 13), 0xc2b2ae35) >>> 0;
-  return mixed % 10000;
-}
-
-export function buildChestDropPlanSlots({ skuId, inFirst6h = false, roundId = null, randomFn = null, orderId = null }) {
+export function buildChestDropPlanSlots({ skuId, inFirst6h = false, roundId = null, randomFn = null }) {
   const spec = CHEST_QUEST_CARD_DROPS[String(skuId || '').trim()];
   if (!spec) throw new QuestCardError('UNKNOWN_SKU', `unknown chest skuId: ${skuId}`, 400);
   const slots = [];
@@ -371,13 +359,9 @@ export function buildChestDropPlanSlots({ skuId, inFirst6h = false, roundId = nu
       idx += 1;
     }
   }
-  let dropIdx = 0;
   for (const drop of spec.bonusDrops) {
     const probBps = inFirst6h ? Math.min(10000, Math.floor((drop.baseProbBps * 3) / 2)) : drop.baseProbBps;
-    const roll = typeof randomFn === 'function'
-      ? secureRandomBps(randomFn)
-      : (orderId ? deterministicChestRollBps(orderId, skuId, dropIdx) : secureRandomBps(null));
-    dropIdx += 1;
+    const roll = secureRandomBps(randomFn);
     if (roll < probBps) {
       for (let i = 0; i < drop.count; i += 1) {
         slots.push({ slotIndex: idx, tier: drop.tier, isBonus: true, roundId, enforceSupplyCap: true });
@@ -851,7 +835,7 @@ export class QuestCardEngine {
     // 持久化掉落计划：同一 orderId 只掷一次稀有掉落，半单失败重跑只补发未完成的 PLANNED 槽位
     let plan = this.chestDropPlans.get(oid);
     if (!plan) {
-      const slots = buildChestDropPlanSlots({ skuId, inFirst6h, roundId, randomFn, orderId: oid });
+      const slots = buildChestDropPlanSlots({ skuId, inFirst6h, roundId, randomFn });
       plan = slots.map((s) => ({ ...s, status: 'PLANNED', cardId: null }));
       this.chestDropPlans.set(oid, plan);
     }
