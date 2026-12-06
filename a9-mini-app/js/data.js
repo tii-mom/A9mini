@@ -394,11 +394,22 @@ function takePrimeSnapshot() {
   return window.__A9_PRIME_SNAPSHOT__;
 }
 
+/** Share only the in-flight public configuration read, including across initial routes. */
+let pendingPublicConfig;
+export function fetchPublicConfig() {
+  if (!pendingPublicConfig) {
+    pendingPublicConfig = request(ENDPOINTS.config, { fresh: true }).finally(() => {
+      pendingPublicConfig = null;
+    });
+  }
+  return pendingPublicConfig;
+}
+
 /** Start the public first-screen reads using the same API and timeout rules as the app. */
 export async function loadPrimeLiveSnapshot() {
   let detailRequest;
   const [config, rounds] = await Promise.all([
-    request(ENDPOINTS.config, { fresh: true }),
+    fetchPublicConfig(),
     request(ENDPOINTS.rounds, { fresh: true }).then(rounds => {
       const focus = pickFocusRound(rounds);
       if (focus) {
@@ -440,7 +451,7 @@ export async function loadSnapshot({ onPartial, fresh = false } = {}) {
       rounds = prime.rounds;
     } else {
       [protocolConfig, rounds] = await Promise.all([
-        request(ENDPOINTS.config, { fresh }),
+        fresh ? request(ENDPOINTS.config, { fresh }) : fetchPublicConfig(),
         request(ENDPOINTS.rounds, { fresh })
       ]);
     }

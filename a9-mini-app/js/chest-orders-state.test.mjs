@@ -221,6 +221,35 @@ test('C1: Pure validators distinguish valid empty array, valid orders, bad paylo
   assert.equal(trustedCompleted.displayLabel, '已到账');
 });
 
+test('market displays verified SKUs when the round snapshot is unavailable', async () => {
+  const { makeInteractiveRoot } = setupDomEnv({ mode: 'live' });
+  const { store } = await import('./store.js');
+  const { renderInternalMarket } = await import('./quest/chest-view.js');
+  const { CHEST_MALL_CATALOG } = await import('../../worker/src/chest-engine.mjs');
+  const oldRound = store.state.round;
+  const oldFetch = globalThis.fetch;
+  const paths = [];
+  const root = makeInteractiveRoot();
+  try {
+    store.state.round = {};
+    globalThis.fetch = async url => {
+      const path = new URL(url, 'https://test.invalid').pathname;
+      paths.push(path);
+      const data = path === '/api/config' ? { chestMall: { skus: Object.values(CHEST_MALL_CATALOG) } } : {};
+      return { status: 200, async json() { return { ok: true, data }; } };
+    };
+    renderInternalMarket(root, () => {});
+    await waitFor(() => root.innerHTML.includes('data-pick-sku="chest_bronze"'));
+    assert.ok(paths.includes('/api/config'));
+    assert.ok(!paths.includes('/api/rounds'));
+    assert.equal(store.state.round.chestMall, undefined);
+  } finally {
+    root.isConnected = false;
+    store.state.round = oldRound;
+    globalThis.fetch = oldFetch;
+  }
+});
+
 test('chest auxiliary data does not wait for orders and does not cross wallet switches', async () => {
   const { makeInteractiveRoot } = setupDomEnv({ mode: 'live' });
   const { store } = await import('./store.js');

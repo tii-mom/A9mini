@@ -610,12 +610,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (typeof daemon.ledger?.close === 'function') daemon.ledger.close();
   } else {
     const loop = async () => {
+      let delay = daemon.config.intervalMs;
+      const started = performance.now();
       try {
-        await daemon.runOnce();
+        const result = await daemon.runOnce();
+        if (result.presale?.paid > 0 && !result.presale.errors?.length && !result.errors.length) {
+          // Check the newly broadcast transfer on the next scheduled tick.
+          delay = Math.max(2000, delay - (performance.now() - started));
+        }
       } catch (e) {
         console.error('[payout-daemon] tick error:', e?.message || e);
       } finally {
-        setTimeout(loop, daemon.config.intervalMs);
+        setTimeout(loop, delay);
       }
     };
     await loop();
