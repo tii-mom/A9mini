@@ -779,7 +779,7 @@ export default {
             rounds = d1Rounds;
           } else if (ps.currentRoundId > 0) {
             const startId = Math.max(1, ps.currentRoundId - 5);
-            const candlesByRound = hasD1 ? await readCandlesFromD1(db, startId) : new Map();
+            const candlesByRound = hasD1 ? await readCandlesFromD1(env.DB, startId) : new Map();
             const fetched = [];
             for (let rId = startId; rId <= ps.currentRoundId; rId += 1) {
               const rd = await tc.fetchRound(rcAddr, rId);

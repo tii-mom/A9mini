@@ -109,6 +109,30 @@ test('P2-8: external probe rejects wrong protocol/network, empty or stale chain 
   }
 });
 
+test('cold Worker loads an existing round with an empty D1 round cache', async (t) => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const now = Math.floor(Date.now() / 1000);
+  t.mock.method(TonCenterClient.prototype, 'fetchProtocolState', async () => ({ currentRoundId: 1 }));
+  t.mock.method(TonCenterClient.prototype, 'fetchJettonMasterState', async () => ({ adminRenounced: true }));
+  t.mock.method(TonCenterClient.prototype, 'fetchRound', async () => ({
+    status: 1, targetPriceUsdE8: '130000', twap24hUsdE8: '100000',
+    stakeOpenAt: now - 60, stakeCloseAt: now + 3600, settledAt: 0,
+    totalStakeRaw: '0', earlyStakeRaw: '0', totalWeightRaw: '0', rewardBudgetRaw: '0',
+  }));
+  const response = await worker.fetch(new Request('https://fixture.invalid/api/rounds'), {
+    DB: db, A9_NETWORK: 'testnet', A9_PROTOCOL_VERSION: 'v17',
+    A9_ROUND_CONTROLLER_ADDRESS: '0:' + 'cd'.repeat(32),
+    A9_JETTON_MASTER_ADDRESS: TEAM, A9_TEAM_WALLET_ADDRESS: TEAM,
+    A9_PRESALE_HOT_WALLET_ADDRESS: TEAM,
+    A9_PUBLIC_ORIGIN: TEST_APP_ORIGIN, A9_TON_PROOF_DOMAINS: 'app.a9.lat',
+    A9_ALLOWED_ORIGINS: TEST_APP_ORIGIN,
+    TONCENTER_API_BASE: 'https://cold-round-test.invalid/api/v2',
+  });
+  const payload = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(payload.data[0].roundId, 1);
+});
+
 test('P2-8: actual Worker reports alive but HTTP 503 and ok=false on unavailable chain or wrong protocol', async (t) => {
   const db = createSqliteD1(FRESH_SCHEMA);
   await db.prepare('CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL)').run();
