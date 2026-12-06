@@ -1199,6 +1199,18 @@ export class PresaleEngine {
     };
   }
 
+  async _verifyReceipt(payout, verifier, logger, options) {
+    const startedAt = Date.now();
+    const result = await verifier(payout, options);
+    logger?.log?.(JSON.stringify({
+      event: 'payout_receipt_check', payoutId: payout.payoutId, attempt: payout.attempts,
+      startedAt, finishedAt: Date.now(), preflight: options?.preflight === true,
+      state: result?.state ?? 'UNKNOWN', matched: Boolean(result?.txHash),
+      rpcError: Boolean(result?.rpcError), scanIncomplete: Boolean(result?.scanIncomplete),
+    }));
+    return result;
+  }
+
   async _markConfirmed(p, txHash, nowSec, logger = null, lease = null) {
     const lock = {};
     if (p.attempts !== undefined && p.attempts !== null) lock.expectAttempts = Number(p.attempts);
@@ -1214,6 +1226,7 @@ export class PresaleEngine {
       // D1 路径由 0025 触发器在订单变 COMPLETED 同事务写入 quest_card_promo_jobs。
       const ok = await this.repo.completeA9(p.payoutId, p.orderId, txHash, null, nowSec, lock);
       if (!ok) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突，停止重复推进`, 409);
+      logger?.log?.(JSON.stringify({ event: 'payout_order_completed', payoutId: p.payoutId, finishedAt: Date.now() }));
       // 内存态（非 D1）补入购箱返佣持久任务
       if (order && !this.repo.db && order.referrerId && addressKey(order.referrerId) !== order.walletKey && this.questCardEngine && typeof this.questCardEngine.enqueuePromoJob === 'function') {
         const completedOrder = await this.repo.getOrder(order.orderId);
@@ -1393,7 +1406,7 @@ export class PresaleEngine {
               s.review += 1;
               continue;
             }
-            const v = await verifier(p);
+            const v = await this._verifyReceipt(p, verifier, logger);
             // 核链等待可能跨越租约到期：所有资金状态写入必须用「写入点」的实时时间，
             // 否则旧 daemon 拿着核链前的 curSec 仍能通过 lease_until > nowSec 的数据库守卫。
             const verifyWriteSec = liveNowSec();
@@ -1437,7 +1450,7 @@ export class PresaleEngine {
             // Preflight before claiming/broadcasting; RPC failures and unknown results never authorize a send.
             let observedFailedAttempt = 0;
             if (typeof verifier === 'function') {
-              const prior = await verifier(p, { preflight: true, nowSec: curSec });
+              const prior = await this._verifyReceipt(p, verifier, logger, { preflight: true, nowSec: curSec });
               if (prior?.reason === 'LEGACY_QUERY_ID_REQUIRES_RECONCILIATION') {
                 await this._needsReview(p, prior.reason, liveNowSec(), lease);
                 s.review += 1;
@@ -1559,7 +1572,7 @@ export class PresaleEngine {
             }
             // 刚广播完成时若立即核验：允许命中 CONFIRMED，但严禁在同一 tick 内因索引延迟被判 FAILED 触发重发
             if (justBroadcast && typeof verifier === 'function') {
-              const v = await verifier(p);
+              const v = await this._verifyReceipt(p, verifier, logger);
               if (v?.state === 'CONFIRMED') {
                 await this._markConfirmed(p, v.txHash || p.txHash, liveNowSec(), logger, lease);
                 s.confirmed += 1;
@@ -1576,7 +1589,7 @@ export class PresaleEngine {
               s.waiting += 1;
               continue;
             }
-            const v = await verifier(p);
+            const v = await this._verifyReceipt(p, verifier, logger);
             if (v?.state === 'CONFIRMED') {
               await this._markConfirmed(p, v.txHash || p.txHash, liveNowSec(), logger, lease);
               s.confirmed += 1;
