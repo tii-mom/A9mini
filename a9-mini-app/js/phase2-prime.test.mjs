@@ -21,6 +21,12 @@ test('phase2: prime shell uses real data contract and has no storage or inline h
   assert.ok(!/tonconnect|sendTransaction|signTransaction/i.test(prime), 'prime must not load wallet SDK or sign');
 });
 
+test('Boxheads metadata uses the current price-push terminology', () => {
+  const manifest = JSON.parse(read('assets/boxheads/manifest.json'));
+  assert.doesNotMatch(manifest.series.activity.descZh, /竞猜/);
+  assert.doesNotMatch(manifest.series.activity.descEn, /predictions/i);
+});
+
 test('phase2: data layer consumes one prime snapshot instead of refetching config/rounds', () => {
   const data = read('js/data.js');
   assert.match(data, /takePrimeSnapshot/);

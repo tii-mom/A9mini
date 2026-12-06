@@ -272,3 +272,35 @@ test('first-screen entry is disabled outside the locking phase', async () => {
     await browser.close();
   }
 });
+
+test('first screen treats an empty live round list as a neutral bilingual state', async () => {
+  const browser = await loadPlaywright().chromium.launch({ executablePath: process.env.A9_CHROMIUM_EXECUTABLE });
+  try {
+    for (const language of ['zh-CN', 'en-US']) {
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: language });
+      const page = await context.newPage();
+      await context.addInitScript(lang => localStorage.setItem('a9_ui_prefs_v1', JSON.stringify({ settings: { language: lang } })), language);
+      try {
+        await page.route('**/*', async route => {
+          const url = new URL(route.request().url());
+          if (url.origin !== origin || url.pathname === '/js/app.js') return route.abort();
+          if (url.pathname === '/api/config') return route.fulfill({ json: { ok: true, data: {}, ts: Date.now() } });
+          if (url.pathname === '/api/rounds') return route.fulfill({ json: { ok: true, data: [], ts: Date.now() } });
+          const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+          try {
+            const body = await readFile(join(appDir, name));
+            const type = name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html';
+            await route.fulfill({ contentType: type, body });
+          } catch { await route.abort(); }
+        });
+        await page.goto(`${origin}/?mode=live`, { waitUntil: 'domcontentloaded' });
+        const shell = page.locator('#a9-prime');
+        await page.waitForFunction(() => document.querySelector('#a9-prime')?.getAttribute('role') === 'status');
+        assert.equal(await shell.getAttribute('role'), 'status');
+        assert.equal(await shell.getAttribute('aria-busy'), 'false');
+        assert.doesNotMatch(await shell.innerText(), /暂不可用|unavailable/i);
+        assert.match(await shell.innerText(), language === 'en-US' ? /First stage coming soon/ : /首关待开启/);
+      } finally { await context.close(); }
+    }
+  } finally { await browser.close(); }
+});
