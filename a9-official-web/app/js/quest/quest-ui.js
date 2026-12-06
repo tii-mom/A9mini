@@ -105,15 +105,7 @@ export function fmtIntOrDash(value) {
   return formatNum(Math.floor(n + 1e-9), 0);
 }
 
-export function fmtUsdOrDash(value, digits = 6) {
-  const n = finiteOrNull(value);
-  if (n === null || n <= 0) return '—';
-  const text = n.toLocaleString('en-US', {
-    minimumFractionDigits: digits,
-    maximumFractionDigits: Math.max(digits, 8),
-  });
-  return /[1-9]/.test(text) ? `$${text}` : '—';
-}
+export { fmtUsdOrDash } from '../data.js';
 
 export function fmtRawGramOrDash(raw) {
   return formatNanoTokenAmount(raw, 'GRAM');

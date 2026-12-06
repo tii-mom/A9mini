@@ -1484,6 +1484,14 @@ export function renderVaultView(root, _navigate, _param = null, query = {}) {
 
     if (!isLive && !peekDemoModule()) {
       try { await loadDemoModule(); } catch (_) {}
+      paint({ preserveCards: true });
+    }
+    if (!isLive || !addr) {
+      if (showLegacyPanel && !legacyPanelPositioned) {
+        legacyPanelPositioned = true;
+        root.querySelector('#q-promo-vault-card')?.scrollIntoView?.({ block: 'start' });
+      }
+      return;
     }
     const isCurrent = () => seq === vaultViewSeq && reqLoadSeq === loadSeq && root.isConnected
       && addr === (store.state.user.connected ? store.state.user.address : null)

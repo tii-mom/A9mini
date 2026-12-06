@@ -30,6 +30,7 @@ import {
   fetchUserPortfolio,
   stakeTicketAmount,
   getEffectiveUserId,
+  getWalletSession,
   fetchWarmupCurrent,
   fetchWarmupRewards,
   registerWarmup,
@@ -2579,9 +2580,17 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
     const r = store.state.round;
     const u = store.state.user;
     const reqWallet = u.connected ? u.address : null;
+    const reqSession = getWalletSession();
     const reqRound = r.currentRound;
-    const ui = deriveRoundUiState({ detail: r, user: u, serverNowMs: serverNowMs() });
     const needWarmup = true;
+    const isStillCurrent = () => {
+      const curWallet = store.state.user.connected ? store.state.user.address : null;
+      return seq === stageViewSeq
+        && reqAuxSeq === auxSeq
+        && root.isConnected
+        && (!isLive || (reqWallet === curWallet && reqSession === getWalletSession()))
+        && reqRound === store.state.round.currentRound;
+    };
 
     if (isLive && reqWallet) {
       local.portfolioLoading = true;
@@ -2593,50 +2602,104 @@ export function renderStageView(root, navigate, _param = null, query = {}) {
       local.portfolioStatus = 'idle';
       local.portfolioError = null;
     }
-    local.cardsLoading = true;
+
+    const canFetchCards = !isLive || store.state.user.walletVerified;
+    local.cardsLoading = canFetchCards;
     local.cardsError = null;
-    const tasks = [
-      (isLive && reqWallet) ? fetchUserPortfolio(reqWallet) : Promise.resolve(null),
-      needWarmup ? fetchWarmupCurrent(null) : Promise.resolve(null),
-      (!isLive || store.state.user.walletVerified) ? fetchMyQuestCards() : Promise.resolve(null),
-    ];
-    tasks.push(isLive && reqWallet && u.walletVerified ? fetchWarmupRewards() : Promise.resolve(null));
-    const [pfRes, wuRes, cardsRes, warmupRewardsRes] = await Promise.allSettled(tasks);
-    const curWallet = store.state.user.connected ? store.state.user.address : null;
-    if (seq !== stageViewSeq || reqAuxSeq !== auxSeq || !root.isConnected) return;
-    if (isLive && reqWallet !== curWallet) return;
-    if (reqRound !== store.state.round.currentRound) return;
+    if (!canFetchCards) {
+      local.cardsMine = null;
+    }
+    const canFetchWarmupRewards = Boolean(isLive && reqWallet && u.walletVerified);
+    if (!canFetchWarmupRewards) {
+      local.warmupRewards = null;
+    }
+
+    const pending = [];
 
     if (isLive && reqWallet) {
-      local.portfolioLoading = false;
-      if (pfRes.status === 'fulfilled' && pfRes.value) {
-        local.portfolio = pfRes.value;
-        local.portfolioStatus = 'ready';
-        local.portfolioError = null;
-      } else {
-        local.portfolioStatus = 'error';
-        local.portfolioError = pfRes.status === 'rejected' ? (pfRes.reason?.message || 'LOAD_FAILED') : 'EMPTY_PAYLOAD';
-      }
+      pending.push(
+        Promise.resolve().then(() => fetchUserPortfolio(reqWallet)).then(
+          (value) => {
+            if (!isStillCurrent()) return;
+            local.portfolioLoading = false;
+            if (value) {
+              local.portfolio = value;
+              local.portfolioStatus = 'ready';
+              local.portfolioError = null;
+            } else {
+              local.portfolioStatus = 'error';
+              local.portfolioError = 'EMPTY_PAYLOAD';
+            }
+            paint();
+          },
+          (err) => {
+            if (!isStillCurrent()) return;
+            local.portfolioLoading = false;
+            local.portfolioStatus = 'error';
+            local.portfolioError = err?.message || 'LOAD_FAILED';
+            paint();
+          }
+        )
+      );
     }
-    local.cardsLoading = false;
-    if (cardsRes.status === 'fulfilled') {
-      local.cardsMine = cardsRes.value;
-      local.cardsError = null;
-    } else {
-      local.cardsMine = null;
-      local.cardsError = describeCardLoadError(cardsRes.reason);
+
+    if (canFetchCards) {
+      pending.push(
+        Promise.resolve().then(() => fetchMyQuestCards()).then(
+          (value) => {
+            if (!isStillCurrent()) return;
+            local.cardsLoading = false;
+            local.cardsMine = value;
+            local.cardsError = null;
+            paint();
+          },
+          (err) => {
+            if (!isStillCurrent()) return;
+            local.cardsLoading = false;
+            local.cardsMine = null;
+            local.cardsError = describeCardLoadError(err);
+            paint();
+          }
+        )
+      );
     }
+
     if (needWarmup) {
-      if (wuRes.status === 'fulfilled') {
-        local.warmup = wuRes.value;
-        local.warmupError = null;
-      } else {
-        local.warmupError = wuRes.reason?.message || L('预热数据暂不可用', 'Warm-up data unavailable');
-      }
+      pending.push(
+        Promise.resolve().then(() => fetchWarmupCurrent(null)).then(
+          (value) => {
+            if (!isStillCurrent()) return;
+            local.warmup = value;
+            local.warmupError = null;
+            paint();
+          },
+          (err) => {
+            if (!isStillCurrent()) return;
+            local.warmupError = err?.message || L('预热数据暂不可用', 'Warm-up data unavailable');
+            paint();
+          }
+        )
+      );
     }
-    local.warmupRewards = warmupRewardsRes.status === 'fulfilled' && Array.isArray(warmupRewardsRes.value?.items)
-      ? warmupRewardsRes.value.items : null;
-    paint();
+
+    if (canFetchWarmupRewards) {
+      pending.push(
+        Promise.resolve().then(() => fetchWarmupRewards()).then(
+          (value) => {
+            if (!isStillCurrent()) return;
+            local.warmupRewards = Array.isArray(value?.items) ? value.items : null;
+            paint();
+          },
+          () => {
+            if (!isStillCurrent()) return;
+            local.warmupRewards = null;
+            paint();
+          }
+        )
+      );
+    }
+
+    await Promise.all(pending);
   };
 
   paint();

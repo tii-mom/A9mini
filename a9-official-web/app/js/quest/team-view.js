@@ -815,10 +815,10 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
     const readOwnTeam = isLive && verifiedWallet();
     const canReadPrivate = !isLive || readOwnTeam;
     const needsCode = readOwnTeam && !/^[A-Z0-9]{6}$/i.test(getShareRef());
-    state.loading = isLive;
-    state.teamLoading = isLive;
+    state.loading = readOwnTeam;
+    state.teamLoading = readOwnTeam;
     state.teamError = false;
-    state.chestsLoading = true;
+    state.chestsLoading = canReadPrivate;
     state.chestsError = false;
     state.chestsData = null;
     state.promo = null;
@@ -831,38 +831,47 @@ export function renderTeamView(root, _navigate, _param = null, query = {}) {
       value => { if (isCurrent()) { apply(value, null); paint({ preserveFocus: true }); } },
       error => { if (isCurrent()) { apply(null, error); paint({ preserveFocus: true }); } },
     );
-    const team = Promise.allSettled([readOwnTeam ? fetchWalletTeam(addr) : null]).then(([teamRes]) => {
-      if (!isCurrent()) return;
-      state.team = teamRes.status === 'fulfilled' ? teamRes.value : null;
-      state.teamError = teamRes.status === 'rejected';
-      state.teamLoading = false;
-      paint({ preserveFocus: true });
-    });
-    const identity = Promise.all([team, Promise.allSettled([needsCode ? fetchMe({ fresh: true }) : null])]).then(([, [meRes]]) => {
-      if (!isCurrent()) return;
-      const me = meRes.status === 'fulfilled' ? meRes.value : null;
-      if (needsCode && me && me.walletKey === currentSession.walletKey
-        && String(me.network) === String(currentSession.network) && /^[A-Z0-9]{6}$/i.test(me.referralCode)) {
-        store.update(s => { s.user.referralCode = me.referralCode.toUpperCase(); });
-      }
-      if (!isCurrent()) return;
-      state.loading = false;
-      paint({ preserveFocus: true });
-    });
-    await Promise.all([
-      identity,
-      update(canReadPrivate ? fetchMyChests() : null, (value, error) => {
-        state.chestsData = error ? null : value;
-        state.chestsError = Boolean(error);
-        state.chestsLoading = false;
-      }),
-      update(readOwnTeam ? fetchPromoBalance(addr) : null, value => { state.promo = value; }),
-      update(canReadPrivate ? fetchMyStakeReferrals(30) : null, value => { state.stakeRefs = value; }),
+    const pending = [
       update(fetchRoundAirdropDraws({ limit: 8 }), (value, error) => {
         state.airdropError = Boolean(error);
         state.airdrops = Array.isArray(value?.items) ? value.items : (Array.isArray(value) ? value : []);
       }),
-    ]);
+    ];
+    if (readOwnTeam) {
+      const team = Promise.allSettled([fetchWalletTeam(addr)]).then(([teamRes]) => {
+        if (!isCurrent()) return;
+        state.team = teamRes.status === 'fulfilled' ? teamRes.value : null;
+        state.teamError = teamRes.status === 'rejected';
+        state.teamLoading = false;
+        paint({ preserveFocus: true });
+      });
+      const identity = Promise.all([team, Promise.allSettled([needsCode ? fetchMe({ fresh: true }) : null])]).then(([, [meRes]]) => {
+        if (!isCurrent()) return;
+        const me = meRes.status === 'fulfilled' ? meRes.value : null;
+        if (needsCode && me && me.walletKey === currentSession.walletKey
+          && String(me.network) === String(currentSession.network) && /^[A-Z0-9]{6}$/i.test(me.referralCode)) {
+          store.update(s => { s.user.referralCode = me.referralCode.toUpperCase(); });
+        }
+        if (!isCurrent()) return;
+        state.loading = false;
+        paint({ preserveFocus: true });
+      });
+      pending.push(
+        identity,
+        update(fetchPromoBalance(addr), value => { state.promo = value; }),
+      );
+    }
+    if (canReadPrivate) {
+      pending.push(
+        update(fetchMyChests(), (value, error) => {
+          state.chestsData = error ? null : value;
+          state.chestsError = Boolean(error);
+          state.chestsLoading = false;
+        }),
+        update(fetchMyStakeReferrals(30), value => { state.stakeRefs = value; }),
+      );
+    }
+    await Promise.all(pending);
   };
 
   void loadAll();

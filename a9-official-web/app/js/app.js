@@ -511,6 +511,15 @@ function renderTabBar(route) {
     const labelText = t(item.labelKey);
     const lbl = btn.querySelector('.tab-lbl');
     if (lbl && lbl.textContent !== labelText) lbl.textContent = labelText;
+    if (!btn.dataset?.prefetchBound) {
+      if (btn.dataset) btn.dataset.prefetchBound = '1';
+      btn.addEventListener?.('pointerdown', () => {
+        const matched = matchRoute(item.path);
+        if (matched?.handlerKey && !getCachedRouteHandler(matched.handlerKey)) {
+          void loadRouteHandler(matched.handlerKey).catch(() => {});
+        }
+      }, { passive: true });
+    }
     const ariaText = item.key === 'rewards' && hasPendingClaim
       ? L(`${labelText}，有待领取奖励`, `${labelText}, pending rewards`)
       : labelText;

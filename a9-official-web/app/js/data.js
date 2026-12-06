@@ -394,13 +394,33 @@ function takePrimeSnapshot() {
   return window.__A9_PRIME_SNAPSHOT__;
 }
 
+/** Share only the in-flight public configuration read, including across initial routes. */
+let pendingPublicConfig;
+export function fetchPublicConfig() {
+  if (!pendingPublicConfig) {
+    pendingPublicConfig = request(ENDPOINTS.config, { fresh: true }).finally(() => {
+      pendingPublicConfig = null;
+    });
+  }
+  return pendingPublicConfig;
+}
+
 /** Start the public first-screen reads using the same API and timeout rules as the app. */
 export async function loadPrimeLiveSnapshot() {
+  let detailRequest;
   const [config, rounds] = await Promise.all([
-    request(ENDPOINTS.config, { fresh: true }),
-    request(ENDPOINTS.rounds, { fresh: true }),
+    fetchPublicConfig(),
+    request(ENDPOINTS.rounds, { fresh: true }).then(rounds => {
+      const focus = pickFocusRound(rounds);
+      if (focus) {
+        detailRequest = request(ENDPOINTS.round(focus.roundId), { fresh: true });
+        // Hydration consumes this promise later, including its original error.
+        detailRequest.catch(() => {});
+      }
+      return rounds;
+    }),
   ]);
-  return { kind: 'live', config, rounds };
+  return { kind: 'live', config, rounds, ...(detailRequest && { detailRequest }) };
 }
 
 /** 读取内存中的最近一次成功快照（绝不使用 sessionStorage/localStorage 持久化）。 */
@@ -431,7 +451,7 @@ export async function loadSnapshot({ onPartial, fresh = false } = {}) {
       rounds = prime.rounds;
     } else {
       [protocolConfig, rounds] = await Promise.all([
-        request(ENDPOINTS.config, { fresh }),
+        fresh ? request(ENDPOINTS.config, { fresh }) : fetchPublicConfig(),
         request(ENDPOINTS.rounds, { fresh })
       ]);
     }
@@ -470,7 +490,7 @@ export async function loadSnapshot({ onPartial, fresh = false } = {}) {
 
     let detail = null;
     try {
-      detail = await request(ENDPOINTS.round(focus.roundId), { fresh });
+      detail = await (prime?.detailRequest ?? request(ENDPOINTS.round(focus.roundId), { fresh }));
     } catch (detailError) {
       const safeReason = sanitizeUserErrorMessage(detailError);
       if (lastGoodSnapshot && Number(lastGoodSnapshot.detail?.roundId) === Number(focus.roundId)) {
@@ -1369,6 +1389,16 @@ export function formatPromoReward(reward, legacyAmountRaw) {
 }
 
 // Display-only rounding for previews and summaries. Transactions use raw amounts.
+export function fmtUsdOrDash(value, digits = 6) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  const text = n.toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: Math.max(digits, 8),
+  });
+  return /[1-9]/.test(text) ? `$${text}` : '—';
+}
+
 export function formatEstimatedA9(raw, { gain = false } = {}) {
   const amount = nonNegativeRaw(raw);
   if (amount === null) return '—';

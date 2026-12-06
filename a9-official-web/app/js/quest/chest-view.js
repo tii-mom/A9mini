@@ -26,11 +26,11 @@ import {
   formatRoundA9,
   formatQuestCardReward,
   getWalletSession,
+  fetchPublicConfig,
   requestChestPurchaseIntent,
   fetchPresaleOrders,
   cancelPresaleOrder,
   fetchMyChests,
-  fetchChestCritFeed,
   openChestById,
 } from '../data.js';
 import {
@@ -160,7 +160,7 @@ export function describePresaleOrderStatus(order) {
   const table = {
     PENDING_PAYMENT: { group: 'unpaid', inFlight: false, zh: '待支付', en: 'Awaiting Payment', bannerZh: '你有待支付宝箱订单，完成链上转账后将自动进入发币队列。', bannerEn: 'You have an unpaid chest order; transfer GRAM to enter the payout queue.' },
     PAYMENT_CONFIRMED: { group: 'payout', inFlight: true, zh: '支付已确认 · 排队发币', en: 'Payment Confirmed · Queuing A9', bannerZh: '支付已确认，A9 正在排队发往钱包。冲关卡发放进度可在订单详情查看。', bannerEn: 'Payment confirmed. A9 is queued for your wallet. Check card delivery in the order details.' },
-    PAYOUT_PENDING: { group: 'payout', inFlight: true, zh: '发币排队中', en: 'Payout Queued', bannerZh: '订单已进入热钱包发币队列，到账后自动开箱。', bannerEn: 'Payout queued for hot-wallet dispatch; theater opens automatically on settlement.' },
+    PAYOUT_PENDING: { group: 'payout', inFlight: true, zh: '发币排队中', en: 'Payout Queued', bannerZh: '付款已确认，A9 等待发送至钱包。', bannerEn: 'Payment confirmed. Your A9 is queued for delivery.' },
     PAYOUT_SENT: { group: 'payout', inFlight: true, zh: '发币已发送 · 等待确认', en: 'Payout Sent · Confirming', bannerZh: '热钱包已发送 A9，正在核验链上最终确认，到账后自动开箱。', bannerEn: 'A9 payout sent; awaiting on-chain finality before opening chest.' },
     PAYOUT_RETRY: { group: 'payout', inFlight: true, zh: '发币重试中', en: 'Payout Retrying', bannerZh: '热钱包发币正在自动重试确认中，请耐心等待（绝不重复扣款）。', bannerEn: 'Hot-wallet payout is retrying automatically; awaiting confirmation.' },
     COMPLETED: { group: 'completed', inFlight: false, zh: '已到账', en: 'Completed' },
@@ -627,6 +627,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     }
     recoveryWalletKey = null;
   };
+  let removeForegroundListeners = null;
   const cleanupIfInactive = () => {
     if (seq !== chestViewSeq || !root.isConnected) {
       stopRecoveryPoller();
@@ -634,6 +635,11 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         const fn = unsubStore;
         unsubStore = null;
         fn();
+      }
+      if (typeof removeForegroundListeners === 'function') {
+        const rm = removeForegroundListeners;
+        removeForegroundListeners = null;
+        rm();
       }
       return true;
     }
@@ -762,7 +768,13 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     for (const o of list) {
       const oid = orderKey(o);
       const desc = describePresaleOrderStatus(o);
-      if (desc.inFlight) {
+      const unsentKey = wKey && oid ? `${wKey}:${oid}` : '';
+      const isConfirmedUnsent = Boolean(unsentKey && confirmedUnsentOrders.get(unsentKey)?.network === config.network);
+      const isPendingConfirming = desc.status === 'PENDING_PAYMENT'
+        && Boolean(oid && trackedOrderIds.has(oid))
+        && !isConfirmedUnsent
+        && !(Number(o.expiresAt) > 0 && Number(o.expiresAt) * 1000 <= serverNowMs());
+      if (desc.inFlight || isPendingConfirming) {
         inFlightList.push(o);
         if (oid) trackedOrderIds.add(oid);
       } else if (oid && trackedOrderIds.has(oid)) {
@@ -891,9 +903,17 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     recoveryTimer = setTimeout(tick, pollMs);
   };
 
-  const resolveCatalog = async () => {
+  const resolveCatalog = async (active) => {
     if (isLive) {
-      const mall = store.state.round?.chestMall || store.state.round?.protocolConfig?.chestMall || null;
+      let mall = store.state.round?.chestMall || store.state.round?.protocolConfig?.chestMall;
+      if (!mall) {
+        try {
+          mall = (await fetchPublicConfig())?.chestMall;
+        } catch {
+          // Missing public config uses the existing catalog retry state.
+        }
+        if (!active()) return;
+      }
       state.skus = validateFixedA9ChestCatalog(mall?.skus);
       state.critTiers = Array.isArray(mall?.critTiers) ? mall.critTiers : [];
     } else {
@@ -1064,6 +1084,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           A9Haptic.success();
           const newOrderId = orderKey(order);
           if (newOrderId) trackedOrderIds.add(newOrderId);
+          state.waitingOrder = order;
           state.waitingOrderId = newOrderId;
           paint();
 
@@ -1634,8 +1655,8 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
             ${qIcon('clock', 17)}
             <span class="q-grow">${state.waitingOrders.length > 1
               ? L(`${state.waitingOrders.length} 笔订单处理中（${waitingDesc?.zh || '发币确认中'}），每笔到账后自动开箱。`, `${state.waitingOrders.length} orders in progress (${waitingDesc?.en || 'Confirming'}); each opens on settlement.`)
-              : escapeHtml(waitingDesc?.bannerZh ? L(waitingDesc.bannerZh, waitingDesc.bannerEn) : L('已提交支付，等待链上确认与热钱包发币，到账后自动开箱。', 'Payment submitted; confirming on-chain payment and hot-wallet payout…'))}</span>
-            <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-chest-jump-orders" style="flex:0 0 auto;">${L('查看明细', 'Details')}</button>
+              : escapeHtml(waitingDesc?.bannerZh && waitingDesc.status !== 'PENDING_PAYMENT' ? L(waitingDesc.bannerZh, waitingDesc.bannerEn) : L('已提交支付，等待链上确认与热钱包发币，到账后自动开箱。', 'Payment submitted; confirming on-chain payment and hot-wallet payout…'))}</span>
+            <button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-chest-jump-orders" data-order-id="${escapeHtml(state.waitingOrderId)}" style="flex:0 0 auto;">${L('查看明细', 'Details')}</button>
           </div>
         ` : unpaidOrder ? `
           <div class="q-notice yellow" id="q-chest-unpaid-banner">
@@ -1889,14 +1910,25 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
 
     const jumpOrdersBtn = root.querySelector('#q-chest-jump-orders');
     if (jumpOrdersBtn) {
-      jumpOrdersBtn.onclick = () => {
-        const card = root.querySelector('#q-chest-orders-card');
-        card?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      const targetId = jumpOrdersBtn.dataset.orderId;
+      const wallet = getWalletSnapshot();
+      jumpOrdersBtn.onclick = async () => {
+        if (!wallet.connected || !isCurrentWallet(wallet.address)) return;
+        const findOrder = () => state.orders.find(item => orderKey(item) === targetId)
+          || (orderKey(state.waitingOrder) === targetId ? state.waitingOrder : null);
+        if (!findOrder()) await syncOrdersForWallet(wallet.address, { fresh: true, reason: 'manual' });
+        if (cleanupIfInactive() || !isCurrentWallet(wallet.address)) return;
+        const order = findOrder();
+        if (order) openOrderDetailSheet(order);
+        else showToast(L('正在同步这笔订单，请稍后重试。', 'This order is syncing. Please retry shortly.'), 'amber');
       };
     }
 
     const retryBtn = root.querySelector('#q-chest-retry');
-    if (retryBtn) retryBtn.onclick = () => window.dispatchEvent(new Event('a9:force-sync'));
+    if (retryBtn) retryBtn.onclick = () => {
+      void loadAux();
+      window.dispatchEvent(new Event('a9:force-sync'));
+    };
 
     root.querySelectorAll('[data-pick-sku]').forEach((btn) => {
       btn.onclick = () => {
@@ -1941,6 +1973,34 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         }
       }
     });
+    const onForegroundResume = () => {
+      if (cleanupIfInactive()) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const snap = getWalletSnapshot();
+      if (!snap.connected) return;
+      const activeTx = pendingTxManager.getActive();
+      if (activeTx?.kind === 'presale' && activeTx.refId) {
+        trackedOrderIds.add(activeTx.refId);
+        if (!state.waitingOrderId) state.waitingOrderId = activeTx.refId;
+      }
+      if (trackedOrderIds.size > 0 || state.waitingOrderId || activeTx?.kind === 'presale') {
+        void syncOrdersForWallet(snap.address, { fresh: true, reason: 'foreground_resume' });
+      }
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onForegroundResume);
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pageshow', onForegroundResume);
+    }
+    removeForegroundListeners = () => {
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onForegroundResume);
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('pageshow', onForegroundResume);
+      }
+    };
   }
 
   const loadAux = async ({ freshOrders = false } = {}) => {
@@ -1948,11 +2008,10 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     const requestedWallet = getWalletSnapshot();
     const requestedSession = getWalletSession();
     void supply.load();
-    const auxiliary = Promise.allSettled([
-      fetchChestCritFeed(8),
-      fetchMyChests(),
-    ]);
-    await resolveCatalog();
+    const active = () => !cleanupIfInactive() && reqAuxSeq === auxSeq;
+    const catalog = resolveCatalog(active);
+    if (!state.skus.length) paint();
+    await catalog;
     if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
     paint();
     if (!autoSkuOpened && initialSkuId) {
@@ -1967,18 +2026,20 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
       void syncOrdersForWallet(snap.address, { fresh: freshOrders, reason: freshOrders ? 'wallet_switch' : 'load' });
     }
 
-    const [feedRes, chestsRes] = await auxiliary;
-    if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
-    if (feedRes.status === 'fulfilled' && Array.isArray(feedRes.value)) state.feed = feedRes.value;
-    if (chestsRes.status === 'fulfilled' && chestsRes.value
-        && (!isLive || (requestedSession === getWalletSession() && requestedWallet.key === getWalletSnapshot().key && requestedWallet.connected === getWalletSnapshot().connected))) {
-      state.myChests = chestsRes.value;
+    try {
+      const chests = await fetchMyChests();
+      if (!active() || !chests) return;
+      const wallet = getWalletSnapshot();
+      if (isLive && (requestedSession !== getWalletSession() || requestedWallet.key !== wallet.key || requestedWallet.connected !== wallet.connected)) return;
+      state.myChests = chests;
+      paint();
+    } catch {
+      // The catalog and independent orders remain usable when this read fails.
     }
-    paint();
   };
 
-  paint();
   if (activeSubTab === 'mall') void loadAux();
+  else paint();
 }
 
 export { renderChestView as renderInternalMarket };
