@@ -3,7 +3,7 @@ import { capRevisionProposal, multisigAddress } from './card-supply-anchor.mjs';
 import { GENESIS_BATCH_1_CAPS, QuestCardError } from './quest-card-engine.mjs';
 import { PROPOSED_BATCH_1_CHANNEL_BUDGETS } from './warmup-reward-pool.mjs';
 import { normalizeTonAddress } from './ton-address.mjs';
-import { createAuditStatement } from './audit-log.mjs';
+import { createVerifiedAuditStatement } from './audit-log.mjs';
 import { randomHex } from './auth.mjs';
 
 const REVISION_PROMO_QUOTA_TARGETS = Object.freeze([
@@ -83,8 +83,9 @@ export async function activateCapRevision({ db, network, chainTxHash, signerAddr
       );
     }
   }
-  statements.push(createAuditStatement(db, { action: 'admin.cards.cap_revision', path: audit?.path || '/api/admin/cards/cap-revision',
+  statements.push(createVerifiedAuditStatement(db, { action: 'admin.cards.cap_revision', path: audit?.path || '/api/admin/cards/cap-revision',
     method: 'POST', actorHint: audit?.actorHint || 'admin', clientIp: audit?.clientIp || null,
+    operatorId: audit?.operatorId, jti: audit?.jti,
     statusCode: 200, createdAt: nowSec, detail: { batchId: payload.batchId, chainTxHash, payloadSha256 } }));
   try { await db.batch(statements); }
   catch (error) {

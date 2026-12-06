@@ -114,7 +114,9 @@ export async function verifySignerSources({ manifest, bundle, env, protocolRoot,
   for (const role of SIGNER_ROLES) {
     const s = manifest.roles[role];
     if (!s || !sameAddress(s.address, bundle.roles[role])) fail(`SIGNER_SOURCE_MISSING_OR_MISMATCH_${role}`);
-    if (s.mode === 'local') {
+    if (s.mode === 'retired' && role === 'promoHotWallet') {
+      // This role is kept in the locked bundle only for historical reconciliation.
+    } else if (s.mode === 'local') {
       if (!sameAddress(localAddresses[role], s.address)) fail(`SIGNER_LOCAL_ADDRESS_MISMATCH_${role}`);
     } else if (['tonconnect', 'hardware', 'multisig'].includes(s.mode)) {
       if (typeof s.source !== 'string' || !s.source.trim() || !s.stateInit) fail(`SIGNER_EXTERNAL_DESCRIPTOR_REQUIRED_${role}`);
@@ -214,7 +216,7 @@ export async function evaluateDeploymentReadiness(preflight, {
   const passed = Object.values(checks).every(Boolean) && errors.length === 0;
   return {
     ...preflight, readyForExecute: passed && !external, readyForExternalDeployment: passed && external,
-    readyForPayouts: passed && ['presaleHotWallet', 'promoHotWallet'].every((r) => signerSources?.[r]?.mode === 'local'),
+    readyForPayouts: passed && signerSources?.presaleHotWallet?.mode === 'local',
     deploymentMode, checks, errors, rpc, signerSources,
   };
 }

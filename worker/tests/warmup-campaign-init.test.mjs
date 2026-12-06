@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createSqliteD1, createMiniflareD1, MIGRATIONS } from './helpers/test-env.mjs';
 import { activateCapRevision } from '../src/card-supply-revision.mjs';
 import { initializeTestnetWarmupCampaign, setWarmupCampaignStatus } from '../src/warmup-campaign-init.mjs';
+import { createApiRouter } from '../src/api.mjs';
+import { issueAdminSession } from '../src/admin-session.mjs';
 
 const signer = '0:' + '11'.repeat(32);
 const args = db => ({ db, network: 'testnet', roundId: 5, nowSec: 100 });
@@ -80,4 +82,18 @@ test('setWarmupCampaignStatus opens only when prerequisites pass and records aud
   assert.equal((await db.prepare('SELECT status FROM warmup_reward_campaigns LIMIT 1').first()).status, 'CLOSED');
   const audits = await db.prepare("SELECT action FROM admin_audit_logs WHERE action IN ('admin.warmup.open','admin.warmup.close') ORDER BY created_at ASC").all();
   assert.deepEqual(audits.results.map(r => r.action), ['admin.warmup.open', 'admin.warmup.close']);
+});
+
+test('warmup administration records the authenticated operator in its atomic audit', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  await activate(db);
+  await initializeTestnetWarmupCampaign(args(db));
+  const session = await issueAdminSession(db, { operatorId: 'ops-one', scope: 'admin:write', nowSec: 100 });
+  const router = createApiRouter({ env: { A9_NETWORK: 'testnet' }, identityStore: { db }, questCardEngine: { db },
+    stateStore: { getProtocolState: () => ({}), listRounds: () => [], getTiming: () => ({}) } });
+  const result = await router({ method: 'POST', pathname: '/api/admin/warmup/status', nowSec: 210,
+    headers: { 'x-a9-admin-session': session.token }, body: { status: 'CLOSED', operatorId: 'forged' } });
+  assert.equal(result.status, 200);
+  assert.deepEqual(await db.prepare("SELECT operator_id,jti FROM admin_audit_logs WHERE action='admin.warmup.close'").first(),
+    { operator_id: 'ops-one', jti: session.jti });
 });

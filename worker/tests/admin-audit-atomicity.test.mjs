@@ -81,6 +81,7 @@ test('正常处置：审计与业务一并落盘，operatorId 来自已验证会
     headers: { 'x-a9-admin-session': session.token, 'cf-connecting-ip': '203.0.113.7' },
   });
   assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(Object.hasOwn(res.body.data, '__atomicAudit'), false);
   const [row] = await presaleEngine.listAnomalies(null);
   assert.equal(row.anomalyStatus, 'REFUND_QUEUED');
   assert.equal(row.resolvedBy, 'ops-refund', 'body.operator=mallory 不得被信任');

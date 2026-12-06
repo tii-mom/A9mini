@@ -731,12 +731,33 @@ export default {
         return new Response(JSON.stringify({ ok: false, error: { code: 'PAYLOAD_TOO_LARGE', message: 'request body exceeds the size limit' }, ts: Date.now() }),
           { status: 413, headers: corsHeaders(undefined, { 'cache-control': 'no-store' }, corsOrigin) });
       }
-      const raw = await request.text();
-      if (raw.length > MAX_BODY_BYTES) {
-        return new Response(JSON.stringify({ ok: false, error: { code: 'PAYLOAD_TOO_LARGE', message: 'request body exceeds the size limit' }, ts: Date.now() }),
-          { status: 413, headers: corsHeaders(undefined, { 'cache-control': 'no-store' }, corsOrigin) });
+      const reader = request.body?.getReader();
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      const parts = [];
+      let bytes = 0;
+      try {
+        if (reader) {
+          while (true) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            bytes += chunk.value.byteLength;
+            if (bytes > MAX_BODY_BYTES) {
+              reader.cancel().catch(() => {});
+              return new Response(JSON.stringify({ ok: false, error: { code: 'PAYLOAD_TOO_LARGE', message: 'request body exceeds the size limit' }, ts: Date.now() }),
+                { status: 413, headers: corsHeaders(undefined, { 'cache-control': 'no-store' }, corsOrigin) });
+            }
+            parts.push(decoder.decode(chunk.value, { stream: true }));
+          }
+        }
+        parts.push(decoder.decode());
+        const raw = parts.join('');
+        body = raw ? JSON.parse(raw) : {};
+      } catch {
+        return new Response(JSON.stringify({ ok: false, error: { code: 'INVALID_JSON', message: 'request body must be valid UTF-8 JSON' }, ts: Date.now() }),
+          { status: 400, headers: corsHeaders(undefined, { 'cache-control': 'no-store' }, corsOrigin) });
+      } finally {
+        reader?.releaseLock();
       }
-      try { body = raw ? JSON.parse(raw) : {}; } catch { body = {}; }
     }
 
     const tc = env.TONCENTER_API_BASE
@@ -1163,7 +1184,7 @@ export default {
   },
 
   /** Cloudflare Cron 定时巡检：同步链上最新轮次写入 D1 缓存、自动结算预言池并幂等推送战队 TG 群战报。 */
-  async scheduled(_controller, env = {}) {
+  async scheduled(_controller, env = {}, executionCtx = null) {
     const cronNow = Math.floor(Date.now() / 1000);
     let globalLease = null;
     if (env.DB) {
@@ -1178,8 +1199,26 @@ export default {
         throw err;
       }
     };
+    const runStage = (options) => runCronStage({ ...options,
+      defer: typeof executionCtx?.waitUntil === 'function' ? (promise) => executionCtx.waitUntil(promise) : null });
+    const runAlertStage = async (syncedRounds = []) => runStage({
+      db: env.DB, stage: 'alert_sentinel', batchLimit: 50, run: async (ctx) => {
+        const db = ctx.db;
+        if (env.DB) {
+          await fence(ctx)();
+          try {
+            const broadcaster = buildBroadcaster({ ...env, DB: db }, { hasD1: Boolean(db), beforeSend: fence(ctx) });
+            await runAdminAlertSentinel({ db, env, broadcaster, syncedRounds,
+              nowSec: Math.floor(Date.now() / 1000), obsSec: Number(env.A9_OBS_SECONDS || 43200) });
+          } catch (alertErr) {
+            console.error('[a9mini-v15-worker] admin alert sentinel error:', alertErr?.message || alertErr);
+          }
+        }
+        return { backlog: 0 };
+      },
+    });
     try {
-    await runCronStage({ db: env.DB, stage: 'cleanup', batchLimit: 500, run: async (ctx) => {
+    await runStage({ db: env.DB, stage: 'cleanup', batchLimit: 500, run: async (ctx) => {
       const db = ctx.db;
       const guard = fence(ctx);
       if (env.DB) {
@@ -1193,6 +1232,7 @@ export default {
           ['DELETE FROM auth_ton_proof_payloads WHERE rowid IN (SELECT rowid FROM auth_ton_proof_payloads WHERE expires_at < ? LIMIT ?)', [now - 86400, CLEANUP_BATCH_LIMIT]],
           ['DELETE FROM api_idempotency_keys WHERE rowid IN (SELECT rowid FROM api_idempotency_keys WHERE expires_at < ? LIMIT ?)', [now - 86400, CLEANUP_BATCH_LIMIT]],
           ['DELETE FROM telegram_webhook_updates WHERE rowid IN (SELECT rowid FROM telegram_webhook_updates WHERE received_at < ? LIMIT ?)', [now - 7 * 86400, CLEANUP_BATCH_LIMIT]],
+          ['DELETE FROM rate_limit_counters WHERE rowid IN (SELECT rowid FROM rate_limit_counters WHERE window_start < ? LIMIT ?)', [now - 86400, CLEANUP_BATCH_LIMIT]],
         ]) {
           await guard();
           try {
@@ -1208,9 +1248,10 @@ export default {
     } });
     const candCheck = validateCandidateEnv(env);
     if (!candCheck.ok) {
+      await runAlertStage();
       throw new Error(`Candidate scheduled job aborted: missing ${candCheck.missing.join(', ')}`);
     }
-    await runCronStage({ db: env.DB, stage: 'telegram_retry', batchLimit: 50, run: async (ctx) => {
+    await runStage({ db: env.DB, stage: 'telegram_retry', batchLimit: 50, run: async (ctx) => {
       const db = ctx.db;
       await fence(ctx)();
       await buildBroadcaster({ ...env, DB: db }, { hasD1: Boolean(db), socialStore: null, identityStore: null, beforeSend: fence(ctx) })
@@ -1220,7 +1261,7 @@ export default {
       return { backlog: 0 };
     } });
     const rewardNetwork = String(env.A9_NETWORK || '').trim().toLowerCase();
-    await runCronStage({ db: env.DB, stage: 'warmup_reward', batchLimit: 50, run: async (ctx) => {
+    await runStage({ db: env.DB, stage: 'warmup_reward', batchLimit: 50, run: async (ctx) => {
       const db = ctx.db;
       await fence(ctx)();
       if (env.DB && ['mainnet', 'testnet'].includes(rewardNetwork)) {
@@ -1234,7 +1275,10 @@ export default {
       }
       return { backlog: 0 };
     } });
-    if (!env.TONCENTER_API_BASE || !env.A9_ROUND_CONTROLLER_ADDRESS) return;
+    if (!env.TONCENTER_API_BASE || !env.A9_ROUND_CONTROLLER_ADDRESS) {
+      await runAlertStage();
+      return;
+    }
     const tc = new TonCenterClient({
       apiBase: env.TONCENTER_API_BASE,
       v3ApiBase: env.TONCENTER_V3_API_BASE || null,
@@ -1242,7 +1286,7 @@ export default {
       testnet: String(env.A9_NETWORK || '').trim().toLowerCase() === 'testnet',
     });
     const hasD1 = Boolean(env.DB);
-    await runCronStage({ db: env.DB, stage: 'market_reconcile', batchLimit: 50, run: async (ctx) => {
+    await runStage({ db: env.DB, stage: 'market_reconcile', batchLimit: 50, run: async (ctx) => {
       const db = ctx.db;
       // New-order switches never disable reconciliation of existing obligations.
       if (hasD1 && env.A9_TEAM_WALLET_ADDRESS && env.A9_JETTON_MASTER_ADDRESS) {
@@ -1300,7 +1344,7 @@ export default {
     } });
     const obsSec = Number(env.A9_OBS_SECONDS || 43200);
     const nowSec = Math.floor(Date.now() / 1000);
-    await runCronStage({ db: env.DB, stage: 'card_rebroadcast', batchLimit: 50, run: async (ctx) => {
+    await runStage({ db: env.DB, stage: 'card_rebroadcast', batchLimit: 50, run: async (ctx) => {
       const db = ctx.db;
       const identityStore = hasD1 ? new D1IdentityStore({ db }) : memIdentityStore;
       const cronQuestCardEngine = hasD1
@@ -1326,7 +1370,7 @@ export default {
       }
       return { backlog: 0 };
     } });
-    const roundSync = await runCronStage({ db: env.DB, stage: 'round_sync', batchLimit: 12, run: async (ctx) => {
+    const roundSync = await runStage({ db: env.DB, stage: 'round_sync', batchLimit: 12, run: async (ctx) => {
       const db = ctx.db;
       const synced = [];
       const budgetLedger = hasD1 ? new D1PromoBudgetLedger({ db }) : memBudgetLedger;
@@ -1417,19 +1461,7 @@ export default {
       return { backlog: 0, synced };
     } });
     // 告警哨兵独立阶段：任何前置阶段失败/超时都不影响它运行（fallback 传空轮次快照）。
-    await runCronStage({ db: env.DB, stage: 'alert_sentinel', batchLimit: 50, run: async (ctx) => {
-      const db = ctx.db;
-      if (env.DB) {
-        await fence(ctx)();
-        try {
-          const broadcaster = buildBroadcaster({ ...env, DB: db }, { hasD1, beforeSend: fence(ctx) });
-          await runAdminAlertSentinel({ db, env, broadcaster, syncedRounds: roundSync.detail?.synced ?? [], nowSec, obsSec });
-        } catch (alertErr) {
-          console.error('[a9mini-v15-worker] admin alert sentinel error:', alertErr?.message || alertErr);
-        }
-      }
-      return { backlog: 0 };
-    } });
+    await runAlertStage(roundSync.detail?.synced ?? []);
     } finally {
       if (globalLease) await releaseCronLease(env.DB, globalLease, Math.floor(Date.now() / 1000));
     }
@@ -1609,8 +1641,11 @@ export async function runAdminAlertSentinel({
   }));
 
   // 2) presale_hot_wallet 扣预留后的可用 GRAM / A9 低水位 & 探测失败「库存未知」
-  const minGramNano = BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000');
-  const minA9Raw = BigInt(env.A9_PRESALE_MIN_A9_RAW || '2500000000000');
+  const mainnet = expectedNet === 'mainnet';
+  const minGramNano = BigInt(env.A9_HOT_WALLET_ALERT_GRAM_NANO
+    || (mainnet ? '2000000000' : env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000'));
+  const minA9Raw = BigInt(env.A9_PRESALE_ALERT_A9_RAW
+    || (mainnet ? '2000000000000000' : env.A9_PRESALE_MIN_A9_RAW || '2500000000000'));
   const inv = newestHbMeta?.inventory?.presale || null;
   const probeFailed = !inv
     || inv.probeFailed === true

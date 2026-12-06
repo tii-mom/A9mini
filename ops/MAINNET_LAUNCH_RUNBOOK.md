@@ -11,10 +11,11 @@
 | 1 | 正式域名 | 前端域名（如 `https://app.<domain>`）与 API 域名（如 `https://api.<domain>`） | Cloudflare DNS 接入正式域名并开启 HTTPS 代理 |
 | 2 | 正式 Telegram Bot | `A9_BOT_TOKEN`（Secret）、`A9_TG_WEBHOOK_SECRET`（Secret，>=16位）与 `A9_TG_BOT_HANDLE`（不含 `@`） | `@BotFather` 执行 `/newbot` 与 `/newapp` 绑定前端域名；`openssl rand -hex 24` 生成 Webhook Secret |
 | 3 | 主网 TonCenter Key | `TONCENTER_API_KEY`（Worker Secret）与 `TONCENTER_MAINNET_API_KEY`（Acton 1.1.0 主网 Key，建议 >= 10 RPS） | `@tonapibot` 或 toncenter.com 申请 Mainnet Key（CLI 会自动从 `TONCENTER_API_KEY` 映射） |
-| 4 | 主网钱包 | 链上角色 `deployer`、`treasury`、`keeper`、`roundOpener`、`teamWallet` 与商城 `presaleHotWallet`。锁定部署包仍包含历史 `promoHotWallet` 角色供预检与历史对账；推广热钱包已退役，不承担新业务出账或启动注资。若同时配置历史推广与商城地址，二者必须不同。当前锁定部署包 `ops/deploy-console/bundle-mainnet-v17.json`（v17.3）中 `keeper` 与 `roundOpener` 已统一指向业主批准的 2/3 主网多签（`EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5`），**不得自行更换地址或重新生成主网钱包** | 按锁定包、实际地址及 `signer-manifest.json`（含公开 `StateInit`）核验；波次 1B 支持外部手机/硬件 W5 扫码或本机独立 `v5r1` 签名来源；波次 3 可导出未签名多签提案供双人审批；助记词离线冷备 |
+| 4 | 主网钱包 | 链上角色 `deployer`、`treasury`、`keeper`、`roundOpener`、`teamWallet` 与商城 `presaleHotWallet`。锁定部署包仍包含历史 `promoHotWallet` 角色供预检与历史对账；推广热钱包已退役，不承担新业务出账或启动注资。若同时配置历史推广与商城地址，二者必须不同。当前锁定部署包 `ops/deploy-console/bundle-mainnet-v17.json`（v17.3）中 `keeper` 与 `roundOpener` 已统一指向业主批准的 2/3 主网多签（`EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5`），**不得自行更换地址或重新生成主网钱包** | 按锁定包、实际地址及 `signer-manifest.json`（含公开 `StateInit`）核验；历史 `promoHotWallet` 可标为 `retired` 并仅核对公开地址。波次 1B 签名路线仍需完成验证，波次 3 可导出未签名多签提案供双人审批；助记词离线冷备 |
 | 5 | 团队多签/硬件地址 | `A9_TEAM_WALLET_ADDRESS`（主网部署 `RoundController` 时永久固化） | 硬件钱包或 TON Multisig 主网地址 |
 | 6 | 管理与 D1 Token | `A9_ADMIN_TOKEN`（Secret）与 `CLOUDFLARE_API_TOKEN`（仅 `Account: D1: Edit` 权限） | `openssl rand -hex 32` 与 Cloudflare Dashboard API Tokens |
 | 7 | 代币元数据 JSON | `A9_METADATA_URI`（如 `https://app.a9.lat/a9.json`） | 上传符合 TEP-64 的 `a9.json`（精度 9、名称、Logo）至正式前端静态域 |
+| 8 | 管理身份与私人告警 | `A9_ADMIN_OPERATORS` 和 `A9_ADMIN_ALERT_TG_ID`（均作为 Secret 注入） | 在受控环境准备管理员 Telegram 身份映射及私人告警接收 ID；不得将值写入仓库 |
 
 建议主网启动 GRAM 储备（余额仅通过只读查询核对，严禁自动充值或跨钱包调拨）：
 - `deployer`：`>= 5 GRAM`（部署合约 Gas）
@@ -113,6 +114,8 @@ OPS_EXECUTE=1 OPS_CONFIRM=YES OPS_CONFIRM_MAINNET=YES \
 - `A9_ALLOWED_ORIGINS = "https://app.a9.lat,https://a9.lat,https://www.a9.lat"`
 - `A9_TON_PROOF_DOMAINS = "app.a9.lat,a9.lat,www.a9.lat"`
 - `A9_REQUIRE_RUNNER_HEARTBEAT = "1"`
+- `A9_REQUIRE_LATEST_MIGRATION = "1"`；最新迁移不匹配时健康检查不就绪，此项不会执行迁移。
+- 私人库存预警：`A9_HOT_WALLET_ALERT_GRAM_NANO = "2000000000"`、`A9_PRESALE_ALERT_A9_RAW = "2000000000000000"`（2 GRAM、2,000,000 A9）；预警线不改变 daemon 停单线，须配置私人告警接收 Secret 才能通知。
 - `A9_BROADCAST_WHALE_MIN_GRAM = "50"`（先保留默认 50，待放量后按需调优）
 - `A9_JETTON_MASTER_ADDRESS` / `A9_ROUND_CONTROLLER_ADDRESS` / `A9_PRESALE_HOT_WALLET_ADDRESS`；如保留 `A9_PROMO_HOT_WALLET_ADDRESS`，必须与商城地址不同。
 - `A9_PILOT_MODE = "allowlist"`、`A9_PILOT_ALLOWLIST_WALLETS = ""`；获授权灰度时再配置已核对的钱包地址，逗号分隔，空项或无效地址会拒绝受保护操作。

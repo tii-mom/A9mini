@@ -1462,12 +1462,15 @@ export function createApiRouter({
     }
   };
   return async function auditedRequest(request) {
-    const result = await handleRequest(request);
+    let result = await handleRequest(request);
     const { pathname, method, headers = {}, nowSec = Math.floor(Date.now() / 1000) } = request;
     const adminRequest = pathname.startsWith('/api/admin/');
     const adminIdentity = adminRequest
       ? await authorizeAdmin(headers, env, { nowSec, db: dbHandle, allowReadOnly: method === 'GET' })
       : null;
+    if (adminRequest && result.status === 401 && adminIdentity?.code === 'ADMIN_LOCKED') {
+      result = err('ADMIN_LOCKED', 'too many failed admin requests', 429);
+    }
     if (adminRequest && result.status === 401 && adminIdentity?.code !== 'ADMIN_LOCKED') {
       await recordAdminFailure(dbHandle, adminSessionFailureBucket(headers), nowSec);
     }
@@ -1498,6 +1501,11 @@ export function createApiRouter({
         createdAt: nowSec,
         detail: { code: result.body?.error?.code || null },
       });
+    }
+    if (method === 'POST' && /^\/api\/admin\/presale\/anomalies\/[^/]+\/resolve$/.test(pathname)
+        && result.body?.data && Object.hasOwn(result.body.data, '__atomicAudit')) {
+      const { __atomicAudit, ...publicData } = result.body.data;
+      result.body.data = publicData;
     }
     return result;
   };

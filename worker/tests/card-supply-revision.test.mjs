@@ -18,6 +18,7 @@ test('revision activation verifies the chain proof and atomically updates the si
   assert.equal(before.pools.find(p => p.poolKey === 'T1_TRADABLE').maxSupply, 300000);
   const proposal = await exportAnchor('cap-revision-proposal', { network: 'testnet' });
   const args = params(db);
+  args.audit = { actorHint: 'ops-one', operatorId: 'ops-one', jti: 'test-jti' };
   args.verifier = async input => {
     assert.equal(input.expectedSender, signer);
     assert.equal(input.expectedComment, proposal.comment);
@@ -25,6 +26,8 @@ test('revision activation verifies the chain proof and atomically updates the si
   };
   const result = await activateCapRevision(args);
   assert.equal(result.payloadSha256, proposal.payloadSha256);
+  assert.deepEqual(await db.prepare("SELECT operator_id, jti FROM admin_audit_logs WHERE action='admin.cards.cap_revision'").first(),
+    { operator_id: 'ops-one', jti: 'test-jti' });
   const after = await readTransparency(engine, 1);
   assert.equal(after.batch.capRevision.chainTxHash, hash);
   assert.equal(after.pools.filter(p => p.tradable).reduce((n, p) => n + p.maxSupply, 0), 500000);

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { EXPECTED_CANDIDATE, verifyCandidateConfig } from './verify-candidate-config.mjs';
+import { EXPECTED_CANDIDATE, parseStrictWranglerToml, verifyCandidateConfig } from './verify-candidate-config.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(HERE, '../..');
@@ -34,6 +34,13 @@ test('worker/wrangler.toml candidate section passes drift guard and production s
     '--env', 'candidate',
   ], { encoding: 'utf8' });
   assert.equal(JSON.parse(stdout).ok, true);
+});
+
+test('production and candidate require the latest migration for readiness', () => {
+  const parsed = parseStrictWranglerToml(WRANGLER_TOML);
+  for (const section of ['env.production.vars', 'env.candidate.vars']) {
+    assert.equal(parsed.sections.get(section).get('A9_REQUIRE_LATEST_MIGRATION').value, '1');
+  }
 });
 
 test('every guarded candidate var fails when tampered or removed', () => {

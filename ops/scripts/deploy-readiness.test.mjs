@@ -73,6 +73,23 @@ test('all local signer roles must resolve and match; complete evidence alone per
  const missing=structuredClone(signerManifest);delete missing.roles.keeper;
  const c=await checkLegacyReadiness({profile:'mainnet',env,signerManifest:missing,spawnImpl:spawn,fetchImpl:fetchOK});assert.equal(c.readyForExecute,false);
 });
+test('retired promo wallet needs only its locked public address; active payout wallet still needs a signer',async()=>{
+ const roles=Object.fromEntries(Object.entries(bundle.roles).map(([r,address])=>[r,{mode:'local',address,walletName:r==='deployer'?'dep':r==='treasury'?'tre':r}]));
+ roles.promoHotWallet={mode:'retired',address:bundle.roles.promoHotWallet};
+ const signerManifest={network:'mainnet',roles};
+ let inspectionEnv;
+ const spawn=(cmd,args,opts)=>args.some(a=>a.includes('inspect_signers'))
+   ? (inspectionEnv=opts.env,{status:0,stdout:Object.entries(bundle.roles).map(([r,a])=>`SIGNER_${r} = ${a}`).join('\n')+'\nA9_SIGNERS_READ_ONLY_OK\n'}) : spawnOK();
+ const ok=await checkLegacyReadiness({profile:'mainnet',env,signerManifest,spawnImpl:spawn,fetchImpl:fetchOK});
+ assert.equal(ok.readyForExecute,true);assert.equal(ok.readyForPayouts,true);
+ assert.equal(inspectionEnv.A9_INSPECT_promoHotWallet,undefined);
+ const missingActive=structuredClone(signerManifest);missingActive.roles.presaleHotWallet.mode='retired';
+ const rejected=await checkLegacyReadiness({profile:'mainnet',env,signerManifest:missingActive,spawnImpl:spawn,fetchImpl:fetchOK});
+ assert.equal(rejected.readyForPayouts,false);assert.ok(rejected.errors.includes('SIGNER_MODE_INVALID_presaleHotWallet'));
+ const wrongRetired=structuredClone(signerManifest);wrongRetired.roles.promoHotWallet.address=bundle.roles.presaleHotWallet;
+ const mismatch=await checkLegacyReadiness({profile:'mainnet',env,signerManifest:wrongRetired,spawnImpl:spawn,fetchImpl:fetchOK});
+ assert.equal(mismatch.readyForExecute,false);assert.ok(mismatch.errors.includes('SIGNER_SOURCE_MISSING_OR_MISMATCH_promoHotWallet'));
+});
 test('external declaration requires matching public StateInit, checks v5r1 network/signature bits, and never substitutes for local CLI signing',async()=>{
  const {verifySignerSources}=await import('./lib/deploy-readiness.mjs');
  const {makeV5R1Wallet}=await import('../../worker/tests/helpers/test-env.mjs');

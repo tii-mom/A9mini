@@ -118,6 +118,17 @@ test('read-only administrator can revoke their own session', async () => {
   assert.equal(await verifyAdminSession(db, session.token, { nowSec: now, requiredScope: 'admin:read' }), null);
 });
 
+test('admin requests report a locked authentication bucket as HTTP 429', async () => {
+  const { request } = fixture();
+  const headers = { 'cf-connecting-ip': '198.51.100.31', 'x-a9-admin-token': 'invalid' };
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await request('POST', '/api/admin/market/listings/example/resolve-partial', { headers })).status, 401);
+  }
+  const locked = await request('POST', '/api/admin/market/listings/example/resolve-partial', { headers });
+  assert.equal(locked.status, 429);
+  assert.equal(locked.body.error.code, 'ADMIN_LOCKED');
+});
+
 test('管理写操作与审计原子提交：审计表缺失时会话吊销回滚', async () => {
   const { db, request } = fixture();
   const wallet = await makeV5R1Wallet();

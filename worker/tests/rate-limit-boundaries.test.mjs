@@ -102,6 +102,19 @@ test('createD1RateLimitAdapter 缺表时抛 RATE_LIMIT_BACKEND_UNAVAILABLE', asy
   );
 });
 
+test('scheduled cleanup removes only a bounded batch of expired rate counters', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const now = Math.floor(Date.now() / 1000);
+  await db.prepare(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 502)
+    INSERT INTO rate_limit_counters(bucket_key,window_start,hit_count,updated_at)
+    SELECT 'old:' || n, ?, 1, ? FROM seq`).bind(now - 90000, now - 90000).run();
+  await db.prepare('INSERT INTO rate_limit_counters(bucket_key,window_start,hit_count,updated_at) VALUES(?,?,?,?)')
+    .bind('fresh', now, 1, now).run();
+  await cfWorker.scheduled({}, { DB: db, A9_NETWORK: 'testnet' });
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM rate_limit_counters WHERE bucket_key LIKE 'old:%'").first()).n, 2);
+  assert.equal((await db.prepare("SELECT hit_count FROM rate_limit_counters WHERE bucket_key = 'fresh'").first()).hit_count, 1);
+});
+
 const env = {
   DB: createSqliteD1(FRESH_SCHEMA),
   A9_ENVIRONMENT: 'local', A9_NETWORK: 'testnet', A9_PROTOCOL_VERSION: 'v17',
@@ -129,6 +142,25 @@ test('超大请求体在 Worker 边缘被拒绝（413）', async () => {
     method: 'POST', headers: { origin: 'https://app.example', 'content-type': 'application/json' }, body: '{}',
   }), env);
   assert.notEqual(ok.status, 413);
+});
+
+test('streamed bodies are limited by UTF-8 bytes and invalid JSON is rejected', async () => {
+  const url = 'https://api.example/api/presale/intent';
+  const request = (body) => new Request(url, { method: 'POST',
+    headers: { origin: 'https://app.example', 'content-type': 'application/json' }, body, duplex: 'half' });
+  resetEdgeRateLimitBuckets();
+  const oversized = JSON.stringify({ text: '\u4e2d'.repeat(400000) });
+  assert.ok(oversized.length < MAX_BODY_BYTES);
+  assert.ok(new TextEncoder().encode(oversized).byteLength > MAX_BODY_BYTES);
+  const large = await cfWorker.fetch(request(oversized), env);
+  assert.equal(large.status, 413);
+  assert.equal((await large.json()).error.code, 'PAYLOAD_TOO_LARGE');
+  const malformed = await cfWorker.fetch(request('{bad'), env);
+  assert.equal(malformed.status, 400);
+  assert.equal((await malformed.json()).error.code, 'INVALID_JSON');
+  const invalidUtf8 = await cfWorker.fetch(request(new Uint8Array([0xff])), env);
+  assert.equal(invalidUtf8.status, 400);
+  assert.equal((await invalidUtf8.json()).error.code, 'INVALID_JSON');
 });
 
 // 让每条 D1 语句异步让出，模拟两个 Worker 实例在同一窗口真正交错执行。

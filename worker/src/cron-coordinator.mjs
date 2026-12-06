@@ -51,8 +51,9 @@ export async function renewCronLease(db, lease, ttlSec, atSec) {
 
 export async function releaseCronLease(db, lease, atSec = 0) {
   if (!lease || lease.owner?.startsWith('memory:')) return;
-  await db.prepare('DELETE FROM cron_stage_leases WHERE stage = ? AND owner_id = ? AND lease_epoch = ?')
-    .bind(lease.key, lease.owner, Number(lease.epoch)).run();
+  const releasedAt = Number(atSec) > 0 ? Number(atSec) : wallClockSec();
+  await db.prepare("UPDATE cron_stage_leases SET owner_id = '', lease_until = 0, updated_at = ? WHERE stage = ? AND owner_id = ? AND lease_epoch = ?")
+    .bind(releasedAt, lease.key, lease.owner, Number(lease.epoch)).run();
 }
 
 function createStageDatabase(db, lease, deadlineMs, canWrite) {
@@ -122,7 +123,7 @@ async function recordRun(db, { stage, owner, startedAt, finishedAt, status, back
 export async function runCronStage({
   db = null, stage, nowSec = wallClockSec(), ttlSec = 300,
   batchLimit = 50, timeoutSec = 120, renewIntervalSec = null,
-  hardDeadlineSec = null, run,
+  hardDeadlineSec = null, defer = null, run,
 } = {}) {
   const name = String(stage || '');
   if (!name || typeof run !== 'function') throw new Error('stage and run are required');
@@ -136,8 +137,7 @@ export async function runCronStage({
   }
 
   const startedMs = Date.now();
-  // 硬期限：超时后心跳最多续租到这里；到点撤销旧任务写入能力并释放租约，
-  // 防止挂死的旧任务无限占用租约。默认给 2×ttl（至少 60s）的收尾窗口。
+  // 硬期限撤销旧任务的写入能力；租约仍续期至任务结束，避免外部操作重叠。
   const hardMs = startedMs + Math.max(1,
     Number(hardDeadlineSec || Math.max(60, Number(ttlSec || 300) * 2)) * 1000);
   let timer = null;
@@ -147,11 +147,14 @@ export async function runCronStage({
   let workSettled = false;
   let revoked = false;
   let released = false;
+  let finishRelease;
+  const releaseDone = new Promise((resolve) => { finishRelease = resolve; });
 
   const releaseOnce = async () => {
     if (released) return;
     released = true;
     try { await releaseCronLease(db, lease, wallClockSec()); } catch { /* best effort */ }
+    finally { finishRelease(); }
   };
 
   // fencing：旧任务只有持续持有租约才能写。
@@ -175,31 +178,22 @@ export async function runCronStage({
   // 租约心跳：旧任务超过 timeout 仍在运行时，持续续租直到它真正结束。
   // 不再用「固定宽限期后放任过期」的写法——那会让宽限期结束后新实例接管而旧任务仍在写。
   const startHeartbeat = () => {
+    if (hardTimer) return;
+    hardTimer = setTimeout(() => {
+      revoked = true;
+    }, Math.max(1, hardMs - Date.now()));
     if (!db || lease.owner?.startsWith('memory:') || heartbeat) return;
     const intervalMs = Math.max(20, Number(renewIntervalSec || Math.max(1, Math.floor(Number(ttlSec || 300) / 3))) * 1000);
     heartbeat = setInterval(async () => {
-      if (workSettled || revoked) return;
-      if (Date.now() >= hardMs) {
-        revoked = true;
-        clearInterval(heartbeat);
-        await releaseOnce();
-        return;
-      }
+      if (workSettled) return;
       let ok = false;
       try { ok = await renewCronLease(db, lease, ttlSec, wallClockSec()); } catch { ok = false; }
       if (!ok) {
-        // 续租失败：旧任务立刻失去写入能力，并释放租约让新实例接管。
+        // 续租失败时不能再保证独占，立即撤销旧任务的写入能力。
         revoked = true;
         clearInterval(heartbeat);
-        await releaseOnce();
       }
     }, intervalMs);
-    // 硬期限定时器：旧任务彻底挂死、不再调用 isActive 时也能撤销并释放租约。
-    hardTimer = setTimeout(() => {
-      revoked = true;
-      if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
-      releaseOnce().catch(() => {});
-    }, Math.max(1, hardMs - Date.now()));
   };
 
   const stageDb = createStageDatabase(db, lease, hardMs, () => !revoked && !workSettled);
@@ -226,15 +220,18 @@ export async function runCronStage({
     return { stage: name, status: 'FAILED', durationMs, backlog: 0, error };
   } finally {
     if (timer) clearTimeout(timer);
+    if (typeof defer === 'function') {
+      try { defer(releaseDone); } catch { /* lease expiry remains the fallback */ }
+    }
     // 心跳持续到旧任务真正结束；结束后才释放租约，期间新实例无法接管。
     work.then(async () => {
       if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
       if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
-      if (!revoked) await releaseOnce();
+      await releaseOnce();
     }, async () => {
       if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
       if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
-      if (!revoked) await releaseOnce();
+      await releaseOnce();
     }).catch(() => {});
   }
 }

@@ -53,6 +53,39 @@ test('阶段超时不会抛错；旧任务结束前禁止接管，结束后下�
   assert.equal(next.backlog, 3);
 });
 
+test('timed-out stage defers lease cleanup until the old work settles', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const deferred = [];
+  let finish;
+  const result = await runCronStage({ db, stage: 'deferred-cleanup', timeoutSec: 0.02,
+    defer: promise => deferred.push(promise),
+    run: async () => { await new Promise(resolve => { finish = resolve; }); } });
+  assert.equal(result.status, 'FAILED');
+  assert.equal(deferred.length, 1);
+  let complete = false;
+  deferred[0].then(() => { complete = true; });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(complete, false);
+  finish();
+  await deferred[0];
+  assert.equal((await db.prepare('SELECT lease_until FROM cron_stage_leases WHERE stage = ?').bind('deferred-cleanup').first()).lease_until, 0);
+});
+
+test('deferred cleanup waits for in-memory work after the deadline', async () => {
+  const deferred = [];
+  let finish;
+  const result = await runCronStage({ stage: 'hung-memory', timeoutSec: 0.02, hardDeadlineSec: 0.08,
+    defer: promise => deferred.push(promise), run: () => new Promise(resolve => { finish = resolve; }) });
+  assert.equal(result.status, 'FAILED');
+  assert.equal(deferred.length, 1);
+  let complete = false;
+  deferred[0].then(() => { complete = true; });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(complete, false);
+  finish();
+  await deferred[0];
+});
+
 test('正常运行必须记录真实耗时（不为 0ms）', async () => {
   const db = createSqliteD1(FRESH_SCHEMA);
   resetCronStageResults();
@@ -75,6 +108,19 @@ test('租约失效（epoch 被接管）时旧 owner 无法释放新租约', asyn
   const current = await db.prepare('SELECT owner_id,lease_epoch FROM cron_stage_leases WHERE stage = ?').bind('market_reconcile').first();
   assert.equal(current.owner_id, 'new-owner');
   assert.equal(Number(current.lease_epoch), 2);
+});
+
+test('released cron leases retain their epoch and stale owners cannot release the next holder', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const first = await acquireCronLease(db, 'epoch-test', 1000, 30);
+  await releaseCronLease(db, first, 1001);
+  const released = await db.prepare('SELECT owner_id,lease_epoch,lease_until FROM cron_stage_leases WHERE stage = ?').bind('epoch-test').first();
+  assert.deepEqual(released, { owner_id: '', lease_epoch: 1, lease_until: 0 });
+  const second = await acquireCronLease(db, 'epoch-test', 1002, 30);
+  assert.equal(second.epoch, 2);
+  await releaseCronLease(db, first, 1003);
+  const held = await db.prepare('SELECT owner_id,lease_epoch FROM cron_stage_leases WHERE stage = ?').bind('epoch-test').first();
+  assert.deepEqual(held, { owner_id: second.owner, lease_epoch: 2 });
 });
 
 test('单阶段失败不阻塞后续告警哨兵阶段', async () => {
@@ -102,7 +148,47 @@ test('scheduled 全局租约拒绝重入', async () => {
   await first.catch(() => {});
 });
 
-test('旧任务超过硬期限：isActive() 转 false 且不再写入，新实例可接管', async () => {
+test('scheduled runs the alert sentinel when chain configuration is missing', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const deferred = [];
+  resetCronStageResults();
+  await worker.scheduled(null, { DB: db, A9_NETWORK: 'testnet' }, { waitUntil: promise => deferred.push(promise) });
+  assert.equal(getLastCronStageResults().alert_sentinel?.status, 'OK');
+  assert.ok(deferred.length > 0);
+  await Promise.all(deferred);
+});
+
+test('scheduled runs the alert sentinel before rejecting incomplete candidate configuration', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const deferred = [];
+  resetCronStageResults();
+  await assert.rejects(worker.scheduled(null, { DB: db, A9_ENVIRONMENT: 'candidate' },
+    { waitUntil: promise => deferred.push(promise) }), /Candidate scheduled job aborted/);
+  assert.equal(getLastCronStageResults().alert_sentinel?.status, 'OK');
+  await Promise.all(deferred);
+});
+
+test('deadline revokes writes while heartbeat retains the lease until work settles', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const deferred = [];
+  let finish;
+  let active;
+  const result = await runCronStage({ db, stage: 'heartbeat-after-deadline', timeoutSec: 0.02,
+    hardDeadlineSec: 0.05, renewIntervalSec: 0.02, ttlSec: 10,
+    defer: promise => deferred.push(promise),
+    run: async ctx => { await new Promise(resolve => { finish = resolve; }); active = await ctx.isActive(); } });
+  assert.equal(result.status, 'FAILED');
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const during = await runCronStage({ db, stage: 'heartbeat-after-deadline', run: async () => ({}) });
+  assert.equal(during.status, 'SKIPPED_REENTRY');
+  finish();
+  await deferred[0];
+  assert.equal(active, false);
+  const next = await runCronStage({ db, stage: 'heartbeat-after-deadline', run: async () => ({}) });
+  assert.equal(next.status, 'OK');
+});
+
+test('旧任务超过硬期限：撤销写入，但结束前新实例仍不得接管', async () => {
   const db = createSqliteD1(FRESH_SCHEMA);
   resetCronStageResults();
   let finishOldWork = null;
@@ -122,12 +208,15 @@ test('旧任务超过硬期限：isActive() 转 false 且不再写入，新实�
   await new Promise((r) => setTimeout(r, 100));
   const next = await runCronStage({ db, stage: 'stake_reconcile', nowSec: 5001,
     run: async () => ({ backlog: 7 }) });
-  assert.equal(next.status, 'OK', '硬期限后租约必须释放给新实例');
-  assert.equal(next.backlog, 7);
+  assert.equal(next.status, 'SKIPPED_REENTRY', '旧任务结束前不得接管');
   finishOldWork();
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(oldActiveAfterDeadline, false, '硬期限后旧任务不得写入');
   assert.equal(oldWrites, 0);
+  const recovered = await runCronStage({ db, stage: 'stake_reconcile', nowSec: 5002,
+    run: async () => ({ backlog: 7 }) });
+  assert.equal(recovered.status, 'OK');
+  assert.equal(recovered.backlog, 7);
 });
 
 test('租约被新实例接管（续租失败等价路径）：旧任务 isActive() 立即 false', async () => {

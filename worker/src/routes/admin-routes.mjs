@@ -18,6 +18,8 @@ export async function handleAdminRoutes(ctx) {
     extractAdminToken, timingSafeEqualStr, resolveUpcomingWarmupRoundId,
   } = ctx;
   if (!pathname.startsWith('/api/admin/')) return null;
+  const verifiedAudit = (admin) => ({ actorHint: admin.actorHint, operatorId: admin.operatorId,
+    jti: admin.jti, path: pathname, clientIp: clientIpFromHeaders(headers) });
 
   if (method === 'POST' && pathname === '/api/admin/warmup/initialize') {
     const admin = await authorizeAdmin(headers, env);
@@ -29,7 +31,7 @@ export async function handleAdminRoutes(ctx) {
     }
     return ok(await initializeTestnetWarmupCampaign({ db: questCardEngine?.db, network,
       roundId: currentRound.currentRoundId + 1, nowSec,
-      audit: { actorHint: admin.actorHint, path: pathname, clientIp: clientIpFromHeaders(headers) } }));
+      audit: verifiedAudit(admin) }));
   }
 
   if (method === 'POST' && pathname === '/api/admin/warmup/status') {
@@ -44,7 +46,7 @@ export async function handleAdminRoutes(ctx) {
       network,
       status: body?.status,
       nowSec,
-      audit: { actorHint: admin.actorHint, path: pathname, clientIp: clientIpFromHeaders(headers) },
+      audit: verifiedAudit(admin),
     }));
   }
 
@@ -55,7 +57,7 @@ export async function handleAdminRoutes(ctx) {
     if (!questCardEngine?.db || !['mainnet', 'testnet'].includes(network)) return err('REWARDS_UNAVAILABLE', '发行存证暂不可用', 503);
     return ok(await activateCapRevision({ db: questCardEngine.db, network, chainTxHash: body?.chainTxHash,
       signerAddress: network === 'mainnet' ? multisigAddress : env.A9_SUPPLY_REVISION_SIGNER,
-      verifier: ctx.supplyAnchorVerifier, audit: { actorHint: admin.actorHint, path: pathname, clientIp: clientIpFromHeaders(headers) }, nowSec }));
+      verifier: ctx.supplyAnchorVerifier, audit: verifiedAudit(admin), nowSec }));
   }
 
   if (method === 'POST' && pathname === '/api/admin/cards/supply-anchors') {
@@ -69,7 +71,7 @@ export async function handleAdminRoutes(ctx) {
     return ok(await registerAnchor(
       questCardEngine,
       body,
-      { actorHint: admin.actorHint, path: pathname, clientIp: clientIpFromHeaders(headers) },
+      verifiedAudit(admin),
       nowSec,
       {
         anchorVerifier: ctx.supplyAnchorVerifier || null,

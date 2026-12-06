@@ -2,7 +2,7 @@ import { WARMUP_REWARD_CAMPAIGN } from './warmup-reward-pool.mjs';
 import { capRevisionProposal } from './card-supply-anchor.mjs';
 import { canonicalJson, sha256 } from './card-supply-proof.mjs';
 import { buildSupplyReserveStatements } from './d1-card-supply-reservations.mjs';
-import { createAuditStatement } from './audit-log.mjs';
+import { createVerifiedAuditStatement } from './audit-log.mjs';
 import { randomHex } from './auth.mjs';
 import { QuestCardError } from './quest-card-engine.mjs';
 
@@ -33,8 +33,9 @@ export async function initializeTestnetWarmupCampaign({ db, network, roundId, no
       requirements: prizes, roundId, nowSec }),
     ...Object.entries(prizes).map(([tier, count]) => db.prepare(`INSERT INTO warmup_reward_inventory
       (campaign_id,tier,initial_count,allocated_count) VALUES (?,?,?,0)`).bind(campaignId, tier, count)),
-    createAuditStatement(db, { action: 'admin.warmup.initialize', path: audit?.path || '/api/admin/warmup/initialize',
+    createVerifiedAuditStatement(db, { action: 'admin.warmup.initialize', path: audit?.path || '/api/admin/warmup/initialize',
       method: 'POST', actorHint: audit?.actorHint || 'admin', clientIp: audit?.clientIp || null,
+      operatorId: audit?.operatorId, jti: audit?.jti,
       statusCode: 200, createdAt: nowSec, detail: { network, target: campaignId } }),
   ];
   try { await db.batch(stmts); }
@@ -83,11 +84,12 @@ export async function setWarmupCampaignStatus({ db, network, status, audit, nowS
       VALUES (?, CASE WHEN changes() = 1 THEN ? ELSE NULL END, ?, ?)`)
       .bind(`qce_${randomHex(12)}`, nextStatus === 'OPEN' ? 'WARMUP_CAMPAIGN_OPENED' : 'WARMUP_CAMPAIGN_CLOSED',
         JSON.stringify({ campaignId, network, status: nextStatus }), nowSec),
-    createAuditStatement(db, {
+    createVerifiedAuditStatement(db, {
       action: nextStatus === 'OPEN' ? 'admin.warmup.open' : 'admin.warmup.close',
       path: audit?.path || '/api/admin/warmup/status',
       method: 'POST',
       actorHint: audit?.actorHint || 'admin',
+      operatorId: audit?.operatorId, jti: audit?.jti,
       clientIp: audit?.clientIp || null,
       statusCode: 200,
       createdAt: nowSec,

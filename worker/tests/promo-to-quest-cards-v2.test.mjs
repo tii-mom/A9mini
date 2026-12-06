@@ -488,6 +488,28 @@ test('⑤ Admin alert sentinel: dedup, 30-min rate limit, recovery notice, send-
 // =============================================================================
 // ⑥ 验收阻塞项全覆盖回归测试（空库履约 / 存量迁移与历史查单 / 并发防超发 / 待绑定认领 / 告警限频）
 // =============================================================================
+test('mainnet inventory alerts fire before the daemon hard floor and recover', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  const nowSec = 1800000000;
+  const messages = [];
+  const broadcaster = { sendAdminAlert: async ({ text }) => { messages.push(text); return { sent: true }; } };
+  const snapshot = (gram, a9) => JSON.stringify({ status: 'ok', inventory: { presale: {
+    ok: true, gramAvailableNano: gram, a9AvailableRaw: a9,
+  } } });
+  await db.prepare(`INSERT INTO runner_heartbeats (runner_id, role, network, last_seen_at, meta_json)
+    VALUES ('mainnet-alert', 'payout_daemon', 'mainnet', ?, ?)`)
+    .bind(nowSec, snapshot('1500000000', '1500000000000000')).run();
+  const env = { A9_NETWORK: 'mainnet', A9_ADMIN_ALERT_TG_ID: '123',
+    A9_HOT_WALLET_MIN_GRAM_NANO: '100000000', A9_PRESALE_MIN_A9_RAW: '2500000000000' };
+  const low = await runAdminAlertSentinel({ db, env, broadcaster, nowSec });
+  assert.ok(low.results.some(r => r.alertKey === 'presale_hot_wallet_inventory' && r.action === 'fired'));
+  assert.ok(messages.some(text => text.includes('2000000000') && text.includes('2000000000000000')));
+  await db.prepare('UPDATE runner_heartbeats SET last_seen_at = ?, meta_json = ? WHERE runner_id = ?')
+    .bind(nowSec + 60, snapshot('3000000000', '3000000000000000'), 'mainnet-alert').run();
+  const recovered = await runAdminAlertSentinel({ db, env, broadcaster, nowSec: nowSec + 60 });
+  assert.ok(recovered.results.some(r => r.alertKey === 'presale_hot_wallet_inventory' && r.action === 'recovered'));
+});
+
 test('⑥ Acceptance blocker regressions: schema.sql trigger, 0024→0025 legacy referral backfill + retired-wallet read, concurrent captain/stake caps, wallet delivery, & alert rate-limit', async () => {
   const nowSec = 1_780_500_000;
 

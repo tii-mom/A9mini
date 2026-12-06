@@ -1,7 +1,7 @@
 import { GENESIS_BATCH_1_CAPS as caps, QuestCardError, supplyPoolKey } from './quest-card-engine.mjs';
 import { holdingsMerkleRoot, holdingFields, canonicalJson, sha256 } from './card-supply-proof.mjs';
 import { genesisPayload, snapshotPayload, revisedBatchCaps, multisigAddress, countFields } from './card-supply-anchor.mjs';
-import { createAuditStatement } from './audit-log.mjs';
+import { createVerifiedAuditStatement } from './audit-log.mjs';
 
 const fields = ['mintedCount', 'fusionMintedCount', 'burnedByFusionCount', 'consumedInRoundCount', 'activeCirculatingCount'];
 
@@ -315,11 +315,12 @@ export async function registerAnchor(engine, body, audit, nowSec, opts = {}) {
     }
     engine.anchors.push(record);
   } else {
-    const auditStmt = createAuditStatement(engine.db, {
+    const auditStmt = createVerifiedAuditStatement(engine.db, {
       action: 'admin.cards.supply_anchor',
       path: audit?.path || '/api/admin/cards/supply-anchors',
       method: 'POST',
       actorHint: audit?.actorHint || 'admin',
+      operatorId: audit?.operatorId, jti: audit?.jti,
       clientIp: audit?.clientIp || null,
       statusCode: 200,
       createdAt: nowSec,

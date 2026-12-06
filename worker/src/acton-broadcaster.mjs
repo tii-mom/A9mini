@@ -9,17 +9,29 @@ const execFileAsync = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PROTOCOL_ROOT = resolve(__dirname, '../../v17');
 
+const ACTON_ENV_KEYS = [
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT',
+  'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PATHEXT',
+  'LANG', 'LC_ALL', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
+  'ACTON_WALLETS_FILE', 'ACTON_USE_PROXY', 'ACTON_LOG_DIR',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+  'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'OPS_CONFIRM', 'OPS_CONFIRM_MAINNET',
+];
+
 function withActonNetworkKeyEnv(network, baseEnv = process.env) {
+  const safeEnv = Object.fromEntries(ACTON_ENV_KEYS.filter((key) => baseEnv?.[key] !== undefined)
+    .map((key) => [key, baseEnv[key]]));
   const fallback = String(baseEnv?.TONCENTER_API_KEY || '').trim();
   if (network === 'mainnet') {
     const k = String(baseEnv?.TONCENTER_MAINNET_API_KEY || fallback).trim();
-    return { ...baseEnv, ...(k ? { TONCENTER_MAINNET_API_KEY: k } : {}) };
+    return { ...safeEnv, ...(k ? { TONCENTER_MAINNET_API_KEY: k } : {}) };
   }
   if (network === 'testnet') {
     const k = String(baseEnv?.TONCENTER_TESTNET_API_KEY || fallback).trim();
-    return { ...baseEnv, ...(k ? { TONCENTER_TESTNET_API_KEY: k } : {}) };
+    return { ...safeEnv, ...(k ? { TONCENTER_TESTNET_API_KEY: k } : {}) };
   }
-  return { ...baseEnv };
+  return safeEnv;
 }
 
 function normalizeFullTxHashHex(rawHex) {

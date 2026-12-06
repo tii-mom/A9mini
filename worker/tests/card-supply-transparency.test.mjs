@@ -97,7 +97,7 @@ test('anchor registration verifies payload digest and enforces sequence and tran
     merkleRoot: '0'.repeat(64), payloadJson: genesis.payloadJson, payloadSha256: genesis.payloadSha256,
     chainTxHash: 'a'.repeat(64), anchorAddress: genesis.destination, anchoredAt: 100,
   };
-  const audit = { path: '/api/admin/cards/supply-anchors', actorHint: 'admin', clientIp: null };
+  const audit = { path: '/api/admin/cards/supply-anchors', actorHint: 'ops-one', operatorId: 'ops-one', jti: 'test-jti', clientIp: null };
   const record = await registerAnchor(engine, base, audit, 101);
   assert.equal(record.chainTxHash, base.chainTxHash);
   await assert.rejects(registerAnchor(engine, base, audit, 101), error => error.code === 'ANCHOR_CONFLICT');
@@ -105,6 +105,8 @@ test('anchor registration verifies payload digest and enforces sequence and tran
 
   const dbEngine = new D1QuestCardEngine({ db: createSqliteD1(MIGRATIONS) });
   await registerAnchor(dbEngine, base, audit, 101);
+  assert.deepEqual(await dbEngine.db.prepare("SELECT operator_id, jti FROM admin_audit_logs WHERE action='admin.cards.supply_anchor'").first(),
+    { operator_id: 'ops-one', jti: 'test-jti' });
   const pools = Object.entries(GENESIS_BATCH_1_CAPS.pools).map(([poolKey, maxSupply]) => ({
     poolKey, maxSupply, mintedCount: 0, remainingCount: maxSupply, fusionMintedCount: 0,
     burnedByFusionCount: 0, consumedInRoundCount: 0, activeCirculatingCount: 0,

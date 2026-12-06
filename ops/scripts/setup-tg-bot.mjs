@@ -182,15 +182,15 @@ function parseArgs(argv) {
     else if (a === '--delete-webhook') out.deleteWebhook = true;
     else if (a === '--webhook-url') out.webhookUrl = argv[++i] || '';
     else if (a === '--app-url') out.appUrl = argv[++i] || '';
-    else if (a === '--bot-token') out.botToken = argv[++i] || '';
-    else if (a === '--secret') out.secretToken = argv[++i] || '';
+    else if (a === '--bot-token' || a.startsWith('--bot-token=') || a === '--secret' || a.startsWith('--secret=')) {
+      throw new Error('Do not pass secrets in arguments; use A9_BOT_TOKEN and A9_TG_WEBHOOK_SECRET');
+    }
   }
   return out;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const args = parseArgs(process.argv.slice(2));
-  executeBotSetup(args).catch((e) => {
+  Promise.resolve().then(() => executeBotSetup(parseArgs(process.argv.slice(2)))).catch((e) => {
     console.error(`[setup-tg-bot] ERROR: ${e?.message || e}`);
     process.exit(1);
   });

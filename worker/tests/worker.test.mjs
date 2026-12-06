@@ -2011,7 +2011,7 @@ await test('W2-7: TonCenter v3 start_lt+mc_block_seqno scan, v2 500->v3 fallback
   assert.equal(pendingRefund.state, 'PENDING');
   assert.equal(pendingRefund.reason, 'IN_MSG_NOT_DELIVERED');
 
-  // 4) Broadcasters propagate baseEnv (including OPS_CONFIRM & OPS_CONFIRM_MAINNET)
+  // 4) Broadcasters retain required signer settings without passing unrelated credentials.
   const capturedEnvs = [];
   const fakeSpawn = (_cmd, _args, opts) => {
     capturedEnvs.push(opts.env);
@@ -2021,22 +2021,36 @@ await test('W2-7: TonCenter v3 start_lt+mc_block_seqno scan, v2 500->v3 fallback
     network: 'mainnet',
     hotWalletName: 'promoHot',
     jettonMasterAddress: MASTER,
-    baseEnv: { OPS_CONFIRM: 'YES', OPS_CONFIRM_MAINNET: 'YES', CUSTOM_SENTINEL: 'ok' },
+    baseEnv: { OPS_CONFIRM: 'YES', OPS_CONFIRM_MAINNET: 'YES', CUSTOM_SENTINEL: 'ok',
+      HOME: '/signer', PATH: '/bin', ACTON_WALLETS_FILE: '/signer/wallets.toml', ACTON_USE_PROXY: '1',
+      TONCENTER_API_KEY: 'rpc-key', CLOUDFLARE_API_TOKEN: 'cf-secret', A9_BOT_TOKEN: 'bot-secret' },
     spawnImpl: fakeSpawn,
   });
   await promoBc({ recipient: BUYER, jettonAmountRaw: '1000', queryId: '7' });
   const refundBc = createActonGramRefundBroadcaster({
     network: 'mainnet',
     hotWalletName: 'presaleHot',
-    baseEnv: { OPS_CONFIRM: 'YES', OPS_CONFIRM_MAINNET: 'YES', CUSTOM_SENTINEL: 'ok' },
+    baseEnv: { OPS_CONFIRM: 'YES', OPS_CONFIRM_MAINNET: 'YES', CUSTOM_SENTINEL: 'ok',
+      HOME: '/signer', PATH: '/bin', ACTON_WALLETS_FILE: '/signer/wallets.toml', ACTON_USE_PROXY: '1',
+      TONCENTER_API_KEY: 'rpc-key', CLOUDFLARE_API_TOKEN: 'cf-secret', A9_BOT_TOKEN: 'bot-secret' },
     spawnImpl: fakeSpawn,
   });
   await refundBc({ recipient: BUYER, tonNano: '990000000', queryId: '8' });
   assert.equal(capturedEnvs[0].OPS_CONFIRM, 'YES');
   assert.equal(capturedEnvs[0].OPS_CONFIRM_MAINNET, 'YES');
-  assert.equal(capturedEnvs[0].CUSTOM_SENTINEL, 'ok');
   assert.equal(capturedEnvs[1].OPS_CONFIRM, 'YES');
   assert.equal(capturedEnvs[1].OPS_CONFIRM_MAINNET, 'YES');
+  for (const env of capturedEnvs) {
+    assert.equal(env.HOME, '/signer');
+    assert.equal(env.PATH, '/bin');
+    assert.equal(env.ACTON_WALLETS_FILE, '/signer/wallets.toml');
+    assert.equal(env.ACTON_USE_PROXY, '1');
+    assert.equal(env.TONCENTER_MAINNET_API_KEY, 'rpc-key');
+    assert.equal(env.CUSTOM_SENTINEL, undefined);
+    assert.equal(env.CLOUDFLARE_API_TOKEN, undefined);
+    assert.equal(env.A9_BOT_TOKEN, undefined);
+    assert.equal(env.TONCENTER_API_KEY, undefined);
+  }
 
   // 5) A presale runner error degrades the heartbeat without starting a promo scan.
   const db = createSqliteD1(MIGRATIONS);
