@@ -1645,12 +1645,13 @@ window.addEventListener('a9:wallet-session-changed', () => {
 tonConnect.restoreOnStartup(renderCurrentRoute, () => {
   const session = getWalletSession();
   warmVerifiedPortfolio();
-  if (config.isDemo || !session || (!inviteCode && !startParsed?.ref) || submittedInvites.has(session.walletKey)) return;
+  const referrerId = startParsed?.ref || store.state.referral.referrerId || null;
+  if (config.isDemo || !session || (!inviteCode && !referrerId) || submittedInvites.has(session.walletKey)) return;
   submittedInvites.add(session.walletKey);
   submitStartAppAttribution({
     ref: inviteCode,
     startParam: startParsed?.isAttribution || startParsed?.ref ? startParsed.raw : null,
-    referrerId: startParsed?.ref || null,
+    referrerId,
   }).then((result) => {
     if (result?.referrerId && getWalletSession()?.walletKey === session.walletKey) store.setReferrerId(result.referrerId);
   }).catch(() => submittedInvites.delete(session.walletKey));
