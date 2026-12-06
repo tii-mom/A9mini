@@ -60,6 +60,7 @@ function rowToOrder(r) {
     referrerId: r.referrer_id || null,
     skuId: r.sku_id || null,
     cardDeliveryStatus: r.card_delivery_status || null,
+    issuedCards: JSON.parse(r.issued_cards || '[]'),
     openMode: r.open_mode || 'INSTANT',
     tonNano: BigInt(r.ton_nano || '0'),
     a9AmountRaw: BigInt(r.a9_amount_raw || '0'),
@@ -313,11 +314,15 @@ export class D1PresaleRepo {
     if (includeCardDelivery) {
       try {
         return await this.db.prepare(
-          `SELECT o.*, j.status AS card_delivery_status FROM presale_orders o
+          `SELECT o.*, j.status AS card_delivery_status,
+             (SELECT json_group_array(json_object('tier', p.tier))
+                FROM quest_card_chest_drop_plans p WHERE p.order_id = o.order_id
+                AND p.status = 'MINTED' AND p.card_id IS NOT NULL) AS issued_cards
+           FROM presale_orders o
            LEFT JOIN quest_card_chest_jobs j USING (order_id) WHERE ${where}`,
         ).bind(key).all();
       } catch (error) {
-        if (!/no such table:\s*(?:main\.)?quest_card_chest_jobs\b/i.test(String(error?.message || error))) throw error;
+        if (!/no such table:\s*(?:main\.)?(?:quest_card_chest_jobs|quest_card_chest_drop_plans)\b/i.test(String(error?.message || error))) throw error;
       }
     }
     return this.db.prepare(`SELECT o.* FROM presale_orders o WHERE ${where}`).bind(key).all();

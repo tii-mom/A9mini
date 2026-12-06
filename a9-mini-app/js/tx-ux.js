@@ -249,11 +249,12 @@ export function openTxRiskConfirmModal({
     if (inDrawerMode) {
       (blockedReason ? backBtn : okBtn)?.focus?.({ preventScroll: true });
     }
-    A9TMA.bindMainButton({
+    const nativeConfirm = A9TMA.isTelegram() && A9TMA.bindMainButton({
       text: actionLabel,
       enabled: !blockedReason,
       onClick: () => { if (!blockedReason) { A9Haptic.medium(); finish(true, { close: true, reason: 'confirm' }); } },
     });
+    if (nativeConfirm && okBtn) okBtn.style.display = 'none';
   });
 }
 

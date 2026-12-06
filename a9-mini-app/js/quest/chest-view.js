@@ -181,7 +181,10 @@ export function describePresaleOrderStatus(order) {
 // The payout receipt and the card fulfillment job settle independently.
 function cardDeliveryLabel(order) {
   switch (order.cardDeliveryStatus) {
-    case 'DONE': return L('已发至金库', 'Delivered to Vault');
+    case 'DONE': {
+      const cards = formatQuestCardReward(order.issuedCards);
+      return [L('已发至金库', 'Delivered to Vault'), cards].filter(Boolean).join(' · ');
+    }
     case 'PENDING': return L('发卡处理中', 'Card delivery in progress');
     case 'NEEDS_REVIEW': return L('发卡待人工核查', 'Card delivery under review');
     default:
@@ -554,6 +557,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
   const rawTab = String(query?.tab || '').trim().toLowerCase();
   const initialSkuId = String(query?.sku || query?.skuId || '').trim();
   let activeSubTab = ['cards', 'trade'].includes(rawTab) ? 'cards' : ['fuse', 'fusion'].includes(rawTab) ? 'fuse' : 'mall';
+  let allOrdersExpanded = false;
   let tradeSub = ['buy', 'sell', 'orders'].includes(query.sub) ? query.sub : 'buy';
   let marketInitialTier = /^T[1-5]$/.test(String(query?.tier || '').toUpperCase())
     ? String(query.tier).toUpperCase()
@@ -720,6 +724,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     ordersReqSeq += 1;
     latestAppliedOrdersSeq = ordersReqSeq;
     activeWalletKey = nextSnap.key;
+    allOrdersExpanded = false;
     state.orders = [];
     state.ordersWalletKey = nextSnap.key;
     state.ordersStatus = nextSnap.connected ? 'loading' : 'disconnected';
@@ -843,7 +848,8 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
       if (state.ordersStatus === 'ready' && state.orders.length > 0 && state.ordersWalletKey === wKey) {
         state.ordersStale = true;
       } else {
-        state.orders = [];
+        allOrdersExpanded = false;
+    state.orders = [];
         state.ordersStatus = 'error';
         state.ordersStale = false;
       }
@@ -1512,7 +1518,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     const ordersStatus = isLive
       ? (!curWallet.connected ? 'disconnected' : state.ordersStatus)
       : (!curWallet.connected ? 'disconnected' : (orders.length > 0 ? 'ready' : 'empty'));
-    const ordersVisible = ordersStatus === 'ready' ? orders : [];
+    const ordersVisible = ordersStatus === 'ready' ? [...orders].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)) : [];
     const ordersError = isLive ? state.ordersError : null;
     const ordersStale = Boolean(isLive && ordersStatus === 'ready' && state.ordersStale && ordersError);
     const syncClock = fmtOrdersSyncClock(state.ordersLastSyncedAt);
@@ -1568,7 +1574,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         </div>
       ` : ''}
       <div class="q-feed">
-        ${[...ordersVisible.filter((o) => describePresaleOrderStatus(o).inFlight), ...ordersVisible.filter((o) => !describePresaleOrderStatus(o).inFlight)].slice(0, 10).map((o) => {
+        ${(allOrdersExpanded ? ordersVisible : ordersVisible.slice(0, 3)).map((o) => {
           const meta = getOrderSettlementMeta(o, isLive);
           const skuHit = skus.find(s => s.skuId === o.skuId);
           const tierName = skuHit?.tier || o.tier || 'gold';
@@ -1585,6 +1591,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
           </div>`;
         }).join('')}
       </div>
+      ${ordersVisible.length > 3 ? `<button type="button" class="q-btn q-btn-ghost q-btn-sm" id="q-orders-expand" aria-expanded="${allOrdersExpanded}">${allOrdersExpanded ? L('收起订单', 'Show fewer orders') : L(`查看全部 ${ordersVisible.length} 笔订单`, `View all ${ordersVisible.length} orders`)}</button>` : ''}
     `;
 
     root.innerHTML = `
@@ -1857,6 +1864,12 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
       };
     }
 
+    const expandOrders = root.querySelector('#q-orders-expand');
+    if (expandOrders) expandOrders.onclick = () => {
+      allOrdersExpanded = !allOrdersExpanded;
+      paint();
+      root.querySelector('#q-orders-expand')?.focus?.({ preventScroll: true });
+    };
     const ordersRefreshBtn = root.querySelector('#q-chest-orders-refresh');
     if (ordersRefreshBtn && isLive) {
       ordersRefreshBtn.onclick = () => {

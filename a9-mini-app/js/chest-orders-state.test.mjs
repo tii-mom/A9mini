@@ -130,6 +130,7 @@ function setupDomEnv({ mode = 'live', liveFundsEnabled = false, lang = 'zh-CN' }
           'q-chest-orders-verify',
           'q-chest-orders-retry',
           'q-chest-orders-refresh',
+          'q-orders-expand',
           'q-chest-open-unpaid',
           'q-chest-jump-orders',
           'q-chest-retry',
@@ -700,6 +701,8 @@ test('C3: Settlement semantics, reverse-order completion with transient outage, 
     assert.match(theaterLog[1].html, /1,600 A9/);
     theaterLog[1].closeBtn.onclick();
 
+    assert.equal(root.querySelectorAll('#q-chest-orders-card [data-order-id]').length, 3);
+    root.getControl('#q-orders-expand').onclick();
     const finalCard = ordersCardHtml(root);
     // Distinct status displays
     assert.match(finalCard, /data-order-id="ord_C3_UNPAID"[^>]*data-order-status="PENDING_PAYMENT"/);

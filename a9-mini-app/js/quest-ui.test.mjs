@@ -723,7 +723,7 @@ test('docs/16 #3 & #6: chest-view covers full Worker PRESALE_STATUS enums, recov
     { orderId: 'o2', skuId: 'chest_bronze', status: 'PAYMENT_CONFIRMED', baseA9Raw: '1500000000000', bonusA9Raw: '0', totalA9Raw: '1500000000000' },
     { orderId: 'o3', skuId: 'chest_bronze', status: 'PAYOUT_SENT', baseA9Raw: '1500000000000', bonusA9Raw: '0', totalA9Raw: '1500000000000' },
     { orderId: 'o4', skuId: 'chest_bronze', status: 'PAYOUT_RETRY', baseA9Raw: '1500000000000', bonusA9Raw: '0', totalA9Raw: '1500000000000' },
-    { orderId: 'o5', skuId: 'chest_bronze', status: 'REFUND_PENDING', refundTonNano: '1020000001', baseA9Raw: '1500000000000', bonusA9Raw: '0', totalA9Raw: '1500000000000' },
+    { orderId: 'o5', createdAt: 100, skuId: 'chest_bronze', status: 'REFUND_PENDING', refundTonNano: '1020000001', baseA9Raw: '1500000000000', bonusA9Raw: '0', totalA9Raw: '1500000000000' },
     { orderId: 'o6', skuId: 'chest_bronze', status: 'CANCELLED', baseA9Raw: '1500000000000', bonusA9Raw: '0', totalA9Raw: '1500000000000' },
   ];
   globalThis.fetch = async (url) => ({

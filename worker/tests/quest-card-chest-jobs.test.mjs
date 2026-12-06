@@ -39,6 +39,9 @@ test('Paid chest work is committed with the order and survives interrupted deliv
   assert.equal((await db.prepare('SELECT status FROM quest_card_chest_jobs').first()).status, 'PENDING');
   const count = await db.prepare("SELECT COUNT(*) AS count FROM quest_cards WHERE source_ref = 'new'").first();
   assert.ok(count.count > 0);
+  const receipt = await engineReceipt.getOrder('new');
+  assert.equal(receipt.issuedCards.length, count.count);
+  assert.ok(receipt.issuedCards.every(card => /^T[1-5]$/.test(card.tier)));
   await retryPaidChestCardJobs({ db, questCardEngine: { mintChestCards }, nowSec: 100060 });
   assert.equal((await db.prepare('SELECT status FROM quest_card_chest_jobs').first()).status, 'DONE');
   assert.equal((await engineReceipt.listOrders('wallet')).find((order) => order.orderId === 'new').cardDeliveryStatus, 'DONE');

@@ -1692,6 +1692,7 @@ export class PresaleEngine {
     }
     if (skuId) {
       out.skuId = skuId;
+      out.issuedCards = o.issuedCards || [];
       out.cardDeliveryStatus = o.cardDeliveryStatus || (this.mintedChestOrderIds.has(o.orderId) ? 'DONE' : null);
       out.openMode = o.openMode || 'INSTANT';
     } else if (o.openMode === 'BOOST') {
