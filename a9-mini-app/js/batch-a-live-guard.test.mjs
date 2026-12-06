@@ -1981,6 +1981,32 @@ test('C-restore-2: an existing stored bridge session preloads the SDK without an
   assert.equal(out.openModal, 0);
 });
 
+test('Telegram secure pairing survives a new window and explicit removal clears it', () => {
+  const result = runScenario({
+    href: CANDIDATE_PAGE, startParam: 'test', injectedConfig: CANDIDATE_LIVE_CFG,
+  }, `
+    const items = new Map();
+    const tg = window.Telegram.WebApp;
+    tg.isVersionAtLeast = () => true;
+    tg.SecureStorage = {
+      setItem(k, v, cb) { items.set(k, v); cb(null, true); },
+      getItem(k, cb) { cb(null, items.get(k) ?? null); },
+      removeItem(k, cb) { items.delete(k); cb(null, true); },
+    };
+    let storage;
+    window.TON_CONNECT_UI.TonConnect = class { constructor(opts) { storage = opts.storage; } };
+    const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+    tonConnect.init();
+    const key = 'ton-connect-storage_bridge-connection';
+    await storage.setItem(key, 'fixture');
+    sessionStorage.clear();
+    const restored = await storage.getItem(key);
+    await storage.removeItem(key);
+    console.log(JSON.stringify({ restored, removed: await storage.getItem(key), count: items.size }));
+  `);
+  assert.deepEqual(result, { restored: 'fixture', removed: null, count: 0 });
+});
+
 test('C-restore-3: when the SDK object already exists, restore initializes synchronously without await and never opens the modal', () => {
   for (const opts of [
     { startParam: 'tonconnect-AbC123' },
@@ -2145,7 +2171,7 @@ for (const tgPlatform of ['ios', 'macos', 'tdesktop']) {
       console.log(JSON.stringify({ connectOptions, transactionOptions }));
     `);
     const url = 'tg://resolve?domain=A9_TestnetBot&startapp=tonconnect_market_fuse';
-    assert.deepEqual(out.connectOptions, { returnStrategy: url, twaReturnUrl: url });
+    assert.deepEqual(out.connectOptions, { returnStrategy: tgPlatform === 'ios' ? url : 'back', twaReturnUrl: url });
     assert.deepEqual(out.transactionOptions, out.connectOptions);
   });
 }
@@ -2179,7 +2205,7 @@ test('wallet return entry resolves current server network and fails closed on te
 
 test('C-return-3: SDK loader keeps SRI + crossorigin and funds gates are untouched', () => {
   const src = readFileSync(join(JS_DIR, 'tonconnect.js'), 'utf8');
-  assert.ok(src.includes("script.integrity = 'sha384-ojG8/fDRryI3f+RISsZLRIBv0WdKY/+Cmaq55VerBjcgdWvnaQRlNXtugngvQl+E'"));
+  assert.ok(src.includes("script.integrity = 'sha384-RZsjAXtAnW2wlBy0+dVYlG6sKXYqiKFuLL2PKV+pjQ/9bdtaxeQz6dSX0+Vo9+rL'"));
   assert.match(src, /script\.crossOrigin = 'anonymous'/);
   assert.match(src, /script\.src = new URL\('\.\/vendor\/tonconnect-ui\.min\.js', import\.meta\.url\)\.href/);
   // 回跳入口必须带 startapp=tonconnect，才会打开 Main Mini App 而不是 Bot 聊天页

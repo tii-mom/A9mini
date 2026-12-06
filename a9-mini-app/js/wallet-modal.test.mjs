@@ -126,7 +126,7 @@ test('P2: 源码与弹层彻底移除工程状态字，保留签名门禁与 SRI
     assert.ok(!src.includes(forbidden), `tonconnect.js must not contain engineering label: ${forbidden}`);
   }
   assert.match(src, /assertWalletReadyForLiveTx\(\)/);
-  assert.ok(src.includes("script.integrity = 'sha384-ojG8/fDRryI3f+RISsZLRIBv0WdKY/+Cmaq55VerBjcgdWvnaQRlNXtugngvQl+E'"));
+  assert.ok(src.includes("script.integrity = 'sha384-RZsjAXtAnW2wlBy0+dVYlG6sKXYqiKFuLL2PKV+pjQ/9bdtaxeQz6dSX0+Vo9+rL'"));
 });
 
 test('P2: 打开弹层瞬间开始按需加载 SDK（加载中→连接钱包），中文含 4 条安全说明与只读灰字', () => {
