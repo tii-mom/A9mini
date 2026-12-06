@@ -1269,6 +1269,8 @@ test('docs/18 #4 [P1]: Early exit re-verifies ticket & round after confirmBefore
   const { renderStageView } = await import('./quest/stage-view.js');
   const origConfirm = tonConnect.confirmBeforeSign;
   const origSendExit = tonConnect.sendV17TicketEarlyExit;
+  const origStart = pendingTxManager.start;
+  const origPoll = pendingTxManager.pollUntilConfirmed;
   const origFundsDesc = Object.getOwnPropertyDescriptor(store, 'fundsEnabled');
   const A9 = 1_000_000_000n;
 
@@ -1405,9 +1407,30 @@ test('docs/18 #4 [P1]: Early exit re-verifies ticket & round after confirmBefore
     assert.equal(sendCalls, 0, 'global in-flight lock must block sendV17TicketEarlyExit (0 calls)');
     pendingTxManager.clear?.();
     rootC.isConnected = false;
+
+    // A valid live ticket must reach the wallet with the verified round number.
+    let sent;
+    tonConnect.confirmBeforeSign = async () => true;
+    tonConnect.sendV17TicketEarlyExit = async (...args) => {
+      sent = args;
+      return { pendingTxId: 'exit-test' };
+    };
+    pendingTxManager.start = () => ({ id: 'exit-test' });
+    pendingTxManager.pollUntilConfirmed = async () => {};
+    const rootD = makeRoot();
+    rootD.querySelector = (sel) => (sel === '#q-open-early-exit' ? openExitBtn : null);
+    renderStageView(rootD, () => {});
+    await new Promise((r) => setTimeout(r, 25));
+    openExitBtn.onclick();
+    await confirmExitBtn.onclick();
+    assert.equal(sent?.[0], ticketValid.ticketAddress);
+    assert.deepEqual(sent?.[2], { roundId: 9 });
+    rootD.isConnected = false;
   } finally {
     tonConnect.confirmBeforeSign = origConfirm;
     tonConnect.sendV17TicketEarlyExit = origSendExit;
+    pendingTxManager.start = origStart;
+    pendingTxManager.pollUntilConfirmed = origPoll;
     if (origFundsDesc) Object.defineProperty(store, 'fundsEnabled', origFundsDesc);
     else delete store.fundsEnabled;
   }
