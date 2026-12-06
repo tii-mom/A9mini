@@ -1761,11 +1761,7 @@ window.addEventListener('unhandledrejection', () => handleRuntimeError());
 
 function renderOnHistoryChange(event) {
   // A deep-link handler may consume its query with replaceState during popstate.
-  // The following hashchange still reports the original navigation destination.
-  if (event?.type === 'hashchange' && event.newURL === renderedLocation) {
-    renderedLocation = window.location.href;
-    return;
-  }
+  // Compare against the current URL: a queued hashchange may describe an older destination.
   if (renderedLocation === window.location.href) return;
   renderCurrentRoute({ restoreScroll: event?.type === 'popstate' });
 }
