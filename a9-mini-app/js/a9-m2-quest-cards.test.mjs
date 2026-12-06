@@ -639,6 +639,9 @@ test('Demo DOM · claim, navigate from Vault to the selected card, confirm and f
   await page.goto(origin + '/?mode=demo#/round');
   await page.locator('#qc-btn-claim-newbie').click();
   await page.locator('#qc-claimed-goto-vault').click();
+  const details = page.locator('.qc-vault-inventory');
+  assert.equal(await details.evaluate(el => el.open), false);
+  await details.locator('summary').click();
   const useCard = page.locator('[data-qc-go-stake^="qc_demo_nb_"]').first();
   const cardId = await useCard.getAttribute('data-qc-go-stake');
   await useCard.click();

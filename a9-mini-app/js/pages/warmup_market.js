@@ -1339,7 +1339,7 @@ export function renderInternalRecords(root) {
 
   // A4: 只有服务端结算核验通过（trustedSettled）才显示绿色 +A9 实发金额；
   // 退款 / 处理中 / 待核验一律不标注收入，金额显示状态本身，杜绝四舍五入丢失精度。
-  const renderReceiptTicket = ({ amountDisplay, settled, gramVal, statusText, chipCls, tone, serial, copyVal, timeText, tier }) => `
+  const renderReceiptTicket = ({ amountDisplay, settled, gramVal, statusText, chipCls, tone, serial, copyVal, timeText, tier, cardLine }) => `
     <article class="nt-receipt-ticket tone-${tone}" data-receipt-settled="${settled ? '1' : '0'}">
       <div class="receipt-upper">
         <div class="receipt-upper-left">
@@ -1354,6 +1354,7 @@ export function renderInternalRecords(root) {
         <span class="chip ${chipCls}">${escapeHtml(statusText)}</span>
       </div>
 
+      ${cardLine ? `<div class="num-sm text-sec" style="padding:0 14px 8px;overflow-wrap:anywhere">${escapeHtml(cardLine)}</div>` : ''}
       <div class="receipt-perf" aria-hidden="true"><span class="receipt-perf-line"></span></div>
 
       <div class="receipt-stub">
@@ -1486,7 +1487,12 @@ export function renderInternalRecords(root) {
                 const payGramVal = Number(BigInt(String(o.payTonNano || o.tonNano || '0'))) / 1e9;
                 const ts = o.createdAt ? new Date(Number(o.createdAt) * 1000).toLocaleString() : '—';
                 const serial = o.orderId || 'A9-ORD';
+                const delivered = formatQuestCardReward(o.issuedCards);
+                const cardLine = delivered ? L(`冲关卡已到账 · ${delivered}`, `Cards delivered · ${delivered}`)
+                  : o.cardDeliveryStatus === 'PENDING' ? L('冲关卡发放中', 'Card delivery pending')
+                  : meta.trustedSettled ? L('冲关卡明细待核验', 'Card details awaiting verification') : '';
                 return renderReceiptTicket({
+                  cardLine,
                   amountDisplay: meta.amountDisplay,
                   settled: Boolean(meta.trustedSettled),
                   gramVal: payGramVal,
