@@ -1543,8 +1543,44 @@ export class PresaleEngine {
               }
             }
             let justBroadcast = false;
+            let renewalError = null;
+            let renewalTimer = null;
+            let renewalInFlight = Promise.resolve();
+            let renewing = true;
+            const scheduleRenewal = () => {
+              if (!renewing || !leaseTableAvailable || !leaseHeld || typeof this.repo.renewRunnerLease !== 'function') return;
+              const intervalMs = Math.max(1000, Math.floor(Math.max(10, Number(leaseTtlSec || 120)) * 1000 / 3));
+              renewalTimer = setTimeout(() => {
+                renewalInFlight = (async () => {
+                  try {
+                    const ok = await this.repo.renewRunnerLease(leaseKey, leaseOwner, leaseTtlSec, liveNowSec(), lease?.epoch ?? null);
+                    if (!ok) renewalError = new Error('payout lease lost during broadcast');
+                  } catch (error) {
+                    renewalError = error;
+                  }
+                  if (!renewalError) scheduleRenewal();
+                })();
+              }, intervalMs);
+            };
+            let sent;
+            let broadcastError;
+            scheduleRenewal();
             try {
-              const sent = await broadcaster(this.buildInstruction(p));
+              sent = await broadcaster(this.buildInstruction(p));
+            } catch (error) {
+              broadcastError = error;
+            } finally {
+              renewing = false;
+              if (renewalTimer) clearTimeout(renewalTimer);
+              await renewalInFlight;
+            }
+            if (renewalError) {
+              s.errors.push({ payoutId: p.payoutId, code: 'LEASE_RENEW_FAILED', message: String(renewalError?.message || renewalError) });
+              s.skipped = true;
+              break;
+            }
+            try {
+              if (broadcastError) throw broadcastError;
               if (!sent?.txHash) throw Object.assign(new Error('broadcaster returned no txHash'), { notSent: false });
               const txSec = liveNowSec();
               const sentOk = await this.repo.markPayoutSent(p.payoutId, p.kind, p.orderId, p.inboundTxHash, sent.txHash, txSec, lockOpts());

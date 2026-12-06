@@ -177,3 +177,49 @@ test('双 daemon 并发：只有一个持有租约，另一个必须跳过本轮
   assert.equal([a.skipped, b.skipped].filter(Boolean).length, 1, '两个 daemon 必须恰好一个被租约挡下');
   assert.equal(broadcasts, 1, '同一 payout 不得被两个实例重复广播');
 });
+
+test('slow broadcast renews its lease and keeps another daemon out', async () => {
+  const { db, repo, engine } = fixture();
+  await seedPayout(db, { status: 'PENDING', attempts: 0, queryId: '42' });
+  let broadcasts = 0;
+  const result = await engine.processPayouts(1000, {
+    leaseOwnerId: 'slow-daemon', leaseTtlSec: 10,
+    a9Broadcaster: async () => {
+      broadcasts++;
+      await new Promise(resolve => setTimeout(resolve, 3800));
+      assert.equal(await repo.acquireRunnerLease(KEY, 'other-daemon', 10, 1011), false);
+      return { txHash: 'slow-success' };
+    },
+  });
+  assert.equal(result.broadcast, 1);
+  assert.deepEqual(result.errors, []);
+  assert.equal(broadcasts, 1);
+  assert.equal((await repo.getPayout('a9:ord1')).status, 'SENT');
+});
+
+test('lease renewal failure during broadcast leaves the payout for chain reconciliation', async () => {
+  const { db, repo, engine } = fixture();
+  await seedPayout(db, { status: 'PENDING', attempts: 0, queryId: '42' });
+  const renew = repo.renewRunnerLease.bind(repo);
+  let renewals = 0;
+  repo.renewRunnerLease = async (...args) => ++renewals === 2 ? false : renew(...args);
+  let broadcasts = 0;
+  const result = await engine.processPayouts(1000, {
+    leaseOwnerId: 'slow-daemon', leaseTtlSec: 10,
+    a9Broadcaster: async () => {
+      broadcasts++;
+      await new Promise(resolve => setTimeout(resolve, 3800));
+      return { txHash: 'possibly-sent' };
+    },
+  });
+  assert.equal(result.skipped, true);
+  assert.equal(result.errors[0].code, 'LEASE_RENEW_FAILED');
+  assert.equal((await repo.getPayout('a9:ord1')).status, 'BROADCASTING');
+  const recovered = await engine.processPayouts(1300, {
+    a9Broadcaster: async () => { broadcasts++; return { txHash: 'duplicate' }; },
+    verifier: async () => ({ state: 'CONFIRMED', txHash: 'possibly-sent' }),
+  });
+  assert.equal(recovered.confirmed, 1);
+  assert.equal(broadcasts, 1);
+  assert.equal((await repo.getPayout('a9:ord1')).status, 'CONFIRMED');
+});
