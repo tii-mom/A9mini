@@ -126,7 +126,7 @@ test('P2: 源码与弹层彻底移除工程状态字，保留签名门禁与 SRI
     assert.ok(!src.includes(forbidden), `tonconnect.js must not contain engineering label: ${forbidden}`);
   }
   assert.match(src, /assertWalletReadyForLiveTx\(\)/);
-  assert.ok(src.includes("script.integrity = 'sha384-RZsjAXtAnW2wlBy0+dVYlG6sKXYqiKFuLL2PKV+pjQ/9bdtaxeQz6dSX0+Vo9+rL'"));
+  assert.ok(src.includes("script.integrity = 'sha384-T5VEeF3nBjiUk8YnIIC6snJ0Ydn/DYAxYNyzsPiMaSanNX+t46puUUl7i+cNa4Fd'"));
 });
 
 test('P2: 打开弹层瞬间开始按需加载 SDK（加载中→连接钱包），中文含 4 条安全说明与只读灰字', () => {
@@ -208,4 +208,24 @@ test('P2: 已连接态展示短地址 + 复制 + 断开，且主按钮不超过 
   assert.ok(res.html.includes('id="tc-disconnect"') && res.html.includes('断开'));
   assert.ok(res.html.includes('已验证归属'));
   assert.equal((res.html.match(/btn btn-primary/g) || []).length, 0, 'connected modal should not render competing primary CTA');
+});
+
+test('iOS Telegram transaction path uses native openLink and restores missing external openMethod', async () => {
+  const sdkSrc = readFileSync(new URL('./vendor/tonconnect-ui.min.js', import.meta.url), 'utf8');
+  assert.ok(sdkSrc.includes('preferTelegramOpenLink:!0'), 'sendTransaction must opt into iOS native Telegram openLink');
+  assert.ok(sdkSrc.includes('n.preferTelegramOpenLink&&xo("ios")&&"https:"===new URL(t).protocol'), 'iOS transaction redirect must remain scoped to iOS HTTPS universal links');
+  assert.ok(sdkSrc.includes('window.Telegram?.WebApp?.openLink'), 'iOS transaction redirect must invoke Telegram.WebApp.openLink');
+
+  const res = runWalletModalScenario({ lang: 'zh', sdkMode: 'async-ok' }, `
+    const { tonConnect } = await import(JS_URL + '/tonconnect.js');
+    let saved = null;
+    tonConnect.ui = {
+      walletInfo: { appName: 'tonkeeper', universalLink: 'https://app.tonkeeper.com/ton-connect' },
+      walletInfoStorage: { setWalletInfo(v) { saved = v; } },
+    };
+    tonConnect._ensureExternalWalletOpenMethod();
+    console.log(JSON.stringify({ openMethod: tonConnect.ui.walletInfo.openMethod, savedOpenMethod: saved?.openMethod || null }));
+  `);
+  assert.equal(res.openMethod, 'universal-link');
+  assert.equal(res.savedOpenMethod, 'universal-link');
 });

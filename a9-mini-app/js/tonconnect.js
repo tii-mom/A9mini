@@ -302,7 +302,7 @@ class A9TonConnect {
         this.sdkLoad ||= new Promise((resolve, reject) => {
           const script = document.createElement('script');
           script.src = new URL('./vendor/tonconnect-ui.min.js', import.meta.url).href;
-          script.integrity = 'sha384-RZsjAXtAnW2wlBy0+dVYlG6sKXYqiKFuLL2PKV+pjQ/9bdtaxeQz6dSX0+Vo9+rL';
+          script.integrity = 'sha384-T5VEeF3nBjiUk8YnIIC6snJ0Ydn/DYAxYNyzsPiMaSanNX+t46puUUl7i+cNa4Fd';
           script.crossOrigin = 'anonymous';
           script.onload = resolve;
           script.onerror = () => { script.remove(); reject(new Error(L('钱包组件加载失败，请检查网络后重试', 'Failed to load wallet component; check network and retry'))); };
@@ -802,7 +802,7 @@ class A9TonConnect {
       ...(fromAddr ? { from: fromAddr } : {}),
     };
     try {
-      const res = await this._sendWalletTransaction(outboundTx, kind);
+      const res = await this._sendWalletTransaction(outboundTx, kind, null, paymentId);
       return {
         simulated: false,
         boc: res?.boc || null,
@@ -826,9 +826,21 @@ class A9TonConnect {
     return `client_${Date.now().toString(16)}_${rand}`;
   }
 
-  async _sendWalletTransaction(tx, kind, existingId = null) {
+  _ensureExternalWalletOpenMethod() {
+    const info = this.ui?.walletInfo;
+    if (!info || info.openMethod || !info.universalLink) return;
+    const patched = { ...info, openMethod: 'universal-link' };
+    this.ui.walletInfo = patched;
+    try { this.ui.walletInfoStorage?.setWalletInfo?.(patched); } catch (_) {}
+  }
+
+  async _sendWalletTransaction(tx, kind, existingId = null, refId = null) {
     // Synchronous claim before the first await: no second wallet prompt can enter this slot.
-    const id = existingId || pendingTxManager.beginSigning({ kind });
+    const id = existingId || pendingTxManager.beginSigning({
+      kind,
+      ...(refId ? { refId } : {}),
+      ...(kind === 'presale' ? { targetRoute: '/market' } : {}),
+    });
     let signed = false;
     try {
       await this.assertWalletReadyForLiveTx();
@@ -838,6 +850,7 @@ class A9TonConnect {
       if ((tx.from && canonicalWalletKey(tx.from) !== canonicalWalletKey(store.state.user.address))
           || (tx.network && tx.network !== this.getExpectedChainId())) throw invalidPaymentIntent();
       this.assertReturnEntryReady();
+      this._ensureExternalWalletOpenMethod();
       pendingTxManager.markWalletPrompt(id, tx.validUntil);
       const res = await this.ui.sendTransaction(tx, this.returnEntry.actions);
       pendingTxManager.completeSigning(id);

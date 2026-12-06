@@ -103,7 +103,7 @@
     cleanup();
   }
 
-  Promise.all([pending, import('./data.js'), import('./round-state.js'), import('./i18n.js'), import('./quest/quest-ui.js')]).then(([result, data, roundState, language, questUi]) => {
+  Promise.all([pending, import('./data.js'), import('./round-state.js'), import('./i18n.js')]).then(([result, data, roundState, language]) => {
     if (done) return;
     if (!shell.isConnected) { cleanup(); return; }
     const d = result.kind === 'demo' ? result.snapshot : null;
@@ -145,7 +145,7 @@
     el('pool').textContent = data.formatRoundA9(round.rewardBudgetRaw);
     const targetRaw = round.targetPriceUsdE8;
     el('target').textContent = round.targetLocked === false || targetRaw === null || targetRaw === undefined || targetRaw === ''
-      ? '—' : questUi.fmtUsdOrDash(Number(targetRaw) / 1e8);
+      ? '—' : data.fmtUsdOrDash(Number(targetRaw) / 1e8);
     el('note').textContent = isDemo
       ? L('演示数据。完整应用将在首屏后接管。', 'Demo data. The app is loading.')
       : L('只读验收模式：仅连接钱包与查询，不执行资金动作。', 'Read-only mode: wallet connection and queries only.');

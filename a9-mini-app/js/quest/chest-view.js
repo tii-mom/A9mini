@@ -30,7 +30,6 @@ import {
   fetchPresaleOrders,
   cancelPresaleOrder,
   fetchMyChests,
-  fetchChestCritFeed,
   openChestById,
 } from '../data.js';
 import {
@@ -627,6 +626,7 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     }
     recoveryWalletKey = null;
   };
+  let removeForegroundListeners = null;
   const cleanupIfInactive = () => {
     if (seq !== chestViewSeq || !root.isConnected) {
       stopRecoveryPoller();
@@ -634,6 +634,11 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         const fn = unsubStore;
         unsubStore = null;
         fn();
+      }
+      if (typeof removeForegroundListeners === 'function') {
+        const rm = removeForegroundListeners;
+        removeForegroundListeners = null;
+        rm();
       }
       return true;
     }
@@ -762,7 +767,13 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     for (const o of list) {
       const oid = orderKey(o);
       const desc = describePresaleOrderStatus(o);
-      if (desc.inFlight) {
+      const unsentKey = wKey && oid ? `${wKey}:${oid}` : '';
+      const isConfirmedUnsent = Boolean(unsentKey && confirmedUnsentOrders.get(unsentKey)?.network === config.network);
+      const isPendingConfirming = desc.status === 'PENDING_PAYMENT'
+        && Boolean(oid && trackedOrderIds.has(oid))
+        && !isConfirmedUnsent
+        && !(Number(o.expiresAt) > 0 && Number(o.expiresAt) * 1000 <= serverNowMs());
+      if (desc.inFlight || isPendingConfirming) {
         inFlightList.push(o);
         if (oid) trackedOrderIds.add(oid);
       } else if (oid && trackedOrderIds.has(oid)) {
@@ -1941,6 +1952,34 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
         }
       }
     });
+    const onForegroundResume = () => {
+      if (cleanupIfInactive()) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const snap = getWalletSnapshot();
+      if (!snap.connected) return;
+      const activeTx = pendingTxManager.getActive();
+      if (activeTx?.kind === 'presale' && activeTx.refId) {
+        trackedOrderIds.add(activeTx.refId);
+        if (!state.waitingOrderId) state.waitingOrderId = activeTx.refId;
+      }
+      if (trackedOrderIds.size > 0 || state.waitingOrderId || activeTx?.kind === 'presale') {
+        void syncOrdersForWallet(snap.address, { fresh: true, reason: 'foreground_resume' });
+      }
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onForegroundResume);
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pageshow', onForegroundResume);
+    }
+    removeForegroundListeners = () => {
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onForegroundResume);
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('pageshow', onForegroundResume);
+      }
+    };
   }
 
   const loadAux = async ({ freshOrders = false } = {}) => {
@@ -1948,11 +1987,9 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
     const requestedWallet = getWalletSnapshot();
     const requestedSession = getWalletSession();
     void supply.load();
-    const auxiliary = Promise.allSettled([
-      fetchChestCritFeed(8),
-      fetchMyChests(),
-    ]);
-    await resolveCatalog();
+    const active = () => !cleanupIfInactive() && reqAuxSeq === auxSeq;
+    const catalog = resolveCatalog();
+    if (!isLive) await catalog;
     if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
     paint();
     if (!autoSkuOpened && initialSkuId) {
@@ -1967,18 +2004,20 @@ export function renderChestView(root, navigate, _param = null, query = {}) {
       void syncOrdersForWallet(snap.address, { fresh: freshOrders, reason: freshOrders ? 'wallet_switch' : 'load' });
     }
 
-    const [feedRes, chestsRes] = await auxiliary;
-    if (cleanupIfInactive() || reqAuxSeq !== auxSeq) return;
-    if (feedRes.status === 'fulfilled' && Array.isArray(feedRes.value)) state.feed = feedRes.value;
-    if (chestsRes.status === 'fulfilled' && chestsRes.value
-        && (!isLive || (requestedSession === getWalletSession() && requestedWallet.key === getWalletSnapshot().key && requestedWallet.connected === getWalletSnapshot().connected))) {
-      state.myChests = chestsRes.value;
+    try {
+      const chests = await fetchMyChests();
+      if (!active() || !chests) return;
+      const wallet = getWalletSnapshot();
+      if (isLive && (requestedSession !== getWalletSession() || requestedWallet.key !== wallet.key || requestedWallet.connected !== wallet.connected)) return;
+      state.myChests = chests;
+      paint();
+    } catch {
+      // The catalog and independent orders remain usable when this read fails.
     }
-    paint();
   };
 
-  paint();
   if (activeSubTab === 'mall') void loadAux();
+  else paint();
 }
 
 export { renderChestView as renderInternalMarket };

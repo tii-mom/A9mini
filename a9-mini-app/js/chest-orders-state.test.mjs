@@ -230,6 +230,7 @@ test('chest auxiliary data does not wait for orders and does not cross wallet sw
   const oldChest = deferred();
   const slowOrders = deferred();
   let chestCalls = 0;
+  let bonusFeedCalls = 0;
   const reply = data => ({ ok: true, status: 200, async json() { return { ok: true, data, ts: Date.now() }; } });
   store.state.user.connected = true;
   store.state.user.address = 'EQ_AUX_A';
@@ -241,13 +242,14 @@ test('chest auxiliary data does not wait for orders and does not cross wallet sw
       chestCalls++;
       return chestCalls === 1 ? oldChest.promise : reply({ freeChests: [{ status: 'READY', labelZh: '新钱包宝箱' }] });
     }
-    if (String(url).includes('/api/chests/crit-feed')) return reply({ items: [{ actor: 'PUBLIC_FEED', boostA9Raw: '1000000000' }] });
+    if (String(url).includes('/api/chests/crit-feed')) { bonusFeedCalls++; return reply({ items: [] }); }
     return reply({ items: [] });
   };
   const root = makeInteractiveRoot();
   try {
     renderInternalMarket(root, () => {});
     await waitFor(() => chestCalls === 1);
+    assert.equal(bonusFeedCalls, 0, 'fixed-price catalog omits the hidden bonus feed');
     setWalletSession({ walletKey: 'EQ_AUX_B', network: '-3' });
     store.update(s => { s.user.address = 'EQ_AUX_B'; });
     await waitFor(() => root.innerHTML.includes('新钱包宝箱'));
