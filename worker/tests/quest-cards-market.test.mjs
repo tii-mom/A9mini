@@ -13,6 +13,7 @@ import {
 } from '../src/quest-card-engine.mjs';
 import { D1QuestCardEngine } from '../src/d1-quest-card-store.mjs';
 import { TonCenterClient } from '../src/toncenter.mjs';
+import { cellFromBits, serializeBoc } from '../src/ton-cell.mjs';
 import { addressKey } from '../src/ton-address.mjs';
 import { PresaleHotWalletEngine } from '../src/presale-hotwallet.mjs';
 import { PromoHotWalletEngine } from '../src/promo-hotwallet.mjs';
@@ -504,6 +505,27 @@ await test('Market no-payment proof requires a fresh block and contiguous finali
   assert.equal((await verify()).state, 'PENDING');
   transactions = [{ ...latest, out_msgs: [{}] }, oldest];
   assert.equal((await verify()).state, 'PENDING');
+  const jettonWallet = '0:' + '6'.repeat(64);
+  client.fetchUserJettonWallet = async () => ({ jettonWallet });
+  const scoped = () => client.verifyMarketNoPayment({
+    senderAddress: W_BUYER1, minUtime: 1000, expiresAt: 1200,
+    jettonMasterAddress: '0:' + '7'.repeat(64), paymentRecipients: [W_SELLER],
+  });
+  const bits = (n, length) => BigInt(n).toString(2).padStart(length, '0');
+  const transfer = async (recipient) => ({
+    destination: jettonWallet, message_content: { body: await serializeBoc(cellFromBits(
+      bits(0x0f8a7ea5, 32) + bits(1, 64) + bits(1, 4) + bits(1, 8)
+      + '10000000000' + bits('0x' + addressKey(recipient).slice(2), 256) + '00',
+    )) },
+  });
+  const unrelated = '0:' + '5'.repeat(64);
+  transactions = [{ ...latest, out_msgs: [{ destination: unrelated }, await transfer(unrelated)] }, oldest];
+  assert.deepEqual(await scoped(), { state: 'FINAL_NO_PAYMENT', coveredThrough });
+  transactions = [{ ...latest, out_msgs: [await transfer(W_SELLER)] }, oldest];
+  assert.equal((await scoped()).state, 'PENDING');
+  transactions = [{ ...latest, out_msgs: [{ destination: jettonWallet }] }, oldest];
+  assert.equal((await scoped()).state, 'PENDING');
+
 });
 
 await test('TonCenterClient.verifyA9JettonTransfers: strict v3 dual-transfer match, underpaid/memo mismatch and RPC 500 all fail closed', async () => {

@@ -36,12 +36,17 @@ test('阶段超时不会抛错；旧任务结束前禁止接管，结束后下�
   const db = createSqliteD1(FRESH_SCHEMA);
   resetCronStageResults();
   let finishOldWork = null;
+  let probeOldActivity = null;
   const timedOut = await runCronStage({
     db, stage: 'round_sync', nowSec: 2000, timeoutSec: 0.02, ttlSec: 300,
-    run: async () => { await new Promise((r) => { finishOldWork = r; }); return { backlog: 0 }; },
+    run: async (ctx) => { probeOldActivity = ctx.isActive; await new Promise((r) => { finishOldWork = r; }); return { backlog: 0 }; },
   });
   assert.equal(timedOut.status, 'FAILED');
   assert.match(timedOut.error, /CRON_STAGE_TIMEOUT/);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(typeof probeOldActivity, 'function');
+  // timeoutSec 触发后立刻撤销写权限，不必等到 hardDeadlineSec。
+  assert.equal(await probeOldActivity(), false, '阶段超时后旧任务不得再写入');
   // 关键回归：超时但旧任务仍在写，租约不得被释放/接管。
   const during = await runCronStage({ db, stage: 'round_sync', nowSec: 2001, run: async () => ({ backlog: 3 }) });
   assert.equal(during.status, 'SKIPPED_REENTRY', '旧任务结束前禁止接管同一阶段');
@@ -304,6 +309,7 @@ test('scheduled rejects stake writes after a suspended proof loses its lease', a
   const env = {
     DB: db, TONCENTER_API_BASE: 'https://rpc.example',
     A9_ROUND_CONTROLLER_ADDRESS: '0:' + '3'.repeat(64),
+    A9_JETTON_MASTER_ADDRESS: '0:' + '5'.repeat(64),
   };
   const readState = async () => ({
     intent: await db.prepare('SELECT status, stake_tx_hash, updated_at FROM quest_card_stake_intents WHERE intent_id = ?')

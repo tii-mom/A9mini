@@ -19,7 +19,7 @@ export async function handleAdminRoutes(ctx) {
   } = ctx;
   if (!pathname.startsWith('/api/admin/')) return null;
   const verifiedAudit = (admin) => ({ actorHint: admin.actorHint, operatorId: admin.operatorId,
-    jti: admin.jti, path: pathname, clientIp: clientIpFromHeaders(headers) });
+    scope: admin.scope, jti: admin.jti, path: pathname, clientIp: clientIpFromHeaders(headers) });
 
   if (method === 'POST' && pathname === '/api/admin/warmup/initialize') {
     const admin = await authorizeAdmin(headers, env);

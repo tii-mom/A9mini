@@ -256,8 +256,15 @@ test('Mainnet preflight hardening: Acton network API key mapping, ample mainnet 
   assert.ok(BigInt(m.deployTon.mintTotal) >= BigInt(m.deployTon.mintForward) + 100_000_000n);
   assert.ok(BigInt(m.deployTon.roundController) >= 1_500_000_000n);
 
-  const mappedMainnet = withActonNetworkKeyEnv('mainnet', { TONCENTER_API_KEY: 'key_main_123' });
+  const mappedMainnet = withActonNetworkKeyEnv('mainnet', {
+    TONCENTER_API_KEY: 'key_main_123', CLOUDFLARE_API_TOKEN: 'must-not-leak',
+    A9_ADMIN_TOKEN: 'must-not-leak', A9_DEPLOY_WALLET: 'deployer', PATH: '/fixture/bin',
+  });
   assert.equal(mappedMainnet.TONCENTER_MAINNET_API_KEY, 'key_main_123');
+  assert.equal(mappedMainnet.CLOUDFLARE_API_TOKEN, undefined);
+  assert.equal(mappedMainnet.A9_ADMIN_TOKEN, undefined);
+  assert.equal(mappedMainnet.A9_DEPLOY_WALLET, 'deployer');
+  assert.equal(mappedMainnet.PATH, '/fixture/bin');
   const mappedTestnet = withActonNetworkKeyEnv('testnet', { TONCENTER_API_KEY: 'key_test_456' });
   assert.equal(mappedTestnet.TONCENTER_TESTNET_API_KEY, 'key_test_456');
 

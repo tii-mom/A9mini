@@ -202,7 +202,7 @@ export async function runCronStage({
   try {
     const timeout = new Promise((_, reject) => {
       // 不 unref：阶段超时是执行本身的一部分，必须保证定时器被触发。
-      timer = setTimeout(() => { timedOut = true; reject(new Error(`CRON_STAGE_TIMEOUT:${name}`)); },
+      timer = setTimeout(() => { timedOut = true; revoked = true; reject(new Error(`CRON_STAGE_TIMEOUT:${name}`)); },
         Math.max(0.01, Number(timeoutSec || 120)) * 1000);
     });
     startHeartbeat();
@@ -213,6 +213,10 @@ export async function runCronStage({
     return { stage: name, status: 'OK', durationMs,
       backlog: Number(detail?.backlog || 0), error: null, detail };
   } catch (e) {
+    // 阶段已经对调用方返回超时失败后，旧 work 即使仍在运行也不能继续
+    // 写业务数据或发出资金/通知副作用。租约会继续续到 work settle，
+    // 这样新实例不会与旧任务重叠，但旧任务的写入能力从超时瞬间撤销。
+    if (timedOut) revoked = true;
     const durationMs = Math.max(0, Date.now() - startedMs);
     const finishedAt = startedAt + Math.floor(durationMs / 1000);
     const error = timedOut ? `CRON_STAGE_TIMEOUT:${name}` : (e?.message || String(e));

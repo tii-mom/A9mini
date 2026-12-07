@@ -21,4 +21,9 @@ test('unresolved market payment leaves normal lock state within 24h and escalate
   const old = await engine.reconcileExpiredMarketPayments(now + MARKET_REVIEW_ESCALATION_SEC + 1, { verifyNoPayment });
   assert.equal(old[0].status, 'REFUND_REVIEW');
   assert.equal((await db.prepare('SELECT reconcile_status FROM quest_card_listings WHERE listing_id = ?').bind('listing-escalate').first()).reconcile_status, 'REFUND_REVIEW');
+  const event = await db.prepare(`SELECT event_type, actor_user_id, detail_json
+    FROM quest_card_events WHERE event_id = ?`).bind('qce_market_escalated_listing-escalate').first();
+  assert.equal(event.event_type, 'MARKET_RECONCILIATION_ESCALATED');
+  assert.equal(event.actor_user_id, 'system');
+  assert.equal(JSON.parse(event.detail_json).reason, 'EVIDENCE_UNRESOLVED_24H');
 });

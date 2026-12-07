@@ -660,3 +660,28 @@ test('Verified Quest Card rewards use wallet delivery and the shared stake cap',
   assert.equal(replay.status, 'CREDITED');
   assert.equal(replay.duplicate, true);
 });
+
+test('reward freeze waits for a matching deposit and includes its later card verification', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  const intentId = 'qsi_000000000123';
+  let verified = false;
+  const questCardEngine = new D1QuestCardEngine({ db, requireOnchainVerification: true,
+    stakeDepositVerifier: async () => verified ? { verified, txHash: 'd'.repeat(64) } : { verified } });
+  const card = await questCardEngine.mintCard({ userId: USER_A, walletAddress: USER_A, tier: 'T2' }, 1700000000);
+  await db.prepare("UPDATE quest_cards SET status='LOCKED_IN_ROUND', locked_round_id=1 WHERE card_id=?").bind(card.cardId).run();
+  await db.prepare(`INSERT INTO quest_card_stake_intents
+    (intent_id,round_id,user_id,wallet_key,wallet_address,card_ids_json,card_count,highest_tier,total_face_raw,
+     status,created_at,updated_at,signing_prepared_at)
+    VALUES (?,1,?,?,?,?,1,'T2','100000000000000','REVIEW',1700000000,1700000000,1700000000)`)
+    .bind(intentId, USER_A, USER_A, USER_A, JSON.stringify([card.cardId])).run();
+  const network = 'testnet';
+  const snapshot = await buildVerifiedRoundFinalitySnapshot({
+    network, roundController: RC_ADDR, roundId: 1, chainReader: makeValidChainReader(),
+  });
+  const input = { db, questCardEngine, expectedNetwork: network, expectedRoundController: RC_ADDR, snapshot };
+  await assert.rejects(drawVerifiedRoundAirdrop(input), { code: 'STAKE_RECONCILIATION_PENDING' });
+  assert.equal(await db.prepare("SELECT 1 FROM quest_card_events WHERE event_id='v17_reward_eligibility:1'").first(), null);
+  verified = true;
+  assert.equal((await drawVerifiedRoundAirdrop(input)).winnerWallet, USER_A);
+  assert.equal((await db.prepare("SELECT status FROM quest_cards WHERE card_id=?").bind(card.cardId).first()).status, 'CONSUMED');
+});

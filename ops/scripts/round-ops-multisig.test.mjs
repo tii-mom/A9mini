@@ -24,11 +24,11 @@ before(() => {
   const source = readFileSync(join(root, 'ops/tolk/round_ops_v17.tolk'), 'utf8');
   writeFileSync(join(project, 'fixture.tolk'), 'import "@tests/helpers"\nimport "@acton/emulation/testing"\n' +
     source.replace('fun main() {', `fun main() {
-      val rewardPool: uint128 = (env<bool>("TEST_DUST") ?? false) ? 9 : 2 * ROUND_REWARD;
+      val rewardPool: uint128 = (env<bool>("A9_TEST_DUST") ?? false) ? 9 : 2 * ROUND_REWARD;
       val fixture = setup(rewardPool, 2 * TEAM_ROUND);
-      if (env<bool>("TEST_ACTIVE") ?? false) {
+      if (env<bool>("A9_TEST_ACTIVE") ?? false) {
           openRound(fixture, 116000, 174000);
-          if (!(env<bool>("TEST_EARLY") ?? false)) {
+          if (!(env<bool>("A9_TEST_EARLY") ?? false)) {
               testing.setNow(T0 + STAKE_WINDOW + OBS_WINDOW);
           }
       }`));
@@ -36,27 +36,27 @@ before(() => {
   writeFileSync(join(project, 'guard.tolk'), 'import "@tests/helpers"\nimport "@acton/emulation/testing"\n' +
     guard.replace('fun main() {', `fun main() {
       val f = setup(2 * ROUND_REWARD, 2 * TEAM_ROUND);
-      if (env<bool>("TEST_ACTIVE") ?? false) {
+      if (env<bool>("A9_TEST_ACTIVE") ?? false) {
         openRound(f, 0, 150800);
-        if (env<bool>("TEST_AFTER_LOCK") ?? false) {
+        if (env<bool>("A9_TEST_AFTER_LOCK") ?? false) {
           testing.setNow(T0 + STAKE_WINDOW);
         }
       }
-      if (env<bool>("TEST_EXITED") ?? false) {
+      if (env<bool>("A9_TEST_EXITED") ?? false) {
         val owner = user(f, "cancel-exited", 200 * A9);
         stake(f, owner, 1, 100 * A9);
         stake(f, owner, 1, 100 * A9);
         earlyExit(f, owner, 1);
       }
-      if (env<bool>("TEST_RETRY") ?? false) {
+      if (env<bool>("A9_TEST_RETRY") ?? false) {
         val refundUser = user(f, "retry-alice", 10 * A9);
         transfer(refundUser, walletOf(f.master, refundUser), f.rc, 5 * A9, ton("0.01"), emptyPayload(), ton("0.2"));
       }
-      if (env<bool>("TEST_PENDING") ?? false) {
+      if (env<bool>("A9_TEST_PENDING") ?? false) {
         val nextOpener = user(f, "next-opener", 0);
         net.send(f.roundOpener, createMessage({bounce:true, value:ton("0.1"), dest:f.rc,
           body: ProposeRoleUpdate { queryId:0, keeper:f.keeper, roundOpener:nextOpener, teamWallet:f.teamWallet }}));
-        if (!(env<bool>("TEST_UNACCEPTED") ?? false)) {
+        if (!(env<bool>("A9_TEST_UNACCEPTED") ?? false)) {
           net.send(nextOpener, createMessage({bounce:true, value:ton("0.1"), dest:f.rc,
             body: AcceptRoleUpdate { queryId:1 }}));
         }
@@ -77,13 +77,13 @@ fun main() { val f = setup(2 * ROUND_REWARD, 2 * TEAM_ROUND); val state = testin
 set -eu
 [ "$#" -eq 4 ] && [ "$1" = script ] && [ "$2" = --fork-net ] && [ "$3" = testnet ] || exit 91
 [ "$OPS_EXECUTE" = false ] && [ -z "\${A9_SIGNER_WALLET+x}" ] || exit 92
-cd "$TEST_PROJECT"
+cd "$A9_TEST_PROJECT"
 case "$4" in
  ../ops/tolk/guardrail_proposal_v17.tolk) script=guard.tolk ;;
  ../ops/tolk/round_ops_v17.tolk) script=fixture.tolk ;;
  *) exit 91 ;;
 esac
-PATH="$TEST_ORIGINAL_PATH" exec acton script "$script"
+PATH="$A9_TEST_ORIGINAL_PATH" exec acton script "$script"
 `, { mode: 0o755 });
 });
 
@@ -92,7 +92,7 @@ function run(args, extra = {}) {
     '--profile', 'testnet', '--export-multisig', '--query-id', queryId, ...args], {
     encoding: 'utf8',
     env: { ...process.env, PATH: dir + delimiter + process.env.PATH,
-      TEST_ORIGINAL_PATH: process.env.PATH, TEST_PROJECT: project,
+      A9_TEST_ORIGINAL_PATH: process.env.PATH, A9_TEST_PROJECT: project,
       A9_ROUND_CONTROLLER_ADDRESS: rc, OPS_EXECUTE: '1', OPS_CONFIRM: 'YES',
       OPS_CONFIRM_MAINNET: 'YES', ...extra },
   });
@@ -133,7 +133,7 @@ test('OpenRound exports one unsigned 0.10 GRAM transfer with the approved prices
 });
 
 test('SettleRound exports the exact round, slots and evidence hash with 0.40 GRAM', () => {
-  const { body, summary } = decoded(run(settle, { TEST_ACTIVE: 'true' }), '400000000', 392);
+  const { body, summary } = decoded(run(settle, { A9_TEST_ACTIVE: 'true' }), '400000000', 392);
   assert.equal(summary.action, 'settle-round');
   assert.equal(body.readBits(0, 32), 0x52540002n);
   assert.equal(body.readBits(96, 32), 1n);
@@ -162,12 +162,12 @@ test('incompatible modes, out-of-corridor price and unverified mainnet evidence 
 test('current controller state is required before export', () => {
   for (const [args, env, reason] of [
     [[...open, '--round', '2'], {}, /open-round mismatch/],
-    [[...open, '--round', '2'], { TEST_ACTIVE: 'true' }, /previous round is still ACTIVE/],
-    [open, { TEST_DUST: 'true' }, /no reward available/],
+    [[...open, '--round', '2'], { A9_TEST_ACTIVE: 'true' }, /previous round is still ACTIVE/],
+    [open, { A9_TEST_DUST: 'true' }, /no reward available/],
     [settle, {}, /settle-round mismatch/],
-    [settle, { TEST_ACTIVE: 'true', TEST_EARLY: 'true' }, /observation window/],
-    [[...settle, '--target', '175000'], { TEST_ACTIVE: 'true' }, /target mismatch/],
-    [[...settle, '--stake-close-at', '1'], { TEST_ACTIVE: 'true' }, /stakeCloseAt mismatch/],
+    [settle, { A9_TEST_ACTIVE: 'true', A9_TEST_EARLY: 'true' }, /observation window/],
+    [[...settle, '--target', '175000'], { A9_TEST_ACTIVE: 'true' }, /target mismatch/],
+    [[...settle, '--stake-close-at', '1'], { A9_TEST_ACTIVE: 'true' }, /stakeCloseAt mismatch/],
   ]) {
     const r = run(args, env);
     assert.notEqual(r.status, 0);
@@ -178,13 +178,13 @@ test('current controller state is required before export', () => {
 
 test('guardrail exports select the intended contract, query and opcode', () => {
   for (const [action, opcode, extra, state] of [
-    ['cancel-empty', 0x52540006n, [], { TEST_ACTIVE:'true', TEST_EXITED:'true' }],
-    ['emergency-abort', 0x52540007n, [], { TEST_ACTIVE:'true' }],
+    ['cancel-empty', 0x52540006n, [], { A9_TEST_ACTIVE:'true', A9_TEST_EXITED:'true' }],
+    ['emergency-abort', 0x52540007n, [], { A9_TEST_ACTIVE:'true' }],
     ['propose-role', 0x52540008n, ['--keeper', opener, '--round-opener', opener, '--team-wallet', opener], {}],
-    ['accept-role', 0x5254000bn, [], { TEST_PENDING:'true', TEST_UNACCEPTED:'true' }],
-    ['execute-role', 0x52540009n, [], { TEST_PENDING:'true' }],
-    ['cancel-role', 0x5254000an, [], { TEST_PENDING:'true' }],
-    ['retry-user-payout', 0x5254000cn, ['--payout-id', '1'], { TEST_RETRY:'true' }],
+    ['accept-role', 0x5254000bn, [], { A9_TEST_PENDING:'true', A9_TEST_UNACCEPTED:'true' }],
+    ['execute-role', 0x52540009n, [], { A9_TEST_PENDING:'true' }],
+    ['cancel-role', 0x5254000an, [], { A9_TEST_PENDING:'true' }],
+    ['retry-user-payout', 0x5254000cn, ['--payout-id', '1'], { A9_TEST_RETRY:'true' }],
     ['top-up-pool', 0x0f8a7ea5n, ['--round-opener', opener, '--reward-add-raw', '12', '--team-add-raw', '3'], {}],
   ]) {
     const r = run(['--action', action, ...extra], state);
@@ -204,8 +204,8 @@ test('guardrail exports select the intended contract, query and opcode', () => {
       assert.equal(body.readBits(96, 32), 1n);
     }
   }
-  assert.notEqual(run(['--action', 'emergency-abort'], { TEST_ACTIVE:'true', TEST_AFTER_LOCK:'true' }).status, 0);
-  assert.notEqual(run(['--action', 'execute-role'], { TEST_PENDING:'true', TEST_UNACCEPTED:'true' }).status, 0);
+  assert.notEqual(run(['--action', 'emergency-abort'], { A9_TEST_ACTIVE:'true', A9_TEST_AFTER_LOCK:'true' }).status, 0);
+  assert.notEqual(run(['--action', 'execute-role'], { A9_TEST_PENDING:'true', A9_TEST_UNACCEPTED:'true' }).status, 0);
 });
 
 test('DEX reference checks opening base while preserving the target corridor', () => {
@@ -225,7 +225,7 @@ test('settlement archives all 12 source candles under the exported hash', () => 
   writeFileSync(source, JSON.stringify(candles));
   const args = ['--action', 'settle-round', '--round', '1', '--target', '174000',
     '--stake-close-at', String(start), '--candles-file', source];
-  const environment = {TEST_ACTIVE:'true', A9_CANDLE_ARCHIVE_DIR:dir};
+  const environment = {A9_TEST_ACTIVE:'true', A9_CANDLE_ARCHIVE_DIR:dir};
   const result = run(args, environment);
   assert.equal(result.status, 0, result.stderr);
   const {summary} = JSON.parse(result.stdout);
@@ -245,7 +245,7 @@ test('loopback console API enforces origin and units and exports real fork-check
     status:async()=>({...await status(), ...(dustOnly ? {poolRemainingRaw:'9',nextRewardBudget:{totalRaw:'0'}} : {}),
       ...(input.action.includes('abort') || input.action==='cancel-empty' ? {currentRoundId:1,status:'ACTIVE',stakeCloseAt:Math.floor(Date.now()/1000)+3600} : {})}),
     exporter:async(args)=>{
-      const r=run(args,{TEST_ACTIVE:input.roundId?'true':'false'});
+      const r=run(args,{A9_TEST_ACTIVE:input.roundId?'true':'false'});
       assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout);
     },
   });

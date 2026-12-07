@@ -202,6 +202,38 @@ test('P1-3: missing audit table rolls back market completion and every claimed p
   assert.equal((await f.db.prepare('SELECT COUNT(*) n FROM quest_card_used_tx_hashes').first()).n, 0);
 });
 
+test('zero-payment market resolution requires final absence proof, is audited and rejects stale state', async () => {
+  const f = await marketFixture();
+  await f.db.prepare("UPDATE quest_card_listings SET reconcile_status = 'REFUND_REVIEW' WHERE listing_id = ?")
+    .bind(f.listing.listingId).run();
+  const write = await issueAdminSession(f.db, { operatorId: 'operator-zero', scope: 'admin:write', nowSec: NOW + 500 });
+  const body = { decision: 'REFUND', paymentTxHashes: [], agreementRef: 'case-zero' };
+  const call = () => f.router({ method: 'POST', pathname: `/api/admin/market/listings/${f.listing.listingId}/resolve-partial`,
+    headers: { 'x-a9-admin-session': write.token }, nowSec: NOW + 1000, body });
+  f.engine.noPaymentVerifier = async () => ({ state: 'PENDING' });
+  assert.notEqual((await call()).status, 200);
+  f.engine.noPaymentVerifier = async () => ({ state: 'FINAL_NO_PAYMENT', coveredThrough: NOW + 1000 });
+  assert.equal((await call()).status, 200);
+  assert.equal((await call()).body.data.alreadyResolved, true);
+  assert.equal((await f.db.prepare('SELECT status FROM quest_card_listings').first()).status, 'CANCELLED');
+  assert.equal((await f.db.prepare('SELECT status FROM quest_cards WHERE card_id = ?').bind(f.card.cardId).first()).status, 'OWNED');
+  assert.equal((await f.db.prepare("SELECT COUNT(*) n FROM admin_audit_logs WHERE action = 'admin.market.resolve_partial'").first()).n, 1);
+
+  const raced = await marketFixture();
+  await raced.db.prepare("UPDATE quest_card_listings SET reconcile_status = 'REFUND_REVIEW' WHERE listing_id = ?")
+    .bind(raced.listing.listingId).run();
+  raced.engine.noPaymentVerifier = async () => {
+    await raced.db.prepare("UPDATE quest_card_listings SET status = 'FILLED' WHERE listing_id = ?").bind(raced.listing.listingId).run();
+    return { state: 'FINAL_NO_PAYMENT', coveredThrough: NOW + 1000 };
+  };
+  const raceWrite = await issueAdminSession(raced.db, { operatorId: 'operator-zero', scope: 'admin:write', nowSec: NOW + 500 });
+  const response = await raced.router({ method: 'POST', pathname: `/api/admin/market/listings/${raced.listing.listingId}/resolve-partial`,
+    headers: { 'x-a9-admin-session': raceWrite.token }, nowSec: NOW + 1000, body });
+  assert.notEqual(response.status, 200);
+  assert.equal((await raced.db.prepare('SELECT status FROM quest_cards WHERE card_id = ?').bind(raced.card.cardId).first()).status, 'LISTED');
+  assert.equal((await raced.db.prepare("SELECT COUNT(*) n FROM quest_card_events WHERE event_type = 'MARKET_ZERO_PAYMENT_RELEASED'").first()).n, 0);
+});
+
 test('P1-3: negotiated refund blocks fills and only releases after exact sender/recipient/amount/hash/memo evidence', async () => {
   const f = await marketFixture(); await f.partial();
   const base = { paymentTxHashes: [hex(1)] };

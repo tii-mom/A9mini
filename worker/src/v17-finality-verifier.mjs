@@ -9,6 +9,7 @@
 // 4. 不移除 api.mjs 主网 V17_CHAIN_SETTLEMENT_UNAVAILABLE 503 保护门禁。
 import { addressKey, addressAliases, normalizeTonAddress } from './ton-address.mjs';
 import { parseBoc } from './ton-cell.mjs';
+import { decodeTransferNotification } from './toncenter.mjs';
 import { BudgetError } from './promo-budget.mjs';
 import {
   D1V17RewardEngine,
@@ -23,6 +24,7 @@ export const V17_FINALITY_SNAPSHOT_VERSION = 'a9-v17-chain-finality-v1';
 // 模块私有可信来源登记表：仅允许由本模块 buildVerifiedRoundFinalitySnapshot 经服务端链读取生成的不可变快照通过，
 // 彻底区分「哈希自洽」与「可信链来源」，阻止任何外部伪造数据并重算全部哈希的快照注入。
 const TRUSTED_CHAIN_SNAPSHOTS = new WeakSet();
+const ROUND_DEPOSITS = new WeakMap();
 
 function deepFreeze(obj) {
   if (!obj || typeof obj !== 'object') return obj;
@@ -73,14 +75,40 @@ export const EV_INSTANT_CASHOUT_OP = 0x5254010a;
 
 const changes = (r) => Number(r?.meta?.changes ?? r?.changes ?? 0);
 
-async function freezeEligibleStake(db, snapshot, nowSec) {
+async function freezeEligibleStake(db, snapshot, nowSec, questCardEngine) {
   const id = `v17_reward_eligibility:${snapshot.roundId}`;
   const detail = JSON.stringify({ network: snapshot.network, roundController: addressKey(snapshot.roundController), evidenceHash: snapshot.evidenceHash });
-  await db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
-    VALUES (?,NULL,'V17_REWARD_ELIGIBILITY_FROZEN',NULL,?,?)
-    ON CONFLICT(event_id) DO NOTHING`).bind(id, detail, nowSec).run();
-  const frozen = await db.prepare('SELECT detail_json FROM quest_card_events WHERE event_id = ?').bind(id).first();
-  if (!frozen) throw new V17RewardError('STORAGE_ERROR', 'reward eligibility freeze could not be recorded');
+  const readFreeze = () => db.prepare('SELECT detail_json FROM quest_card_events WHERE event_id = ?').bind(id).first();
+  let frozen = await readFreeze();
+  if (!frozen) {
+    const deposits = ROUND_DEPOSITS.get(snapshot);
+    const matchingIntents = `
+      FROM quest_card_stake_intents AS intent
+      WHERE intent.round_id = ? AND intent.status IN ('PENDING','REVIEW')
+        AND intent.signing_prepared_at IS NOT NULL
+        AND EXISTS (SELECT 1 FROM json_each(?) AS deposit
+          WHERE json_extract(deposit.value, '$[0]') = intent.wallet_key
+            AND json_extract(deposit.value, '$[1]') = intent.total_face_raw
+            AND (json_extract(deposit.value, '$[2]') IS NULL
+              OR json_extract(deposit.value, '$[2]') = substr(intent.intent_id, 5)))`;
+    const matching = db.prepare(`SELECT intent_id ${matchingIntents}`).bind(snapshot.roundId, deposits);
+    if (questCardEngine?.db === db && questCardEngine.requireOnchainVerification && questCardEngine.stakeDepositVerifier) {
+      const { results } = await matching.all();
+      for (const { intent_id } of results || []) {
+        try {
+          await questCardEngine.verifyStakeIntent({ intentId: intent_id }, nowSec);
+        } catch (error) {
+          if (error?.code !== 'ONCHAIN_TX_PENDING') throw error;
+        }
+      }
+    }
+    await db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
+      SELECT ?,NULL,'V17_REWARD_ELIGIBILITY_FROZEN',NULL,?,?
+      WHERE NOT EXISTS (SELECT 1 ${matchingIntents})
+      ON CONFLICT(event_id) DO NOTHING`).bind(id, detail, nowSec, snapshot.roundId, deposits).run();
+    frozen = await readFreeze();
+  }
+  if (!frozen) throw new V17RewardError('STAKE_RECONCILIATION_PENDING', 'a matching on-chain deposit still needs card verification');
   if (frozen.detail_json !== detail) throw new V17RewardError('FINALITY_EVIDENCE_CONFLICT', 'reward eligibility is frozen for different chain evidence');
   const rows = await db.prepare(`SELECT wallet_key,total_face_raw,stake_tx_hash FROM quest_card_stake_intents
     WHERE round_id = ? AND status = 'VERIFIED' AND card_verified = 1`).bind(snapshot.roundId).all();
@@ -326,10 +354,15 @@ export function createTonCenterV17ChainReader({
                 };
               }
             } else if (decoded.type === 'EvDepositAccepted') {
+              const notification = decodeTransferNotification(tx.in_msg?.message_content?.body);
               depositEvents.push({
                 ...decoded,
                 txHash: String(tx.hash),
                 lt: String(tx.lt),
+                ...(notification && {
+                  queryKey: notification.queryId.toString(16).padStart(12, '0'),
+                  initiator: notification.transferInitiator,
+                }),
               });
             } else if (decoded.type === 'EvEarlyExited') {
               earlyExitEvents.push({
@@ -569,6 +602,7 @@ export async function buildVerifiedRoundFinalitySnapshot({
   // 注意：StakeTicket.tolk 允许锁仓期内提前解押后重新锁仓（TicketAddStake 复位 exited=false），
   // 因此以 get_ticket_data() 的最终状态（!exited && amountRaw > 0）为准，并以全局守恒 sum === totalStakeRaw 兜底。
   const candidateMap = new Map();
+  const depositAmounts = new Map();
   for (const ev of Array.isArray(history.depositEvents) ? history.depositEvents : []) {
     if (Number(ev?.roundId) !== rId) continue;
     const owner = String(ev?.owner || '').trim();
@@ -577,6 +611,11 @@ export async function buildVerifiedRoundFinalitySnapshot({
     }
     const key = addressKey(owner);
     if (!candidateMap.has(key)) candidateMap.set(key, owner);
+    if (/^[1-9]\d*$/.test(String(ev.amountRaw)) && (!ev.initiator || addressKey(ev.initiator) === key)) {
+      const deposits = depositAmounts.get(key) || [];
+      deposits.push([key, String(ev.amountRaw), ev.queryKey ?? null]);
+      depositAmounts.set(key, deposits);
+    }
   }
 
   const participants = [];
@@ -644,6 +683,8 @@ export async function buildVerifiedRoundFinalitySnapshot({
     evidenceHash,
   });
   TRUSTED_CHAIN_SNAPSHOTS.add(trustedSnapshot);
+  ROUND_DEPOSITS.set(trustedSnapshot, JSON.stringify(participants.flatMap(({ walletKey }) =>
+    depositAmounts.get(walletKey) || [])));
   return trustedSnapshot;
 }
 
@@ -753,7 +794,7 @@ export async function settleVerifiedStakeReferralsBatch({
     };
   }
 
-  const eligibleParticipants = await freezeEligibleStake(db, snapshot, nowSec);
+  const eligibleParticipants = await freezeEligibleStake(db, snapshot, nowSec, questCardEngine);
 
   if (useQuestCards) {
     const rewards = new D1V17RewardEngine({ db });
@@ -1040,7 +1081,7 @@ export async function drawVerifiedRoundAirdrop({
   if (snapshot.statusCode !== RC_STATUS_SUCCEEDED) {
     throw new V17RewardError('ROUND_NOT_SUCCEEDED', 'airdrop is available only for a successful round');
   }
-  const eligibleParticipants = await freezeEligibleStake(db, snapshot, nowSec);
+  const eligibleParticipants = await freezeEligibleStake(db, snapshot, nowSec, questCardEngine);
   if (eligibleParticipants.length === 0) {
     throw new V17RewardError('NO_PARTICIPANTS', `round #${snapshot.roundId} has no eligible participants for airdrop`);
   }

@@ -69,24 +69,39 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
 
   if (decision === 'REFUND' && payments.length === 0) {
     if (row.reconcile_status !== 'REFUND_REVIEW' || !engine.noPaymentVerifier) reject('REFUND_PREPARATION_REQUIRED', '需要服务器链上无付款核验', 409);
-    const proof = await engine.noPaymentVerifier({ senderAddress: row.buyer_wallet_address, minUtime: Number(row.locked_at), expiresAt: Number(row.lock_until) });
+    const priorPayment = await db.prepare(`SELECT 1 AS present FROM quest_card_events
+      WHERE card_id = ? AND event_type = 'PARTIAL_PAYMENT_RECONCILE'
+        AND json_extract(detail_json, '$.listingId') = ? LIMIT 1`).bind(row.card_id, row.listing_id).first();
+    const priorPreparation = await db.prepare('SELECT 1 AS present FROM quest_card_events WHERE event_id = ?').bind(prepareId).first();
+    if (priorPayment || priorPreparation) reject('PAYMENT_EVIDENCE_MISMATCH', '订单已有付款或退款记录，不能按零付款释放');
+    const proof = await engine.noPaymentVerifier({ senderAddress: row.buyer_wallet_address, minUtime: Number(row.locked_at), expiresAt: Number(row.lock_until),
+      paymentRecipients: [row.seller_wallet_address, teamWallet] });
     if (proof?.state !== 'FINAL_NO_PAYMENT' || Number(proof.coveredThrough) <= Number(row.lock_until)) {
       reject('PAYMENT_STATE_UNRESOLVED', '链上付款状态仍无法确认，不能释放挂单', 409);
     }
     const statements = [
       db.prepare(`UPDATE quest_card_listings SET status = 'CANCELLED', reconcile_status = NULL, updated_at = ?
-        WHERE listing_id = ? AND status = 'LOCKED' AND reconcile_status = 'REFUND_REVIEW'`).bind(nowSec, row.listing_id),
+        WHERE listing_id = ? AND status = 'LOCKED' AND reconcile_status = 'REFUND_REVIEW' AND order_memo = ?
+          AND EXISTS(SELECT 1 FROM quest_cards WHERE card_id = ? AND owner_user_id = ? AND status = 'LISTED')
+          AND NOT EXISTS(SELECT 1 FROM quest_card_events WHERE event_id = ?)
+          AND NOT EXISTS(SELECT 1 FROM quest_card_events WHERE card_id = ? AND event_type = 'PARTIAL_PAYMENT_RECONCILE'
+            AND json_extract(detail_json, '$.listingId') = ?)`)
+        .bind(nowSec, row.listing_id, row.order_memo, row.card_id, row.seller_user_id, prepareId, row.card_id, row.listing_id),
+      db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
+        VALUES(?,?,CASE WHEN changes() = 1 THEN 'MARKET_ZERO_PAYMENT_RELEASED' ELSE NULL END,'admin',?,?)`)
+        .bind(`qmr_zero_release_${key}`, row.card_id, JSON.stringify({ listingId: row.listing_id, proof }), nowSec),
       db.prepare(`UPDATE quest_cards SET status = 'OWNED', updated_at = ? WHERE card_id = ? AND owner_user_id = ? AND status = 'LISTED'`)
         .bind(nowSec, row.card_id, row.seller_user_id),
-      db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
-        VALUES(?,?, 'MARKET_ZERO_PAYMENT_RELEASED','admin',?,?)`)
-        .bind(`qmr_zero_release_${key}`, row.card_id, JSON.stringify({ listingId: row.listing_id, proof }), nowSec),
       receiptStmt({ requestHash, decision, agreementRef, payments: [], proof }),
       auditStmt(resolutionId),
     ];
     if (row.applied_voucher_id) statements.push(db.prepare("UPDATE quest_card_discount_vouchers SET status = 'AVAILABLE', used_listing_id = NULL, updated_at = ? WHERE voucher_id = ? AND status = 'LOCKED' AND used_listing_id = ?")
       .bind(nowSec, row.applied_voucher_id, row.listing_id));
-    await db.batch(statements);
+    try { await db.batch(statements); }
+    catch (error) {
+      if (/UNIQUE|NOT NULL constraint/i.test(String(error?.message))) reject('RESOLUTION_CONFLICT', '订单或付款证据已变化，已完整回滚');
+      throw error;
+    }
     return { listingId: row.listing_id, decision, status: 'CANCELLED', audit: 'recorded', proof: 'FINAL_NO_PAYMENT' };
   }
 

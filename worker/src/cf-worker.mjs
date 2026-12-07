@@ -890,8 +890,10 @@ export default {
     const questCardEngineOpts = {
       teamWalletAddress: configuredTeamWallet,
       onchainTransferVerifier,
-      noPaymentVerifier: tc ? (args) => tc.verifyMarketNoPayment(args) : null,
-      stakeDepositVerifier: tc && rcAddr ? (intent) => tc.verifyQuestCardStake(rcAddr, intent) : null,
+      noPaymentVerifier: tc ? ({ stake = false, ...args }) => tc.verifyMarketNoPayment({ ...args,
+        jettonMasterAddress: jmAddr, ...(stake && { paymentRecipients: [rcAddr] }),
+      }) : null,
+      stakeDepositVerifier: tc && rcAddr && jmAddr ? (intent) => tc.verifyQuestCardStake(rcAddr, intent, jmAddr) : null,
       requireOnchainVerification,
     };
     const questCardEngine = hasD1
@@ -1302,7 +1304,7 @@ export default {
             }),
           });
           await paidCardEngine.reconcileExpiredPaidCardIntents(Math.floor(Date.now() / 1000),
-            (args) => tc.verifyMarketNoPayment(args));
+            (args) => tc.verifyMarketNoPayment({ ...args, jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS }));
         } catch (error) {
           console.error('[a9mini-worker] card payment reconciliation failed:', error?.message || error);
         }
@@ -1321,7 +1323,7 @@ export default {
         });
         try {
           await questCards.reconcileExpiredMarketPayments(Math.floor(Date.now() / 1000), {
-            verifyNoPayment: (args) => tc.verifyMarketNoPayment(args),
+            verifyNoPayment: (args) => tc.verifyMarketNoPayment({ ...args, jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS }),
           });
         } catch (error) {
           console.error('[a9mini-worker] market reconciliation failed:', error?.message || error);
@@ -1333,9 +1335,12 @@ export default {
           await new D1QuestCardEngine({
             db,
             requireOnchainVerification: true,
-            stakeDepositVerifier: (intent) => tc.verifyQuestCardStake(env.A9_ROUND_CONTROLLER_ADDRESS, intent),
+            stakeDepositVerifier: env.A9_JETTON_MASTER_ADDRESS
+              ? (intent) => tc.verifyQuestCardStake(env.A9_ROUND_CONTROLLER_ADDRESS, intent, env.A9_JETTON_MASTER_ADDRESS)
+              : null,
           }).reconcilePreparedStakes(Math.floor(Date.now() / 1000), {
-            verifyNoPayment: (args) => tc.verifyMarketNoPayment(args),
+            verifyNoPayment: (args) => tc.verifyMarketNoPayment({ ...args, jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS,
+              paymentRecipients: [env.A9_ROUND_CONTROLLER_ADDRESS] }),
           });
         } catch (error) {
           console.error('[a9mini-worker] stake reconciliation failed:', error?.message || error);

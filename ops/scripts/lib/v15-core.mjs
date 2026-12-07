@@ -400,6 +400,27 @@ const WALLET_CREDENTIAL_KEYS = new Set([
   'mnemonic', 'secret_key', 'private_key', 'seed', 'key', 'mnemonic_env', 'secret_key_env', 'private_key_env',
 ]);
 
+const ACTON_SAFE_HOST_KEYS = new Set([
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT',
+  'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PATHEXT', 'LANG', 'LC_ALL',
+  'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
+  'ACTON_WALLETS_FILE', 'ACTON_USE_PROXY', 'ACTON_LOG_DIR',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+  'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'OPS_CONFIRM', 'OPS_CONFIRM_MAINNET',
+]);
+const ACTON_SECRET_NAME = /(?:TOKEN|SECRET|PRIVATE|MNEMONIC|PASSWORD|COOKIE|CREDENTIAL|API_KEY|SIGNER_MANIFEST)/i;
+
+function actonSafeEnv(baseEnv = process.env) {
+  return Object.fromEntries(Object.entries(baseEnv || {}).filter(([key]) => {
+    if (ACTON_SAFE_HOST_KEYS.has(key)) return true;
+    if (ACTON_SECRET_NAME.test(key)) return false;
+    // Deployment and round scripts intentionally receive their explicit A9_*
+    // configuration; only credential-shaped names are excluded above.
+    return key.startsWith('A9_') || key.startsWith('OPS_') || key.startsWith('TONCENTER_');
+  }));
+}
+
 export function discoverActonWallets(protocolRoot, env = process.env, explicitWalletFiles = null) {
   const candidates = Array.isArray(explicitWalletFiles)
     ? explicitWalletFiles
@@ -472,16 +493,17 @@ export function discoverActonWallets(protocolRoot, env = process.env, explicitWa
  * TONCENTER_MAINNET_API_KEY / TONCENTER_TESTNET_API_KEY，防止静默退回 1 RPS 匿名限流。
  */
 export function withActonNetworkKeyEnv(network, baseEnv = process.env) {
+  const safeEnv = actonSafeEnv(baseEnv);
   const fallback = String(baseEnv?.TONCENTER_API_KEY || '').trim();
   if (network === 'mainnet') {
     const k = String(baseEnv?.TONCENTER_MAINNET_API_KEY || fallback).trim();
-    return { ...baseEnv, ...(k ? { TONCENTER_MAINNET_API_KEY: k } : {}) };
+    return { ...safeEnv, ...(k ? { TONCENTER_MAINNET_API_KEY: k } : {}) };
   }
   if (network === 'testnet') {
     const k = String(baseEnv?.TONCENTER_TESTNET_API_KEY || fallback).trim();
-    return { ...baseEnv, ...(k ? { TONCENTER_TESTNET_API_KEY: k } : {}) };
+    return { ...safeEnv, ...(k ? { TONCENTER_TESTNET_API_KEY: k } : {}) };
   }
-  return { ...baseEnv };
+  return safeEnv;
 }
 
 /**

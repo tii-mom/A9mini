@@ -863,6 +863,7 @@ export class D1QuestCardEngine {
         if (error?.code !== 'ONCHAIN_TX_PENDING') continue;
         const proof = await verifyNoPayment({
           senderAddress: row.wallet_address, minUtime: row.created_at, expiresAt: row.expires_at,
+          paymentRecipients: [row.recipient],
         }).catch(() => null);
         if (proof?.state !== 'FINAL_NO_PAYMENT' || proof.coveredThrough <= row.expires_at) continue;
         const ids = JSON.parse(row.card_ids_json);
@@ -1723,7 +1724,7 @@ export class D1QuestCardEngine {
       .prepare(
         `SELECT COALESCE(SUM(card_count), 0) AS used_slots, COALESCE(SUM(free_card_count), 0) AS used_free
          FROM quest_card_stake_intents
-         WHERE round_id = ? AND status IN ('PENDING', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)`,
+         WHERE round_id = ? AND status IN ('PENDING', 'REVIEW', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)`,
       )
       .bind(rId, uid, wKey)
       .first();
@@ -1790,8 +1791,8 @@ export class D1QuestCardEngine {
            VALUES (
              ?, ?,
              CASE WHEN (
-               (SELECT COUNT(*) FROM quest_card_stake_intents WHERE round_id = ? AND status IN ('PENDING', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)) = 1
-               AND (SELECT COALESCE(SUM(free_card_count), 0) FROM quest_card_stake_intents WHERE round_id = ? AND status IN ('PENDING', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)) <= ?
+               (SELECT COUNT(*) FROM quest_card_stake_intents WHERE round_id = ? AND status IN ('PENDING', 'REVIEW', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)) = 1
+               AND (SELECT COALESCE(SUM(free_card_count), 0) FROM quest_card_stake_intents WHERE round_id = ? AND status IN ('PENDING', 'REVIEW', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)) <= ?
              ) THEN 'STAKE_INTENT' ELSE NULL END,
              ?, ?, ?
            )`,
@@ -1886,7 +1887,7 @@ export class D1QuestCardEngine {
            WHERE other.round_id = quest_card_stake_intents.round_id
              AND (other.user_id = quest_card_stake_intents.user_id OR other.wallet_key = quest_card_stake_intents.wallet_key)
              AND other.intent_id != quest_card_stake_intents.intent_id
-             AND (other.status = 'VERIFIED' OR (other.status = 'PENDING' AND other.signing_prepared_at IS NOT NULL))
+             AND (other.status = 'VERIFIED' OR (other.status IN ('PENDING','REVIEW') AND other.signing_prepared_at IS NOT NULL))
          ) RETURNING expires_at`,
     ).bind(nowSec, nowSec, intentId, userId, addressKey(walletAddress), nowSec + 30).first();
     if (!result) {
@@ -1898,8 +1899,8 @@ export class D1QuestCardEngine {
   async reconcilePreparedStakes(nowSec, { verifyNoPayment } = {}) {
     if (!this.requireOnchainVerification || !this.stakeDepositVerifier) return;
     const result = await this.db.prepare(
-      `SELECT intent_id, user_id, wallet_address, round_id, card_ids_json, expires_at, signing_prepared_at, created_at FROM quest_card_stake_intents
-       WHERE status = 'PENDING' AND signing_prepared_at IS NOT NULL AND updated_at <= ?
+      `SELECT intent_id, user_id, wallet_address, round_id, card_ids_json, expires_at, signing_prepared_at, created_at, status FROM quest_card_stake_intents
+       WHERE status IN ('PENDING','REVIEW') AND signing_prepared_at IS NOT NULL AND updated_at <= ?
        ORDER BY updated_at, intent_id LIMIT 10`,
     ).bind(nowSec - 30).all();
     for (const intent of result?.results || []) {
@@ -1920,53 +1921,63 @@ export class D1QuestCardEngine {
           }
         }
 
-        if (intent.expires_at && nowSec > Math.max(Number(intent.expires_at), Number(intent.signing_prepared_at) + 300) + 86400) {
+        if (intent.status === 'PENDING' && intent.expires_at && nowSec > Math.max(Number(intent.expires_at), Number(intent.signing_prepared_at) + 300) + 86400) {
           await this.db.batch([
             this.db.prepare("UPDATE quest_card_stake_intents SET status = 'REVIEW', updated_at = ? WHERE intent_id = ? AND status = 'PENDING'")
               .bind(nowSec, intent.intent_id),
             this.db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
-              SELECT ?, card_id, 'STAKE_RECONCILIATION_ESCALATED', 'system', ?, ? FROM quest_card_stake_intents WHERE intent_id = ?`)
+              SELECT ?, json_extract(card_ids_json, '$[0]'), 'STAKE_RECONCILIATION_ESCALATED', 'system', ?, ?
+              FROM quest_card_stake_intents WHERE intent_id = ? AND changes() = 1`)
               .bind(`qce_stake_review_${intent.intent_id}`, JSON.stringify({ intentId: intent.intent_id, reason: 'EVIDENCE_UNRESOLVED_24H' }), nowSec, intent.intent_id),
           ]);
           continue;
         }
 
         await this.db.prepare(
-          "UPDATE quest_card_stake_intents SET updated_at = ? WHERE intent_id = ? AND status = 'PENDING'",
+          "UPDATE quest_card_stake_intents SET updated_at = ? WHERE intent_id = ? AND status IN ('PENDING','REVIEW')",
         ).bind(nowSec, intent.intent_id).run();
-        if (error?.code !== 'ONCHAIN_TX_PENDING') throw error;
+        // An individual RPC or evidence error must not prevent the remaining
+        // intents in this batch from being reconciled.
+        if (error?.code !== 'ONCHAIN_TX_PENDING') console.error('[stake-reconcile] intent failed:', intent.intent_id, error?.code || error?.message);
       }
     }
   }
 
   async resolvePreparedStakeNoPayment({ intentId, nowSec = Math.floor(Date.now() / 1000), audit = null } = {}) {
+    if (audit?.scope !== 'admin:write' || !audit.operatorId) {
+      throw new QuestCardError('FORBIDDEN', '管理写权限必需', 403);
+    }
     if (!this.noPaymentVerifier) throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上无付款核验未配置', 503);
     const row = await this.db.prepare('SELECT * FROM quest_card_stake_intents WHERE intent_id = ?').bind(String(intentId || '')).first();
-    if (!row || !['PENDING', 'REVIEW'].includes(row.status)) throw new QuestCardError('STAKE_REVIEW_NOT_FOUND', '未找到可核验的锁仓意图', 404);
+    if (!row || row.signing_prepared_at == null || !['PENDING', 'REVIEW'].includes(row.status)) throw new QuestCardError('STAKE_REVIEW_NOT_FOUND', '未找到可核验的锁仓意图', 404);
     const deadline = Math.max(Number(row.expires_at || 0), Number(row.signing_prepared_at || 0) + 300);
     if (nowSec <= deadline + 86400) throw new QuestCardError('STAKE_REVIEW_TOO_EARLY', '锁仓意图尚未达到人工核验等待期', 409);
-    const proof = await this.noPaymentVerifier({ senderAddress: row.wallet_address, minUtime: Number(row.created_at), expiresAt: deadline });
+    const proof = await this.noPaymentVerifier({ senderAddress: row.wallet_address, minUtime: Number(row.created_at), expiresAt: deadline, stake: true });
     if (proof?.state !== 'FINAL_NO_PAYMENT' || Number(proof.coveredThrough) <= deadline) {
       throw new QuestCardError('STAKE_PAYMENT_UNRESOLVED', '链上付款状态仍无法确认，不能释放冲关卡', 409);
     }
     const ids = JSON.parse(row.card_ids_json);
     const placeholders = ids.map(() => '?').join(',');
     const statements = [
-      this.db.prepare("UPDATE quest_card_stake_intents SET status = 'EXPIRED', updated_at = ? WHERE intent_id = ? AND status IN ('PENDING','REVIEW')")
-        .bind(nowSec, row.intent_id),
+      this.db.prepare("UPDATE quest_card_stake_intents SET status = 'EXPIRED', updated_at = ? WHERE intent_id = ? AND status IN ('PENDING','REVIEW') AND signing_prepared_at = ? AND expires_at = ?")
+        .bind(nowSec, row.intent_id, row.signing_prepared_at, row.expires_at),
+      this.db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
+        VALUES (?,?, CASE WHEN changes() = 1 THEN 'STAKE_EXPIRED' ELSE NULL END, 'admin', ?, ?)`)
+        .bind(`qce_stake_expire_${row.intent_id}`, ids[0] || null, JSON.stringify({ intentId: row.intent_id, proof }), nowSec),
       this.db.prepare(`UPDATE quest_cards SET status = 'OWNED', locked_round_id = NULL, updated_at = ?
         WHERE card_id IN (${placeholders}) AND owner_user_id = ? AND locked_round_id = ? AND status = 'LOCKED_IN_ROUND'`)
         .bind(nowSec, ...ids, row.user_id, row.round_id),
-      this.db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
-        VALUES (?,?, 'STAKE_EXPIRED', 'admin', ?, ?)`)
-        .bind(`qce_stake_expire_${row.intent_id}`, ids[0] || null, JSON.stringify({ intentId: row.intent_id, proof }), nowSec),
     ];
-    if (audit?.operatorId) statements.push(createVerifiedAuditStatement(this.db, {
+    statements.push(createVerifiedAuditStatement(this.db, {
       action: 'admin.cards.stake_review.resolve_no_payment', path: audit.path, method: 'POST',
       actorHint: audit.actorHint, operatorId: audit.operatorId, jti: audit.jti, clientIp: audit.clientIp,
       statusCode: 200, createdAt: nowSec, detail: { intentId: row.intent_id, proof: 'FINAL_NO_PAYMENT' },
     }));
-    await this.db.batch(statements);
+    try { await this.db.batch(statements); }
+    catch (error) {
+      if (isNotNullAbortError(error) || isUniqueConstraintError(error)) throw new QuestCardError('STAKE_REVIEW_CONFLICT', '锁仓意图状态已变化，请重新核验', 409);
+      throw error;
+    }
     return { intentId: row.intent_id, status: 'EXPIRED', releasedCards: ids.length, proof: 'FINAL_NO_PAYMENT' };
   }
 
@@ -1977,7 +1988,7 @@ export class D1QuestCardEngine {
       await this.db.batch([
         this.db.prepare(
           `UPDATE quest_card_stake_intents SET status = 'EXPIRED', updated_at = ?
-           WHERE intent_id = ? AND status = 'PENDING' AND signing_prepared_at = ? AND expires_at <= ?`,
+           WHERE intent_id = ? AND status IN ('PENDING','REVIEW') AND signing_prepared_at = ? AND expires_at <= ?`,
         ).bind(nowSec, intent.intent_id, intent.signing_prepared_at, nowSec),
         this.db.prepare(
           `UPDATE quest_cards SET status = 'OWNED', locked_round_id = NULL, updated_at = ?
@@ -2021,7 +2032,7 @@ export class D1QuestCardEngine {
         grantedDiscountVoucher: null,
       };
     }
-    if (row.status !== 'PENDING') throw new QuestCardError('INVALID_STATE', `intent is ${row.status}`, 409);
+    if (!['PENDING', 'REVIEW'].includes(row.status)) throw new QuestCardError('INVALID_STATE', `intent is ${row.status}`, 409);
 
     let txHashClean = String(stakeTxHash || '').trim();
     if (this.requireOnchainVerification) {
@@ -2058,7 +2069,7 @@ export class D1QuestCardEngine {
       ...this._claimTxHashStmts([txHashClean], 'STAKE_VERIFY', row.intent_id, nowSec),
       this.db
         .prepare(`UPDATE quest_card_stake_intents SET status = 'VERIFIED', card_verified = 1, stake_tx_hash = ?, updated_at = ?
-          WHERE intent_id = ? AND status = 'PENDING' AND NOT EXISTS (
+          WHERE intent_id = ? AND status IN ('PENDING','REVIEW') AND NOT EXISTS (
             SELECT 1 FROM quest_card_events WHERE event_id = ?)`)
         .bind(txHashClean, nowSec, row.intent_id, `v17_reward_eligibility:${row.round_id}`),
       this.db
@@ -2506,7 +2517,8 @@ export class D1QuestCardEngine {
     const result = await this.db.prepare(
       `SELECT listing_id, buyer_user_id, buyer_wallet_address, seller_wallet_address, seller_net_a9_raw, team_fee_a9_raw, order_memo, locked_at, lock_until, reconcile_status FROM quest_card_listings
        WHERE status = 'LOCKED' AND lock_until <= ?
-         AND (payment_submitted = 1 OR reconcile_status IN ('PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT', 'REFUND_REVIEW'))
+         AND COALESCE(reconcile_status, '') != 'REFUND_REVIEW'
+         AND (payment_submitted = 1 OR reconcile_status IN ('PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT'))
        ORDER BY updated_at, listing_id LIMIT ?`,
     ).bind(nowSec, Math.min(50, Math.max(1, Number(limit) || 10))).all();
     const outcomes = [];
@@ -2524,10 +2536,7 @@ export class D1QuestCardEngine {
             senderAddress: order.buyer_wallet_address,
             minUtime: Number(order.locked_at),
             expiresAt: Number(order.lock_until),
-            expectedTransfers: [
-              { destination: order.seller_wallet_address, amountRaw: order.seller_net_a9_raw, memo: order.order_memo },
-              { destination: this.teamWalletAddress, amountRaw: order.team_fee_a9_raw, memo: order.order_memo },
-            ],
+            paymentRecipients: [order.seller_wallet_address, this.teamWalletAddress],
           }).catch(() => null);
           if (proof?.state === 'FINAL_NO_PAYMENT' && Number(proof.coveredThrough) >= Number(order.lock_until)) {
             const result = await this.db.prepare(
@@ -2543,15 +2552,17 @@ export class D1QuestCardEngine {
           }
         }
         if (nowSec > Number(order.lock_until) + MARKET_REVIEW_ESCALATION_SEC
-            && ['PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT'].includes(order.reconcile_status)) {
+            && (order.reconcile_status === null || ['PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT'].includes(order.reconcile_status))) {
           const escalationEvent = `qce_market_escalated_${order.listing_id}`;
           const escalated = await this.db.batch([
             this.db.prepare(`UPDATE quest_card_listings SET reconcile_status = 'REFUND_REVIEW', updated_at = ?
               WHERE listing_id = ? AND status = 'LOCKED' AND order_memo = ?
-                AND reconcile_status IN ('PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT')`)
+                AND (reconcile_status IN ('PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT')
+                  OR (reconcile_status IS NULL AND payment_submitted = 1))`)
               .bind(nowSec, order.listing_id, order.order_memo),
             this.db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
-              SELECT ?,card_id,CASE WHEN changes() = 1 THEN 'MARKET_RECONCILIATION_ESCALATED' ELSE NULL END,'system',?,? FROM quest_card_listings WHERE listing_id = ?`)
+              SELECT ?,card_id,'MARKET_RECONCILIATION_ESCALATED','system',?,? FROM quest_card_listings
+              WHERE listing_id = ? AND changes() = 1`)
               .bind(escalationEvent, JSON.stringify({ listingId: order.listing_id, reason: 'EVIDENCE_UNRESOLVED_24H' }), nowSec, order.listing_id),
           ]);
           if (Number(escalated?.[0]?.meta?.changes ?? escalated?.[0]?.changes ?? 0) === 1) {

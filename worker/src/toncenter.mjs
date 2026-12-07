@@ -5,6 +5,7 @@ import { parseBoc } from './ton-cell.mjs';
 import { derivePayoutQueryId, derivePayoutCandidateQueryIds, MAX_PAYOUT_ATTEMPTS } from './presale-hotwallet.mjs';
 
 const VALID_ACCOUNT_STATES = new Set(['active', 'uninitialized', 'frozen']);
+const OP_JETTON_TRANSFER_NOTIFICATION = 0x7362d09c;
 // 按 apiBase 共享实例间节流槽位，避免同进程并发多实例突破 TonCenter 配额。
 const SHARED_NEXT_ALLOWED_AT = new Map();
 
@@ -31,6 +32,34 @@ function payoutPage(body, field, pageSize) {
       || !unsignedInteger(field === 'messages' ? row.value : row.amount)
       || (field === 'jetton_transfers' && !unsignedInteger(row.query_id)))) return null;
   return rows;
+}
+
+function readStandardAddress(cell, bitOffset) {
+  if (!cell || cell.bits < bitOffset + 267) return null;
+  if (cell.readBits(bitOffset, 2) !== 2n || cell.readBits(bitOffset + 2, 1) !== 0n) return null;
+  let workchain = Number(cell.readBits(bitOffset + 3, 8));
+  if (workchain > 127) workchain -= 256;
+  const hash = cell.readBits(bitOffset + 11, 256).toString(16).padStart(64, '0');
+  return { address: `${workchain}:${hash}`, nextOffset: bitOffset + 267 };
+}
+
+/** Decode the upstream TEP-74 TransferNotification enough to prove the payer. */
+export function decodeTransferNotification(bodyBoc) {
+  try {
+    const roots = parseBoc(bodyBoc);
+    if (roots.length !== 1 || roots[0].bits < 32 + 64 + 4) return null;
+    const cell = roots[0];
+    if (Number(cell.readBits(0, 32)) !== OP_JETTON_TRANSFER_NOTIFICATION) return null;
+    const queryId = cell.readBits(32, 64);
+    const amountBytes = Number(cell.readBits(96, 4));
+    if (amountBytes > 15 || cell.bits < 100 + amountBytes * 8) return null;
+    const amountRaw = cell.readBits(100, amountBytes * 8).toString();
+    const sender = readStandardAddress(cell, 100 + amountBytes * 8);
+    if (!sender) return null;
+    return { queryId, amountRaw, transferInitiator: sender.address };
+  } catch {
+    return null;
+  }
 }
 
 export class TonCenterClient {
@@ -638,8 +667,8 @@ export class TonCenterClient {
     return raw.replace(/^0x/i, '').toLowerCase();
   }
 
-  /** Prove the buyer wallet emitted no messages during the market payment window. */
-  async verifyMarketNoPayment({ senderAddress, minUtime, expiresAt }) {
+  /** Prove the wallet emitted no possible payment to the specified recipients. */
+  async verifyMarketNoPayment({ senderAddress, minUtime, expiresAt, jettonMasterAddress, paymentRecipients }) {
     const pending = { state: 'PENDING' };
     if (!senderAddress || !Number.isSafeInteger(minUtime) || minUtime <= 0
         || !Number.isSafeInteger(expiresAt) || expiresAt <= minUtime
@@ -665,6 +694,9 @@ export class TonCenterClient {
 
     let lt = String(head.lt);
     let hash = TonCenterClient.normalizeTxHashHex(head.hash);
+    const recipients = Array.isArray(paymentRecipients) ? paymentRecipients.map(addressKey) : [];
+    const isRawAddress = (address) => /^0:[a-f0-9]{64}$/.test(address);
+    let jettonWalletKey;
     const limit = 40;
     for (let page = 0; page < 3; page += 1) {
       if (!/^[1-9]\d*$/.test(lt) || !/^[a-f0-9]{64}$/.test(hash || '')) return pending;
@@ -677,8 +709,31 @@ export class TonCenterClient {
             || !Number.isSafeInteger(tx.now) || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0
             || !Array.isArray(tx.out_msgs)) return pending;
         if (tx.now < minUtime - 60) return { state: 'FINAL_NO_PAYMENT', coveredThrough };
-        // 仅在付款窗口及宽限期内的出账交易阻断释放；锁单过期后的无关转账不永久卡死挂单
-        if (tx.out_msgs.length && tx.now <= expiresAt + 60) return pending;
+        if (tx.out_msgs.length && tx.now <= expiresAt + 60) {
+          if (!jettonMasterAddress || !recipients.length || !recipients.every(isRawAddress)) return pending;
+          if (!jettonWalletKey) {
+            const { jettonWallet } = await this.fetchUserJettonWallet(jettonMasterAddress, senderAddress);
+            jettonWalletKey = addressKey(jettonWallet);
+            if (!isRawAddress(jettonWalletKey)) return pending;
+          }
+          for (const message of tx.out_msgs) {
+            const destination = addressKey(message?.destination);
+            if (!isRawAddress(destination)) return pending;
+            if (destination !== jettonWalletKey) continue;
+            // Keep any transfer to an order recipient for review, even if its
+            // amount or memo differs. Unreadable payloads also stay pending.
+            try {
+              const roots = parseBoc(message.message_content?.body);
+              const cell = roots[0];
+              if (roots.length !== 1 || cell.exotic || cell.readBits(0, 32) !== 0x0f8a7ea5n) return pending;
+              const coinsBytes = Number(cell.readBits(96, 4));
+              const recipient = readStandardAddress(cell, 100 + coinsBytes * 8);
+              if (!recipient || recipients.includes(recipient.address)) return pending;
+            } catch {
+              return pending;
+            }
+          }
+        }
         const previousLt = String(tx.prev_trans_lt);
         if (previousLt === '0') return { state: 'FINAL_NO_PAYMENT', coveredThrough };
         if (!/^[1-9]\d*$/.test(previousLt) || BigInt(previousLt) >= BigInt(lt)) return pending;
@@ -1083,9 +1138,44 @@ export class TonCenterClient {
     return { jettonWallet, walletLt, a9BalanceRaw: wallet.balance, balanceAvailable: true };
   }
 
-  async verifyQuestCardStake(roundController, { intentId, walletAddress, roundId, amountRaw, createdAt }) {
+  async verifyQuestCardStake(roundController, { intentId, walletAddress, roundId, amountRaw, createdAt }, jettonMasterAddress = null) {
     if (!/^qsi_[a-f0-9]{12}$/.test(intentId) || !roundController || !walletAddress) return { verified: false };
+    if (!jettonMasterAddress || typeof this.fetchUserJettonWallet !== 'function') return { verified: false, reason: 'JETTON_MASTER_REQUIRED' };
     const queryId = BigInt(`0x${intentId.slice(4)}`);
+    const jettonWallet = await this.fetchUserJettonWallet(jettonMasterAddress, roundController);
+    const controllerJettonWallet = addressKey(jettonWallet?.jettonWallet || '');
+    if (!controllerJettonWallet) return { verified: false, reason: 'CONTROLLER_JETTON_WALLET_UNAVAILABLE' };
+
+    // The ticket message is emitted by RoundController after it has accepted a
+    // Jetton transfer. Match the exact outbound message hash to the ticket's
+    // inbound message so a different deposit cannot serve as the payer proof.
+    const acceptedMessages = new Set();
+    for (let page = 0; page < 4; page += 1) {
+      const params = new URLSearchParams({ account: roundController, start_utime: String(createdAt), sort: 'asc',
+        limit: '50', offset: String(page * 50) });
+      const body = await this._requestV3(`/transactions?${params}`);
+      if (!Array.isArray(body?.transactions) || body.error) throw new Error('Stake deposit transaction index unavailable');
+      for (const tx of body.transactions) {
+        if (addressKey(tx.account || '') !== addressKey(roundController)
+            || addressKey(tx.in_msg?.source || '') !== controllerJettonWallet
+            || tx.description?.aborted !== false || tx.description?.compute_ph?.success !== true
+            || tx.description?.action?.success !== true || tx.in_msg?.bounced !== false
+            || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0
+            || !(tx.now >= createdAt)) continue;
+        const decoded = decodeTransferNotification(tx.in_msg?.message_content?.body);
+        if (!decoded || decoded.queryId !== queryId || decoded.amountRaw !== String(amountRaw)
+            || addressKey(decoded.transferInitiator) !== addressKey(walletAddress)
+            || !Array.isArray(tx.out_msgs)) continue;
+        for (const out of tx.out_msgs) {
+          const messageHash = TonCenterClient.normalizeTxHashHex(out?.hash);
+          if (addressKey(out?.source || '') === addressKey(roundController)
+              && /^[a-f0-9]{64}$/.test(messageHash || '')) acceptedMessages.add(messageHash);
+        }
+      }
+      if (body.transactions.length < 50) break;
+    }
+    if (!acceptedMessages.size) return { verified: false, reason: 'STAKE_PAYER_MISMATCH' };
+
     const ticket = await this.fetchUserTicket(roundController, walletAddress, roundId);
     const ticketKey = addressKey(ticket?.ticketAddress || '');
     if (!ticketKey || Number(ticket.roundId) !== Number(roundId)) return { verified: false };
@@ -1102,7 +1192,8 @@ export class TonCenterClient {
         if (addressKey(tx.account || '') !== ticketKey || addressKey(tx.in_msg?.source || '') !== addressKey(roundController)
           || tx.description?.aborted !== false || tx.description?.compute_ph?.success !== true
           || tx.description?.action?.success !== true || tx.in_msg.bounced !== false
-          || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0 || !(tx.now >= createdAt)) continue;
+          || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0 || !(tx.now >= createdAt)
+          || !acceptedMessages.has(TonCenterClient.normalizeTxHashHex(tx.in_msg?.hash))) continue;
         let cell;
         try {
           [cell] = parseBoc(tx.in_msg.message_content?.body);
