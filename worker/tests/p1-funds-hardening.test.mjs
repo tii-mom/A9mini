@@ -204,7 +204,7 @@ test('P1-3: missing audit table rolls back market completion and every claimed p
 
 test('zero-payment market resolution requires final absence proof, is audited and rejects stale state', async () => {
   const f = await marketFixture();
-  await f.db.prepare("UPDATE quest_card_listings SET reconcile_status = 'REFUND_REVIEW' WHERE listing_id = ?")
+  await f.db.prepare("UPDATE quest_card_listings SET locked_at = NULL, reconcile_status = 'REFUND_REVIEW' WHERE listing_id = ?")
     .bind(f.listing.listingId).run();
   const write = await issueAdminSession(f.db, { operatorId: 'operator-zero', scope: 'admin:write', nowSec: NOW + 500 });
   const body = { decision: 'REFUND', paymentTxHashes: [], agreementRef: 'case-zero' };
@@ -212,7 +212,11 @@ test('zero-payment market resolution requires final absence proof, is audited an
     headers: { 'x-a9-admin-session': write.token }, nowSec: NOW + 1000, body });
   f.engine.noPaymentVerifier = async () => ({ state: 'PENDING' });
   assert.notEqual((await call()).status, 200);
-  f.engine.noPaymentVerifier = async () => ({ state: 'FINAL_NO_PAYMENT', coveredThrough: NOW + 1000 });
+  const listing = await f.db.prepare('SELECT created_at FROM quest_card_listings WHERE listing_id = ?').bind(f.listing.listingId).first();
+  f.engine.noPaymentVerifier = async ({ minUtime }) => {
+    assert.equal(minUtime, listing.created_at);
+    return { state: 'FINAL_NO_PAYMENT', coveredThrough: NOW + 1000 };
+  };
   assert.equal((await call()).status, 200);
   assert.equal((await call()).body.data.alreadyResolved, true);
   assert.equal((await f.db.prepare('SELECT status FROM quest_card_listings').first()).status, 'CANCELLED');

@@ -220,7 +220,7 @@ export async function handleAdminRoutes(ctx) {
         db: questCardEngine.db, questCardEngine, identityStore, budgetLedger, nowSec,
         expectedNetwork: 'testnet', expectedRoundController: env.A9_ROUND_CONTROLLER_ADDRESS,
         chainReader: rewardChainReader, roundId: body.roundId,
-        resolveReferrerWallet: async (wallet) => resolveReferrer(await socialStore.getReferrer(wallet), 'testnet'),
+        resolveReferrerWallet: async (wallet) => resolveReferrer(await socialStore.getReferrer(wallet), expectedChainId(env)),
       }));
     }
     if (!v17RewardEngine) return err('V17_REWARD_DISABLED', 'v17 reward engine not configured', 503);

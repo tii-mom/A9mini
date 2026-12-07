@@ -703,12 +703,19 @@ test('reward freeze waits for a matching deposit and includes its later card ver
 test('candidate reward HTTP endpoints require server evidence and reject request-supplied allocations', async () => {
   const db = createSqliteD1(MIGRATIONS);
   const questCardEngine = new D1QuestCardEngine({ db });
+  await db.prepare(`INSERT INTO referral_short_codes(code, wallet_key, network, wallet_address, created_at)
+    VALUES ('ABC123', ?, '-3', ?, 1)`).bind(REFERRER_1, REFERRER_1).run();
+  await db.prepare(`INSERT INTO quest_card_stake_intents
+    (intent_id, round_id, user_id, wallet_key, wallet_address, card_ids_json, card_count, highest_tier,
+     total_face_raw, stake_tx_hash, card_verified, status, signing_prepared_at, created_at, updated_at)
+    VALUES ('qsi_000000000123',1,?,?,?,'["card"]',1,'T2','100000000000000',?,1,'VERIFIED',1,1,1)`)
+    .bind(USER_A, USER_A, USER_A, 'a'.repeat(64)).run();
   let reads = 0;
   const reader = makeValidChainReader();
   const router = createApiRouter({
     env: { A9_ENVIRONMENT: 'candidate', A9_NETWORK: 'testnet', A9_ADMIN_TOKEN: 'fixture',
       A9_ROUND_CONTROLLER_ADDRESS: RC_ADDR },
-    questCardEngine, identityStore: { db }, socialStore: { getReferrer: async () => null },
+    questCardEngine, identityStore: { db }, socialStore: { getReferrer: async (wallet) => wallet === USER_A ? 'ABC123' : null },
     rewardChainReader: { ...reader, getRound: async (...args) => { reads++; return reader.getRound(...args); } },
   });
   const call = (action, body) => router({ method: 'POST', pathname: '/api/admin/v17/' + action,
@@ -718,7 +725,7 @@ test('candidate reward HTTP endpoints require server evidence and reject request
   assert.equal(reads, 0);
   const result = await call('stake-referral/settle', { roundId: 1 });
   assert.equal(result.status, 200);
-  assert.equal(result.body.data.creditedCount, 0);
+  assert.equal(result.body.data.creditedCount, 1);
   assert.equal(reads, 1);
 });
 

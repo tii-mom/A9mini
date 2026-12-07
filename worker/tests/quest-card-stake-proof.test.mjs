@@ -175,6 +175,14 @@ test('admin stake review requires final proof and atomically releases the origin
     stateStore: { getProtocolState: () => ({}), listRounds: () => [], getTiming: () => ({}) } });
   const call = () => route({ method: 'POST', pathname: `/api/admin/cards/stake-intents/${intent.intentId}/resolve-no-payment`,
     headers: { 'x-a9-admin-session': write.token }, body: {}, nowSec: now });
+  const originalVerifier = engine.stakeDepositVerifier;
+  engine.stakeDepositVerifier = async () => { throw Object.assign(new Error(), { code: 'ONCHAIN_SCAN_INCOMPLETE' }); };
+  const scanning = await call();
+  assert.equal(scanning.status, 409);
+  assert.equal(scanning.body.error.code, 'ONCHAIN_SCAN_INCOMPLETE');
+  engine.stakeDepositVerifier = async () => { throw new Error('provider unavailable'); };
+  assert.equal((await call()).status, 503);
+  engine.stakeDepositVerifier = originalVerifier;
   assert.notEqual((await call()).status, 200);
   assert.equal((await db.prepare('SELECT status FROM quest_cards WHERE card_id = ?').bind(card.cardId).first()).status, 'LOCKED_IN_ROUND');
   proof = { state: 'FINAL_NO_PAYMENT', coveredThrough: now };

@@ -6,7 +6,7 @@
 import { addressAliases, addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { D1V17RewardEngine } from './v17-rewards.mjs';
 import { randomHex } from './auth.mjs';
-import { resolvePartialMarketPayment } from './market-resolution.mjs';
+import { marketPaymentStart, resolvePartialMarketPayment } from './market-resolution.mjs';
 import { createVerifiedAuditStatement } from './audit-log.mjs';
 import { buildSupplyConsumeStatements } from './d1-card-supply-reservations.mjs';
 import {
@@ -1989,7 +1989,7 @@ export class D1QuestCardEngine {
           }
         }
 
-        if (intent.status === 'PENDING' && nowSec > proofDeadline + 86400) {
+        if (intent.status === 'PENDING' && error?.code === 'ONCHAIN_TX_PENDING' && nowSec > proofDeadline + 86400) {
           await this.db.batch([
             this.db.prepare("UPDATE quest_card_stake_intents SET status = 'REVIEW', updated_at = ? WHERE intent_id = ? AND status = 'PENDING'")
               .bind(nowSec, intent.intent_id),
@@ -2011,6 +2011,18 @@ export class D1QuestCardEngine {
     }
   }
 
+  async _readStakeDeposit(input) {
+    try {
+      return await this.stakeDepositVerifier(input);
+    } catch (error) {
+      if (error?.code === 'ONCHAIN_SCAN_INCOMPLETE') {
+        throw new QuestCardError(error.code, '锁仓记录仍在核验，请稍后重试原单', 409);
+      }
+      if (error instanceof QuestCardError) throw error;
+      throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '暂时无法读取锁仓记录，请稍后重试', 503);
+    }
+  }
+
   async resolvePreparedStakeNoPayment({ intentId, nowSec = Math.floor(Date.now() / 1000), audit = null } = {}) {
     if (audit?.scope !== 'admin:write' || !audit.operatorId) {
       throw new QuestCardError('FORBIDDEN', '管理写权限必需', 403);
@@ -2021,7 +2033,7 @@ export class D1QuestCardEngine {
     const deadline = Math.max(Number(row.expires_at || 0), Number(row.signing_prepared_at || 0) + 300);
     if (nowSec <= deadline + 86400) throw new QuestCardError('STAKE_REVIEW_TOO_EARLY', '锁仓意图尚未达到人工核验等待期', 409);
     if (!this.stakeDepositVerifier) throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '锁仓入账核验未配置', 503);
-    const deposit = await this.stakeDepositVerifier({
+    const deposit = await this._readStakeDeposit({
       intentId: row.intent_id, walletAddress: row.wallet_address, roundId: Number(row.round_id),
       amountRaw: row.total_face_raw, createdAt: Number(row.signing_prepared_at),
     });
@@ -2115,7 +2127,7 @@ export class D1QuestCardEngine {
       if (row.signing_prepared_at == null) {
         throw new QuestCardError('STAKE_NOT_PREPARED', '锁仓意图尚未登记签名尝试', 409);
       }
-      const proof = await this.stakeDepositVerifier({
+      const proof = await this._readStakeDeposit({
         intentId: row.intent_id,
         walletAddress: row.wallet_address,
         roundId: Number(row.round_id),
@@ -2594,7 +2606,7 @@ export class D1QuestCardEngine {
   async reconcileExpiredMarketPayments(nowSec, { limit = 10, verifyNoPayment = null } = {}) {
     if (!this.requireOnchainVerification || !this.onchainTransferVerifier || !this.teamWalletAddress) return [];
     const result = await this.db.prepare(
-      `SELECT listing_id, buyer_user_id, buyer_wallet_address, seller_wallet_address, seller_net_a9_raw, team_fee_a9_raw, order_memo, locked_at, lock_until, reconcile_status FROM quest_card_listings
+      `SELECT listing_id, buyer_user_id, buyer_wallet_address, seller_wallet_address, seller_net_a9_raw, team_fee_a9_raw, order_memo, created_at, locked_at, lock_until, reconcile_status FROM quest_card_listings
        WHERE status = 'LOCKED' AND lock_until <= ?
          AND COALESCE(reconcile_status, '') != 'REFUND_REVIEW'
          AND (payment_submitted = 1 OR reconcile_status IN ('PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT'))
@@ -2613,7 +2625,7 @@ export class D1QuestCardEngine {
         if (error?.code === 'ONCHAIN_TX_PENDING' && order.reconcile_status === 'PAYMENT_PREPARED_BOUNDED' && typeof verifyNoPayment === 'function') {
           const proof = await verifyNoPayment({
             orderId: order.listing_id, senderAddress: order.buyer_wallet_address,
-            minUtime: Number(order.locked_at),
+            minUtime: marketPaymentStart(order),
             expiresAt: Number(order.lock_until),
             paymentRecipients: [order.seller_wallet_address, this.teamWalletAddress], paymentMemo: order.order_memo,
           }).catch(() => null);
@@ -2729,7 +2741,7 @@ export class D1QuestCardEngine {
             { destination: row.seller_wallet_address, minAmountRaw: row.seller_net_a9_raw, memo: row.order_memo },
             { destination: teamWallet, minAmountRaw: row.team_fee_a9_raw, memo: row.order_memo },
           ],
-          minUtime: Number(row.locked_at || row.created_at),
+          minUtime: marketPaymentStart(row),
         });
       } catch (e) {
         if (e?.code === 'PARTIAL_PAYMENT_DETECTED') {
