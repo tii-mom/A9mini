@@ -75,10 +75,7 @@ const changes = (r) => Number(r?.meta?.changes ?? r?.changes ?? 0);
 
 async function freezeEligibleStake(db, snapshot, nowSec) {
   const id = `v17_reward_eligibility:${snapshot.roundId}`;
-  const pending = await db.prepare(`SELECT COUNT(*) AS count FROM quest_card_stake_intents
-    WHERE round_id = ? AND status = 'PENDING' AND signing_prepared_at IS NOT NULL`).bind(snapshot.roundId).first();
-  const detail = JSON.stringify({ network: snapshot.network, roundController: addressKey(snapshot.roundController), evidenceHash: snapshot.evidenceHash,
-    pendingStakeIntents: Number(pending?.count || 0) });
+  const detail = JSON.stringify({ network: snapshot.network, roundController: addressKey(snapshot.roundController), evidenceHash: snapshot.evidenceHash });
   await db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
     VALUES (?,NULL,'V17_REWARD_ELIGIBILITY_FROZEN',NULL,?,?)
     ON CONFLICT(event_id) DO NOTHING`).bind(id, detail, nowSec).run();
