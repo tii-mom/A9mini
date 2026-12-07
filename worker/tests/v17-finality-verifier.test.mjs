@@ -148,6 +148,11 @@ test('B-02 缺少终局、事件分页不完整、守恒不符、事件与getter
 
 test('B-03 返佣与空投：同轮重放零增量、冲突证据拒绝、并发不双发、超预算整批原子失败', async () => {
   const db = createSqliteD1(MIGRATIONS_WITH_0016);
+  await db.batch([USER_A, USER_B].map((wallet, index) => db.prepare(`INSERT INTO quest_card_stake_intents
+    (intent_id,round_id,user_id,wallet_key,wallet_address,card_ids_json,card_count,free_card_count,highest_tier,total_face_raw,
+     stake_tx_hash,card_verified,status,created_at,updated_at,expires_at,baseline_stake_raw,signing_prepared_at)
+     VALUES (?,?,?,?,?,'["card"]',1,0,'T2',?,?,1,'VERIFIED',?,?,?,?,?)`)
+    .bind(`qsi_reward_${index}`, 1, wallet, wallet, wallet, index === 1 ? '200000000000000' : '100000000000000', 'a'.repeat(64), 1700000000, 1700000000, 1700200000, index === 1 ? '200000000000000' : '100000000000000', 1700000000)));
   const budgetLedger = new D1PromoBudgetLedger({ db });
   const promoStore = new D1PromoStore({ db, hotWalletAddress: HOT_WALLET });
   const snap = await buildVerifiedRoundFinalitySnapshot({
@@ -240,6 +245,11 @@ test('B-03 返佣与空投：同轮重放零增量、冲突证据拒绝、并发
   const dbLow = createSqliteD1(MIGRATIONS_WITH_0016);
   const lowLedger = new D1PromoBudgetLedger({ db: dbLow });
   const lowPromo = new D1PromoStore({ db: dbLow, hotWalletAddress: HOT_WALLET });
+  await dbLow.batch([USER_A, USER_B].map((wallet, index) => dbLow.prepare(`INSERT INTO quest_card_stake_intents
+    (intent_id,round_id,user_id,wallet_key,wallet_address,card_ids_json,card_count,free_card_count,highest_tier,total_face_raw,
+     stake_tx_hash,card_verified,status,created_at,updated_at,expires_at,baseline_stake_raw,signing_prepared_at)
+    VALUES (?,?,?,?,?,'["card"]',1,0,'T2',?,?,1,'VERIFIED',?,?,?,?,?)`)
+    .bind(`qsi_reward_low_${index}`, 1, wallet, wallet, wallet, index === 1 ? '200000000000000' : '100000000000000', 'c'.repeat(64), 1700000000, 1700000000, 1700200000, index === 1 ? '200000000000000' : '100000000000000', 1700000000)));
   // 整批需要 48,000 A9，故意设为仅剩 20,000 A9（足够第 1 笔 16,000 A9，但不够整批）
   await dbLow
     .prepare("UPDATE promo_budget_ledger SET cap_raw = '20000000000000', spent_raw = '0' WHERE bucket_key = 'stake_referral'")
@@ -626,6 +636,11 @@ test('B-08 反例复现：外部伪造数据并重算全部哈希的自洽快照
 
 test('Verified Quest Card rewards use wallet delivery and the shared stake cap', async () => {
   const db = createSqliteD1(MIGRATIONS);
+  await db.batch([USER_A, USER_B].map((wallet, index) => db.prepare(`INSERT INTO quest_card_stake_intents
+    (intent_id,round_id,user_id,wallet_key,wallet_address,card_ids_json,card_count,free_card_count,highest_tier,total_face_raw,
+     stake_tx_hash,card_verified,status,created_at,updated_at,expires_at,baseline_stake_raw,signing_prepared_at)
+     VALUES (?,?,?,?,?,'["card"]',1,0,'T2',?,?,1,'VERIFIED',?,?,?,?,?)`)
+    .bind(`qsi_reward_cards_${index}`, 1, wallet, wallet, wallet, index === 1 ? '200000000000000' : '100000000000000', 'b'.repeat(64), 1700000000, 1700000000, 1700200000, index === 1 ? '200000000000000' : '100000000000000', 1700000000)));
   const questCardEngine = new D1QuestCardEngine({ db });
   const input = { db, questCardEngine, expectedNetwork: 'testnet', expectedRoundController: RC_ADDR };
   const snapshot = await buildVerifiedRoundFinalitySnapshot({

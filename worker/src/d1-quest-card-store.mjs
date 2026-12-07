@@ -42,6 +42,8 @@ import {
   marketTradePage,
 } from './quest-card-engine.mjs';
 
+export const MARKET_REVIEW_ESCALATION_SEC = 24 * 60 * 60;
+
 function mapCardRow(r) {
   if (!r) return null;
   return formatCardRecord({
@@ -1875,6 +1877,8 @@ export class D1QuestCardEngine {
       `UPDATE quest_card_stake_intents SET signing_prepared_at = ?, updated_at = ?
        WHERE intent_id = ? AND user_id = ? AND wallet_key = ? AND status = 'PENDING'
          AND signing_prepared_at IS NULL AND expires_at > ?
+         AND NOT EXISTS (SELECT 1 FROM quest_card_events
+           WHERE event_id = 'v17_reward_eligibility:' || quest_card_stake_intents.round_id)
          AND NOT EXISTS (
            SELECT 1 FROM quest_card_stake_intents AS other
            WHERE other.round_id = quest_card_stake_intents.round_id
@@ -2009,8 +2013,10 @@ export class D1QuestCardEngine {
     const stmts = [
       ...this._claimTxHashStmts([txHashClean], 'STAKE_VERIFY', row.intent_id, nowSec),
       this.db
-        .prepare("UPDATE quest_card_stake_intents SET status = 'VERIFIED', card_verified = 1, stake_tx_hash = ?, updated_at = ? WHERE intent_id = ? AND status = 'PENDING'")
-        .bind(txHashClean, nowSec, row.intent_id),
+        .prepare(`UPDATE quest_card_stake_intents SET status = 'VERIFIED', card_verified = 1, stake_tx_hash = ?, updated_at = ?
+          WHERE intent_id = ? AND status = 'PENDING' AND NOT EXISTS (
+            SELECT 1 FROM quest_card_events WHERE event_id = ?)`)
+        .bind(txHashClean, nowSec, row.intent_id, `v17_reward_eligibility:${row.round_id}`),
       this.db
         .prepare(
           `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
@@ -2456,7 +2462,7 @@ export class D1QuestCardEngine {
     const result = await this.db.prepare(
       `SELECT listing_id, buyer_user_id, buyer_wallet_address, seller_wallet_address, seller_net_a9_raw, team_fee_a9_raw, order_memo, locked_at, lock_until, reconcile_status FROM quest_card_listings
        WHERE status = 'LOCKED' AND lock_until <= ?
-         AND (payment_submitted = 1 OR reconcile_status IN ('PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT'))
+         AND (payment_submitted = 1 OR reconcile_status IN ('PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT', 'REFUND_REVIEW'))
        ORDER BY updated_at, listing_id LIMIT ?`,
     ).bind(nowSec, Math.min(50, Math.max(1, Number(limit) || 10))).all();
     const outcomes = [];
@@ -2490,6 +2496,21 @@ export class D1QuestCardEngine {
               outcomes.push({ listingId: order.listing_id, status: 'RELEASED' });
               continue;
             }
+          }
+        }
+        if (nowSec > Number(order.lock_until) + MARKET_REVIEW_ESCALATION_SEC
+            && ['PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT'].includes(order.reconcile_status)) {
+          const escalated = await this.db.prepare(`UPDATE quest_card_listings
+            SET reconcile_status = 'REFUND_REVIEW', updated_at = ?
+            WHERE listing_id = ? AND status = 'LOCKED' AND order_memo = ?
+              AND reconcile_status IN ('PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT')`)
+            .bind(nowSec, order.listing_id, order.order_memo).run();
+          if (Number(escalated?.meta?.changes ?? escalated?.changes ?? 0) === 1) {
+            await this.db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
+              SELECT ?,card_id,'MARKET_RECONCILIATION_ESCALATED','system',?,? FROM quest_card_listings WHERE listing_id = ?`)
+              .bind(`qce_market_escalated_${order.listing_id}`, JSON.stringify({ listingId: order.listing_id, reason: 'EVIDENCE_UNRESOLVED_24H' }), nowSec, order.listing_id).run();
+            outcomes.push({ listingId: order.listing_id, status: 'REFUND_REVIEW' });
+            continue;
           }
         }
         // Only authoritative coverage through the payment deadline permits release.

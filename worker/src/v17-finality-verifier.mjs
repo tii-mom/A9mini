@@ -73,6 +73,35 @@ export const EV_INSTANT_CASHOUT_OP = 0x5254010a;
 
 const changes = (r) => Number(r?.meta?.changes ?? r?.changes ?? 0);
 
+async function freezeEligibleStake(db, snapshot, nowSec) {
+  const id = `v17_reward_eligibility:${snapshot.roundId}`;
+  const detail = JSON.stringify({ network: snapshot.network, roundController: addressKey(snapshot.roundController), evidenceHash: snapshot.evidenceHash });
+  await db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
+    SELECT ?,NULL,'V17_REWARD_ELIGIBILITY_FROZEN',NULL,?,?
+    WHERE NOT EXISTS (SELECT 1 FROM quest_card_stake_intents
+      WHERE round_id = ? AND status = 'PENDING' AND signing_prepared_at IS NOT NULL)
+    ON CONFLICT(event_id) DO NOTHING`).bind(id, detail, nowSec, snapshot.roundId).run();
+  const frozen = await db.prepare('SELECT detail_json FROM quest_card_events WHERE event_id = ?').bind(id).first();
+  if (!frozen) throw new V17RewardError('STAKE_RECONCILIATION_PENDING', 'prepared stake intents must be reconciled before rewards');
+  if (frozen.detail_json !== detail) throw new V17RewardError('FINALITY_EVIDENCE_CONFLICT', 'reward eligibility is frozen for different chain evidence');
+  const rows = await db.prepare(`SELECT wallet_key,total_face_raw,stake_tx_hash FROM quest_card_stake_intents
+    WHERE round_id = ? AND status = 'VERIFIED' AND card_verified = 1`).bind(snapshot.roundId).all();
+  const amounts = new Map();
+  for (const row of rows.results || []) {
+    const wallet = addressKey(row.wallet_key);
+    if (!normalizeTonAddress(wallet) || !/^[1-9]\d*$/.test(String(row.total_face_raw)) || !String(row.stake_tx_hash || '').trim()) {
+      throw new V17RewardError('INVALID_STAKE_EVIDENCE', 'verified card stake has invalid evidence');
+    }
+    amounts.set(wallet, (amounts.get(wallet) || 0n) + BigInt(row.total_face_raw));
+  }
+  return snapshot.participants.flatMap((participant) => {
+    const chainStake = BigInt(participant.stakeRaw);
+    const cardStake = amounts.get(participant.walletKey) || 0n;
+    const eligible = chainStake < cardStake ? chainStake : cardStake;
+    return eligible > 0n ? [{ ...participant, eligibleStakeRaw: eligible.toString() }] : [];
+  });
+}
+
 function canonicalStringify(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map((x) => canonicalStringify(x)).join(',')}]`;
@@ -726,11 +755,12 @@ export async function settleVerifiedStakeReferralsBatch({
     };
   }
 
+  const eligibleParticipants = await freezeEligibleStake(db, snapshot, nowSec);
+
   if (useQuestCards) {
     const rewards = new D1V17RewardEngine({ db });
     const items = [];
-    for (const p of snapshot.participants) {
-      if (BigInt(p.stakeRaw) <= 0n) continue;
+    for (const p of eligibleParticipants) {
       const referrerWallet = await resolveReferrerWallet(p.walletAddress, p.walletKey);
       if (!referrerWallet || !normalizeTonAddress(referrerWallet)) continue;
       const refKey = addressKey(referrerWallet);
@@ -739,7 +769,7 @@ export async function settleVerifiedStakeReferralsBatch({
         roundId: snapshot.roundId,
         referrerWallet,
         refereeWallet: p.walletAddress,
-        stakeRaw: p.stakeRaw,
+        stakeRaw: p.eligibleStakeRaw,
         recipientUserId: await resolveReferrerUserId?.(referrerWallet, refKey),
         identityStore,
         questCardEngine,
@@ -747,7 +777,7 @@ export async function settleVerifiedStakeReferralsBatch({
       items.push({
         creditId: credit.creditId,
         referrerWallet,
-        stakeRaw: p.stakeRaw,
+        stakeRaw: p.eligibleStakeRaw,
         cards: credit.cards || [],
         mintedCardsCount: credit.mintedCards?.length || 0,
         truncated: Boolean(credit.truncated),
@@ -772,8 +802,8 @@ export async function settleVerifiedStakeReferralsBatch({
   }
 
   const planned = [];
-  for (const p of snapshot.participants) {
-    const rewardBig = BigInt(String(p.computedRewardRaw || '0'));
+  for (const p of eligibleParticipants) {
+    const rewardBig = BigInt(String(p.computedRewardRaw || '0')) * BigInt(p.eligibleStakeRaw) / BigInt(p.stakeRaw);
     if (rewardBig <= 0n) continue;
     const refWallet = await resolveReferrerWallet(p.walletAddress, p.walletKey);
     if (!refWallet || !normalizeTonAddress(refWallet)) continue;
@@ -1009,11 +1039,15 @@ export async function drawVerifiedRoundAirdrop({
 
   await persistOrVerifyFinalitySnapshot(db, snapshot, nowSec);
 
-  if (snapshot.statusCode === RC_STATUS_ABORTED || snapshot.participants.length === 0) {
+  if (snapshot.statusCode !== RC_STATUS_SUCCEEDED) {
+    throw new V17RewardError('ROUND_NOT_SUCCEEDED', 'airdrop is available only for a successful round');
+  }
+  const eligibleParticipants = await freezeEligibleStake(db, snapshot, nowSec);
+  if (eligibleParticipants.length === 0) {
     throw new V17RewardError('NO_PARTICIPANTS', `round #${snapshot.roundId} has no eligible participants for airdrop`);
   }
 
-  const participantWallets = snapshot.participants.map((p) => p.walletAddress);
+  const participantWallets = eligibleParticipants.map((p) => p.walletAddress);
   const picked = await pickDeterministicAirdropWinner(
     snapshot.roundId,
     participantWallets,
