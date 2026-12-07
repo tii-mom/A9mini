@@ -890,6 +890,7 @@ export default {
     const questCardEngineOpts = {
       teamWalletAddress: configuredTeamWallet,
       onchainTransferVerifier,
+      noPaymentVerifier: tc ? (args) => tc.verifyMarketNoPayment(args) : null,
       stakeDepositVerifier: tc && rcAddr ? (intent) => tc.verifyQuestCardStake(rcAddr, intent) : null,
       requireOnchainVerification,
     };

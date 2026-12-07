@@ -75,14 +75,15 @@ const changes = (r) => Number(r?.meta?.changes ?? r?.changes ?? 0);
 
 async function freezeEligibleStake(db, snapshot, nowSec) {
   const id = `v17_reward_eligibility:${snapshot.roundId}`;
-  const detail = JSON.stringify({ network: snapshot.network, roundController: addressKey(snapshot.roundController), evidenceHash: snapshot.evidenceHash });
+  const pending = await db.prepare(`SELECT COUNT(*) AS count FROM quest_card_stake_intents
+    WHERE round_id = ? AND status = 'PENDING' AND signing_prepared_at IS NOT NULL`).bind(snapshot.roundId).first();
+  const detail = JSON.stringify({ network: snapshot.network, roundController: addressKey(snapshot.roundController), evidenceHash: snapshot.evidenceHash,
+    pendingStakeIntents: Number(pending?.count || 0) });
   await db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
-    SELECT ?,NULL,'V17_REWARD_ELIGIBILITY_FROZEN',NULL,?,?
-    WHERE NOT EXISTS (SELECT 1 FROM quest_card_stake_intents
-      WHERE round_id = ? AND status = 'PENDING' AND signing_prepared_at IS NOT NULL)
-    ON CONFLICT(event_id) DO NOTHING`).bind(id, detail, nowSec, snapshot.roundId).run();
+    VALUES (?,NULL,'V17_REWARD_ELIGIBILITY_FROZEN',NULL,?,?)
+    ON CONFLICT(event_id) DO NOTHING`).bind(id, detail, nowSec).run();
   const frozen = await db.prepare('SELECT detail_json FROM quest_card_events WHERE event_id = ?').bind(id).first();
-  if (!frozen) throw new V17RewardError('STAKE_RECONCILIATION_PENDING', 'prepared stake intents must be reconciled before rewards');
+  if (!frozen) throw new V17RewardError('STORAGE_ERROR', 'reward eligibility freeze could not be recorded');
   if (frozen.detail_json !== detail) throw new V17RewardError('FINALITY_EVIDENCE_CONFLICT', 'reward eligibility is frozen for different chain evidence');
   const rows = await db.prepare(`SELECT wallet_key,total_face_raw,stake_tx_hash FROM quest_card_stake_intents
     WHERE round_id = ? AND status = 'VERIFIED' AND card_verified = 1`).bind(snapshot.roundId).all();

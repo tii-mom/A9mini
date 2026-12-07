@@ -1641,6 +1641,7 @@ window.addEventListener('a9:wallet-session-changed', () => {
   store.clearPrivateData();
   closeModal();
   renderCurrentRoute();
+  void syncData({ forceRender: true });
 });
 tonConnect.restoreOnStartup(renderCurrentRoute, () => {
   const session = getWalletSession();

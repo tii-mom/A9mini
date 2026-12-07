@@ -28,7 +28,8 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
   const agreementRef = String(args.agreementRef || '').trim();
   if (!agreementRef || agreementRef.length > 160 || /[\r\n\0]/.test(agreementRef))
     reject('AGREEMENT_REQUIRED', '请登记双方协商记录编号（不含凭证或私密原文）', 400);
-  if (!Array.isArray(args.paymentTxHashes) || !args.paymentTxHashes.length || args.paymentTxHashes.length > 2)
+  if (!Array.isArray(args.paymentTxHashes) || args.paymentTxHashes.length > 2
+      || (decision !== 'REFUND' && !args.paymentTxHashes.length))
     reject('PAYMENT_EVIDENCE_REQUIRED', '请提交本单实际付款的交易哈希', 400);
   const payments = [...new Set(args.paymentTxHashes.map(hash))].sort();
   const refunds = (Array.isArray(args.refunds) ? args.refunds : []).map((x) => ({
@@ -65,6 +66,29 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
   const receiptStmt = (detail) => db.prepare(`INSERT INTO quest_card_events
     (event_id,card_id,event_type,actor_user_id,detail_json,created_at) VALUES(?,?,'MARKET_PARTIAL_RESOLVED','admin',?,?)`)
     .bind(resolutionId, row.card_id, JSON.stringify(detail), nowSec);
+
+  if (decision === 'REFUND' && payments.length === 0) {
+    if (row.reconcile_status !== 'REFUND_REVIEW' || !engine.noPaymentVerifier) reject('REFUND_PREPARATION_REQUIRED', '需要服务器链上无付款核验', 409);
+    const proof = await engine.noPaymentVerifier({ senderAddress: row.buyer_wallet_address, minUtime: Number(row.locked_at), expiresAt: Number(row.lock_until) });
+    if (proof?.state !== 'FINAL_NO_PAYMENT' || Number(proof.coveredThrough) <= Number(row.lock_until)) {
+      reject('PAYMENT_STATE_UNRESOLVED', '链上付款状态仍无法确认，不能释放挂单', 409);
+    }
+    const statements = [
+      db.prepare(`UPDATE quest_card_listings SET status = 'CANCELLED', reconcile_status = NULL, updated_at = ?
+        WHERE listing_id = ? AND status = 'LOCKED' AND reconcile_status = 'REFUND_REVIEW'`).bind(nowSec, row.listing_id),
+      db.prepare(`UPDATE quest_cards SET status = 'OWNED', updated_at = ? WHERE card_id = ? AND owner_user_id = ? AND status = 'LISTED'`)
+        .bind(nowSec, row.card_id, row.seller_user_id),
+      db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
+        VALUES(?,?, 'MARKET_ZERO_PAYMENT_RELEASED','admin',?,?)`)
+        .bind(`qmr_zero_release_${key}`, row.card_id, JSON.stringify({ listingId: row.listing_id, proof }), nowSec),
+      receiptStmt({ requestHash, decision, agreementRef, payments: [], proof }),
+      auditStmt(resolutionId),
+    ];
+    if (row.applied_voucher_id) statements.push(db.prepare("UPDATE quest_card_discount_vouchers SET status = 'AVAILABLE', used_listing_id = NULL, updated_at = ? WHERE voucher_id = ? AND status = 'LOCKED' AND used_listing_id = ?")
+      .bind(nowSec, row.applied_voucher_id, row.listing_id));
+    await db.batch(statements);
+    return { listingId: row.listing_id, decision, status: 'CANCELLED', audit: 'recorded', proof: 'FINAL_NO_PAYMENT' };
+  }
 
   if (decision === 'COMPLETE') {
     if (row.reconcile_status === 'REFUND_REVIEW') reject('MARKET_REFUND_REVIEW', '协商退款核对中，禁止改为成交');

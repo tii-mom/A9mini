@@ -93,6 +93,18 @@ export async function handleAdminRoutes(ctx) {
     }, nowSec));
   }
 
+  const stakeReview = method === 'POST' && pathname.match(/^\/api\/admin\/cards\/stake-intents\/([^/]+)\/resolve-no-payment$/);
+  if (stakeReview) {
+    const admin = await authorizeAdmin(headers, env);
+    if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', admin.code === 'ADMIN_LOCKED' ? 429 : 401);
+    if (!questCardEngine?.resolvePreparedStakeNoPayment) return err('QUEST_CARDS_DISABLED', 'stake review unavailable', 503);
+    return ok(await questCardEngine.resolvePreparedStakeNoPayment({
+      intentId: safeDecodeParam(stakeReview[1], 'intentId'),
+      nowSec,
+      audit: verifiedAudit(admin),
+    }));
+  }
+
   if (method === 'GET' && pathname === '/api/admin/health') {
     const adm = await authorizeAdmin(headers, env, { allowReadOnly: true });
     if (!adm.authorized) {
