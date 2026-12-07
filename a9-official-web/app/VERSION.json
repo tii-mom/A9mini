@@ -1,7 +1,7 @@
 {
-  "sourceRevision": "9d07a2b3065d905f1bf6659f7ed83c1dde230ba6",
+  "sourceRevision": "17f87ab058614af84223754e208a4581e226aa12",
   "sourceHashes": {
-    "js/app.js": "10b8b69e53c1a3f4150b36555c2e9ca85b54f1a417ebd21647587545fb25cca9",
+    "js/app.js": "4610e7558d550ee4af521d143e0a41dafbf6f15d9fbc5e3ff92053d1f82cb0d1",
     "js/audio-engine.js": "75d3ee52e4de023ad8141dbfd17dd817ebbb12eafe145400805d12a1701918dc",
     "js/audio.js": "3bd5fd966b747b4e9535336c438590accf78563a0d0b99bf8539c4a5a2ea3b6f",
     "js/chest-art.js": "2f94c1e92440a717ff19b7593208f2da4272bd1bfe49ad56fff5ec84e0fda26a",
@@ -126,7 +126,7 @@
     "privacy.html": "610c38fe9631ea0c568b2c3d16e314b5ff072d4e5dd4f3f102ecce773f1df037"
   },
   "outputHashes": {
-    "app/js/app.js": "10b8b69e53c1a3f4150b36555c2e9ca85b54f1a417ebd21647587545fb25cca9",
+    "app/js/app.js": "4610e7558d550ee4af521d143e0a41dafbf6f15d9fbc5e3ff92053d1f82cb0d1",
     "app/js/audio-engine.js": "75d3ee52e4de023ad8141dbfd17dd817ebbb12eafe145400805d12a1701918dc",
     "app/js/audio.js": "3bd5fd966b747b4e9535336c438590accf78563a0d0b99bf8539c4a5a2ea3b6f",
     "app/js/chest-art.js": "2f94c1e92440a717ff19b7593208f2da4272bd1bfe49ad56fff5ec84e0fda26a",
