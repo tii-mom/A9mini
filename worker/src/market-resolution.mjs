@@ -74,8 +74,15 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
         AND json_extract(detail_json, '$.listingId') = ? LIMIT 1`).bind(row.card_id, row.listing_id).first();
     const priorPreparation = await db.prepare('SELECT 1 AS present FROM quest_card_events WHERE event_id = ?').bind(prepareId).first();
     if (priorPayment || priorPreparation) reject('PAYMENT_EVIDENCE_MISMATCH', '订单已有付款或退款记录，不能按零付款释放');
-    const proof = await engine.noPaymentVerifier({ senderAddress: row.buyer_wallet_address, minUtime: Number(row.locked_at), expiresAt: Number(row.lock_until),
-      paymentRecipients: [row.seller_wallet_address, teamWallet] });
+    try {
+      await engine._requireOnchainTransfers({ senderAddress: row.buyer_wallet_address,
+        expectedTransfers: expected, minUtime: Number(row.locked_at) });
+      reject('PAYMENT_EVIDENCE_MISMATCH', '已发现付款，不能按零付款释放');
+    } catch (error) {
+      if (error?.code !== 'ONCHAIN_TX_PENDING') throw error;
+    }
+    const proof = await engine.noPaymentVerifier({ orderId: row.listing_id, senderAddress: row.buyer_wallet_address, minUtime: Number(row.locked_at), expiresAt: Number(row.lock_until),
+      paymentRecipients: [row.seller_wallet_address, teamWallet], paymentMemo: row.order_memo });
     if (proof?.state !== 'FINAL_NO_PAYMENT' || Number(proof.coveredThrough) <= Number(row.lock_until)) {
       reject('PAYMENT_STATE_UNRESOLVED', '链上付款状态仍无法确认，不能释放挂单', 409);
     }
@@ -106,7 +113,8 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
   }
 
   if (decision === 'COMPLETE') {
-    if (row.reconcile_status === 'REFUND_REVIEW') reject('MARKET_REFUND_REVIEW', '协商退款核对中，禁止改为成交');
+    if (await db.prepare('SELECT 1 FROM quest_card_events WHERE event_id = ?').bind(prepareId).first())
+      reject('MARKET_REFUND_REVIEW', '协商退款核对中，禁止改为成交');
     if (payments.length !== 2) reject('PAYMENT_EVIDENCE_REQUIRED', '成交必须提供卖家款和团队费两笔哈希', 400);
     const proof = await engine._requireOnchainTransfers({ senderAddress: row.buyer_wallet_address,
       expectedTransfers: expected.map((x) => ({ ...x, txHashes: payments })), minUtime: Number(row.locked_at) });
@@ -114,7 +122,7 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
       reject('PAYMENT_EVIDENCE_MISMATCH', '核验结果与提交的付款哈希不一致');
     await engine._commitListingTrade(row, proof, nowSec, [
       receiptStmt({ requestHash, decision, agreementRef, payments: proof.matchedTransfers }), auditStmt(resolutionId),
-    ]);
+    ], { refundPreparationEventId: prepareId });
     return { listingId: row.listing_id, decision, status: 'FILLED', audit: 'recorded' };
   }
 

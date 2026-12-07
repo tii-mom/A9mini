@@ -1,3 +1,4 @@
+import { encodeJettonTransferWithMemoBoc } from '../../a9-mini-app/js/v15-tx.js';
 // A9 Protocol — Quest Cards (冲关卡 5-Tier) & A9-Priced Secondary Market Tests (Memory + Migrated SQLite D1 0001..0019).
 import assert from 'node:assert/strict';
 import {
@@ -526,6 +527,41 @@ await test('Market no-payment proof requires a fresh block and contiguous finali
   transactions = [{ ...latest, out_msgs: [{ destination: jettonWallet }] }, oldest];
   assert.equal((await scoped()).state, 'PENDING');
 
+  const paymentMemo = 'fuse:T1:123';
+  const withMemo = (memo) => ({ destination: jettonWallet, message_content: {
+    body: encodeJettonTransferWithMemoBoc({ destination: W_SELLER, responseDestination: W_BUYER1,
+      amountA9Raw: '100', memo }),
+  } });
+  const verifyOrder = () => client.verifyMarketNoPayment({
+    senderAddress: W_BUYER1, minUtime: 1000, expiresAt: 1200,
+    jettonMasterAddress: '0:' + '7'.repeat(64), paymentRecipients: [W_SELLER], paymentMemo,
+  });
+  transactions = [{ ...latest, out_msgs: [withMemo('fuse:T1:456')] }, oldest];
+  assert.equal((await verifyOrder()).state, 'FINAL_NO_PAYMENT');
+  transactions = [{ ...latest, out_msgs: [withMemo(paymentMemo)] }, oldest];
+  assert.equal((await verifyOrder()).state, 'PENDING');
+  transactions = [{ ...latest, out_msgs: [withMemo('unrecognized')] }, oldest];
+  assert.equal((await verifyOrder()).state, 'PENDING');
+  const history = Array.from({ length: 151 }, (_, index) => {
+    const height = 152 - index;
+    return { ...latest, lt: String(height), hash: height.toString(16).padStart(64, '0'),
+      now: 1400, prev_trans_lt: String(height - 1), prev_trans_hash: (height - 1).toString(16).padStart(64, '0') };
+  });
+  history.push({ ...oldest, lt: '1', hash: '1'.padStart(64, '0') });
+  coveredThrough = 1500;
+  const request = client._request;
+  client._request = async (path) => {
+    const response = await request(path);
+    if (!path.startsWith('/getBlockHeader')) response.result.last_transaction_id = { lt: history[0].lt, hash: history[0].hash };
+    return response;
+  };
+  client._requestV3 = async (path) => {
+    const end = Number(new URLSearchParams(path.split('?')[1]).get('end_lt'));
+    return { transactions: history.filter(tx => Number(tx.lt) <= end).slice(0, 40) };
+  };
+  assert.equal((await verifyOrder()).state, 'FINAL_NO_PAYMENT');
+
+
 });
 
 await test('TonCenterClient.verifyA9JettonTransfers: strict v3 dual-transfer match, underpaid/memo mismatch and RPC 500 all fail closed', async () => {
@@ -568,7 +604,7 @@ await test('TonCenterClient.verifyA9JettonTransfers: strict v3 dual-transfer mat
     row({ query_id: 2, transaction_hash: ('0x' + 'af'.repeat(32)), destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW) }),
   ]));
   assert.equal(ok.verified, true);
-  assert.equal(ok.txHash, ('0x' + 'ad'.repeat(32)));
+  assert.equal(ok.txHash, 'ad'.repeat(32));
   assert.equal(ok.matchedTransfers.length, 2);
   const duplicate = await verify(makeClient([
     row(), row({ destination: DEFAULT_TEAM_WALLET, amount: String(40n * A9_RAW) }),
@@ -1329,6 +1365,50 @@ await test('Durable card payment intents reserve fusion inputs and recover fulfi
   assert.equal(owner.cards.length, 10);
   assert.equal((await restarted.listPaidCardIntents(userId)).items.length, 0);
 
+});
+
+await test('Paid intent review preserves ambiguous payments and atomically audits completion or release', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  let paid = false;
+  let covered = false;
+  const engine = new D1QuestCardEngine({
+    db, teamWalletAddress: DEFAULT_TEAM_WALLET, requireOnchainVerification: true,
+    onchainTransferVerifier: async () => paid ? { verified: true, txHash: 'ef'.repeat(32) } : { verified: false },
+    noPaymentVerifier: async () => covered ? { state: 'FINAL_NO_PAYMENT', coveredThrough: 2000 } : { state: 'PENDING' },
+  });
+  const userId = '7032';
+  const walletAddress = W_BUYER1;
+  const cap = await engine.createPaidCardIntent({ userId, walletAddress, kind: 'OFFICIAL_CAP', tier: 'T4' }, 1000);
+  const cards = [];
+  for (let n = 0; n < 10; n++) cards.push((await engine.mintCard({ userId, walletAddress, tier: 'T1' }, 1000)).cardId);
+  const fuse = await engine.createPaidCardIntent({ userId, walletAddress, kind: 'FUSE', cardIds: cards }, 1000);
+  const audit = { scope: 'admin:write', operatorId: 'oper', jti: 'review', path: '/test' };
+  const router = createApiRouter({ env: { A9_NETWORK: 'testnet', A9_ADMIN_TOKEN: 'write-fixture', A9_ADMIN_READ_TOKEN: 'read-fixture' },
+    identityStore: { db }, questCardEngine: engine, stateStore: emptyStateStore });
+  const httpReview = (token) => router({ method: 'POST', pathname: `/api/admin/cards/paid-intents/${cap.intentId}/reconcile`,
+    nowSec: 90000, headers: { 'x-a9-admin-token': token }, body: { decision: 'FULFILLED', operatorId: 'wrong' } });
+  assert.equal((await httpReview('read-fixture')).status, 401);
+  assert.equal((await httpReview('write-fixture')).status, 409);
+  const reconcile = (order, nowSec = 90000) => engine.resolvePaidCardIntent({ intentId: order.intentId, nowSec, audit });
+  await assert.rejects(reconcile(cap, 1001), { code: 'PAID_REVIEW_TOO_EARLY' });
+  await engine.reconcileExpiredPaidCardIntents(90000, engine.noPaymentVerifier);
+  assert.deepEqual((await engine.listPaidCardIntents(userId)).items.map(x => x.status), ['REVIEW', 'REVIEW']);
+  await assert.rejects(reconcile(fuse), { code: 'PAID_INTENT_UNRESOLVED' });
+  covered = true;
+  await db.prepare("CREATE TRIGGER fail_audit BEFORE INSERT ON admin_audit_logs BEGIN SELECT RAISE(ABORT,'audit unavailable'); END").run();
+  await assert.rejects(reconcile(fuse), /audit unavailable/);
+  assert.equal((await engine.listUserCards(userId, { status: 'LOCKED_FOR_FUSION' })).cards.length, 10);
+  paid = true;
+  await assert.rejects(reconcile(cap), /audit unavailable/);
+  assert.equal((await db.prepare('SELECT COUNT(*) n FROM quest_card_used_tx_hashes').first()).n, 0);
+  await db.prepare('DROP TRIGGER fail_audit').run();
+  assert.equal((await reconcile(cap)).status, 'FULFILLED');
+  assert.equal((await reconcile(cap)).status, 'FULFILLED');
+  paid = false;
+  assert.equal((await reconcile(fuse)).status, 'CANCELLED');
+  assert.equal((await reconcile(fuse)).status, 'CANCELLED');
+  assert.equal((await engine.listUserCards(userId, { status: 'OWNED', tier: 'T1' })).cards.length, 10);
+  assert.equal((await db.prepare("SELECT COUNT(*) n FROM admin_audit_logs WHERE operator_id='oper'").first()).n, 2);
 });
 
 await test('M2: fresh schema.sql matches migrations 0001..0025 (definitions, columns, and seed data)', async () => {

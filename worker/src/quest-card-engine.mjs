@@ -313,7 +313,26 @@ export function normalizeTier(tier) {
 }
 
 export function normalizeTxHashKey(hash) {
-  return String(hash || '').trim().toLowerCase();
+  const raw = String(hash || '').trim();
+  if (/^0x[0-9a-f]{1,64}$/i.test(raw)) return raw.slice(2).toLowerCase().padStart(64, '0');
+  if (/^[A-Za-z0-9+/_-]{43}=?$/.test(raw)) {
+    const bytes = atob(raw.replace(/-/g, '+').replace(/_/g, '/'));
+    return Array.from(bytes, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+  }
+  return raw.toLowerCase();
+}
+
+// Earlier D1 records lowercased the provider's original representation.
+export function legacyTxHashKeys(key) {
+  if (!/^[a-f0-9]{64}$/.test(key)) return [key];
+  const base64 = btoa(String.fromCharCode(...key.match(/../g).map((byte) => parseInt(byte, 16)))).toLowerCase();
+  const url = base64.replace(/\+/g, '-').replace(/\//g, '_');
+  const aliases = new Set([key, base64, url, base64.slice(0, -1), url.slice(0, -1)]);
+  for (let offset = 0; offset < 64; offset++) {
+    aliases.add('0x' + key.slice(offset));
+    if (key[offset] !== '0') break;
+  }
+  return [...aliases];
 }
 
 export function parsePositiveBigInt(val, fieldName = 'amount') {

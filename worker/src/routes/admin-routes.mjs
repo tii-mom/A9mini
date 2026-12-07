@@ -1,3 +1,5 @@
+import { listCardReviews } from '../card-review-queue.mjs';
+import { drawVerifiedRoundAirdrop, settleVerifiedStakeReferralsBatch } from '../v17-finality-verifier.mjs';
 import { registerAnchor } from '../card-supply-transparency.mjs';
 import { activateCapRevision } from '../card-supply-revision.mjs';
 import { initializeTestnetWarmupCampaign, setWarmupCampaignStatus } from '../warmup-campaign-init.mjs';
@@ -12,7 +14,7 @@ export async function handleAdminRoutes(ctx) {
   const {
     method, pathname, query, body, headers, nowSec,
     env, stateStore, promoEngine, presaleEngine, socialStore, predictionEngine,
-    questCardEngine, budgetLedger, v17RewardEngine, identityStore, walletSessions,
+    questCardEngine, budgetLedger, v17RewardEngine, rewardChainReader, identityStore, walletSessions, resolveReferrer,
     auditLog, healthChecker, candleWriter,
     ok, err, safeDecodeParam, authorizeAdmin,
     extractAdminToken, timingSafeEqualStr, resolveUpcomingWarmupRoundId,
@@ -93,6 +95,16 @@ export async function handleAdminRoutes(ctx) {
     }, nowSec));
   }
 
+  const paidReview = method === 'POST' && pathname.match(/^\/api\/admin\/cards\/paid-intents\/([^/]+)\/reconcile$/);
+  if (paidReview) {
+    const admin = await authorizeAdmin(headers, env);
+    if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', admin.code === 'ADMIN_LOCKED' ? 429 : 401);
+    if (!questCardEngine?.resolvePaidCardIntent) return err('QUEST_CARDS_DISABLED', 'paid intent review unavailable', 503);
+    return ok(await questCardEngine.resolvePaidCardIntent({
+      intentId: safeDecodeParam(paidReview[1], 'intentId'), audit: verifiedAudit(admin), nowSec,
+    }));
+  }
+
   const stakeReview = method === 'POST' && pathname.match(/^\/api\/admin\/cards\/stake-intents\/([^/]+)\/resolve-no-payment$/);
   if (stakeReview) {
     const admin = await authorizeAdmin(headers, env);
@@ -103,6 +115,15 @@ export async function handleAdminRoutes(ctx) {
       nowSec,
       audit: verifiedAudit(admin),
     }));
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/cards/reviews') {
+    const admin = await authorizeAdmin(headers, env, { allowReadOnly: true });
+    if (!admin.authorized) return err('UNAUTHORIZED', 'admin session required', 401);
+    if (!questCardEngine?.db) return err('QUEST_CARDS_DISABLED', 'review queue unavailable', 503);
+    const offset = Number(query?.offset || 0);
+    if (!Number.isSafeInteger(offset) || offset < 0) return err('BAD_REQUEST', 'invalid offset', 400);
+    return ok({ items: await listCardReviews(questCardEngine.db, { offset }) });
   }
 
   if (method === 'GET' && pathname === '/api/admin/health') {
@@ -187,6 +208,21 @@ export async function handleAdminRoutes(ctx) {
     if (settleNet === 'mainnet' || settleEnv === 'production') {
       return err('V17_CHAIN_SETTLEMENT_UNAVAILABLE', 'Mainnet reward settlement requires verified chain finality and allocation evidence', 503);
     }
+    if (settleEnv === 'candidate' || rewardChainReader) {
+      if (settleNet !== 'testnet' || !rewardChainReader || !questCardEngine?.db || !socialStore) {
+        return err('V17_CHAIN_SETTLEMENT_UNAVAILABLE', 'Testnet verified reward settlement is unavailable', 503);
+      }
+      const keys = Object.keys(body || {});
+      if (keys.length !== 1 || keys[0] !== 'roundId' || !Number.isSafeInteger(body.roundId) || body.roundId < 1) {
+        return err('BAD_REQUEST', 'Only a positive roundId may be supplied', 400);
+      }
+      return ok(await settleVerifiedStakeReferralsBatch({
+        db: questCardEngine.db, questCardEngine, identityStore, budgetLedger, nowSec,
+        expectedNetwork: 'testnet', expectedRoundController: env.A9_ROUND_CONTROLLER_ADDRESS,
+        chainReader: rewardChainReader, roundId: body.roundId,
+        resolveReferrerWallet: async (wallet) => resolveReferrer(await socialStore.getReferrer(wallet), 'testnet'),
+      }));
+    }
     if (!v17RewardEngine) return err('V17_REWARD_DISABLED', 'v17 reward engine not configured', 503);
     if (!questCardEngine && !promoEngine) return err('PROMO_DISABLED', 'quest card / promo engine not configured', 503);
     const roundId = Number(body?.roundId);
@@ -240,6 +276,20 @@ export async function handleAdminRoutes(ctx) {
     const drawEnv = String(env.A9_ENVIRONMENT || '').trim().toLowerCase();
     if (drawNet === 'mainnet' || drawEnv === 'production') {
       return err('V17_CHAIN_SETTLEMENT_UNAVAILABLE', 'Mainnet airdrop requires verified chain finality and participant/seed evidence', 503);
+    }
+    if (drawEnv === 'candidate' || rewardChainReader) {
+      if (drawNet !== 'testnet' || !rewardChainReader || !questCardEngine?.db || !socialStore) {
+        return err('V17_CHAIN_SETTLEMENT_UNAVAILABLE', 'Testnet verified reward settlement is unavailable', 503);
+      }
+      const keys = Object.keys(body || {});
+      if (keys.length !== 1 || keys[0] !== 'roundId' || !Number.isSafeInteger(body.roundId) || body.roundId < 1) {
+        return err('BAD_REQUEST', 'Only a positive roundId may be supplied', 400);
+      }
+      return ok(await drawVerifiedRoundAirdrop({
+        db: questCardEngine.db, questCardEngine, identityStore, budgetLedger, nowSec,
+        expectedNetwork: 'testnet', expectedRoundController: env.A9_ROUND_CONTROLLER_ADDRESS,
+        chainReader: rewardChainReader, roundId: body.roundId,
+      }));
     }
     if (!v17RewardEngine) return err('V17_REWARD_DISABLED', 'v17 reward engine not configured', 503);
     if (!questCardEngine && !promoEngine) return err('PROMO_DISABLED', 'quest card / promo engine not configured', 503);

@@ -18,7 +18,13 @@ test('unresolved market payment leaves normal lock state within 24h and escalate
   const verifyNoPayment = async () => ({ state: 'PENDING', coveredThrough: now + 1 });
   const recent = await engine.reconcileExpiredMarketPayments(now, { verifyNoPayment });
   assert.equal(recent[0].status, 'ONCHAIN_TX_PENDING');
-  const old = await engine.reconcileExpiredMarketPayments(now + MARKET_REVIEW_ESCALATION_SEC + 1, { verifyNoPayment });
+  const reviewTime = now + MARKET_REVIEW_ESCALATION_SEC + 1;
+  const verifyTransfer = engine.onchainTransferVerifier;
+  engine.onchainTransferVerifier = async () => ({ rpcError: true });
+  assert.equal((await engine.reconcileExpiredMarketPayments(reviewTime, { verifyNoPayment }))[0].status,
+    'ONCHAIN_VERIFIER_UNAVAILABLE');
+  engine.onchainTransferVerifier = verifyTransfer;
+  const old = await engine.reconcileExpiredMarketPayments(reviewTime + 1, { verifyNoPayment });
   assert.equal(old[0].status, 'REFUND_REVIEW');
   assert.equal((await db.prepare('SELECT reconcile_status FROM quest_card_listings WHERE listing_id = ?').bind('listing-escalate').first()).reconcile_status, 'REFUND_REVIEW');
   const event = await db.prepare(`SELECT event_type, actor_user_id, detail_json

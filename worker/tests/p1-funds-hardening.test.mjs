@@ -541,3 +541,20 @@ test('unresolved historical random identifiers require reconciliation before a n
     assert.equal(result.state, 'PENDING');
   }
 });
+
+test('a reviewed market order can settle on verified full payment until refund preparation', async () => {
+  for (const prepareRefund of [false, true]) {
+    const f = await marketFixture();
+    await f.partial();
+    await f.db.prepare("UPDATE quest_card_listings SET reconcile_status = 'REFUND_REVIEW' WHERE listing_id = ?")
+      .bind(f.listing.listingId).run();
+    f.records.push(transfer(2, BUYER, TEAM, '4000000000', f.memo));
+    const paymentTxHashes = [hex(1), hex(2)];
+    if (prepareRefund) assert.equal((await f.resolve({ decision: 'PREPARE_REFUND', paymentTxHashes })).status, 200);
+    const result = await f.resolve({ decision: 'COMPLETE', paymentTxHashes });
+    assert.equal(result.status, prepareRefund ? 409 : 200);
+    const listing = await f.db.prepare('SELECT status FROM quest_card_listings WHERE listing_id = ?')
+      .bind(f.listing.listingId).first();
+    assert.equal(listing.status, prepareRefund ? 'LOCKED' : 'FILLED');
+  }
+});

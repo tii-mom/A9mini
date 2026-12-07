@@ -62,6 +62,33 @@ export function decodeTransferNotification(bodyBoc) {
   }
 }
 
+// The HTTP and Cron paths can examine the same order concurrently. A stale
+// observer may neither move a newer checkpoint backwards nor remove it.
+async function openScanCheckpoint(db, id, type, account) {
+  const prior = db && await db.prepare(
+    'SELECT detail_json FROM quest_card_events WHERE event_id = ? AND event_type = ?',
+  ).bind(id, type).first();
+  return {
+    value: prior && JSON.parse(prior.detail_json),
+    async save(value) {
+      if (prior) {
+        await db.prepare('UPDATE quest_card_events SET detail_json = ? WHERE event_id = ? AND detail_json = ?')
+          .bind(JSON.stringify(value), id, prior.detail_json).run();
+      } else if (db) {
+        await db.prepare(`INSERT OR IGNORE INTO quest_card_events
+          (event_id,event_type,actor_user_id,detail_json,created_at) VALUES(?,?,?,?,?)`)
+          .bind(id, type, account, JSON.stringify(value), Math.floor(Date.now() / 1000)).run();
+      }
+    },
+    async clear() {
+      if (!prior) return true;
+      const removed = await db.prepare('DELETE FROM quest_card_events WHERE event_id = ? AND detail_json = ?')
+        .bind(id, prior.detail_json).run();
+      return removed.meta?.changes === 1;
+    },
+  };
+}
+
 export class TonCenterClient {
   constructor({ apiBase, v3ApiBase = null, apiKey = '', testnet = false, preferV3Inbound = null, fetchImpl = globalThis.fetch, minIntervalMs = null, maxRetries = 3, timeoutMs = 8000 } = {}) {
     if (!apiBase) throw new Error('TONCENTER_API_BASE is required');
@@ -668,7 +695,7 @@ export class TonCenterClient {
   }
 
   /** Prove the wallet emitted no possible payment to the specified recipients. */
-  async verifyMarketNoPayment({ senderAddress, minUtime, expiresAt, jettonMasterAddress, paymentRecipients }) {
+  async verifyMarketNoPayment({ senderAddress, minUtime, expiresAt, jettonMasterAddress, paymentRecipients, paymentMemo, stakeIntentId, orderId }, progressDb = null) {
     const pending = { state: 'PENDING' };
     if (!senderAddress || !Number.isSafeInteger(minUtime) || minUtime <= 0
         || !Number.isSafeInteger(expiresAt) || expiresAt <= minUtime
@@ -687,29 +714,48 @@ export class TonCenterClient {
     if (header?.ok !== true
         || TonCenterClient.normalizeTxHashHex(header.result?.id?.root_hash) !== blockHash
         || !Number.isSafeInteger(coveredThrough) || coveredThrough <= expiresAt + 60) return pending;
-    // 全新空钱包尚无任何链上交易，当已确认区块时间超过到期时间即可证明窗口内无付款
-    if (String(head.lt) === '0') {
-      return { state: 'FINAL_NO_PAYMENT', coveredThrough };
-    }
-
-    let lt = String(head.lt);
-    let hash = TonCenterClient.normalizeTxHashHex(head.hash);
     const recipients = Array.isArray(paymentRecipients) ? paymentRecipients.map(addressKey) : [];
+    const scanId = 'no-payment-v1:' + JSON.stringify([this.testnet, account, orderId, stakeIntentId, paymentMemo,
+      addressKey(jettonMasterAddress), [...recipients].sort(), minUtime, expiresAt]);
+    const checkpoint = await openScanCheckpoint(progressDb, scanId, 'NO_PAYMENT_SCAN', account);
+    const saved = checkpoint.value;
+    const current = { lt: String(head.lt), hash: TonCenterClient.normalizeTxHashHex(head.hash) };
+    if (current.lt === '0') return saved ? pending : { state: 'FINAL_NO_PAYMENT', coveredThrough };
+    const validPoint = (p) => /^[1-9]\d*$/.test(p?.lt) && /^[a-f0-9]{64}$/.test(p.hash);
+    if (!validPoint(current)) return pending;
+    let anchor = saved?.anchor ?? current;
+    let stop = saved?.stop;
+    const next = saved?.next ?? current;
+    if (!validPoint(anchor) || !validPoint(next) || (stop && !validPoint(stop))
+        || BigInt(current.lt) < BigInt(anchor.lt) || (current.lt === anchor.lt && current.hash !== anchor.hash)) return pending;
+    let { lt, hash } = next;
     const isRawAddress = (address) => /^0:[a-f0-9]{64}$/.test(address);
     let jettonWalletKey;
     const limit = 40;
-    for (let page = 0; page < 3; page += 1) {
+    for (let page = 0; page < 10; page += 1) {
       if (!/^[1-9]\d*$/.test(lt) || !/^[a-f0-9]{64}$/.test(hash || '')) return pending;
       const params = new URLSearchParams({ account: senderAddress, end_lt: lt, limit: String(limit), sort: 'desc' });
       const body = await this._requestV3(`/transactions?${params}`);
       if (body?.error || !Array.isArray(body?.transactions) || !body.transactions.length || body.transactions.length > limit) return pending;
+      let segmentComplete = false;
       for (const tx of body.transactions) {
         if (addressKey(tx.account) !== account || String(tx.lt) !== lt
             || TonCenterClient.normalizeTxHashHex(tx.hash) !== hash
             || !Number.isSafeInteger(tx.now) || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0
             || !Array.isArray(tx.out_msgs)) return pending;
-        if (tx.now < minUtime - 60) return { state: 'FINAL_NO_PAYMENT', coveredThrough };
-        if (tx.out_msgs.length && tx.now <= expiresAt + 60) {
+        if (stop && BigInt(lt) <= BigInt(stop.lt)) {
+          if (lt !== stop.lt || hash !== stop.hash) return pending;
+          segmentComplete = true;
+          break;
+        }
+        if (tx.now < minUtime - 60) {
+          if (stop) return pending;
+          segmentComplete = true;
+          break;
+        }
+        const inWindow = tx.now <= expiresAt + 60;
+        // An identifiable late payment belongs in reconciliation as well.
+        if (tx.out_msgs.length && (inWindow || (jettonMasterAddress && recipients.length))) {
           if (!jettonMasterAddress || !recipients.length || !recipients.every(isRawAddress)) return pending;
           if (!jettonWalletKey) {
             const { jettonWallet } = await this.fetchUserJettonWallet(jettonMasterAddress, senderAddress);
@@ -718,29 +764,60 @@ export class TonCenterClient {
           }
           for (const message of tx.out_msgs) {
             const destination = addressKey(message?.destination);
-            if (!isRawAddress(destination)) return pending;
+            if (!isRawAddress(destination)) {
+              if (inWindow) return pending;
+              continue;
+            }
             if (destination !== jettonWalletKey) continue;
-            // Keep any transfer to an order recipient for review, even if its
-            // amount or memo differs. Unreadable payloads also stay pending.
+            // Only a positively identified different order can be skipped.
             try {
               const roots = parseBoc(message.message_content?.body);
               const cell = roots[0];
               if (roots.length !== 1 || cell.exotic || cell.readBits(0, 32) !== 0x0f8a7ea5n) return pending;
               const coinsBytes = Number(cell.readBits(96, 4));
               const recipient = readStandardAddress(cell, 100 + coinsBytes * 8);
-              if (!recipient || recipients.includes(recipient.address)) return pending;
+              if (!recipient) return pending;
+              if (!recipients.includes(recipient.address)) continue;
+              if (/^qsi_[a-f0-9]{12}$/.test(stakeIntentId || '')
+                  && cell.readBits(32, 64) !== BigInt('0x' + stakeIntentId.slice(4))) continue;
+              if (!paymentMemo) return pending;
+              // Current checkout encodes a standard response address and a referenced text memo.
+              const response = readStandardAddress(cell, recipient.nextOffset);
+              if (!response || cell.readBits(response.nextOffset, 1) !== 0n) return pending;
+              const gasOffset = response.nextOffset + 1;
+              const payloadOffset = gasOffset + 4 + Number(cell.readBits(gasOffset, 4)) * 8;
+              if (cell.bits !== payloadOffset + 1 || cell.readBits(payloadOffset, 1) !== 1n || cell.refs.length !== 1) return pending;
+              const comment = cell.refs[0];
+              if (comment.exotic || comment.refs.length || comment.bits < 32 || comment.bits % 8
+                  || comment.readBits(0, 32) !== 0n) return pending;
+              const memo = new TextDecoder('utf-8', { fatal: true }).decode(comment.data.subarray(4, comment.bits / 8));
+              if (memo.trim() === paymentMemo || !/^(?:A9MKT:qcl_[a-f0-9]{12}:[a-f0-9]{8}|(?:fuse|cap):T[1-5]:\d+)$/.test(memo)) return pending;
             } catch {
               return pending;
             }
           }
         }
         const previousLt = String(tx.prev_trans_lt);
-        if (previousLt === '0') return { state: 'FINAL_NO_PAYMENT', coveredThrough };
+        if (previousLt === '0') {
+          if (stop) return pending;
+          segmentComplete = true;
+          break;
+        }
         if (!/^[1-9]\d*$/.test(previousLt) || BigInt(previousLt) >= BigInt(lt)) return pending;
         lt = previousLt;
         hash = TonCenterClient.normalizeTxHashHex(tx.prev_trans_hash);
       }
+      if (segmentComplete) {
+        if (anchor.lt === current.lt) {
+          return await checkpoint.clear() ? { state: 'FINAL_NO_PAYMENT', coveredThrough } : pending;
+        }
+        // Cover new activity up to this run's head before reporting absence.
+        stop = anchor;
+        anchor = current;
+        ({ lt, hash } = current);
+      }
     }
+    if (validPoint({ lt, hash })) await checkpoint.save({ anchor, stop, next: { lt, hash } });
     return pending;
   }
 
@@ -802,7 +879,7 @@ export class TonCenterClient {
           if (item.exactAmountRaw !== undefined && amount !== BigInt(item.exactAmountRaw)) continue;
           const hashes = item.txHashes || (item.txHash ? [item.txHash] : null);
           if (hashes && !hashes.map(TonCenterClient.normalizeTxHashHex).includes(txKey)) continue;
-          matched.set(i, { index: i, txHash: String(tr.transaction_hash), destination: tr.destination,
+          matched.set(i, { index: i, txHash: txKey, destination: tr.destination,
             amountRaw: String(amount), utime });
           used.add(txKey);
           break;
@@ -1138,7 +1215,7 @@ export class TonCenterClient {
     return { jettonWallet, walletLt, a9BalanceRaw: wallet.balance, balanceAvailable: true };
   }
 
-  async verifyQuestCardStake(roundController, { intentId, walletAddress, roundId, amountRaw, createdAt }, jettonMasterAddress = null) {
+  async verifyQuestCardStake(roundController, { intentId, walletAddress, roundId, amountRaw, createdAt }, jettonMasterAddress = null, progressDb = null) {
     if (!/^qsi_[a-f0-9]{12}$/.test(intentId) || !roundController || !walletAddress) return { verified: false };
     if (!jettonMasterAddress || typeof this.fetchUserJettonWallet !== 'function') return { verified: false, reason: 'JETTON_MASTER_REQUIRED' };
     const queryId = BigInt(`0x${intentId.slice(4)}`);
@@ -1146,67 +1223,85 @@ export class TonCenterClient {
     const controllerJettonWallet = addressKey(jettonWallet?.jettonWallet || '');
     if (!controllerJettonWallet) return { verified: false, reason: 'CONTROLLER_JETTON_WALLET_UNAVAILABLE' };
 
-    // The ticket message is emitted by RoundController after it has accepted a
-    // Jetton transfer. Match the exact outbound message hash to the ticket's
-    // inbound message so a different deposit cannot serve as the payer proof.
-    const acceptedMessages = new Set();
-    for (let page = 0; page < 4; page += 1) {
-      const params = new URLSearchParams({ account: roundController, start_utime: String(createdAt), sort: 'asc',
-        limit: '50', offset: String(page * 50) });
-      const body = await this._requestV3(`/transactions?${params}`);
-      if (!Array.isArray(body?.transactions) || body.error) throw new Error('Stake deposit transaction index unavailable');
-      for (const tx of body.transactions) {
-        if (addressKey(tx.account || '') !== addressKey(roundController)
-            || addressKey(tx.in_msg?.source || '') !== controllerJettonWallet
-            || tx.description?.aborted !== false || tx.description?.compute_ph?.success !== true
-            || tx.description?.action?.success !== true || tx.in_msg?.bounced !== false
-            || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0
-            || !(tx.now >= createdAt)) continue;
-        const decoded = decodeTransferNotification(tx.in_msg?.message_content?.body);
-        if (!decoded || decoded.queryId !== queryId || decoded.amountRaw !== String(amountRaw)
-            || addressKey(decoded.transferInitiator) !== addressKey(walletAddress)
-            || !Array.isArray(tx.out_msgs)) continue;
-        for (const out of tx.out_msgs) {
-          const messageHash = TonCenterClient.normalizeTxHashHex(out?.hash);
-          if (addressKey(out?.source || '') === addressKey(roundController)
-              && /^[a-f0-9]{64}$/.test(messageHash || '')) acceptedMessages.add(messageHash);
-        }
-      }
-      if (body.transactions.length < 50) break;
-    }
-    if (!acceptedMessages.size) return { verified: false, reason: 'STAKE_PAYER_MISMATCH' };
+    const earliest = Math.max(0, createdAt - 60);
+    const finalized = (tx) => tx.description?.aborted === false
+      && tx.description?.compute_ph?.success === true && tx.description?.action?.success === true
+      && tx.in_msg?.bounced === false && Number.isSafeInteger(tx.mc_block_seqno) && tx.mc_block_seqno > 0
+      && Number.isSafeInteger(tx.now) && tx.now >= earliest;
 
     const ticket = await this.fetchUserTicket(roundController, walletAddress, roundId);
     const ticketKey = addressKey(ticket?.ticketAddress || '');
     if (!ticketKey || Number(ticket.roundId) !== Number(roundId)) return { verified: false };
 
+    const scanId = 'stake-proof-v1:' + JSON.stringify([this.testnet, addressKey(roundController), addressKey(jettonMasterAddress),
+      ticketKey, addressKey(walletAddress), roundId, intentId, amountRaw, earliest]);
+    const checkpoint = await openScanCheckpoint(progressDb, scanId, 'STAKE_PROOF_SCAN', addressKey(walletAddress));
+    let after = checkpoint.value;
     const limit = 50;
     for (let page = 0; page < 4; page += 1) {
       const params = new URLSearchParams({
-        account: ticket.ticketAddress, start_utime: String(createdAt), sort: 'asc',
-        limit: String(limit), offset: String(page * limit),
+        account: ticket.ticketAddress, start_utime: String(earliest), sort: 'asc',
+        limit: String(limit), ...(after && { start_lt: after.lt }),
       });
       const body = await this._requestV3(`/transactions?${params}`);
-      if (!Array.isArray(body?.transactions) || body.error) throw new Error('Stake ticket transaction index unavailable');
+      if (!Array.isArray(body?.transactions) || body.error || body.transactions.length > limit) {
+        throw new Error('Stake ticket transaction index unavailable');
+      }
+      const rows = body.transactions;
+      if (after && (String(rows[0]?.lt) !== after.lt || TonCenterClient.normalizeTxHashHex(rows[0]?.hash) !== after.hash)) {
+        throw new Error('Stake ticket history discontinuity');
+      }
       for (const tx of body.transactions) {
         if (addressKey(tx.account || '') !== ticketKey || addressKey(tx.in_msg?.source || '') !== addressKey(roundController)
-          || tx.description?.aborted !== false || tx.description?.compute_ph?.success !== true
-          || tx.description?.action?.success !== true || tx.in_msg.bounced !== false
-          || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0 || !(tx.now >= createdAt)
-          || !acceptedMessages.has(TonCenterClient.normalizeTxHashHex(tx.in_msg?.hash))) continue;
+          || !finalized(tx)) continue;
         let cell;
         try {
           [cell] = parseBoc(tx.in_msg.message_content?.body);
         } catch {
           continue;
         }
-        if (cell?.bits !== 193 || cell.readBits(0, 32) !== 0x52540301n
+        if (cell?.exotic || cell?.bits !== 193 || cell.readBits(0, 32) !== 0x52540301n
           || cell.readBits(32, 64) !== queryId || cell.readBits(96, 32) !== BigInt(roundId)
           || cell.readBits(128, 64) !== BigInt(amountRaw)) continue;
+        const messageHash = TonCenterClient.normalizeTxHashHex(tx.in_msg.hash);
+        if (!/^[a-f0-9]{64}$/.test(messageHash || '')) throw new Error('Stake ticket message hash unavailable');
+        const lookup = new URLSearchParams({ msg_hash: messageHash, direction: 'out', limit: '2' });
+        const upstream = await this._requestV3(`/transactionsByMessage?${lookup}`);
+        if (upstream?.error || !Array.isArray(upstream?.transactions) || upstream.transactions.length !== 1) {
+          throw new Error('Stake controller transaction unavailable');
+        }
+        const [deposit] = upstream.transactions;
+        if (addressKey(deposit.account) !== addressKey(roundController) || !finalized(deposit)
+            || addressKey(deposit.in_msg.source) !== controllerJettonWallet
+            || !Array.isArray(deposit.out_msgs) || !deposit.out_msgs.some((out) => addressKey(out?.destination) === ticketKey
+              && TonCenterClient.normalizeTxHashHex(out.hash) === messageHash)) {
+          throw new Error('Stake controller message linkage unavailable');
+        }
+        const notification = decodeTransferNotification(deposit.in_msg.message_content?.body);
+        if (!notification) throw new Error('Stake controller payment payload unavailable');
+        if (notification.queryId !== queryId || notification.amountRaw !== String(amountRaw)
+            || addressKey(notification.transferInitiator) !== addressKey(walletAddress)) continue;
         const txHash = TonCenterClient.normalizeTxHashHex(tx.hash);
-        if (/^[a-f0-9]{64}$/.test(txHash || '')) return { verified: true, txHash };
+        if (/^[a-f0-9]{64}$/.test(txHash || '')) {
+          await checkpoint.clear();
+          return { verified: true, txHash };
+        }
       }
-      if (body.transactions.length < limit) break;
+      if (rows.length < limit) {
+        await checkpoint.clear();
+        return { verified: false };
+      }
+      const last = rows.at(-1);
+      const lt = String(last.lt);
+      const hash = TonCenterClient.normalizeTxHashHex(last.hash);
+      if (!/^[1-9]\d*$/.test(lt) || !/^[a-f0-9]{64}$/.test(hash || '') || (after && BigInt(lt) <= BigInt(after.lt))) {
+        throw new Error('Stake ticket transaction cursor unavailable');
+      }
+      after = { lt, hash };
+      if (page === 3) {
+        await checkpoint.save(after);
+        throw Object.assign(new Error('Stake ticket scan incomplete'), { code: 'ONCHAIN_SCAN_INCOMPLETE' });
+      }
     }
     return { verified: false };
   }

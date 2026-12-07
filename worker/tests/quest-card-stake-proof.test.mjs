@@ -24,12 +24,12 @@ test('Quest Card stake proof matches a finalized TicketAddStake to the exact ser
       + bits(2, 2) + bits(0, 1) + bits(0, 8) + bits(BigInt(`0x${'2'.repeat(64)}`), 256) + '0',
   ));
   const transaction = {
-    account: ticketAddress, now: 101, hash, mc_block_seqno: 44,
+    account: ticketAddress, now: 95, hash, mc_block_seqno: 44,
     description: { aborted: false, compute_ph: { success: true }, action: { success: true } },
     in_msg: { source: rc, hash: messageHash, bounced: false, message_content: { body } },
   };
   const upstream = {
-    account: rc, now: 101, hash: upstreamHash, mc_block_seqno: 43,
+    account: rc, now: 95, hash: upstreamHash, mc_block_seqno: 43,
     description: { aborted: false, compute_ph: { success: true }, action: { success: true } },
     in_msg: { source: controllerJettonWallet, destination: rc, bounced: false, message_content: { body: notificationBody } },
     out_msgs: [{ source: rc, destination: ticketAddress, hash: messageHash }],
@@ -47,14 +47,17 @@ test('Quest Card stake proof matches a finalized TicketAddStake to the exact ser
   };
   let indexed = transaction;
   client._requestV3 = async (path) => {
-    assert.match(path, /start_utime=100/);
-    return new URLSearchParams(path.split('?')[1]).get('account') === rc
-      ? { transactions: [upstream] }
-      : { transactions: [indexed] };
+    if (path.startsWith('/transactionsByMessage?')) {
+      assert.match(path, new RegExp('msg_hash=' + messageHash));
+      return { transactions: [upstream] };
+    }
+    assert.match(path, /start_utime=40/);
+    assert.match(path, /account=0%3A333/);
+    return { transactions: [indexed] };
   };
   assert.deepEqual(await client.verifyQuestCardStake(rc, intent, jettonMaster), { verified: true, txHash: hash });
-  assert.deepEqual(await client.verifyQuestCardStake(rc, { ...intent, intentId: 'qsi_000000000124' }, jettonMaster), { verified: false, reason: 'STAKE_PAYER_MISMATCH' });
-  assert.deepEqual(await client.verifyQuestCardStake(rc, { ...intent, amountRaw: '100000000001' }, jettonMaster), { verified: false, reason: 'STAKE_PAYER_MISMATCH' });
+  assert.deepEqual(await client.verifyQuestCardStake(rc, { ...intent, intentId: 'qsi_000000000124' }, jettonMaster), { verified: false });
+  assert.deepEqual(await client.verifyQuestCardStake(rc, { ...intent, amountRaw: '100000000001' }, jettonMaster), { verified: false });
   indexed = { ...transaction, mc_block_seqno: undefined };
   assert.deepEqual(await client.verifyQuestCardStake(rc, intent, jettonMaster), { verified: false });
   indexed = { ...transaction, in_msg: { ...transaction.in_msg, source: walletAddress } };
@@ -63,9 +66,28 @@ test('Quest Card stake proof matches a finalized TicketAddStake to the exact ser
     bits(0x7362d09c, 32) + bits(0x123, 64) + bits(8, 4) + bits(intent.amountRaw, 64)
       + bits(2, 2) + bits(0, 1) + bits(0, 8) + bits(BigInt(`0x${'3'.repeat(64)}`), 256) + '0',
   )) } } };
-  client._requestV3 = async (path) => new URLSearchParams(path.split('?')[1]).get('account') === rc
+  client._requestV3 = async (path) => path.startsWith('/transactionsByMessage?')
     ? { transactions: [foreignPayer] } : { transactions: [transaction] };
-  assert.deepEqual(await client.verifyQuestCardStake(rc, intent, jettonMaster), { verified: false, reason: 'STAKE_PAYER_MISMATCH' });
+  assert.deepEqual(await client.verifyQuestCardStake(rc, intent, jettonMaster), { verified: false });
+
+  const db = createSqliteD1(MIGRATIONS);
+  const ticketHistory = Array.from({ length: 251 }, (_, index) => ({
+    ...transaction, lt: String(index + 1), hash: index === 250 ? hash : (index + 1).toString(16).padStart(64, '0'),
+    ...(index < 250 && { in_msg: { source: walletAddress } }),
+  }));
+  const indexedFetch = async (path) => {
+    if (path.startsWith('/transactionsByMessage?')) return { transactions: [upstream] };
+    const from = Number(new URL(path, 'https://fixture.invalid').searchParams.get('start_lt') || 1);
+    return { transactions: ticketHistory.slice(from - 1, from - 1 + 50) };
+  };
+  client._requestV3 = indexedFetch;
+  await assert.rejects(client.verifyQuestCardStake(rc, intent, jettonMaster, db), { code: 'ONCHAIN_SCAN_INCOMPLETE' });
+  const restarted = new TonCenterClient({ apiBase: 'https://fixture.invalid' });
+  restarted.fetchUserJettonWallet = client.fetchUserJettonWallet;
+  restarted.fetchUserTicket = client.fetchUserTicket;
+  restarted._requestV3 = indexedFetch;
+  assert.deepEqual(await restarted.verifyQuestCardStake(rc, intent, jettonMaster, db), { verified: true, txHash: hash });
+  assert.equal((await db.prepare("SELECT count(*) n FROM quest_card_events WHERE event_type='STAKE_PROOF_SCAN'").first()).n, 0);
 });
 
 test('prepared stake survives closing the app and TTL, then finalizes through Worker reconciliation', async () => {
@@ -120,7 +142,7 @@ test('expired prepared stake releases cards only after complete no-payment proof
 
   await engine.reconcilePreparedStakes(expiresAt + 62, {
     verifyNoPayment: async (args) => {
-      assert.deepEqual(args, { senderAddress: walletAddress, minUtime: 101, expiresAt });
+      assert.deepEqual(args, { senderAddress: walletAddress, minUtime: 101, expiresAt, stakeIntentId: intent.intentId });
       return { state: 'FINAL_NO_PAYMENT', coveredThrough: expiresAt };
     },
   });
@@ -142,6 +164,12 @@ test('admin stake review requires final proof and atomically releases the origin
   const intent = await engine.createStakeIntent({ userId: '433', walletAddress, roundId: 7, cardIds: [card.cardId] }, 101);
   const prepared = await engine.prepareStakeSigning({ intentId: intent.intentId, userId: '433', walletAddress }, 102);
   const now = Math.max(prepared.expiresAt, 402) + 86401;
+  await db.prepare("UPDATE quest_card_stake_intents SET expires_at = NULL, status = 'REVIEW' WHERE intent_id = ?")
+    .bind(intent.intentId).run();
+  assert.ok((await engine.hasActiveObligations({ userId: '433' }, now)).reasons.includes(`stake_intent:${intent.intentId}:REVIEW`));
+  const mine = await engine.listUserCards('433', {}, now);
+  assert.equal(mine.pendingStakeIntents[0].status, 'PENDING');
+  assert.equal(mine.pendingStakeIntents[0].reconciliationStatus, 'REVIEW');
   const write = await issueAdminSession(db, { operatorId: 'stake-operator', scope: 'admin:write', nowSec: now - 1 });
   const route = createApiRouter({ env: { A9_NETWORK: 'testnet' }, identityStore: { db }, questCardEngine: engine,
     stateStore: { getProtocolState: () => ({}), listRounds: () => [], getTiming: () => ({}) } });
@@ -154,4 +182,44 @@ test('admin stake review requires final proof and atomically releases the origin
   assert.equal((await db.prepare('SELECT status FROM quest_cards WHERE card_id = ?').bind(card.cardId).first()).status, 'OWNED');
   assert.equal((await db.prepare('SELECT status FROM quest_card_stake_intents WHERE intent_id = ?').bind(intent.intentId).first()).status, 'EXPIRED');
   assert.equal((await db.prepare("SELECT COUNT(*) n FROM admin_audit_logs WHERE action = 'admin.cards.stake_review.resolve_no_payment'").first()).n, 1);
+});
+
+test('concurrent exact stake verification consumes the card and registers the chain transaction once', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  const walletAddress = '0:' + '5'.repeat(64);
+  const txHash = 'a'.repeat(64);
+  let count = 0;
+  let release;
+  const bothVerifying = new Promise((resolve) => { release = resolve; });
+  const engine = new D1QuestCardEngine({ db, requireOnchainVerification: true,
+    stakeDepositVerifier: async () => {
+      if (++count === 2) release();
+      await bothVerifying;
+      return { verified: true, txHash };
+    },
+  });
+  const userId = 'concurrent';
+  const card = await engine.mintCard({ userId, walletAddress, tier: 'T1' }, 100);
+  const { intentId } = await engine.createStakeIntent({ userId, walletAddress, roundId: 7, cardIds: [card.cardId] }, 101);
+  await engine.prepareStakeSigning({ intentId, userId, walletAddress }, 102);
+  const results = await Promise.all([engine.verifyStakeIntent({ intentId }, 103), engine.verifyStakeIntent({ intentId }, 103)]);
+  assert.deepEqual(results.map((r) => r.alreadyVerified).sort(), [false, true]);
+  assert.ok(results.every((r) => r.stakeTxHash === txHash));
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM quest_card_events WHERE event_type='STAKE_VERIFIED'").first()).n, 1);
+});
+
+test('exchange encodings share one D1 receipt key, including historical lowercase Base64', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  const engine = new D1QuestCardEngine({ db });
+  const bytes = Buffer.alloc(32, 251);
+  const base64 = bytes.toString('base64');
+  const hex = bytes.toString('hex');
+  await db.batch(engine._claimTxHashStmts([base64], 'FUSE', 'new', 1));
+  for (const key of [bytes.toString('base64url'), hex.toUpperCase(), '0x' + hex]) {
+    await assert.rejects(engine._assertTxHashesUnusedD1(key), { code: 'TX_HASH_ALREADY_USED' });
+  }
+  await engine._assertTxHashesUnusedD1(base64.replace('v', 'V'));
+  await db.prepare('UPDATE quest_card_used_tx_hashes SET tx_hash = ?').bind(base64.toLowerCase()).run();
+  await assert.rejects(engine._assertTxHashesUnusedD1(hex), { code: 'TX_HASH_ALREADY_USED' });
+  await assert.rejects(db.batch(engine._claimTxHashStmts(hex, 'FUSE', 'second', 2)), /UNIQUE/i);
 });

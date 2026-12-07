@@ -129,14 +129,22 @@ export async function runCronStage({
   if (!name || typeof run !== 'function') throw new Error('stage and run are required');
   const startedAt = Number(nowSec);
   // 按本阶段实际启动时间领租约，不复用整轮 cronNow。
-  const lease = await acquireCronLease(db, name, startedAt, ttlSec);
+  const startedMs = Date.now();
+  let lease;
+  try {
+    lease = await acquireCronLease(db, name, startedAt, ttlSec);
+  } catch (error) {
+    const durationMs = Date.now() - startedMs;
+    const result = { stage: name, status: 'FAILED', durationMs, backlog: 0, error: error?.message || String(error) };
+    await recordRun(db, { ...result, startedAt, finishedAt: startedAt + Math.floor(durationMs / 1000) });
+    return result;
+  }
   if (!lease) {
     const result = { stage: name, status: 'SKIPPED_REENTRY', durationMs: 0, backlog: 0, error: null };
     lastResults.set(name, result);
     return result;
   }
 
-  const startedMs = Date.now();
   // 硬期限撤销旧任务的写入能力；租约仍续期至任务结束，避免外部操作重叠。
   const hardMs = startedMs + Math.max(1,
     Number(hardDeadlineSec || Math.max(60, Number(ttlSec || 300) * 2)) * 1000);

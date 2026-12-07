@@ -468,6 +468,7 @@ export function createApiRouter({
   questCardEngine = null,
   budgetLedger = null,
   v17RewardEngine = null,
+  rewardChainReader = null,
   userReader = null,
   identityStore = new MemoryIdentityStore(),
   walletSessions = new WalletSessions(identityStore.db),
@@ -535,7 +536,7 @@ export function createApiRouter({
     const routeCtx = {
       method, pathname, query, body, headers, origin, nowSec, browserOrigin,
       env, stateStore, promoEngine, presaleEngine, socialStore, predictionEngine,
-      progressionEngine, chestEngine, questCardEngine, budgetLedger, v17RewardEngine,
+      progressionEngine, chestEngine, questCardEngine, budgetLedger, v17RewardEngine, rewardChainReader,
       userReader, identityStore, walletSessions, auditLog, healthChecker,
       runnerHeartbeatReader, candleWriter, publicKeyResolver, walletStateResolver,
       supplyAnchorVerifier, telegramGroupVerifier, broadcaster, auth, walletAccount, resolveReferrer,

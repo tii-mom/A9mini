@@ -89,8 +89,7 @@ async function freezeEligibleStake(db, snapshot, nowSec, questCardEngine) {
         AND EXISTS (SELECT 1 FROM json_each(?) AS deposit
           WHERE json_extract(deposit.value, '$[0]') = intent.wallet_key
             AND json_extract(deposit.value, '$[1]') = intent.total_face_raw
-            AND (json_extract(deposit.value, '$[2]') IS NULL
-              OR json_extract(deposit.value, '$[2]') = substr(intent.intent_id, 5)))`;
+            AND json_extract(deposit.value, '$[2]') = substr(intent.intent_id, 5))`;
     const matching = db.prepare(`SELECT intent_id ${matchingIntents}`).bind(snapshot.roundId, deposits);
     if (questCardEngine?.db === db && questCardEngine.requireOnchainVerification && questCardEngine.stakeDepositVerifier) {
       const { results } = await matching.all();
@@ -98,6 +97,7 @@ async function freezeEligibleStake(db, snapshot, nowSec, questCardEngine) {
         try {
           await questCardEngine.verifyStakeIntent({ intentId: intent_id }, nowSec);
         } catch (error) {
+          if (error?.code === 'INVALID_STATE' && await readFreeze()) break;
           if (error?.code !== 'ONCHAIN_TX_PENDING') throw error;
         }
       }
@@ -329,18 +329,26 @@ export function createTonCenterV17ChainReader({
           if (oldestLtInPage === null || ltBig < oldestLtInPage) oldestLtInPage = ltBig;
 
           // 跳过失败/中止的交易（外部日志只应采信成功执行交易）
-          if (tx.description?.aborted === true) continue;
+          if (!Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0
+              || addressKey(tx.account) !== addressKey(rcAddr) || !Array.isArray(tx.out_msgs)
+              || !Number.isSafeInteger(tx.now) || tx.now <= 0 || typeof tx.description?.aborted !== 'boolean') {
+            return { complete: false, reason: 'INCOMPLETE_TX_EVIDENCE' };
+          }
+          if (tx.description.aborted) continue;
+          if (tx.out_msgs.length && tx.description.action?.success !== true) {
+            return { complete: false, reason: 'UNCONFIRMED_TX_ACTIONS' };
+          }
 
           const txNow = Number(tx.now || 0);
           if (Number.isInteger(stakeOpenAt) && stakeOpenAt > 0 && txNow > 0 && txNow < stakeOpenAt) {
             reachedBeforeOpen = true;
           }
 
-          for (const outMsg of Array.isArray(tx.out_msgs) ? tx.out_msgs : []) {
+          for (const outMsg of tx.out_msgs) {
             // 外部日志消息 destination 为 null/空
             if (outMsg?.destination) continue;
             const bodyBoc = outMsg?.message_content?.body;
-            if (!bodyBoc) continue;
+            if (!bodyBoc) return { complete: false, reason: 'MISSING_EXTERNAL_MESSAGE_BODY' };
             const decoded = decodeRoundControllerEventBoc(bodyBoc);
             if (!decoded || Number(decoded.roundId) !== rId) continue;
 
@@ -355,14 +363,15 @@ export function createTonCenterV17ChainReader({
               }
             } else if (decoded.type === 'EvDepositAccepted') {
               const notification = decodeTransferNotification(tx.in_msg?.message_content?.body);
+              if (!notification || notification.amountRaw !== decoded.amountRaw) {
+                return { complete: false, reason: 'INCOMPLETE_DEPOSIT_NOTIFICATION' };
+              }
               depositEvents.push({
                 ...decoded,
                 txHash: String(tx.hash),
                 lt: String(tx.lt),
-                ...(notification && {
-                  queryKey: notification.queryId.toString(16).padStart(12, '0'),
-                  initiator: notification.transferInitiator,
-                }),
+                queryKey: notification.queryId.toString(16).padStart(12, '0'),
+                initiator: notification.transferInitiator,
               });
             } else if (decoded.type === 'EvEarlyExited') {
               earlyExitEvents.push({
@@ -611,9 +620,9 @@ export async function buildVerifiedRoundFinalitySnapshot({
     }
     const key = addressKey(owner);
     if (!candidateMap.has(key)) candidateMap.set(key, owner);
-    if (/^[1-9]\d*$/.test(String(ev.amountRaw)) && (!ev.initiator || addressKey(ev.initiator) === key)) {
+    if (/^[1-9]\d*$/.test(String(ev.amountRaw)) && addressKey(ev.initiator) === key && /^[a-f0-9]{12}$/.test(ev.queryKey)) {
       const deposits = depositAmounts.get(key) || [];
-      deposits.push([key, String(ev.amountRaw), ev.queryKey ?? null]);
+      deposits.push([key, String(ev.amountRaw), ev.queryKey]);
       depositAmounts.set(key, deposits);
     }
   }

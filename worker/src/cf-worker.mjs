@@ -1,3 +1,5 @@
+import { listCardReviews } from './card-review-queue.mjs';
+import { createTonCenterV17ChainReader } from './v17-finality-verifier.mjs';
 import { allowedBrowserOrigin, WalletSessions } from './wallet-sessions.mjs';
 // A9 Protocol v15 — Cloudflare Worker production/testnet entrypoint.
 // Automatically switches to D1 persistence when env.DB is bound; falls back to memory locally.
@@ -892,8 +894,8 @@ export default {
       onchainTransferVerifier,
       noPaymentVerifier: tc ? ({ stake = false, ...args }) => tc.verifyMarketNoPayment({ ...args,
         jettonMasterAddress: jmAddr, ...(stake && { paymentRecipients: [rcAddr] }),
-      }) : null,
-      stakeDepositVerifier: tc && rcAddr && jmAddr ? (intent) => tc.verifyQuestCardStake(rcAddr, intent, jmAddr) : null,
+      }, env.DB) : null,
+      stakeDepositVerifier: tc && rcAddr && jmAddr ? (intent) => tc.verifyQuestCardStake(rcAddr, intent, jmAddr, env.DB) : null,
       requireOnchainVerification,
     };
     const questCardEngine = hasD1
@@ -1128,6 +1130,7 @@ export default {
       questCardEngine,
       budgetLedger,
       v17RewardEngine,
+      rewardChainReader: tc && rcAddr && hasD1 ? createTonCenterV17ChainReader({ tonCenter: tc }) : null,
       userReader,
       identityStore,
       walletSessions: hasD1 ? undefined : memWalletSessions,
@@ -1190,10 +1193,6 @@ export default {
   async scheduled(_controller, env = {}, executionCtx = null) {
     const cronNow = Math.floor(Date.now() / 1000);
     let globalLease = null;
-    if (env.DB) {
-      globalLease = await acquireCronLease(env.DB, 'cron:global', cronNow, 300);
-      if (!globalLease) return { skipped: true, reason: 'CRON_REENTRY' };
-    }
     // D1 写入由阶段数据库校验租约，Telegram 请求发送前也检查当前租约。
     const fence = (ctx) => async () => {
       if (!ctx || typeof ctx.isActive !== 'function' || !(await ctx.isActive())) {
@@ -1220,6 +1219,15 @@ export default {
         return { backlog: 0 };
       },
     });
+    if (env.DB) {
+      try {
+        globalLease = await acquireCronLease(env.DB, 'cron:global', cronNow, 300);
+      } catch (error) {
+        await runAlertStage();
+        throw error;
+      }
+      if (!globalLease) return { skipped: true, reason: 'CRON_REENTRY' };
+    }
     try {
     await runStage({ db: env.DB, stage: 'cleanup', batchLimit: 500, run: async (ctx) => {
       const db = ctx.db;
@@ -1304,7 +1312,7 @@ export default {
             }),
           });
           await paidCardEngine.reconcileExpiredPaidCardIntents(Math.floor(Date.now() / 1000),
-            (args) => tc.verifyMarketNoPayment({ ...args, jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS }));
+            (args) => tc.verifyMarketNoPayment({ ...args, jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS }, db));
         } catch (error) {
           console.error('[a9mini-worker] card payment reconciliation failed:', error?.message || error);
         }
@@ -1323,7 +1331,7 @@ export default {
         });
         try {
           await questCards.reconcileExpiredMarketPayments(Math.floor(Date.now() / 1000), {
-            verifyNoPayment: (args) => tc.verifyMarketNoPayment({ ...args, jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS }),
+            verifyNoPayment: (args) => tc.verifyMarketNoPayment({ ...args, jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS }, db),
           });
         } catch (error) {
           console.error('[a9mini-worker] market reconciliation failed:', error?.message || error);
@@ -1336,11 +1344,11 @@ export default {
             db,
             requireOnchainVerification: true,
             stakeDepositVerifier: env.A9_JETTON_MASTER_ADDRESS
-              ? (intent) => tc.verifyQuestCardStake(env.A9_ROUND_CONTROLLER_ADDRESS, intent, env.A9_JETTON_MASTER_ADDRESS)
+              ? (intent) => tc.verifyQuestCardStake(env.A9_ROUND_CONTROLLER_ADDRESS, intent, env.A9_JETTON_MASTER_ADDRESS, db)
               : null,
           }).reconcilePreparedStakes(Math.floor(Date.now() / 1000), {
             verifyNoPayment: (args) => tc.verifyMarketNoPayment({ ...args, jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS,
-              paymentRecipients: [env.A9_ROUND_CONTROLLER_ADDRESS] }),
+              paymentRecipients: [env.A9_ROUND_CONTROLLER_ADDRESS] }, db),
           });
         } catch (error) {
           console.error('[a9mini-worker] stake reconciliation failed:', error?.message || error);
@@ -1711,7 +1719,8 @@ export async function runAdminAlertSentinel({
       .all();
     reviewJobs = (jobRes?.results || []).map((r) => `${r.channel}:${r.source_ref}(${r.job_id})`);
   } catch {}
-  const hasReview = reviewOrders.length > 0 || reviewJobs.length > 0;
+  const cardReviews = await listCardReviews(db);
+  const hasReview = reviewOrders.length > 0 || reviewJobs.length > 0 || cardReviews.length > 0;
   results.push(await evaluateAdminAlertTransition({
     db,
     broadcaster,
@@ -1721,10 +1730,11 @@ export async function runAdminAlertSentinel({
     firingText: [
       `[A9 告警][${envTag}] 存在待人工复核异常项（NEEDS_REVIEW）：`,
       `商城异常订单 (${reviewOrders.length}): ${reviewOrders.slice(0, 5).join(', ') || '无'}`,
+      `卡片订单待复核: ${cardReviews.slice(0, 5).map((r) => r.id).join(', ') || '无'}`,
       `推广发卡异常任务 (${reviewJobs.length}): ${reviewJobs.slice(0, 5).join(', ') || '无'}`,
     ].join('\n'),
     recoveryText: `[A9 恢复][${envTag}] 商城订单与推广发卡 NEEDS_REVIEW 队列已全部清零。`,
-    detail: { orderIds: reviewOrders, jobIds: reviewJobs },
+    detail: { orderIds: reviewOrders, jobIds: reviewJobs, cardReviews },
     nowSec,
     rateLimitSec,
   }));

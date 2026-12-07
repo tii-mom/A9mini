@@ -10,7 +10,7 @@ export const AUDIT_TABLE = 'admin_audit_logs';
 export const AUDIT_DETAIL_ALLOWLIST = Object.freeze([
   'walletKey', 'walletAddress', 'network', 'revokedCount', 'alreadyLoggedOut',
   'reason', 'code', 'target', 'actorRole', 'sessionScope', 'rejectedAt',
-  'listingId', 'decision', 'agreementRef', 'resolutionEventId',
+  'listingId', 'intentId', 'verificationResult', 'decision', 'agreementRef', 'resolutionEventId',
   'batchId', 'anchorKind', 'snapshotSeq', 'roundId', 'chainTxHash', 'payloadSha256',
 ]);
 

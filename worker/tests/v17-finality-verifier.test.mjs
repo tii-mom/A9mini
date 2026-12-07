@@ -55,7 +55,7 @@ function makeValidChainReader(overrides = {}) {
       rewardBudgetRaw: round.rewardBudgetRaw,
     },
     depositEvents: [
-      { roundId: 1, owner: USER_A, amountRaw: '100000000000000' },
+      { roundId: 1, owner: USER_A, initiator: USER_A, queryKey: '000000000123', amountRaw: '100000000000000' },
       { roundId: 1, owner: USER_B, amountRaw: '200000000000000' },
       { roundId: 1, owner: USER_EXITED, amountRaw: '50000000000000' },
       // 重复入金事件应被自动去重并以 StakeTicket 最终状态为准
@@ -469,6 +469,9 @@ test('B-07 真实链适配器契约：BoC 事件逐 bit 解码、多页分页扫
     [100000000000000n, 128],
     [1, 1],
   ]);
+  const transferNotification = await packBits([
+    [0x7362d09c, 32], [0x123, 64], [6, 4], [100000000000000n, 48], ...addrBits(USER_A),
+  ]);
   const settledBoc = await packBits([
     [EV_ROUND_SETTLED_OP, 32],
     [1, 32],
@@ -520,7 +523,7 @@ test('B-07 真实链适配器契约：BoC 事件逐 bit 解码、多页分页扫
               hash: SETTLE_TX_HASH,
               lt: '2000',
               now: 1700130000,
-              description: { aborted: false },
+              account: RC_ADDR, mc_block_seqno: 100, description: { aborted: false, action: { success: true } },
               out_msgs: [{ destination: null, message_content: { body: settledBoc } }],
             },
           ],
@@ -532,14 +535,15 @@ test('B-07 真实链适配器契约：BoC 事件逐 bit 解码、多页分页扫
             hash: '0x' + '11'.repeat(32),
             lt: '1500',
             now: 1700000100,
-            description: { aborted: false },
+            account: RC_ADDR, mc_block_seqno: 100, description: { aborted: false, action: { success: true } },
+            in_msg: { message_content: { body: transferNotification } },
             out_msgs: [{ destination: null, message_content: { body: depositBocA } }],
           },
           {
             hash: '0x' + '00'.repeat(32),
             lt: '1000',
             now: 1699999000, // < stakeOpenAt，证明已完整扫描覆盖
-            description: { aborted: false },
+            account: RC_ADDR, mc_block_seqno: 100, description: { aborted: false, action: { success: true } },
             out_msgs: [],
           },
         ],
@@ -557,6 +561,16 @@ test('B-07 真实链适配器契约：BoC 事件逐 bit 解码、多页分页扫
   assert.equal(v3Calls, 2);
   assert.equal(snap.participantCount, 1);
   assert.equal(snap.participants[0].walletKey, USER_A);
+
+  const depositTx = (await mockTonCenter._requestV3('end_lt=1500')).transactions[0];
+  for (const missing of ['in_msg', 'mc_block_seqno', 'out_msgs', 'description']) {
+    const incomplete = { ...depositTx };
+    delete incomplete[missing];
+    const reader = createTonCenterV17ChainReader({ tonCenter: { ...mockTonCenter,
+      _requestV3: async () => ({ transactions: [incomplete] }),
+    } });
+    assert.equal((await reader.getRoundEvents(RC_ADDR, 1, { stakeOpenAt: 1700000000 })).complete, false, missing);
+  }
 
   // 分页截断（maxPages=1 无法扫到 stakeOpenAt 之前）必须返回 complete=false 并 fail-closed
   const truncatedReader = createTonCenterV17ChainReader({ tonCenter: mockTonCenter, pageLimit: 1, maxPages: 1 });
@@ -684,4 +698,41 @@ test('reward freeze waits for a matching deposit and includes its later card ver
   verified = true;
   assert.equal((await drawVerifiedRoundAirdrop(input)).winnerWallet, USER_A);
   assert.equal((await db.prepare("SELECT status FROM quest_cards WHERE card_id=?").bind(card.cardId).first()).status, 'CONSUMED');
+});
+
+test('candidate reward HTTP endpoints require server evidence and reject request-supplied allocations', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  const questCardEngine = new D1QuestCardEngine({ db });
+  let reads = 0;
+  const reader = makeValidChainReader();
+  const router = createApiRouter({
+    env: { A9_ENVIRONMENT: 'candidate', A9_NETWORK: 'testnet', A9_ADMIN_TOKEN: 'fixture',
+      A9_ROUND_CONTROLLER_ADDRESS: RC_ADDR },
+    questCardEngine, identityStore: { db }, socialStore: { getReferrer: async () => null },
+    rewardChainReader: { ...reader, getRound: async (...args) => { reads++; return reader.getRound(...args); } },
+  });
+  const call = (action, body) => router({ method: 'POST', pathname: '/api/admin/v17/' + action,
+    body, headers: { 'x-a9-admin-token': 'fixture' } });
+  assert.equal((await call('airdrop/draw', { roundId: 1, participants: [USER_A] })).status, 400);
+  assert.equal((await call('stake-referral/settle', { roundId: 1, entries: [] })).status, 400);
+  assert.equal(reads, 0);
+  const result = await call('stake-referral/settle', { roundId: 1 });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.data.creditedCount, 0);
+  assert.equal(reads, 1);
+});
+
+test('same wallet and amount with a different query ID does not stall reward settlement', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  const questCardEngine = new D1QuestCardEngine({ db, requireOnchainVerification: true,
+    stakeDepositVerifier: () => assert.fail('an unrelated deposit cannot verify the abandoned intent') });
+  await db.prepare(`INSERT INTO quest_card_stake_intents
+    (intent_id,round_id,user_id,wallet_key,wallet_address,card_ids_json,card_count,highest_tier,total_face_raw,
+     status,created_at,updated_at,signing_prepared_at)
+    VALUES ('qsi_000000000124',1,?,?,?,'["card"]',1,'T2','100000000000000','REVIEW',1,1,1)`)
+    .bind(USER_A, USER_A, USER_A).run();
+  const input = { db, questCardEngine, expectedNetwork: 'testnet', expectedRoundController: RC_ADDR,
+    chainReader: makeValidChainReader(), roundId: 1 };
+  assert.equal((await settleVerifiedStakeReferralsBatch({ ...input, resolveReferrerWallet: () => REFERRER_1 })).creditedCount, 0);
+  await assert.rejects(drawVerifiedRoundAirdrop(input), { code: 'NO_PARTICIPANTS' });
 });

@@ -336,3 +336,24 @@ test('scheduled rejects stake writes after a suspended proof loses its lease', a
   assert.deepEqual((await readState()).intent.status, 'VERIFIED');
   assert.equal((await readState()).intent.stake_tx_hash, txHash);
 });
+
+test('领租失败记录阶段失败，后续告警仍能运行', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  await db.prepare(`CREATE TRIGGER reject_cleanup_lease BEFORE INSERT ON cron_stage_leases
+    WHEN NEW.stage = 'cleanup' BEGIN SELECT RAISE(ABORT, 'transient lease error'); END`).run();
+  await worker.scheduled({}, { DB: db });
+  const stages = getLastCronStageResults();
+  assert.equal(stages.cleanup.status, 'FAILED');
+  assert.match(stages.cleanup.error, /transient lease error/);
+  assert.equal(stages.alert_sentinel.status, 'OK');
+  assert.ok(await db.prepare("SELECT 1 FROM cron_stage_runs WHERE stage='alert_sentinel' AND status='OK'").first());
+});
+
+test('全局领租失败时告警使用自己的阶段租约', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  await db.prepare(`CREATE TRIGGER reject_global_lease BEFORE INSERT ON cron_stage_leases
+    WHEN NEW.stage = 'cron:global' BEGIN SELECT RAISE(ABORT, 'global lease unavailable'); END`).run();
+  await assert.rejects(worker.scheduled({}, { DB: db }), /global lease unavailable/);
+  const rows = (await db.prepare('SELECT stage,status FROM cron_stage_runs').all()).results;
+  assert.deepEqual(rows, [{ stage: 'alert_sentinel', status: 'OK' }]);
+});
